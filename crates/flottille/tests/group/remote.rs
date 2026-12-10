@@ -19,6 +19,8 @@ mod connection_secrets;
 mod connection_share;
 #[path = "../connections.rs"]
 mod connections;
+#[path = "../connections_agent_browser.rs"]
+mod connections_agent_browser;
 #[path = "../mcp.rs"]
 mod mcp;
 #[path = "../remote_asks.rs"]
@@ -95,6 +97,10 @@ mod vault_ask;
 mod vault_propose;
 #[path = "../vault_share.rs"]
 mod vault_share;
+#[path = "../vault_urls.rs"]
+mod vault_urls;
+#[path = "../vault_uses.rs"]
+mod vault_uses;
 #[path = "../web.rs"]
 mod web;
 #[path = "../web_entries.rs"]

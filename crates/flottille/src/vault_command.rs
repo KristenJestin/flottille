@@ -63,6 +63,13 @@ pub enum VaultAction {
         #[arg(long)]
         json: bool,
     },
+    /// agent-browser's credential provider, for the logins Flottille runs: one request on the
+    /// standard input, one answer on the standard output (`agent-browser.plugin.v1`)
+    #[command(hide = true)]
+    Provide {
+        /// The socket of the login that runs
+        socket: std::path::PathBuf,
+    },
     /// Share an entry with another machine of yours (--machine): its secret goes, signed by this
     /// device, from this machine's keyring into that machine's, never into a file
     Share {
@@ -151,7 +158,12 @@ pub fn run(paths: &Paths, action: VaultAction) -> Result<ExitCode> {
             let edited = ask(
                 "vault.set",
                 json!({"name": name, "description": kept("description", description),
-                    "url": kept("url", url), "username": kept("username", username),
+                    // Every URL it has, unless the flag gives the one it is to have.
+                    "url": url.map(Value::from).unwrap_or_else(|| match &entry["urls"] {
+                        Value::Array(_) => entry["urls"].clone(),
+                        _ => entry["url"].clone(),
+                    }),
+                    "username": kept("username", username),
                     "project": kept("project", project)}),
             )?;
             let text = format!("Changed {name}; its secret is kept as it was.");
@@ -169,6 +181,7 @@ pub fn run(paths: &Paths, action: VaultAction) -> Result<ExitCode> {
             let text = format!("Removed {name} and its secret.");
             (removed, json, text)
         }
+        VaultAction::Provide { .. } => unreachable!("answered before any folder is read"),
         VaultAction::Share { .. } => unreachable!("shared above"),
     };
     if json {

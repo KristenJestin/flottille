@@ -26,15 +26,25 @@ Never a file of Flottille's and never its store: the store keeps only the entrie
 | `name` | Required, unique: the handle agents use. Letters, digits, `.`, `_` and `-`, starting with a letter or a digit, 64 at most. |
 | `secret` | Required, 6 characters at least (a shorter one could not be masked without masking ordinary words). Write-only. |
 | `description` | What it is for, as agents read it. Optional. |
-| `url` | Where it is used. Optional. |
+| `url` | Where it is used: one address or several (`"url": [..]`), the first the one lists show (`+2` when there are more). Optional. |
 | `username` | The login that goes with it. Optional. |
 | `project` | The only project whose agents see it. Left out, every project's. Optional. |
-| `for` | The one use that reads it (below). Left out, any feature that names it. Optional. |
+| `for` | The uses that read it, one or more (below). Left out, any feature that names it. Optional. |
 
 An entry is tied to its project **by name**, not by its folder: a project that is renamed leaves
 its entries under the old name, seen by no agent, until they are set again with the new one; a
 project removed and added again under the same name sees them again. The window keeps naming an
 entry's project when no project of that name exists.
+
+The same account often signs in on several addresses (a dev and a staging realm of one sign-on
+page): an entry holds them all, and everywhere its URL is used, **any of its URLs counts, and
+nothing else** (a browser's login fills it on a page whose origin is one of them, a header goes
+to a connection on the host of one of them, `web` signs a call on the origin of one of them). The
+entry's dialog lists them under the URL's field: **New URL** (its row unfolds), **Remove** on
+each (it folds away), each checked as one is; a URL added widens where the secret can be sent,
+and the dialog says it in one line. They are kept one a line in the store's column, so an entry
+saved with one URL reads as before; `vault.list` gives `urls`, and `url` its first. An entry
+shared to another machine carries them all.
 
 An entry's `url` binds it to a site, and only the host of that site counts: the port and the path
 are left out, so `https://app.example.test:8443/api` binds the host `app.example.test`, and so does
@@ -48,27 +58,41 @@ stricter: for them the binding is the `url`'s **origin**, its scheme, host and p
 (`https://app.example.test:8443/api` is `https://app.example.test:8443`, and `https://app.example.test/`
 another origin), so that another service on another port of the same host is never given the secret.
 
-## Bound to one use
+## Bound to its uses
 
-An entry made for one precise feature is that feature's alone. `for` names it:
+An entry made for precise features is theirs alone. `for` names them, one or more: the same
+account often serves several (a tracker's API token logs a project's time **and** is what a
+connection to the tracker's REST API is given), and one entry serves them all. Each is:
 
 | `for` | The use |
 |---|---|
 | `worklog:<project>` | The token the project's tracker logs time with (`docs/tickets.md`, "Logging time"), corrects and deletes worklogs with ("Correcting a worklog"), and reads worklogs and fields with, edits work items with (their fields, parent and fix version, `docs/tools.md`), posts a reply under a comment, and posts or changes a text that mentions someone, and looks the mentioned accounts up, with (`docs/tickets.md`, "Replies"), and searches the site's people with, for `people` (`docs/tickets.md`, "Mentions"). |
 | `connection:<name>` | What the server of a connection is given (`docs/extensions.md`, "Connections"), and the logins its adapter signs in with (the browser's `login`, "Adapters"). |
 
-- **Only its use reads it.** A feature reads an entry bound to it or an unbound one it names. An
-  entry bound elsewhere is refused by every other feature and every tool, in the daemon where the
-  secret is read, with a sentence naming its use (`the vault entry jira-time is bound to the
-  worklog of the project app and serves no other use`), never its value. A connection naming
+- **Only its uses read it.** A feature reads an entry bound to it (among others) or an unbound one
+  it names. An entry bound elsewhere is refused by every other feature and every tool, in the
+  daemon where the secret is read, with a sentence naming all its uses (`the vault entry jira-time
+  is bound to the worklog of the project app and the connection jira_api and serves no other
+  use`), never its value. Every rule of a use below holds for each of an entry's. A connection naming
   another use's entry is refused when it is declared, and its server does not start; the
   worklog's `Jira API access with` does not offer it, and `tickets log_time` refuses it before any card.
 - **Made from a feature, bound to it from the start**: the entry set from a request's card (the
   worklog's need), from a project's Settings, Tracker, "New entry in the vault", or from a feature's
   own screen, which says `for`. An entry set from Settings, Vault (or `flottille vault set`)
-  without `for` is unbound; set again without `for`, an entry keeps its use, and another use for
-  a bound entry is refused, naming the one it has: it is removed first. Settings, Vault shows the
-  use of each entry on its row (`For the worklog of the project app alone`).
+  without `for` is unbound; set again without `for`, an entry keeps its uses, and a feature's use
+  (`for` as one text) for an entry bound to others is refused, naming those it has. Settings,
+  Vault shows the uses of each entry on its row (`For the worklog of the project app and the
+  connection jira_api alone`).
+- **The user changes them at any time**, without typing the secret again: the entry's dialog
+  (Settings, Vault, and a project's Vault tab) lists its uses under **Uses**, each with
+  **Remove** (its row folds away), a select **Add a use** (each project's worklog, each
+  connection; the row unfolds) and **Remove all uses** (the entry is unbound again). Save sends
+  them as a list (`vault.set {name, for: [..]}`, `[]` unbinds), which replaces them; the keyring
+  item is not touched. A use added widens who reads the secret: the dialog says it in one line. A
+  use that would show the entry to another project (a second project's worklog) is refused at
+  Save, naming it, and nothing is saved. `vault.list` gives each entry's `uses`, and `for` its
+  first, for a client that knows one. They are kept one a line in the store's column, so an entry
+  saved with one use reads as before: nothing to migrate.
 - **Seen from a project.** A project's Settings has a Vault tab: the entries that project sees (its
   own first, then every project's, marked as such), each the row of Settings, Vault. "New entry"
   there opens the vault's own dialog over the tab with "Seen by agents of" set to the project, and
@@ -164,7 +188,8 @@ the vault does not hold. It may ask the user to add **any new entry**: the ask i
 an entry to the vault, not a request with rules of its own.
 
 - **`vault {action: "ask", name, why, url?, username?, for?, project?, connection?}`.** `name` is
-  the new entry's name; `url` the address the secret is for, which the daemon reads as a
+  the new entry's name; `url` the address the secret is for (or a list of them, each read the
+  same way; the card says the first's host), which the daemon reads as a
   connection's `login` does (a backslash is a `/`, a domain is said in ASCII) and refuses when it
   is no `https` address, or `http` on this machine; `username` the account; `for` the use it is
   bound to, `worklog` (the agent's project's) or `connection:<name>` (a connection the user
@@ -184,7 +209,9 @@ an entry to the vault, not a request with rules of its own.
   what binds it, and the request then goes through at Accept (`docs/extensions.md`,
   "Connections"). A name
   the vault already holds is refused, naming it: the agent uses it (when its project sees it) or
-  asks under another name. An entry a feature of Flottille names and the project misses (today
+  asks under another name; an ask with `for` for an entry its project sees is the proposal of
+  that use added to it (below), held for the user, never applied by itself; so is an ask with
+  `url` for such an entry, its URLs added to the entry's. An entry a feature of Flottille names and the project misses (today
   the tracker's `worklog_token`, `docs/tickets.md`, "Logging time") keeps the feature's prefill:
   its description and its use, the worklog.
 - **Offered with the refusal.** The call that needed the entry is refused as before, and the
@@ -239,8 +266,8 @@ differ.
   given is its new value, an empty text clearing it: `url`, read as an ask reads it (refused when it
   is no `https` address, or `http` on this machine), `username`, `description`, `project` (`this`,
   the agent's project alone, or `every`) and `for` (`worklog`, or `connection:<name>` for a
-  connection the user declared) for an entry bound to no use yet: an entry keeps its one use, and
-  the refusal does not name it. A proposal that changes nothing is refused, and so is a second one
+  connection the user declared), one more use for the entry, which keeps those it has (the card
+  says them before → after; the tool never says them to the agent). A proposal that changes nothing is refused, and so is a second one
   for an entry while one waits.
 - **Never the secret.** The schema has no field for it and an argument it does not know is
   refused; Accept rewrites the metadata only, as an edit that keeps the secret does: the keyring
@@ -845,8 +872,8 @@ The gaps, where the platform does not allow more:
   rather than the top of the home left open. Without Landlock either (below its second ABI), a
   run that does not name the path reaches the profiles: only the gate keeps them out;
 - **the browser's one way in is a socket, hidden by its folder.** Playwright runs Chrome on a pipe
-  and opens no TCP port (#1718: agent-browser's two untokened ports needed a network namespace of
-  their own, which is gone); the socket Playwright binds for the browser drives it with no gate,
+  and opens no TCP port (#1718; agent-browser's two untokened ports need a network namespace of
+  their own, "The browser's network", below); the socket Playwright binds for the browser drives it with no gate,
   and is kept from the runs by the vault folder alone, as above. The browser runs on the user's
   own network, as the user's own browser does;
 - **a shown browser reads neither the user's fontconfig and GTK settings nor
@@ -1030,14 +1057,113 @@ hold for what is made there (above). And the missing `XAUTHORITY` does not keep 
 
 ## The browser's network
 
-Replaced by Playwright MCP (#1718). agent-browser's daemon and its Chrome ran in a network
-namespace of their own, through passt's `pasta`, since Chrome's DevTools and agent-browser's stream
-listened on the loopback with no token; it broke the `*.localhost` names of the user's own servers
-(Chrome tries `::1` first, and pasta's forward reset it). Playwright MCP runs Chrome on
-`--remote-debugging-pipe`, with no TCP port: the browser runs on the user's own network, and its
+**agent-browser's adapter only** (#1792). Playwright MCP runs Chrome on
+`--remote-debugging-pipe`, with no TCP port: its browser runs on the user's own network, and its
 one way in, the Unix socket Playwright binds for it, is in the connection's vault folder ("The
-runtime folder", above). The holder (`flottille browser-network`), its record and `flottille
-doctor`'s `sandbox.browser_network` are gone; nothing needs passt.
+runtime folder", above); nothing of it needs passt. agent-browser's daemon and its Chrome listen on
+the loopback with no token (Chrome's DevTools, agent-browser's stream), so a connection that runs
+agent-browser runs them in a network namespace of their own, through passt's `pasta`, as v0.4.8
+did; that namespace breaks the `*.localhost` names of the user's own servers (Chrome tries `::1`
+first, and pasta's forward resets it). What follows is agent-browser's alone.
+
+agent-browser's daemon and its Chrome, for a connection the agent-browser adapter applies to
+(`docs/extensions.md`, "agent-browser"), run in a **network namespace of their own**, so that
+their loopback is not the runs': Chrome's DevTools, which has no token and drives the browser
+(the pages open, a password filled before it is sent, every cookie), and agent-browser's own
+port listen there, where no run connects. passt's `pasta` gives the namespace its way out:
+
+- the browser reaches the internet as the user does, through pasta, unprivileged;
+- the host's loopback ports are forwarded into the namespace (`-T auto -U auto`): a developer's
+  server on `localhost:<port>`, or one a run started, opens in the browser, and so does the
+  host's resolver on its loopback address;
+- nothing is forwarded in (`-t none -u none`): no port of the namespace is on the host's
+  loopback, DevTools' included.
+
+The namespace is held by a process of its own, `flottille browser-network`, started by the daemon
+in a user and a network namespace it makes (the user mapped to themself), and pasta set up on it
+by its pid. It outlives a server, as the browser does: the connection's vault folder records it
+(`network`, the holder's pid and its namespaces), and the next server, a login and `close` find it
+there and start each command of agent-browser's in it, before the rest of its sandbox (its private
+mount namespace is made inside). The vault folder's socket keeps working by its path: a socket by
+its path is no network's. It ends when the browser is closed (`close`, the daemon's stop, the
+connection's removal); pasta ends with it. A browser that answers on the socket folder from
+outside the namespace (started by a server that ran without one) is closed before a login or a
+server uses the namespace, and a login checks, once its page is loaded, that every browser that
+answers runs in it. Which process answers is asked of the kernel, by connecting to each socket of
+the socket folder and of the folders in it, never through a link (`SO_PEERCRED`; a namespace puts
+a session's socket in a subfolder, and `--namespace` is refused to the login all the same). The
+connection does not wait for a daemon to accept, and a socket it cannot connect to, whatever the
+error, counts as outside: one that stops accepting, one whose path is too long for a socket address,
+one whose mode refuses the connection, and one whose process is gone; so does what cannot be
+looked at (a folder or an entry that cannot be read, a link named as a socket, which agent-browser
+follows). One exception: a socket nobody listens on (the connection is refused) is a browser that
+crashed and left its file, in socket folders that are kept: it is removed before the count, and
+holds nothing. The pids are never read from
+agent-browser's `<session>.pid` files. The record is the holder's only while the process at its pid
+has the start time it records: a process that took the pid since is not the holder.
+
+**Chrome's profile is in the vault folder.** agent-browser makes the browser's profile (its
+cookies, Local Storage, History, and Chrome's `Default/Preferences`, which names a proxy) in the
+temporary folder, `/tmp/agent-browser-chrome-…`, and Chrome keeps its passwords there in the clear
+(`--password-store=basic`): in `/tmp`, which runs reach, a run would read them or plant a
+`Preferences` before Chrome reads it. Every command of agent-browser's (the server, `open`, `auth
+login`, `close`) is given `TMPDIR`, the folder `tmp` of the connection's vault folder (`0700`,
+denied to every run), so the profile and Chrome's own temporary files are there.
+
+Chrome also writes outside its profile, whatever profile it is given: its crash database
+(`Crash Reports`, whose dumps hold the page's memory, a password typed included) under its default
+configuration folder (`$XDG_CONFIG_HOME/google-chrome`, or the folder of the Chrome agent-browser
+runs, else `~/.config/…`), its certificate database (`$XDG_DATA_HOME/pki/nssdb`) and
+`mimeapps.list` under `$XDG_DATA_HOME`, and fontconfig's cache under `$XDG_CACHE_HOME`: a real
+login wrote all four there before this. The same commands
+are given `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME`, the folders `config`, `cache`
+and `data` of the vault folder, and never `CHROME_CONFIG_HOME` nor `BREAKPAD_DUMP_LOCATION`,
+which would move the configuration folder or the dumps elsewhere. These are set after the
+connection's own `env` on every start, and a login is refused while the `env` names one of them
+(the socket's, `TMPDIR` and the `XDG_*` folders included), so an edit of the connection's `env` an
+agent proposes cannot move them back within a run's reach. `HOME` stays the user's:
+agent-browser finds the Chrome it downloaded under `~/.agent-browser` ("The gaps" says what a run
+can do there).
+
+The vault folder is in the runtime folder, in memory on most systems: Chrome's HTTP disk cache is
+capped at 32 MiB (`--disk-cache-size`, in the `args` of the configuration Flottille writes). The
+cap is the HTTP cache's alone: what pages keep themselves (IndexedDB, Cache Storage, Local
+Storage) is not capped, so a site that stores much takes memory until the browser is closed. A
+folder on disk denied to runs would have needed a rule of its own in every run's sandbox; the
+vault folder already is one. A Chrome that crashed leaves its profile behind, which agent-browser
+never removes: closing the connection's browser (`close`, the daemon's stop, the connection's
+removal) empties the folder `tmp` when no browser answers on the socket folder any more (a close
+that did not end it, or the other sessions' browsers, keep their profiles), and so does the
+daemon's start where no browser was left running. A `tmp` that is a link is never emptied.
+
+**Nothing reads the browser's memory.** A run with the user's identity may attach to Chrome
+(`ptrace`) and read the page and the password filled, or open `/proc/<pid>/root` of a process of
+the user's outside its namespace, which leads to the vault folder, the browser's socket and its
+profile. Landlock from its second ABI (Linux 5.19) keeps a confined process from both: it attaches
+to none outside its domain and cannot open their `/proc/<pid>/root`. Yama's `ptrace_scope` keeps
+the attach alone, not `/proc/<pid>/root`, which needs only the right to read: it is no substitute.
+Where Landlock is missing or below its second ABI, the browser's isolation is unavailable and the
+login refuses, saying so and what lets it sign in.
+
+**Full mode.** The namespace keeps the browser from the runs Flottille confines, Ask's and
+Auto's. A run that reaches the vault folder or the user's other processes as the user does, as a
+run in Full mode may, can enter the namespace (`setns` into its holder) and reach DevTools: the
+browser's isolation is no defence against it.
+
+**After Flottille's program is updated in place**, the daemon that still runs cannot start the
+namespace's holder, which is its own program by its path, and the login refuses until the daemon
+is restarted.
+
+Without pasta on the `PATH`, where the kernel refuses user namespaces, or where Landlock is below
+its second ABI, **its server does not start** (#1792, as Playwright's where a run would reach its
+socket): its browser's DevTools and stream would be on the runs' loopback, and its daemon's socket
+named in `/proc/net/unix`. The connection says why and its remedy (install passt, allow the user
+namespaces, or update the kernel). Playwright MCP connections run on.
+`flottille doctor` says whether the browser's isolation is available (`sandbox.browser_network`),
+with the gap and its remedy, once, as a warning. passt is packaged by the main distributions, as
+`passt` (Arch, Debian, Fedora, Ubuntu); Ubuntu from 23.10 restricts unprivileged user namespaces
+through AppArmor, which refuses Flottille's own namespaces, the browser's included, until the user
+lifts the restriction or allows Flottille.
 
 **Chrome's files are in the vault folder.** Chrome writes outside its profile: its crash database
 (page memory, a password typed), its caches, its singleton socket. The server's `TMPDIR`,

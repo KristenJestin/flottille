@@ -4613,7 +4613,7 @@ const LOCKED: [&str; 7] = [
 ];
 
 /// The fake Playwright MCP 0.0.86, at `version`, with its default tools and the locked ones.
-fn playwright(version: &str) -> Value {
+pub(crate) fn playwright(version: &str) -> Value {
     let tool = |name: &str, properties: Value| {
         json!({"name": name, "description": format!("{name} of the browser."),
             "inputSchema": {"type": "object", "properties": properties,
@@ -5564,64 +5564,6 @@ fn no_playwright_server_is_ever_a_generic_connection() {
 }
 
 #[test]
-fn an_agent_browser_connection_says_what_to_switch_to() {
-    // A connection of the user's that still runs agent-browser: it is never started, nor a generic
-    // connection (whose actions would lose their locks), and it says what to install.
-    let user = user();
-    turn_on(&user);
-    std::os::unix::fs::symlink(fake_mcp(), user.path("bin/agent-browser")).unwrap();
-    let mut old = playwright(PLAYWRIGHT_VERSION);
-    old["server"] = json!({"name": "agent-browser", "version": "0.43.0"});
-    write_script(&user, "old", &old);
-    user.call(
-        "connection.add",
-        json!({"name": "old", "about": "The browser, before.",
-            "command": ["agent-browser", "--script", script_file(&user, "old"), "--log",
-                log_file(&user, "old"), "mcp"]}),
-    )
-    .unwrap();
-    let refused = user
-        .call("connection.review", json!({"name": "old"}))
-        .unwrap_err();
-    for says in [
-        "npm install --global @playwright/mcp;",
-        "npx playwright install chromium",
-        "playwright-mcp",
-    ] {
-        assert!(refused.1.contains(says), "{says}: {}", refused.1);
-    }
-    // Flottille never forces a version.
-    assert!(!refused.1.contains("@0.0.86"), "{}", refused.1);
-    // Refused before anything ran.
-    assert!(logged(&user, "old", "start").is_empty());
-    let listed = connection(&user, "old");
-    assert!(
-        listed
-            .to_string()
-            .contains("npm install --global @playwright/mcp;"),
-        "{listed}"
-    );
-    // One whose command does not name it, whose server says it is agent-browser: stopped as it
-    // answers, and said the same.
-    write_script(&user, "old2", &old);
-    user.call(
-        "connection.add",
-        json!({"name": "old2", "about": "The browser, before.",
-            "command": [fake_mcp(), "--script", script_file(&user, "old2"), "--log",
-                log_file(&user, "old2")]}),
-    )
-    .unwrap();
-    let refused = user
-        .call("connection.review", json!({"name": "old2"}))
-        .unwrap_err();
-    assert!(
-        refused.1.contains("npm install --global @playwright/mcp;"),
-        "{}",
-        refused.1
-    );
-}
-
-#[test]
 fn the_agent_sees_login_as_an_action_of_the_connection() {
     let user = user();
     browser(&user, &playwright(PLAYWRIGHT_VERSION), json!({}));
@@ -6355,6 +6297,72 @@ fn a_login_refuses_a_page_of_another_address() {
     let (_, mcp) = signed_up(&user);
     let answer = refused(login(&mcp));
     assert!(answer.contains("evil.example.test"), "{answer}");
+    assert!(logged(&user, "browser", "type").is_empty());
+}
+
+/// The entry `shop-test` signs in on the shop and on its staging site.
+fn signed_up_twice(user: &User) -> (String, Mcp) {
+    let (id, mcp) = signed_up(user);
+    user.call(
+        "vault.set",
+        json!({"name": "shop-test", "username": "tester@example.com",
+            "description": "The test account of the shop.",
+            "url": ["https://shop.example.com/login", "https://staging.example.com/login"]}),
+    )
+    .unwrap();
+    (id, mcp)
+}
+
+#[test]
+fn an_entry_with_two_urls_fills_its_secret_on_a_page_of_either() {
+    // Its second page, asked by the login.
+    let user = user();
+    browser(&user, &playwright(PLAYWRIGHT_VERSION), json!({}));
+    let (_, mcp) = signed_up_twice(&user);
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test",
+            "url": "https://staging.example.com/login"}}),
+    ));
+    assert!(said.contains("shop-test"), "{said}");
+    assert_eq!(form(&user).unwrap()["password"], PASSWORD);
+    let navigated: Vec<Value> = logged(&user, "browser", "call")
+        .into_iter()
+        .filter(|line| line["tool"] == "browser_navigate")
+        .collect();
+    assert_eq!(
+        navigated[0]["arguments"]["url"],
+        "https://staging.example.com/login"
+    );
+    // Its first page, which lands on the second: still one of its own.
+    let user = self::user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"]["https://shop.example.com/login"] =
+        json!({"title": "Sign in", "lands_on": "https://staging.example.com/login"});
+    browser(&user, &script, json!({}));
+    let (_, mcp) = signed_up_twice(&user);
+    done(login(&mcp));
+    assert_eq!(form(&user).unwrap()["password"], PASSWORD);
+    // An address that is none of its own is not opened.
+    let answer = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test",
+            "url": "https://evil.example.test/login"}}),
+    ));
+    assert!(answer.contains("evil.example.test"), "{answer}");
+}
+
+#[test]
+fn a_page_of_a_third_origin_gets_nothing() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"]["https://shop.example.com/login"] =
+        json!({"title": "Sign in", "lands_on": "https://evil.example.test/login"});
+    browser(&user, &script, json!({}));
+    let (_, mcp) = signed_up_twice(&user);
+    let answer = refused(login(&mcp));
+    assert!(answer.contains("evil.example.test"), "{answer}");
+    assert!(answer.contains("typed nothing"), "{answer}");
     assert!(logged(&user, "browser", "type").is_empty());
 }
 
@@ -7258,7 +7266,11 @@ fn the_shown_browser_is_launched_with_its_own_class() {
     let started = logged(&user, "browser", "start");
     assert_eq!(
         started.last().unwrap()["config"]["browser"]["launchOptions"]["args"],
-        json!(["--class=flottille-browser", "--disk-cache-size=33554432"])
+        json!([
+            "--class=flottille-browser",
+            "--ozone-platform-hint=auto",
+            "--disk-cache-size=33554432"
+        ])
     );
 }
 
@@ -7318,7 +7330,6 @@ fn the_old_files_of_agent_browser_are_removed_at_start() {
     std::fs::create_dir_all(&vault).unwrap();
     let state = user.path("state/flottille/connections/browser");
     for file in [
-        vault.join("agent-browser.json"),
         vault.join("vault.token"),
         vault.join("secrets-0123456789abcdef"),
         state.join("agent-browser.json"),
@@ -7327,8 +7338,9 @@ fn the_old_files_of_agent_browser_are_removed_at_start() {
     }
     user.run(&["daemon", "stop"]);
     user.status();
+    // agent-browser's configuration in the vault folder is its adapter's own again (#1792): a
+    // start writes it afresh.
     for file in [
-        vault.join("agent-browser.json"),
         vault.join("vault.token"),
         vault.join("secrets-0123456789abcdef"),
         state.join("agent-browser.json"),
@@ -7355,6 +7367,120 @@ fn a_link_in_the_connections_state_folder_is_not_followed_at_start() {
 }
 
 // ── The browser view (#1691) ─────────────────────────────────────────────────────────────────
+
+/// Whether a card's picture (a JPEG in base64) is of one colour: a page not painted yet.
+fn blank(picture: &str) -> bool {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(picture)
+        .unwrap();
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let first = *image.get_pixel(0, 0);
+    image
+        .pixels()
+        .all(|pixel| pixel.0.iter().zip(first.0).all(|(a, b)| a.abs_diff(b) <= 8))
+}
+
+#[test]
+fn a_page_that_paints_its_content_after_its_load_shows_its_content_in_the_thumbnail() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // A single-page application: white for a moment after its load.
+    script["pages"]["https://shop.example.com/products"]["paints_after_ms"] = json!(800);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    let card = server_card(&user, &id);
+    assert!(!blank(card["picture"].as_str().unwrap()), "{card}");
+}
+
+#[test]
+fn a_blank_picture_never_replaces_the_last_one_shown() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // The basket a click leads to stays white longer than the look waits.
+    script["answers"]["browser_click"]["page"] = json!({"url": "https://shop.example.com/basket",
+        "title": "Basket", "paints_after_ms": 20000});
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    let before = server_card(&user, &id)["picture"].clone();
+    assert!(!blank(before.as_str().unwrap()));
+    click_buy(&mcp);
+    eventually("the look after the click", || {
+        server_card(&user, &id)["title"] == "Basket"
+    });
+    // Looked at again once, later: still white, so the last picture stays.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(server_card(&user, &id)["picture"], before);
+}
+
+#[test]
+fn the_agent_s_action_answers_before_its_picture_is_taken() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"]["https://shop.example.com/products"]["paints_after_ms"] = json!(1500);
+    let (id, mcp) = browser_ready(&user, &script);
+    let began = std::time::Instant::now();
+    open_page(&mcp, None);
+    // The agent has its answer before the page painted: the look waits after it.
+    assert!(
+        began.elapsed() < Duration::from_millis(1400),
+        "{:?}",
+        began.elapsed()
+    );
+    let card = server_card(&user, &id);
+    assert!(!blank(card["picture"].as_str().unwrap()));
+    let settled = logged(&user, "browser", "settle")
+        .pop()
+        .expect("the look waited");
+    let navigated = logged(&user, "browser", "call")
+        .into_iter()
+        .find(|call| call["tool"] == "browser_navigate")
+        .unwrap();
+    assert!(settled["at"].as_u64() >= navigated["end_ms"].as_u64());
+}
+
+#[test]
+fn a_page_that_yields_no_frame_holds_the_browser_two_seconds_at_most() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // A shown window minimized, on another workspace or covered: no frame comes.
+    script["pages"]["https://shop.example.com/products"]["no_frames"] = json!(true);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    // The agent's next call waits for the look behind it: a few seconds, never ten.
+    let began = std::time::Instant::now();
+    click_buy(&mcp);
+    assert!(
+        began.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        began.elapsed()
+    );
+    server_card(&user, &id);
+}
+
+#[test]
+fn the_window_s_refresh_takes_no_settle_wait_and_no_retake() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // White for good: every picture is blank.
+    script["pages"]["https://shop.example.com/products"]["paints_after_ms"] = json!(600_000);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    let shots = |user: &User| {
+        logged(user, "browser", "call")
+            .iter()
+            .filter(|line| line["tool"] == "browser_take_screenshot")
+            .count()
+    };
+    let (settles, before) = (logged(&user, "browser", "settle").len(), shots(&user));
+    user.call("connection.refresh_browser", json!({"name": "browser"}))
+        .unwrap();
+    eventually("the window's look", || shots(&user) > before);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(shots(&user), before + 1, "a retake on the window's refresh");
+    assert_eq!(logged(&user, "browser", "settle").len(), settles);
+}
 
 #[test]
 fn a_session_with_an_open_browser_has_its_card() {
@@ -7581,6 +7707,103 @@ fn a_login_signs_in_the_session_it_is_given() {
         json!({"action": "login", "arguments": {"entry": "shop-test", "session": "Not-One"}}),
     ));
     assert!(refused.contains("session"), "{refused}");
+}
+
+/// A user whose session is Wayland's alone, as a desktop with no X server gives it: its
+/// `WAYLAND_DISPLAY`, no `DISPLAY` (#1798).
+fn user_on_wayland() -> User {
+    let user = User::with_fake_agent()
+        .with_fake_playwright(&fake_mcp())
+        .with_env("WAYLAND_DISPLAY", "wayland-test");
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    user
+}
+
+/// Whether the fake Chrome of the connection `browser` runs headless, as its command line says.
+fn chrome_headless(user: &User) -> bool {
+    let chrome = last_browser(user).unwrap()["chrome"].as_u64().unwrap();
+    let line = std::fs::read(format!("/proc/{chrome}/cmdline")).unwrap();
+    line.split(|byte| *byte == 0)
+        .any(|word| word == b"--headless")
+}
+
+/// The user shows the browser of the connection `browser`, or hides it.
+fn show(user: &User, shown: bool) -> Result<Value, (String, String)> {
+    user.call(
+        "connection.show_browser",
+        json!({"name": "browser", "shown": shown}),
+    )
+}
+
+#[test]
+fn show_starts_the_browser_headed_and_the_card_says_shown_only_then() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    assert_eq!(server_card(&user, &id)["shown"], false);
+    assert!(chrome_headless(&user));
+    assert_eq!(show(&user, true).unwrap()["shown"], true);
+    // A window: its Chrome is not headless, and the card says so.
+    assert!(!chrome_headless(&user), "{:?}", last_browser(&user));
+    assert_eq!(server_card(&user, &id)["shown"], true);
+}
+
+#[test]
+fn hide_starts_it_headless_again() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    show(&user, true).unwrap();
+    assert!(!chrome_headless(&user));
+    assert_eq!(show(&user, false).unwrap()["shown"], false);
+    assert!(chrome_headless(&user));
+    assert_eq!(server_card(&user, &id)["shown"], false);
+}
+
+#[test]
+fn a_show_that_cannot_start_a_headed_browser_says_why_and_the_card_stays_hidden() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // Its Chrome comes up headless whatever it is asked.
+    script["headless_anyway"] = json!(true);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    let (code, why) = show(&user, true).unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(why.contains("could not be shown"), "{why}");
+    assert!(why.contains("headless"), "{why}");
+    assert_eq!(server_card(&user, &id)["shown"], false);
+}
+
+#[test]
+fn the_headed_server_is_given_the_display_variables_of_the_user_s_session() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    show(&user, true).unwrap();
+    let display = display_of(&user, "browser");
+    assert_eq!(display["WAYLAND_DISPLAY"], "wayland-test", "{display}");
+    assert!(display["DISPLAY"].is_null(), "{display}");
+    // Its runtime folder holds the session's Wayland socket, which Chrome connects to.
+    let runtime = PathBuf::from(display["XDG_RUNTIME_DIR"].as_str().unwrap());
+    assert!(
+        runtime.join("wayland-test").exists(),
+        "{}",
+        runtime.display()
+    );
+    // Headed is said to Playwright itself, which would otherwise choose headless where no
+    // `DISPLAY` is set, and Chrome picks the session's own platform.
+    let config = &logged(&user, "browser", "start").pop().unwrap()["config"];
+    assert_eq!(
+        config["browser"]["launchOptions"]["headless"], false,
+        "{config}"
+    );
+    let args = config["browser"]["launchOptions"]["args"].to_string();
+    assert!(args.contains("--ozone-platform-hint=auto"), "{args}");
 }
 
 #[test]
@@ -8125,6 +8348,11 @@ fn real_playwright() -> Result<PathBuf, String> {
 /// connection `browser` running it headless on the runner's own Chrome: none, said, when this
 /// machine lacks it.
 fn real_user() -> Option<User> {
+    real_user_with(|user| user)
+}
+
+/// [`real_user`], `more` given to the user before its daemon starts.
+fn real_user_with(more: impl FnOnce(User) -> User) -> Option<User> {
     let required = std::env::var("FLOTTILLE_REAL_BROWSER").ok();
     let program = match real_playwright() {
         Ok(program) => program,
@@ -8133,9 +8361,11 @@ fn real_user() -> Option<User> {
             return None;
         }
     };
-    let mut user = User::with_fake_agent()
-        .with_allowing_judge()
-        .with_playwright(&program);
+    let mut user = more(
+        User::with_fake_agent()
+            .with_allowing_judge()
+            .with_playwright(&program),
+    );
     // The browsers the machine installed, where its HOME's cache has them.
     if let Some(browsers) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").or_else(|| {
         std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache/ms-playwright").into())
@@ -8334,4 +8564,102 @@ fn the_real_browser_uploads_a_file_of_the_place_to_a_local_page() {
         .expect("the form was never sent");
     assert!(sent.contains("filename=\"proof.txt\""), "{sent}");
     assert!(sent.contains("Delivered on Monday."), "{sent}");
+}
+
+/// A headless Weston, the compositor of a Wayland session drawn nowhere: no window reaches a
+/// screen. Ended with the test.
+struct Weston(std::process::Child);
+
+impl Drop for Weston {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A headless Weston serving `socket` in `runtime`, once its socket is there; `Err` says why not.
+fn weston(runtime: &Path, socket: &str) -> Result<Weston, String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(runtime).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    let child = std::process::Command::new("weston")
+        .args([
+            "--backend=headless",
+            &format!("--socket={socket}"),
+            "--idle-time=0",
+        ])
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("weston: {e}"))?;
+    let weston = Weston(child);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !runtime.join(socket).exists() {
+        if std::time::Instant::now() > deadline {
+            return Err("weston did not serve its socket".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(weston)
+}
+
+/// The command lines of the Chrome processes of this user's browsers.
+fn chrome_lines(user: &User) -> Vec<String> {
+    let state = user.path("state").display().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
+        .map(|line| String::from_utf8_lossy(&line).replace('\0', " "))
+        .filter(|line| line.contains(&format!("--user-data-dir={state}")))
+        .collect()
+}
+
+#[test]
+fn the_real_browser_is_shown_headed_on_a_wayland_session() {
+    // A session with Wayland alone, as the maintainer's (#1798): its compositor a headless Weston.
+    let socket = "wayland-flottille-test";
+    let Some(user) = real_user_with(|user| user.with_env("WAYLAND_DISPLAY", socket)) else {
+        return;
+    };
+    let _weston = match weston(&user.path("runtime"), socket) {
+        Ok(weston) => weston,
+        Err(why) => {
+            real_browser_skip(
+                &why,
+                std::env::var("FLOTTILLE_REAL_BROWSER").ok().as_deref(),
+            );
+            return;
+        }
+    };
+    let (url, _received) = login_page();
+    project(&user, "app");
+    let (id, mcp) = session(&user, "app");
+    set_mode(&user, &id, "full");
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": url}}),
+    ));
+    server_card(&user, &id);
+    let shown = user
+        .call_within(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": true}),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    assert_eq!(shown["shown"], true, "{shown}");
+    let lines = chrome_lines(&user);
+    assert!(!lines.is_empty(), "no Chrome runs");
+    for line in &lines {
+        assert!(
+            !line.contains("--headless") && !line.contains("--ozone-platform=headless"),
+            "{line}"
+        );
+    }
+    assert_eq!(server_card(&user, &id)["shown"], true);
 }

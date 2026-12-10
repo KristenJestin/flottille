@@ -28,11 +28,15 @@ use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, ErrorData, Role
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncBufReadExt;
 
+use super::adapters::Kind;
+
+mod agent_browser;
 use super::bounded::{ANSWER_LIMIT, Bounded, Cut, Lines};
 use super::{Declaration, Listing, Reach, State};
 use crate::daemon::Daemon;
 use crate::mcp::{Grant, Outcome};
 use crate::pictures::{Pictures, Taken, kind_said, size_said};
+pub(super) use agent_browser::states_swept;
 
 /// How long a call has before it is cancelled.
 const CALL_LIMIT: Duration = Duration::from_secs(120);
@@ -293,6 +297,56 @@ pub(super) async fn exclusively<T>(
     work.await
 }
 
+/// `exclusively`, `work` given the display variables of the server that runs, if it shows its
+/// browser: agent-browser's login reaches the browser in the server's display folder.
+pub(super) async fn exclusively_shown<T, F: std::future::Future<Output = T>>(
+    daemon: &Daemon,
+    name: &str,
+    work: impl FnOnce(Option<crate::display::Shown>) -> F,
+) -> T {
+    let server = server_of(daemon, name);
+    let turn = server.turn.lock().await;
+    let served = turn
+        .as_ref()
+        .and_then(|running| running.display.as_ref())
+        .cloned();
+    work(served).await
+}
+
+/// The display folder of agent-browser's browser that may run for the connection, while it is
+/// not closed: it outlives its server.
+pub(super) fn browser_display(daemon: &Daemon, name: &str) -> Option<crate::display::Shown> {
+    let server = existing(daemon, name)?;
+    let browser = server.browser.lock().unwrap();
+    browser.as_ref()?.shown().cloned()
+}
+
+/// Whether the connection `name` is pinned on agent-browser's adapter: one server, whose browser
+/// outlives it and whose sessions are agent-browser's own.
+fn drives_agent_browser(daemon: &Daemon, name: &str) -> bool {
+    super::row(daemon, name)
+        .pin
+        .as_ref()
+        .and_then(super::adapters::applying)
+        .is_some_and(|adapter| adapter.kind == Kind::AgentBrowser)
+}
+
+/// Whether the browser of `server` is agent-browser's, which outlives its server: its next
+/// server finds it, and only a close ends it.
+fn outlives(server: &Server) -> bool {
+    matches!(
+        *server.browser.lock().unwrap(),
+        Some(super::adapters::Browser::AgentBrowser(_))
+    )
+}
+
+/// The browser that ended with its server closed, unless it outlives it (`outlives`).
+async fn ended_with_server(daemon: &Daemon, server: &Server) {
+    if !outlives(server) {
+        browser_closed(daemon, server).await;
+    }
+}
+
 /// The browser `browser` may now run for the connection, to close when its server stops.
 pub(super) fn browser_started(daemon: &Daemon, name: &str, browser: super::adapters::Browser) {
     *server_of(daemon, name).browser.lock().unwrap() = Some(browser);
@@ -323,6 +377,12 @@ async fn browser_state(
         Ok(browser) => super::adapters::state_of(browser.profile(), leader).await,
         Err(_) => super::adapters::Session::Unknown,
     }
+}
+
+/// Whether the browser `key` runs headless, as its Chrome says: `None` when none runs.
+async fn runs_headless(daemon: &Daemon, key: &str, leader: Option<u32>) -> Option<bool> {
+    let browser = crate::browsers::folder(&daemon.paths, key).ok()?;
+    super::adapters::headless_of(browser.profile(), leader).await
 }
 
 /// Whether a server of the connection runs, of any of its browsers.
@@ -600,7 +660,7 @@ fn cut_during_start(
 /// what it announces; why it could not, in its own words when it said them, neither masked nor
 /// cut. The adapter is known only once the server said what it is: it is taken from the pin, and
 /// a server that turns out to be another (its first review, a version that moved) is started
-/// once more with the options of its own. A server whose adapter was retired is never kept.
+/// once more with the options of its own.
 async fn start(
     daemon: &Arc<Daemon>,
     declaration: &Declaration,
@@ -623,20 +683,16 @@ async fn start_holding(
     if let Some(why) = declaration.url_fault() {
         return Err(why);
     }
-    if let Reach::Command(words) = &declaration.reach
-        && let Some(why) = super::adapters::retired_refusal(Some(words), None)
-    {
-        return Err(why);
-    }
     let pinned = super::row(daemon, &declaration.name)
         .pin
         .as_ref()
         .and_then(super::adapters::applying);
     // The adapter's options are given to its server alone: another server's refused option is
     // its own business.
-    let ours = pinned.is_some()
+    let playwright = |adapter: &super::adapters::Adapter| adapter.kind == Kind::Playwright;
+    let ours = pinned.is_some_and(playwright)
         || matches!(&declaration.reach, Reach::Command(words)
-            if super::adapters::named_by(words).is_some());
+            if super::adapters::named_by(words).is_some_and(playwright));
     let said = |why: String| match ours {
         true => changed_options(why),
         false => why,
@@ -644,10 +700,6 @@ async fn start_holding(
     let running = start_with(daemon, declaration, session, pinned, headed, secret)
         .await
         .map_err(said)?;
-    if let Some(why) = super::adapters::retired_refusal(None, Some(&running.listing.server)) {
-        stop_running(running).await;
-        return Err(why);
-    }
     let version = running.listing.server["version"].as_str();
     if super::adapters::applying(&running.listing).is_some()
         && let Some(why) = super::changed_at(daemon, &declaration.name, version)
@@ -854,7 +906,9 @@ async fn start_with(
                 return Err(why);
             }
             // Where a run would reach its socket, the browser does not run at all: its profile
-            // keeps the user's sign-ins, whatever a login fills.
+            // keeps the user's sign-ins, whatever a login fills. agent-browser's also needs a
+            // network of its own (`network.rs`), below.
+            let agent_browser = adapter.is_some_and(|adapter| adapter.kind == Kind::AgentBrowser);
             if adapter.is_some() {
                 super::adapters::out_of_reach()?;
             }
@@ -866,7 +920,46 @@ async fn start_with(
             let mut profile = None;
             // The adapter's server gets its vault's folder, where its socket and files are.
             let mut vault = None;
+            // And agent-browser's, its browser's network, where it can be made.
+            let mut network = None;
             let options = match adapter {
+                Some(_) if agent_browser => {
+                    let given = crate::browsers::folder(&daemon.paths, &declaration.name)?;
+                    let own = vault.insert(vault_of(daemon, &declaration.name)?);
+                    if let Some(program) = super::agent_browser::command_line(declaration) {
+                        // Without one its browser's DevTools and stream, which no token guards,
+                        // would be on the runs' loopback: it does not start.
+                        let made = super::agent_browser::network(
+                            daemon,
+                            &declaration.name,
+                            &program,
+                            &folder,
+                            own,
+                        )
+                        .await
+                        .map_err(super::agent_browser::network_refused)?;
+                        network = Some(made);
+                    }
+                    (display, headless) =
+                        super::agent_browser::shown(daemon, declaration, &declaration.name, headed);
+                    if let Some(browser) =
+                        super::agent_browser::browser(daemon, declaration, display.as_ref())
+                    {
+                        browser_started(
+                            daemon,
+                            &declaration.name,
+                            super::adapters::Browser::AgentBrowser(browser),
+                        );
+                    }
+                    let options = super::agent_browser::start_options(
+                        declaration,
+                        own,
+                        &given,
+                        display.is_some(),
+                    )?;
+                    profile = Some(given);
+                    options
+                }
                 Some(_) => {
                     // Each browser of the connection has its folders: its profile, its vault
                     // folder (its socket, its files), its display folder.
@@ -898,11 +991,11 @@ async fn start_with(
             }
             // Last: the connection's own variables never move the browser's folders.
             if let Some(vault) = &vault {
-                super::adapters::display(
-                    &mut env,
-                    display.as_ref().map(|shown| &shown.env),
-                    vault,
-                )?;
+                let shown = display.as_ref().map(|shown| &shown.env);
+                match agent_browser {
+                    true => super::agent_browser::display(&mut env, shown, vault)?,
+                    false => super::adapters::display(&mut env, shown, vault)?,
+                }
             }
             // A login's secret, through a pipe the server reads as it starts: the adapter's
             // server alone.
@@ -924,9 +1017,10 @@ async fn start_with(
             };
             // The adapter's server runs in its vault folder: npx looks for a package in each
             // folder above the one it runs in, and no run writes above the vault folder.
-            let cwd = vault
-                .as_ref()
-                .map_or(folder.as_path(), |vault| vault.path());
+            let cwd = match vault.as_ref() {
+                Some(vault) if !agent_browser => vault.path(),
+                _ => folder.as_path(),
+            };
             let mut command = tokio::process::Command::new(&words[0]);
             command
                 .args(&words[1..])
@@ -944,6 +1038,9 @@ async fn start_with(
                 .into_iter()
                 .chain(vault.as_ref())
                 .collect();
+            if let Some(network) = &network {
+                network.entered(&mut command);
+            }
             crate::children::in_own_session(&mut command);
             match &profile {
                 Some(profile) => crate::landlock::confined_browser(&mut command, &reached, profile),
@@ -1272,8 +1369,8 @@ fn keep(
                 if let Some(running) = turn.take() {
                     *server.leader.lock().unwrap() = None;
                     stop_running(running).await;
-                    // Its browser ended with it.
-                    browser_closed(&daemon, &server).await;
+                    // Its browser ended with it, but agent-browser's, which outlives it.
+                    ended_with_server(&daemon, &server).await;
                 }
                 drop(turn);
                 super::changed_event(&daemon, &name, None);
@@ -1305,6 +1402,9 @@ pub async fn stop(daemon: &Arc<Daemon>, name: &str) {
         unwatched(&server);
     }
     super::views::all_closed(daemon, name);
+    // A visit's state an agent-browser switch left, were there one: it held the session's
+    // cookies.
+    states_swept(&daemon.paths.runtime.join("vault").join(name));
     if running {
         super::changed_event(daemon, name, None);
     }
@@ -1434,8 +1534,10 @@ pub async fn review(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<L
         stop_running(running).await;
     }
     // Its browser ended with the server: the next one runs headless unless a call asks.
-    browser_closed(daemon, &server).await;
-    let running = match start(daemon, declaration, super::adapters::FIRST_SESSION, false).await {
+    // agent-browser's outlives it, and goes on in the mode that runs.
+    let headed = outlives(&server) && browser_display(daemon, &declaration.name).is_some();
+    ended_with_server(daemon, &server).await;
+    let running = match start(daemon, declaration, super::adapters::FIRST_SESSION, headed).await {
         Ok(running) => running,
         Err(why) => {
             let why = not_started(&why, |why| {
@@ -1463,18 +1565,21 @@ pub async fn call(
     mut arguments: Map<String, Value>,
     pinned: &[String],
 ) -> Outcome {
-    // The browser it goes to, for the adapter's: each session is a server of its own, with its
-    // own turn, its own profile and its own card. The gate checked the name.
+    // The browser it goes to, for Playwright's adapter: each session is a server of its own, with
+    // its own turn, its own profile and its own card. The gate checked the name. agent-browser's
+    // sessions are its own, in its one server.
     let session = match super::row(daemon, name)
         .pin
         .as_ref()
         .and_then(super::adapters::applying)
     {
-        Some(_) => match super::adapters::session_of(&arguments) {
-            Ok(session) => session,
-            Err(why) => return Outcome::Refused(format!("refused: {why}")),
-        },
-        None => super::adapters::FIRST_SESSION.to_owned(),
+        Some(adapter) if adapter.kind == Kind::Playwright => {
+            match super::adapters::session_of(&arguments) {
+                Ok(session) => session,
+                Err(why) => return Outcome::Refused(format!("refused: {why}")),
+            }
+        }
+        _ => super::adapters::FIRST_SESSION.to_owned(),
     };
     let session = session.as_str();
     let key = super::adapters::browser_key(name, session);
@@ -1496,13 +1601,21 @@ pub async fn call(
         && let Some(running) = turn.take()
     {
         stop_running(running).await;
-        browser_closed(daemon, &server).await;
+        ended_with_server(daemon, &server).await;
     }
+    let adapter = super::adapters::applying(&pin);
+    let agent_browser = adapter.is_some_and(|adapter| adapter.kind == Kind::AgentBrowser);
     // The call that opens a page says whether to show the browser; any other goes on in the mode
     // that runs. The other mode restarts the server, and its browser with it, on the same
-    // profile (`adapters::start_options`).
-    let current = turn.as_ref().is_some_and(|running| running.headed);
-    let adapter = super::adapters::applying(&pin);
+    // profile (`adapters::start_options`). agent-browser's outlives a server stopped for idling,
+    // in the mode it was started in.
+    let current = match agent_browser {
+        true => turn.as_ref().map_or_else(
+            || browser_display(daemon, name).is_some(),
+            |running| running.headed,
+        ),
+        false => turn.as_ref().is_some_and(|running| running.headed),
+    };
     let wanted = adapter.and_then(|adapter| adapter.headed(action, &arguments));
     // `headed` is Flottille's own: the server never takes it.
     if let Some(adapter) = adapter
@@ -1510,8 +1623,10 @@ pub async fn call(
     {
         arguments = given;
     }
-    // This visit's session cookies, carried across the browser started again (#1691).
+    // This visit's session cookies, carried across the browser started again (#1691): through
+    // the server for Playwright, through a file of the vault folder for agent-browser.
     let mut carried = None;
+    let mut carried_file = None;
     let switched = wanted.is_some_and(|wanted| wanted != current);
     // Told if the switch fails: the agents of its browser but this one, which has its answer.
     let others: Vec<String> = match switched {
@@ -1523,7 +1638,12 @@ pub async fn call(
     };
     if switched {
         if let Some(running) = turn.as_ref() {
-            carried = Some(saved_state(daemon, &key, running).await);
+            match agent_browser {
+                true => {
+                    carried_file = Some(agent_browser::saved_state(daemon, name, running).await)
+                }
+                false => carried = Some(saved_state(daemon, &key, running).await),
+            }
         }
         if let Some(running) = turn.take() {
             *server.leader.lock().unwrap() = None;
@@ -1534,6 +1654,7 @@ pub async fn call(
     let headed = wanted.unwrap_or(current);
     if turn.is_none()
         && adapter.is_some()
+        && !agent_browser
         && let Some(why) = too_many(daemon, name, &server)
     {
         drop(turn);
@@ -1603,7 +1724,7 @@ pub async fn call(
         keep(daemon, name, &server, &mut turn, running);
         super::changed_event(daemon, name, None);
         // What the adapter relies on, checked before the first call reaches the page.
-        if let Some(adapter) = adapter
+        if let Some(adapter) = adapter.filter(|_| !agent_browser)
             && let Some(running) = turn.as_ref()
             && let Some(why) = relied_on(daemon, adapter, &key, running, true).await
         {
@@ -1616,8 +1737,12 @@ pub async fn call(
         }
     }
     let running = turn.as_ref().expect("started");
-    if let Some(saved) = carried {
-        let loaded = loaded_state(running, &saved).await;
+    let loaded = match (carried, carried_file) {
+        (Some(saved), _) => Some(loaded_state(running, &saved).await),
+        (_, Some(saved)) => Some(agent_browser::loaded_state(running, saved).await),
+        _ => None,
+    };
+    if let Some(loaded) = loaded {
         daemon
             .extensions
             .connections
@@ -1628,8 +1753,14 @@ pub async fn call(
     }
     // Asked to show the browser that could not be: the agent is told, not left to wait for a window.
     let not_shown = running.headless.clone().filter(|_| wanted == Some(true));
-    // The adapter's files, out of the agent's sight: its snapshots are given inline.
+    // agent-browser's own `headed` is above its configuration: the server is told the mode that
+    // runs, so a browser that could not be shown opens the page headless instead of failing.
+    if agent_browser && wanted.is_some() && arguments.contains_key("headed") {
+        arguments.insert("headed".into(), json!(running.display.is_some()));
+    }
+    // Playwright's files, out of the agent's sight: its snapshots are given inline.
     let output = adapter
+        .filter(|_| !agent_browser)
         .and_then(|_| vault_of(daemon, &key).ok())
         .map(|vault| super::adapters::output(vault.path()));
     // The daemon's own calls (a login's steps) leave their snapshots unread: only this call's
@@ -1769,7 +1900,7 @@ pub async fn call(
     }
     // What the adapter relies on, checked again after the action: a version that changed it is
     // stopped, and does not start again.
-    if let Some(adapter) = adapter
+    if let Some(adapter) = adapter.filter(|_| !agent_browser)
         && action != super::adapters::CLOSE
         && let Some(running) = turn.as_ref()
         && let Some(why) = relied_on(daemon, adapter, &key, running, false).await
@@ -1780,7 +1911,43 @@ pub async fn call(
     }
     // What the window shows of the browser, looked at after each of the agent's actions (#1691):
     // once the agent has its answer, the turn kept for the look so that no other call meets it.
-    if adapter.is_some() && turn.is_some() {
+    if agent_browser && turn.is_some() {
+        let views = &daemon.extensions.connections.views;
+        if action == super::agent_browser::CLOSE {
+            // The server's own browser closed: the sessions of their own stay open.
+            if let Some(card) = views.removed(name, session) {
+                super::views::changed(daemon, name, &card, false);
+            }
+            if views.of(name).is_empty() {
+                unwatched(&server);
+            }
+        } else {
+            if switched && let Some(running) = turn.as_ref() {
+                let why = running
+                    .headless
+                    .as_deref()
+                    .map(|why| crate::mcp::masked(why, &grant.place));
+                shown_said(
+                    daemon,
+                    (name, session),
+                    std::slice::from_ref(&grant.agent),
+                    "agent",
+                    wanted == Some(true),
+                    running.display.is_some(),
+                    why.as_deref(),
+                );
+            }
+            let why = format!("after {}", action.trim_start_matches("agent_browser_"));
+            let (daemon, name, grant) = (daemon.clone(), name.to_owned(), grant.clone());
+            tokio::spawn(async move {
+                if let Some(running) = turn.as_ref() {
+                    agent_browser::refreshed(&daemon, &name, running, Some(&grant), &why).await;
+                }
+                drop(turn);
+                agent_browser::watching(&daemon, &name, &server);
+            });
+        }
+    } else if adapter.is_some() && turn.is_some() {
         let views = &daemon.extensions.connections.views;
         if action == super::adapters::CLOSE {
             if let Some(output) = output.as_deref() {
@@ -2150,7 +2317,7 @@ async fn signed_in(
         .unwrap_or_default()
     };
     let elsewhere = |page: &str, typed: &str| -> Option<Failed> {
-        (!same_origin(page, &login.url)).then(|| {
+        (!login.urls.iter().any(|own| same_origin(page, own))).then(|| {
             let shown = url::Url::parse(page)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
@@ -2247,6 +2414,16 @@ pub async fn show(
     shown: bool,
 ) -> Result<Value, String> {
     use super::adapters::Session;
+    if drives_agent_browser(daemon, name) {
+        if session != super::adapters::FIRST_SESSION {
+            return Err(format!(
+                "the session {session} of the connection {name} is a browser agent-browser opened \
+                 of its own, whose mode its server neither knows nor switches: only its server's \
+                 own browser is shown or hidden"
+            ));
+        }
+        return agent_browser::show(daemon, name, shown).await;
+    }
     let key = super::adapters::browser_key(name, session);
     // A session that never started has no server to make for it.
     let Some(server) = existing(daemon, &key) else {
@@ -2293,7 +2470,8 @@ pub async fn show(
     // runs headless, and Show then says why.
     let current = turn
         .as_ref()
-        .is_some_and(|running| running.display.is_some());
+        .is_some_and(|running| running.display.is_some())
+        && runs_headless(daemon, &key, leader).await != Some(true);
     if current == shown {
         return Ok(json!({"name": name, "session": session, "shown": shown}));
     }
@@ -2351,6 +2529,9 @@ pub async fn show(
         .filter(|url| super::adapters::web_address(url).is_some())
         .unwrap_or_else(|| "about:blank".to_owned());
     own_call(running, super::adapters::OPEN, json!({"url": url})).await;
+    // Given a display, Chrome may still have come up headless: then it is not shown, and said so.
+    let headless_anyway = headed && runs_headless(daemon, &key, running.leader).await == Some(true);
+    let headed = headed && !headless_anyway;
     views.change(name, session, |card| {
         card.lost = Some(super::views::lost(loaded));
     });
@@ -2359,7 +2540,13 @@ pub async fn show(
         false => "after you hid it",
     };
     refreshed(daemon, name, session, running, None, why).await;
-    let not_shown = running.headless.clone().filter(|_| shown);
+    let not_shown = match headless_anyway {
+        true => {
+            Some("its Chrome started headless though it was given the session's display".to_owned())
+        }
+        false => running.headless.clone(),
+    }
+    .filter(|_| shown);
     let said = match (headed, &not_shown) {
         (true, _) => format!(
             "The user showed the browser of the connection {name} on their screen: it was \
@@ -2407,6 +2594,10 @@ pub async fn show(
 /// turn: a call that holds it is followed by a look of its own, and the window asks again soon,
 /// so looks never pile up behind a long call.
 pub async fn refresh(daemon: &Arc<Daemon>, name: &str, session: &str) {
+    // agent-browser's: one server, whose card and those of its sessions are looked at together.
+    if drives_agent_browser(daemon, name) {
+        return agent_browser::refresh(daemon, name).await;
+    }
     let Some(server) = existing(daemon, &super::adapters::browser_key(name, session)) else {
         return;
     };
@@ -2420,6 +2611,29 @@ pub async fn refresh(daemon: &Arc<Daemon>, name: &str, session: &str) {
         refreshed(daemon, name, session, running, None, "refreshed").await;
     }
 }
+
+/// What the daemon runs in the server before it takes a picture of the page (its own call, never
+/// the agent's): the page's load, then a quiet moment with nothing of the page changing, two
+/// seconds at most, so that a page that paints after its load is pictured painted (#1799). Timers
+/// alone, never a frame: a shown window minimized or covered yields none (#1805).
+const SETTLED: &str = "async (page) => { \
+    await page.waitForLoadState('load', { timeout: 2000 }).catch(() => {}); \
+    await page.evaluate(() => new Promise((settled) => { \
+        const began = performance.now(); let changed = began; \
+        const seen = new MutationObserver(() => { changed = performance.now(); }); \
+        seen.observe(document, { subtree: true, childList: true, attributes: true, \
+            characterData: true }); \
+        const done = () => { seen.disconnect(); settled(); }; \
+        const look = () => { const now = performance.now(); \
+            if (now - changed >= 300 || now - began >= 2000) { done(); } \
+            else { setTimeout(look, 50); } }; \
+        setTimeout(look, 50); setTimeout(done, 2000); \
+    })).catch(() => {}); \
+    return 'settled'; }";
+/// The longest the wait for the page to settle may hold the browser's turn.
+const SETTLE_LIMIT: Duration = Duration::from_secs(5);
+/// How long the daemon waits before it looks again at a page that was still blank.
+const BLANK_AGAIN: Duration = Duration::from_secs(1);
 
 /// How long each of the daemon's own looks at a browser may take.
 const LOOK_LIMIT: Duration = Duration::from_secs(10);
@@ -2534,13 +2748,35 @@ async fn refreshed(
     // at one the user closed would reopen it.
     let live = browser_state(daemon, &key, running.leader).await == super::adapters::Session::Open;
     let before = output.as_deref().map(entries).unwrap_or_default();
-    let (tabs, shot) = match live {
+    // After an agent's action, the picture once the page painted: its load done and a quiet
+    // moment after (#1799). Never on the window's refresh, which comes every two seconds.
+    let after_action = by.is_some();
+    if live && after_action {
+        own_call_within(
+            running,
+            "browser_run_code_unsafe",
+            json!({"code": SETTLED}),
+            SETTLE_LIMIT,
+        )
+        .await;
+    }
+    let (tabs, mut shot) = match live {
         true => tokio::join!(
             own_call(running, "browser_tabs", json!({"action": "list"})),
             own_call(running, "browser_take_screenshot", json!({})),
         ),
         false => (None, None),
     };
+    // A page still blank is looked at once more, a moment later: after an agent's action alone.
+    if after_action
+        && shot
+            .as_ref()
+            .and_then(picture_of)
+            .is_some_and(|bytes| super::views::blank(&bytes))
+    {
+        tokio::time::sleep(BLANK_AGAIN).await;
+        shot = own_call(running, "browser_take_screenshot", json!({})).await;
+    }
     // Under the turn: no file of the agent's was written meanwhile.
     if let Some(output) = &output {
         for made in entries(output).difference(&before) {
@@ -2553,6 +2789,13 @@ async fn refreshed(
         .map(|said| super::adapters::page_of(&said))
         .unwrap_or_default();
     let picture = shot.as_ref().and_then(picture_of);
+    // Blank still: it never replaces the picture the card shows.
+    let picture = picture.filter(|bytes| {
+        !super::views::blank(bytes)
+            || views
+                .card(name, session)
+                .is_none_or(|card| card.picture.is_none())
+    });
     // Decoded and made small off the daemon's threads: 20 to 35 ms for a real page.
     let picture = match picture {
         Some(bytes) => tokio::task::spawn_blocking(move || thumbnail(&bytes))
@@ -2562,7 +2805,11 @@ async fn refreshed(
         None => None,
     };
     let root = by.map(|grant| crate::tree::root_of(daemon, &grant.agent));
-    let shown = running.display.is_some();
+    // Shown is a window that runs: Chrome's own command line says it, not what was asked.
+    let shown = match runs_headless(daemon, &key, running.leader).await {
+        Some(headless) => !headless,
+        None => running.display.is_some(),
+    };
     let now = flottille_core::store::now_ms() as u64;
     // No browser runs: no card is made of it, and one that is there is the watch's to end.
     let changed = live
@@ -2725,6 +2972,16 @@ fn watching(daemon: &Arc<Daemon>, name: &str, session: &str, server: &Arc<Server
     );
     let task = tokio::spawn(async move { watch(weak, name, session, server).await });
     *watching = Some(task.abort_handle());
+}
+
+/// The browsers of the connection `name` closed by Flottille, not by the user (one outside its
+/// network, before a login or a start): its watch stopped first, so that nothing says the user
+/// closed them, and its cards gone, each said.
+pub(super) fn closed_outside(daemon: &Daemon, name: &str) {
+    if let Some(server) = existing(daemon, name) {
+        unwatched(&server);
+    }
+    super::views::all_closed(daemon, name);
 }
 
 /// The watch of the connection's browser stopped: its cards are gone.

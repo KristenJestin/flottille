@@ -107,12 +107,39 @@ impl Views {
         self.cards.lock().unwrap().get(name)?.get(session).cloned()
     }
 
+    /// The cards of the connection `name`.
+    pub fn of(&self, name: &str) -> Vec<Card> {
+        self.cards
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|cards| cards.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// Every card, by connection.
     pub fn all(&self) -> Vec<(String, Card)> {
         let cards = self.cards.lock().unwrap();
         cards
             .iter()
             .flat_map(|(name, cards)| cards.values().map(|card| (name.clone(), card.clone())))
+            .collect()
+    }
+
+    /// The connection's cards of agent-browser's sessions not in `open`, its server's own
+    /// (`default`) kept: they closed.
+    pub fn keep_sessions(&self, name: &str, open: &[String]) -> Vec<Card> {
+        let mut cards = self.cards.lock().unwrap();
+        let Some(of) = cards.get_mut(name) else {
+            return Vec::new();
+        };
+        let gone: Vec<String> = of
+            .keys()
+            .filter(|session| *session != "default" && !open.contains(session))
+            .cloned()
+            .collect();
+        gone.iter()
+            .filter_map(|session| of.remove(session))
             .collect()
     }
 
@@ -173,6 +200,12 @@ pub fn all_closed(daemon: &Daemon, name: &str) {
     for card in daemon.extensions.connections.views.closed(name) {
         changed(daemon, name, &card, false);
     }
+}
+
+/// Whether a screenshot (`bytes`) is of one colour, a page that has not painted yet (#1799): a
+/// picture that does not decode is none.
+pub fn blank(bytes: &[u8]) -> bool {
+    flottille_core::images::one_colour(bytes)
 }
 
 /// A screenshot (`bytes`, any type the `image` crate reads) made a card's picture: [`WIDTH`]
@@ -240,6 +273,19 @@ mod tests {
     fn a_small_screenshot_is_never_enlarged() {
         assert_eq!(thumbnail(&png(2, 1)).unwrap().1, (2, 1));
         assert!(thumbnail(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_picture_of_one_colour_is_blank() {
+        assert!(blank(&png(64, 36)));
+        let mut painted = image::RgbImage::from_pixel(64, 36, image::Rgb([255, 255, 255]));
+        painted.put_pixel(10, 10, image::Rgb([20, 20, 20]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        painted
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        assert!(!blank(&bytes.into_inner()));
+        assert!(!blank(b"not a picture"));
     }
 
     #[test]
