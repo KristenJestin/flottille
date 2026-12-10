@@ -24,15 +24,20 @@ pub fn name() -> &'static str {
 /// Who starts Flottille's own program.
 #[derive(Clone, Copy)]
 pub enum Started {
-    /// This process, in a child of its own: its bridges.
+    /// This process, in a child of its own: its bridges, the browser's network holder.
     Here,
+    /// Another program, from a file Flottille writes: the vault's plugin, which agent-browser
+    /// starts in the browser's network.
+    ByAnother,
 }
 
 /// Flottille's own program, as the daemon starts it again: the file it runs from, unless an
 /// update replaced that file while it runs (`docs/releases.md`, "Updating"). Linux then names it
 /// `<path> (deleted)`, which cannot be started, and the program is:
-/// started [`Started::Here`], the running image, `/proc/self/exe` in the child, which is the
-/// daemon's own: what talks to the daemon stays on its version until it restarts.
+/// - started [`Started::Here`], the running image, `/proc/self/exe` in the child, which is the
+///   daemon's own: what talks to the daemon stays on its version until it restarts;
+/// - started [`Started::ByAnother`], the build now at the path: `/proc/<pid>/exe` of the daemon
+///   is refused to a process in another user namespace, as the browser's network is.
 pub fn own(started: Started) -> std::io::Result<PathBuf> {
     Ok(of(std::env::current_exe()?, started))
 }
@@ -44,6 +49,7 @@ fn of(exe: PathBuf, started: Started) -> PathBuf {
     }
     match started {
         Started::Here => PathBuf::from("/proc/self/exe"),
+        Started::ByAnother => crate::client::program_to_start(exe),
     }
 }
 
@@ -55,16 +61,18 @@ mod tests {
     fn a_program_whose_file_is_there_is_started_from_it() {
         let exe = PathBuf::from("/opt/x/flottille");
         assert_eq!(of(exe.clone(), Started::Here), exe);
+        assert_eq!(of(exe.clone(), Started::ByAnother), exe);
     }
 
     #[test]
-    fn a_program_whose_file_was_replaced_is_started_from_its_image() {
+    fn a_program_whose_file_was_replaced_is_started_from_its_image_here_and_its_path_by_another() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("flottille");
         std::fs::write(&path, "the new build").unwrap();
         let exe = PathBuf::from(format!("{} (deleted)", path.display()));
 
-        assert_eq!(of(exe, Started::Here), Path::new("/proc/self/exe"));
+        assert_eq!(of(exe.clone(), Started::Here), Path::new("/proc/self/exe"));
+        assert_eq!(of(exe, Started::ByAnother), path);
     }
 
     /// The places of the program's two crates (this one and the window's) that ask the standard
