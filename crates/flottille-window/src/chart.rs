@@ -43,6 +43,28 @@ fn text(field: &str, value: &Value) -> Result<String, String> {
     }
 }
 
+/// What a value is, said without echoing it whole: a short string as it is, anything else by its
+/// JSON kind.
+fn kind(value: &Value) -> String {
+    match value {
+        Value::String(text) if text.chars().count() <= 16 => format!("\"{text}\""),
+        Value::String(_) => "a longer string".to_owned(),
+        Value::Number(_) => "a number".to_owned(),
+        Value::Bool(_) => "true or false".to_owned(),
+        Value::Null => "null".to_owned(),
+        Value::Array(_) => "a list".to_owned(),
+        Value::Object(_) => "an object".to_owned(),
+    }
+}
+
+/// `count` `what`, plural when it is not one: "1 value", "2 values".
+fn counted(count: usize, what: &str) -> String {
+    match count {
+        1 => format!("1 {what}"),
+        _ => format!("{count} {what}s"),
+    }
+}
+
 /// Reads a chart block, or says why it cannot be drawn.
 pub fn read(source: &str) -> Result<Chart, String> {
     if source.len() > LONGEST {
@@ -67,7 +89,12 @@ pub fn read(source: &str) -> Result<Chart, String> {
     let kind = match fields.get("type") {
         Some(Value::String(kind)) if kind == "bar" => Type::Bar,
         Some(Value::String(kind)) if kind == "line" => Type::Line,
-        Some(other) => return Err(format!("`type` is \"bar\" or \"line\", not {other}")),
+        Some(other) => {
+            return Err(format!(
+                "`type` is \"bar\" or \"line\", not {}",
+                kind(other)
+            ));
+        }
         None => return Err("`type` is missing (\"bar\" or \"line\")".to_owned()),
     };
     let optional = |field: &str, fields: &Map<String, Value>| {
@@ -151,9 +178,9 @@ pub fn read(source: &str) -> Result<Chart, String> {
             };
             if values.len() != labels.len() {
                 return Err(format!(
-                    "\"{name}\" has {} values for {} labels of `x`",
-                    values.len(),
-                    labels.len()
+                    "\"{name}\" has {} for {} of `x`",
+                    counted(values.len(), "value"),
+                    counted(labels.len(), "label")
                 ));
             }
             Ok(Series::new(name, values))
@@ -206,13 +233,25 @@ mod tests {
         );
         assert_eq!(
             why(r#"{"type":"line","x":["a","b"],"series":[{"name":"A","values":[1]}]}"#),
-            "\"A\" has 1 values for 2 labels of `x`"
+            "\"A\" has 1 value for 2 labels of `x`"
         );
         assert_eq!(
             why(r#"{"type":"line","x":["a"],"series":[{"name":"A","values":["1"]}]}"#),
             "the values of \"A\" are numbers"
         );
         assert_eq!(why(r#"{"type":"line","series":[]}"#), "`x` is missing");
+        assert_eq!(
+            why(r#"{"type":{"nested":[1,2,3]},"x":["a"],"series":[]}"#),
+            "`type` is \"bar\" or \"line\", not an object"
+        );
+        assert_eq!(
+            why(r#"{"type":"a very long kind of chart","x":["a"],"series":[]}"#),
+            "`type` is \"bar\" or \"line\", not a longer string"
+        );
+        assert_eq!(
+            why(r#"{"type":"line","x":["a"],"series":[{"name":"A","values":[1,2]}]}"#),
+            "\"A\" has 2 values for 1 label of `x`"
+        );
         let long = format!(r#"{{"type":"bar","title":"{}"}}"#, "a".repeat(13 * 1024));
         assert!(
             why(&long).contains("longer than the 12 KB"),
