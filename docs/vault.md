@@ -29,7 +29,7 @@ Never a file of Flottille's and never its store: the store keeps only the entrie
 | `url` | Where it is used. Optional. |
 | `username` | The login that goes with it. Optional. |
 | `project` | The only project whose agents see it. Left out, every project's. Optional. |
-| `for` | The one use that reads it (below). Left out, any feature that names it. Optional. |
+| `for` | The uses that read it, one or more (below). Left out, any feature that names it. Optional. |
 
 An entry is tied to its project **by name**, not by its folder: a project that is renamed leaves
 its entries under the old name, seen by no agent, until they are set again with the new one; a
@@ -48,27 +48,41 @@ stricter: for them the binding is the `url`'s **origin**, its scheme, host and p
 (`https://app.example.test:8443/api` is `https://app.example.test:8443`, and `https://app.example.test/`
 another origin), so that another service on another port of the same host is never given the secret.
 
-## Bound to one use
+## Bound to its uses
 
-An entry made for one precise feature is that feature's alone. `for` names it:
+An entry made for precise features is theirs alone. `for` names them, one or more: the same
+account often serves several (a tracker's API token logs a project's time **and** is what a
+connection to the tracker's REST API is given), and one entry serves them all. Each is:
 
 | `for` | The use |
 |---|---|
 | `worklog:<project>` | The token the project's tracker logs time with (`docs/tickets.md`, "Logging time"), corrects and deletes worklogs with ("Correcting a worklog"), and reads worklogs and fields with, edits work items with (their fields, parent and fix version, `docs/tools.md`), posts a reply under a comment, and posts or changes a text that mentions someone, and looks the mentioned accounts up, with (`docs/tickets.md`, "Replies"), and searches the site's people with, for `people` (`docs/tickets.md`, "Mentions"). |
 | `connection:<name>` | What the server of a connection is given (`docs/extensions.md`, "Connections"), and the logins its adapter signs in with (the browser's `login`, "Adapters"). |
 
-- **Only its use reads it.** A feature reads an entry bound to it or an unbound one it names. An
-  entry bound elsewhere is refused by every other feature and every tool, in the daemon where the
-  secret is read, with a sentence naming its use (`the vault entry jira-time is bound to the
-  worklog of the project app and serves no other use`), never its value. A connection naming
+- **Only its uses read it.** A feature reads an entry bound to it (among others) or an unbound one
+  it names. An entry bound elsewhere is refused by every other feature and every tool, in the
+  daemon where the secret is read, with a sentence naming all its uses (`the vault entry jira-time
+  is bound to the worklog of the project app and the connection jira_api and serves no other
+  use`), never its value. Every rule of a use below holds for each of an entry's. A connection naming
   another use's entry is refused when it is declared, and its server does not start; the
   worklog's `Jira API access with` does not offer it, and `tickets log_time` refuses it before any card.
 - **Made from a feature, bound to it from the start**: the entry set from a request's card (the
   worklog's need), from a project's Settings, Tracker, "New entry in the vault", or from a feature's
   own screen, which says `for`. An entry set from Settings, Vault (or `flottille vault set`)
-  without `for` is unbound; set again without `for`, an entry keeps its use, and another use for
-  a bound entry is refused, naming the one it has: it is removed first. Settings, Vault shows the
-  use of each entry on its row (`For the worklog of the project app alone`).
+  without `for` is unbound; set again without `for`, an entry keeps its uses, and a feature's use
+  (`for` as one text) for an entry bound to others is refused, naming those it has. Settings,
+  Vault shows the uses of each entry on its row (`For the worklog of the project app and the
+  connection jira_api alone`).
+- **The user changes them at any time**, without typing the secret again: the entry's dialog
+  (Settings, Vault, and a project's Vault tab) lists its uses under **Uses**, each with
+  **Remove** (its row folds away), a select **Add a use** (each project's worklog, each
+  connection; the row unfolds) and **Remove all uses** (the entry is unbound again). Save sends
+  them as a list (`vault.set {name, for: [..]}`, `[]` unbinds), which replaces them; the keyring
+  item is not touched. A use added widens who reads the secret: the dialog says it in one line. A
+  use that would show the entry to another project (a second project's worklog) is refused at
+  Save, naming it, and nothing is saved. `vault.list` gives each entry's `uses`, and `for` its
+  first, for a client that knows one. They are kept one a line in the store's column, so an entry
+  saved with one use reads as before: nothing to migrate.
 - **Seen from a project.** A project's Settings has a Vault tab: the entries that project sees (its
   own first, then every project's, marked as such), each the row of Settings, Vault. "New entry"
   there opens the vault's own dialog over the tab with "Seen by agents of" set to the project, and
@@ -184,7 +198,8 @@ an entry to the vault, not a request with rules of its own.
   what binds it, and the request then goes through at Accept (`docs/extensions.md`,
   "Connections"). A name
   the vault already holds is refused, naming it: the agent uses it (when its project sees it) or
-  asks under another name. An entry a feature of Flottille names and the project misses (today
+  asks under another name; an ask with `for` for an entry its project sees is the proposal of
+  that use added to it (below), held for the user, never applied by itself. An entry a feature of Flottille names and the project misses (today
   the tracker's `worklog_token`, `docs/tickets.md`, "Logging time") keeps the feature's prefill:
   its description and its use, the worklog.
 - **Offered with the refusal.** The call that needed the entry is refused as before, and the
@@ -239,8 +254,8 @@ differ.
   given is its new value, an empty text clearing it: `url`, read as an ask reads it (refused when it
   is no `https` address, or `http` on this machine), `username`, `description`, `project` (`this`,
   the agent's project alone, or `every`) and `for` (`worklog`, or `connection:<name>` for a
-  connection the user declared) for an entry bound to no use yet: an entry keeps its one use, and
-  the refusal does not name it. A proposal that changes nothing is refused, and so is a second one
+  connection the user declared), one more use for the entry, which keeps those it has (the card
+  says them before → after; the tool never says them to the agent). A proposal that changes nothing is refused, and so is a second one
   for an entry while one waits.
 - **Never the secret.** The schema has no field for it and an argument it does not know is
   refused; Accept rewrites the metadata only, as an edit that keeps the secret does: the keyring

@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Section,
-    Select, SelectOption, Toast, icon, palette, presence, presence_of, space, toast,
+    Button, Confirm, EmptyLine, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Modal,
+    Section, Select, SelectOption, Toast, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -51,6 +51,9 @@ pub fn connection_note(connection: &str) -> String {
     )
 }
 
+/// What the dialog says once a use is added to an entry: more of Flottille reads its secret.
+pub const WIDENS: &str = "A use added widens who reads this secret: its feature can use it too.";
+
 /// What the project select calls no project.
 pub const EVERY_PROJECT: &str = "Every project";
 
@@ -62,8 +65,9 @@ pub struct VaultEntry {
     pub url: Option<String>,
     pub username: Option<String>,
     pub project: Option<String>,
-    /// The one use that reads it (`docs/vault.md`, "Bound to one use").
-    pub bound: Option<String>,
+    /// The uses that read it (`docs/vault.md`, "Bound to its uses"); any feature that names it
+    /// when empty.
+    pub bound: Vec<String>,
     /// Its connection's server is given it, which serves every project's agents: the daemon
     /// would refuse it a project.
     pub every_project_only: bool,
@@ -80,7 +84,13 @@ impl VaultEntry {
             url: text("url"),
             username: text("username"),
             project: text("project"),
-            bound: text("for"),
+            bound: match value["uses"].as_array() {
+                Some(uses) => uses
+                    .iter()
+                    .filter_map(|bound| bound.as_str().map(str::to_owned))
+                    .collect(),
+                None => text("for").into_iter().collect(),
+            },
             every_project_only: value["every_project_only"] == true,
             shared_from: text("shared_from"),
         }
@@ -140,8 +150,13 @@ pub struct VaultSection {
     fields: Option<Fields>,
     /// The project the entry is for, chosen in the dialog; every project's when `None`.
     project: Option<String>,
-    /// The use a new entry is made for, when the dialog was opened from that feature.
-    bound: Option<String>,
+    /// The uses the entry is bound to, as the dialog will save them: the entry's own, or those a
+    /// feature or an agent's request opens it with.
+    bound: Vec<String>,
+    /// The uses the entry had when the dialog opened on it: a use added widens who reads it.
+    bound_before: Vec<String>,
+    /// The use rows as drawn: one removed folds away, one added unfolds.
+    use_rows: Listing<String>,
     /// Why an agent asked for the new entry, when the dialog was opened from its request.
     why: Option<String>,
     /// The host the request's URL sends the secret to, as the daemon read it, and that URL: the
@@ -208,10 +223,7 @@ pub fn entry_row(id: ElementId, entry: &VaultEntry, cx: &App) -> ListRow {
     .into_iter()
     .flatten()
     .next();
-    let used = entry
-        .bound
-        .as_deref()
-        .and_then(flottille_core::vault::use_said);
+    let used = Some(flottille_core::vault::uses_said(&entry.bound)).filter(|used| !used.is_empty());
     let line = match (used, line) {
         (Some(used), Some(line)) => format!("For {used} alone · {line}"),
         (Some(used), None) => format!("For {used} alone"),
@@ -265,7 +277,9 @@ impl VaultSection {
             form: Form::Closed,
             fields: None,
             project: None,
-            bound: None,
+            bound: Vec::new(),
+            bound_before: Vec::new(),
+            use_rows: Listing::default().at_rest(),
             why: None,
             host: None,
             connection: None,
@@ -530,7 +544,17 @@ impl VaultSection {
             .map(|entry| entry.name.clone());
         self.request_back = None;
         self.every_project = false;
-        self.bound = None;
+        // An entry's form shows its uses, to change; a new one starts with none.
+        self.bound = entry.map(|entry| entry.bound.clone()).unwrap_or_default();
+        // What it has now, as the vault lists it: a proposal opens the form on more.
+        self.bound_before = self
+            .listed
+            .iter()
+            .flatten()
+            .find(|listed| Some(&listed.name) == editing.as_ref())
+            .map(|listed| listed.bound.clone())
+            .unwrap_or_default();
+        self.use_rows = Listing::default().at_rest();
         self.why = None;
         self.host = None;
         self.connection = None;
@@ -557,7 +581,12 @@ impl VaultSection {
         // An entry its connection's server is given is every project's: no project to offer.
         self.connection = entry
             .filter(|entry| entry.every_project_only)
-            .and_then(|entry| entry.bound.as_deref()?.strip_prefix("connection:"))
+            .and_then(|entry| {
+                entry
+                    .bound
+                    .iter()
+                    .find_map(|bound| bound.strip_prefix("connection:"))
+            })
             .map(str::to_owned);
         self.project = entry
             .filter(|entry| !entry.every_project_only)
@@ -913,13 +942,20 @@ impl VaultSection {
         let name = self.asked.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
         // A bound entry says what stops working without it.
-        let stops = self
+        let stops: Vec<String> = self
             .listed
             .iter()
             .flatten()
             .find(|entry| entry.name == name)
-            .and_then(|entry| entry.bound.as_deref())
-            .and_then(flottille_core::vault::use_stops);
+            .map(|entry| {
+                entry
+                    .bound
+                    .iter()
+                    .filter_map(|bound| flottille_core::vault::use_stops(bound))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let stops = Some(stops.join(" and ")).filter(|stops| !stops.is_empty());
         let sentence = match stops {
             Some(stops) => format!(
                 "Its secret is deleted from your keyring, and {stops} while it names this entry."
@@ -1003,38 +1039,175 @@ impl VaultSection {
             })
     }
 
-    /// What a new entry is bound to, said in the dialog, with the way to bind it to no use; it
-    /// folds away once the binding is removed.
-    fn binding(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mute = palette(cx).mute;
-        let used = self
-            .bound
-            .as_deref()
-            .map(|bound| flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.to_owned()))
-            .map(SharedString::from);
-        let this = cx.entity().downgrade();
+    /// The uses a select offers to add: each project's worklog and each connection the window
+    /// knows, but those the entry has.
+    fn uses_offered(&self, cx: &App) -> Vec<String> {
+        let mut offered: Vec<String> = Vec::new();
+        if let Some(shell) = self.shell.upgrade() {
+            let shell = shell.read(cx);
+            offered.extend(
+                shell
+                    .snapshot()
+                    .projects
+                    .iter()
+                    .filter(|project| !shell.is_hidden(&project.name))
+                    .map(|project| flottille_core::vault::worklog(&project.name)),
+            );
+            let connections = shell.connections(cx);
+            offered.extend(
+                connections
+                    .read(cx)
+                    .servers()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|server| flottille_core::vault::connection(&server.name)),
+            );
+        }
+        offered.retain(|bound| !self.bound.contains(bound));
+        offered
+    }
+
+    /// The entry's uses, one row each with its Remove (a row folds away, one added unfolds), the
+    /// select that adds one, the line a use added says, and the way to remove them all.
+    fn binding(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        self.use_rows.sync(
+            self.bound
+                .iter()
+                .map(|bound| (bound.clone(), bound.clone())),
+            now,
+            reduce,
+        );
         let saving = self.saving;
-        presence_of("vault-binding-block", used, move |used| {
-            div()
-                .id("vault-binding")
+        let mut rows = div().id("vault-uses").flex().flex_col();
+        for row in self.use_rows.rows() {
+            let bound = row.value.clone();
+            let said = SharedString::from(
+                flottille_core::vault::use_said(&bound).unwrap_or_else(|| bound.clone()),
+            );
+            let this = cx.entity().downgrade();
+            let content = div()
+                .id(SharedString::from(format!("vault-use-{bound}")))
                 .flex()
-                .flex_col()
-                .child(line("vault-binding-for", "For", used, mute))
-                .child(spaced(
-                    space::SM,
-                    Button::quiet("vault-binding-remove", "Remove the binding")
-                        .disabled(saving)
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |this, cx| {
-                                this.bound = None;
-                                cx.notify();
-                            })
-                            .ok();
-                        }),
-                ))
-                .into_any_element()
-        })
-        .space(space::LG)
+                .items_center()
+                .justify_between()
+                .gap(space::SM)
+                .aria_label(SharedString::from(format!("For: {said}")))
+                .child(
+                    div()
+                        .flex()
+                        .gap(space::SM)
+                        .min_w_0()
+                        .child(div().text_color(p.mute).child("For"))
+                        .child(div().min_w_0().child(said)),
+                )
+                .child(
+                    Button::quiet(
+                        SharedString::from(format!("vault-use-remove-{bound}")),
+                        "Remove",
+                    )
+                    .disabled(saving)
+                    .on_click(move |_, _, cx| {
+                        let bound = bound.clone();
+                        this.update(cx, |this, cx| {
+                            this.bound.retain(|own| *own != bound);
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+                )
+                .test_support();
+            rows = rows.child(
+                Item::new(
+                    SharedString::from(format!("vault-use-item-{}", row.key)),
+                    row.placement,
+                    content,
+                )
+                .gap(space::XS),
+            );
+        }
+        let offered = self.uses_offered(cx);
+        let mut options = vec![SelectOption::new("none", "Add a use")];
+        options.extend(offered.iter().map(|bound| {
+            SelectOption::new(
+                SharedString::from(bound.clone()),
+                SharedString::from(
+                    flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.clone()),
+                ),
+            )
+        }));
+        let this = cx.entity().downgrade();
+        let add = Select::new("vault-use-add", options, 0)
+            .disabled(saving || offered.is_empty())
+            .on_choose(move |index, _, cx| {
+                let Some(bound) = index.checked_sub(1).and_then(|at| offered.get(at)).cloned()
+                else {
+                    return;
+                };
+                this.update(cx, |this, cx| {
+                    this.bound.push(bound);
+                    cx.notify();
+                })
+                .ok();
+            });
+        let widens = self
+            .bound
+            .iter()
+            .any(|bound| !self.bound_before.contains(bound))
+            .then_some(())
+            .filter(|_| matches!(self.form, Form::Editing(Some(_))))
+            .map(|_| SharedString::from(WIDENS));
+        let mute = p.mute;
+        let this = cx.entity().downgrade();
+        let remove_all = presence(
+            "vault-binding-remove-block",
+            !self.bound.is_empty(),
+            Button::quiet("vault-binding-remove", "Remove all uses")
+                .disabled(saving)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.bound.clear();
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+        );
+        spaced(
+            space::LG,
+            Field::new(
+                "vault-uses-field",
+                "Uses",
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(rows)
+                    .child(spaced(
+                        space::XS,
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(div().flex_1().child(add))
+                            .child(remove_all),
+                    ))
+                    .child(
+                        presence_of("vault-widens-block", widens, move |said| {
+                            div()
+                                .id("vault-widens")
+                                .aria_label(said.clone())
+                                .text_size(px(12.5))
+                                .text_color(mute)
+                                .child(said)
+                                .test_support()
+                                .into_any_element()
+                        })
+                        .space(space::XS),
+                    ),
+            )
+            .optional(),
+        )
     }
 
     /// Where the secret goes, as the daemon read the URL asked (what a connection's login would
@@ -1141,7 +1314,6 @@ impl VaultSection {
                 )
                 .optional(),
             ))
-            .child(binding)
             .child(spaced(
                 space::LG,
                 // The note goes once a project is chosen: it said what the entry was when the form
@@ -1192,6 +1364,7 @@ impl VaultSection {
                         .space(space::XS),
                     ),
             ))
+            .child(binding)
             .test_support();
         modal
             .sentence(

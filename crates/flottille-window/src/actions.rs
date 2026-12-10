@@ -905,8 +905,8 @@ pub enum VaultWrite {
         username: String,
         /// Every project's when `None`.
         project: Option<String>,
-        /// The one use it is made for (`worklog:<project>`); left out, it keeps the one it has.
-        bound: Option<String>,
+        /// All the uses it is bound to, the user's own list: empty, it is bound to none.
+        bound: Vec<String>,
     },
     Remove {
         name: String,

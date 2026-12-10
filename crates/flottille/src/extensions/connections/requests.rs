@@ -1701,7 +1701,7 @@ mod tests {
             username: None,
             project: None,
             updated_at: 0,
-            bound: None,
+            bound: Vec::new(),
             shared_from: None,
         };
         daemon.write(|store| store.put_vault_entry(&entry)).unwrap();

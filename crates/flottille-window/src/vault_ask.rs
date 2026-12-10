@@ -173,10 +173,7 @@ pub fn lines(key: &RequestKey, ask: &VaultAsk, p: Palette) -> Vec<AnyElement> {
 
 /// What "Details" unfolds: what the entry is for, the use it is bound to, who asked.
 pub fn details(key: &RequestKey, ask: &VaultAsk, source: String, p: Palette) -> Vec<AnyElement> {
-    let used = ask
-        .bound
-        .as_deref()
-        .map(|bound| flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.to_owned()));
+    let used = Some(flottille_core::vault::uses_said(&ask.bound)).filter(|used| !used.is_empty());
     let mut lines = Vec::new();
     if let Some(what) = ask.description.as_deref() {
         lines.push(labelled(key, "what", "What it is for", what, true, p));

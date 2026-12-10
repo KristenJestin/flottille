@@ -110,7 +110,7 @@ const TEST_SEARCH: &str = "FLOTTILLE_TEST_WEB_SEARCH";
 const DUCKDUCKGO: &str = "https://html.duckduckgo.com/html/";
 
 /// The use a vault entry is read for by `web`: an entry bound to another is refused
-/// (`docs/vault.md`, "Bound to one use").
+/// (`docs/vault.md`, "Bound to its uses").
 const USE: &str = "web";
 
 #[derive(Deserialize)]

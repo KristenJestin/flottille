@@ -151,8 +151,8 @@ pub struct VaultAsk {
     /// The host the secret goes to, as the daemon reads `url` (the way a login does).
     pub host: Option<String>,
     pub username: Option<String>,
-    /// The one use it is for.
-    pub bound: Option<String>,
+    /// The uses it is for: a proposal's, all of them as it would leave the entry.
+    pub bound: Vec<String>,
     /// The connection it is for: the entry is every project's.
     pub connection: Option<String>,
     pub why: String,
@@ -220,14 +220,30 @@ impl VaultAsk {
             url: option("url"),
             host: option("host"),
             username: option("username"),
-            bound: option("for"),
+            bound: match data["edit"]["for"]["after"].as_array() {
+                Some(after) => after
+                    .iter()
+                    .filter_map(|bound| bound.as_str().map(str::to_owned))
+                    .collect(),
+                None => option("for").into_iter().collect(),
+            },
             connection: option("connection"),
             why: text("why"),
             edit: ["url", "username", "description", "project", "for"]
                 .into_iter()
                 .filter_map(|field| {
                     let change = data["edit"].get(field)?;
-                    let side = |side: &str| change[side].as_str().map(str::to_owned);
+                    // A list of uses is said as a sentence: none is empty.
+                    let side = |side: &str| match change[side].as_array() {
+                        Some(uses) => Some(flottille_core::vault::uses_said(
+                            &uses
+                                .iter()
+                                .filter_map(|bound| bound.as_str().map(str::to_owned))
+                                .collect::<Vec<_>>(),
+                        ))
+                        .filter(|said| !said.is_empty()),
+                        None => change[side].as_str().map(str::to_owned),
+                    };
                     Some(VaultChange {
                         field: field.to_owned(),
                         before: side("before"),
