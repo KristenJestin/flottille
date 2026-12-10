@@ -5312,6 +5312,7 @@ fn the_real_browsers_job_runs_for_the_files_of_its_sandbox_and_on_every_push() {
     // request runs when it changes what they exercise.
     for paths in [
         &["crates/flottille/src/extensions/connections/adapters.rs"][..],
+        &["crates/flottille/src/extensions/connections/network.rs"],
         &["crates/flottille/src/landlock.rs"],
         &["crates/flottille/src/mounts.rs"],
         &["crates/flottille/src/browsers.rs"],
@@ -5367,9 +5368,26 @@ fn the_real_browsers_job_installs_what_its_tests_drive_and_fails_on_a_skip() {
         "weston",
         "FLOTTILLE_TEST_PLAYWRIGHT",
         "playwright install chromium",
+        // agent-browser's adapter, beside it (#1792): its network needs passt.
+        "passt",
+        "FLOTTILLE_TEST_AGENT_BROWSER",
     ] {
         assert!(job.contains(installed), "{installed}: {job}");
     }
+    // agent-browser at the version its adapter was checked on (`tested: "0.43.0"`).
+    let agent_browser = std::fs::read_to_string(tool(
+        "crates/flottille/src/extensions/connections/agent_browser.rs",
+    ))
+    .unwrap();
+    let tested = agent_browser
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("tested: \""))
+        .and_then(|l| l.strip_suffix("\","))
+        .expect("agent-browser's tested version");
+    assert!(
+        job.contains(&format!("agent-browser@{tested}")),
+        "agent-browser@{tested}: {job}"
+    );
     // The version the adapter is checked on (`range: "@playwright/mcp 0.0.86"`), no other.
     let adapters = std::fs::read_to_string(tool(
         "crates/flottille/src/extensions/connections/adapters.rs",
@@ -5382,8 +5400,10 @@ fn the_real_browsers_job_installs_what_its_tests_drive_and_fails_on_a_skip() {
         .expect("the adapter's range");
     let pinned = range.replace(' ', "@");
     assert!(job.contains(&pinned), "{pinned}: {job}");
-    // The tests of `connections::` in `group_remote`, none filtered out.
+    // The tests of `connections::` and `connections_agent_browser::` in `group_remote`, none
+    // filtered out.
     assert!(job.contains("connections::"), "{job}");
+    assert!(job.contains("connections_agent_browser::"), "{job}");
     assert!(job.contains("--test group_remote"), "{job}");
 }
 

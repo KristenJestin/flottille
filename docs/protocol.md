@@ -375,6 +375,7 @@ No parameters. The result:
   "sandbox": {
     "landlock_abi": 6,
     "private_mounts": true,
+    "browser_network": true,
     "ssh_lent": true,
     "warnings": []
   }
@@ -390,7 +391,9 @@ that failed (`docs/agents.md`).
 `sandbox` is what confines the daemon's commands (`docs/vault.md`, "The runtime folder"):
 Landlock's ABI (0 without it), whether they start in their private mount namespace, whether the
 user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when what its `ssh`
-reads could be written by a confined command, the reason then among the warnings), and a sentence
+reads could be written by a confined command, the reason then among the warnings), whether an
+agent-browser connection's browser can run in a network of its own (`browser_network`,
+`docs/vault.md`, "The browser's network"), and a sentence
 for each gap, which `flottille doctor` adds to its warnings.
 
 ### `daemon.stop`
@@ -1139,7 +1142,8 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   when it is given: `{"browsers": [{name, session, title, url, shown, picture, width, height,
   changed_at, why, lost, agents, roots}]}`, one per browser of a connection that is open (`session`
   `default` for its first, else the session an agent named, `docs/extensions.md`, "Several
-  browsers"). `picture` is a small JPEG in base64 the daemon took
+  browsers"; for agent-browser's adapter, one per session of agent-browser's open in its one
+  browser, `shown` `null` but for its server's own). `picture` is a small JPEG in base64 the daemon took
   through the server (`null` until one is),
   `why` what it followed (`after click`), `lost` what the last switch between shown and headless
   did not carry across. Each root's line of `agent.list` says how many are open for its session
