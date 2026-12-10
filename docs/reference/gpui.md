@@ -424,8 +424,15 @@ The components that hold them:
   reason; merman's interactive limits (a nesting deeper than 256, too many edges, too much layout
   work) and a deadline of 3 s, which cancels the drawing, give theirs. The
   block is the kit's `DrawnBlock` (Diagram | Source, copy, open larger in the picture viewer, the
-  source while the fence is open or the drawing is made, the reason when it cannot be drawn); a
-  chart is another `Kind` of the same plugin.
+  source while the fence is open or the drawing is made, the reason when it cannot be drawn).
+- A reply's ` ```chart ` fence (any case) is a chart (#1732), another `Kind` of the same plugin.
+  `chart.rs` reads its JSON where the block is drawn (it is cheap: no task, no cache), and refuses
+  with a reason anything beyond `type` (bar or line), `title`, `unit`, `x` and `series`
+  (`name`, `values`, one per label), a bar chart of more than one series (gpui-component's
+  `BarChart` draws one), more than six lines, 200 labels or 12 KB. The drawing is the kit's
+  `Chart` (gpui-component's charts, their data drawing in over `COVER` and their hover over
+  `HOVER`) with its legend, the second face the kit's `ChartTable`, and copy copies the table as
+  tab-separated lines (`ChartData::text`).
 - Keys: GPUI tries key bindings first, then `on_key_down` from the root down, then gives the
   character to the input. A global shortcut on Space or `/` on the root swallows typing: check
   first whether the input has focus.

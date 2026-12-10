@@ -1766,7 +1766,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   growing source with `Drawn when complete`, which cross-fades into the drawing once the fence
   closes, and a fence that cannot be drawn (or over 12 KB, 400 lines or 3 s to draw) stays its
   source with one line saying why. Only the conversation draws it, not a text of a forge. The diagram
-  is text in the message: each machine draws it, nothing else crosses the link (#1731), a
+  is text in the message: each machine draws it, nothing else crosses the link (#1731), an
+  agent's ` ```chart ` fence (JSON: `type` bar or line, `title`, `unit`, `x`, `series` of `name`
+  and `values`) drawn the same way as a chart, in a card headed with its title and `chart · bar`
+  or `chart · line`, with Chart | Table, a legend, a tooltip on hover, and copy, which copies the
+  table (a bar chart takes one series, a line chart up to six; streaming and a block that cannot
+  be drawn behave as for a diagram, #1732), a
   message another session sent with `session_send` marked with its sender ("from <session>") and
   folded to its first line until a click unfolds it (the card keeps one width while it folds and
   unfolds), and
