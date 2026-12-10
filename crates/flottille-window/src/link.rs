@@ -328,6 +328,40 @@ pub struct Seen {
     /// The generation of the machine shown ([`crate::machines::Aim::generations`]): 0 for good
     /// when the window shows only this machine.
     pub aimed: Arc<AtomicU64>,
+    /// The sessions a page asked for that the list may leave out (one that ended before those
+    /// "Ended" lists): each read reads their trees too, while the daemon has them (#1744).
+    wanted: Mutex<HashSet<String>>,
+    /// Starts a read of the shell now, once the link follows the events.
+    reread: Reread,
+}
+
+impl Seen {
+    /// Asks for the session `id` in the reads of the shell from now on, and reads it now: a page
+    /// asked for a session the list left out shows it once read.
+    pub fn want(&self, id: &str) {
+        if !self.wanted.lock().unwrap().insert(id.to_owned()) {
+            return;
+        }
+        if let Some(reread) = self.reread.0.lock().unwrap().as_ref() {
+            reread();
+        }
+    }
+
+    /// Whether the session `id` was asked for and the daemon still has it, as far as the link
+    /// knows.
+    pub fn wants(&self, id: &str) -> bool {
+        self.wanted.lock().unwrap().contains(id)
+    }
+}
+
+/// What starts a read of the shell on the link's own thread and connection.
+#[derive(Default)]
+struct Reread(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
+
+impl std::fmt::Debug for Reread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reread")
+    }
 }
 
 /// How long a request of the link may wait before the window says Flottille is not answering.
@@ -555,6 +589,17 @@ fn follow(
     {
         return Ok(());
     }
+    // A page that asks for a session the list left out has it read at once.
+    let reread = {
+        let (shell, connect, updates) = (shell.clone(), connect.clone(), updates.clone());
+        let seen = Arc::downgrade(seen);
+        move || {
+            if let Some(seen) = seen.upgrade() {
+                shell.start(&connect, &updates, &seen);
+            }
+        }
+    };
+    *seen.reread.0.lock().unwrap() = Some(Box::new(reread));
     // When what the shell shows, and the providers, were first known to be stale.
     let mut stale = Some(Instant::now());
     let mut providers = Some(Instant::now());
@@ -1018,10 +1063,11 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     let workspaces = conn.request("workspace.list", json!({}))?;
     // The live trees and the sessions that ended last, as many as another machine's "Ended"
     // shows: not every agent that ever ran (#1744). A daemon of before lists them all.
-    let agents = match conn.ask("agent.list", json!({"live": true, "ended": ENDED_THERE}))? {
+    let mut agents = match conn.ask("agent.list", json!({"live": true, "ended": ENDED_THERE}))? {
         Ok(agents) => agents,
         Err(_) => conn.request("agent.list", json!({}))?,
     };
+    read_wanted(conn, &mut agents, seen)?;
     let approvals = conn.request("approval.list", json!({}))?;
     let vault_asks = conn.request("vault.asks", json!({}))?;
     let commands = conn.request("run.list", json!({}))?;
@@ -1062,6 +1108,40 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     snapshot.set_notifications(&notifications);
     snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
     Ok(snapshot)
+}
+
+/// The trees of the sessions a page asked for that the list left out, added to it; one the
+/// daemon no longer has is asked for no more.
+fn read_wanted(conn: &mut Conn, agents: &mut Value, seen: &Seen) -> Result<()> {
+    let wanted: Vec<String> = seen.wanted.lock().unwrap().iter().cloned().collect();
+    let Some(listed) = agents["agents"].as_array_mut() else {
+        return Ok(());
+    };
+    let mut known: HashSet<String> = listed
+        .iter()
+        .filter_map(|agent| agent["id"].as_str().map(str::to_owned))
+        .collect();
+    for id in &wanted {
+        if known.contains(id) {
+            continue;
+        }
+        match conn.ask("agent.tree", json!({"agent": id}))? {
+            Ok(tree) => {
+                for entry in tree["agents"].as_array().into_iter().flatten() {
+                    let agent = &entry["agent"];
+                    if let Some(id) = agent["id"].as_str()
+                        && known.insert(id.to_owned())
+                    {
+                        listed.push(agent.clone());
+                    }
+                }
+            }
+            Err(_) => {
+                seen.wanted.lock().unwrap().remove(id);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The roots the daemon says need the user, and the open questions of each, as `agent.trees`

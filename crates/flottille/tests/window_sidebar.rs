@@ -16,6 +16,7 @@ use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::composer::Choice;
 use flottille_window::link::Connect;
+use flottille_window::page::Page;
 use flottille_window::session::{Reply, SessionPage};
 use flottille_window::shell::Selection;
 use flottille_window::state::AgentState;
@@ -1217,4 +1218,104 @@ fn a_session_moves_up_when_its_turn_ends(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(state_of(&user, &first), "idle");
     assert_eq!(listed(&shell, "app", cx), [first, second, third]);
+}
+
+/// Adds `count` sessions of `app` to the user's store, each ended later than every session the
+/// daemon ran, none kept to be resumed: those the "Ended" group lists first.
+fn ended_later(user: &User, count: usize) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    for n in 0..count {
+        store
+            .execute(
+                "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+                 updated_at, ended_at, instructions, tools, depth, title) \
+                 VALUES (?1, 'fake', 'lead', 'app', ?2, 'ended', ?3, ?3, ?3, '', '[]', 0, ?4)",
+                rusqlite::params![
+                    format!("later{n:03}"),
+                    user.path("work/app").to_str().unwrap(),
+                    now + 1_000 + n as u64,
+                    format!("Later session {n}"),
+                ],
+            )
+            .unwrap();
+    }
+}
+
+/// #1744: the window reads the sessions that ended last, not every one that ever ended; a session
+/// still kept to be resumed is among them however many ended after it, with its Resume.
+#[gpui_kit::test]
+fn an_ended_session_beyond_the_50th_still_shows_with_resume(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let id = start(&user, "app", "hello");
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    ended_later(&user, 55);
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    until(
+        &shell,
+        cx,
+        "the Ended group holds the later sessions",
+        |cx| ended_group(&shell, cx).0.len() >= 50,
+    );
+    settle(cx);
+    assert!(
+        ended_group(&shell, cx).0.contains(&id),
+        "the session kept to be resumed is in Ended"
+    );
+    // Its row, the oldest, is below those the group shows before it scrolls: what its menu
+    // offers is what the read says of it.
+    until(&shell, cx, "its row offers Resume", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.session(&id).is_some() && s.snapshot().session(&id).is_some_and(|s| s.resumable)
+        })
+    });
+}
+
+/// #1744: a link to an ended session the window's read left out (older than those "Ended"
+/// lists, kept for nothing) opens its page: the window reads it when it is asked for.
+#[gpui_kit::test]
+fn a_link_to_an_ended_session_not_in_the_snapshot_opens_its_page(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let id = start(&user, "app", "an old piece of work");
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("its end is recorded", || state_of(&user, &id) == "ended");
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    store
+        .execute("UPDATE agents SET reopens = 0 WHERE id = ?1", [&id])
+        .unwrap();
+    ended_later(&user, 55);
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    until(
+        &shell,
+        cx,
+        "the Ended group holds the later sessions",
+        |cx| ended_group(&shell, cx).0.len() >= 50,
+    );
+    settle(cx);
+    assert!(
+        !ended_group(&shell, cx).0.contains(&id),
+        "the old session is not listed"
+    );
+
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Session(id.clone()), window, cx)
+    });
+    until(&shell, cx, "the old session's page", |cx| {
+        shell.read_with(cx, |s, cx| {
+            matches!(s.main().read(cx).page(), Page::Session { id: shown, .. } if *shown == id)
+        })
+    });
+    settle(cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Session(id.clone())),
+        "the page stays on the session"
+    );
 }
