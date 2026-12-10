@@ -682,6 +682,29 @@ impl std::fmt::Display for RunsOn {
 
 /// `runs_on`, in its parts.
 pub fn named(daemon: &Daemon, provider: &str, model: Option<&str>, effort: Option<&str>) -> RunsOn {
+    named_among(provider, &models_of(daemon, provider), model, effort)
+}
+
+/// The models `provider` listed last (`last_models`), as [`named_among`] takes them: a list of
+/// agents reads them once for each provider.
+pub(crate) fn models_of(daemon: &Daemon, provider: &str) -> Vec<Value> {
+    let Some(known) = get(provider) else {
+        return Vec::new();
+    };
+    Settings::load(&daemon.paths)
+        .ok()
+        .and_then(|settings| last_models(daemon, &Check::of(known, &settings, Version::Skip)))
+        .map(|(models, _)| models)
+        .unwrap_or_default()
+}
+
+/// [`named`], of the models its provider listed last, read already.
+pub(crate) fn named_among(
+    provider: &str,
+    models: &[Value],
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> RunsOn {
     let Some(known) = get(provider) else {
         return RunsOn {
             title: provider.to_owned(),
@@ -689,11 +712,6 @@ pub fn named(daemon: &Daemon, provider: &str, model: Option<&str>, effort: Optio
             effort: Some(effort.unwrap_or(EFFORT_UNKNOWN).to_owned()),
         };
     };
-    let models = Settings::load(&daemon.paths)
-        .ok()
-        .and_then(|settings| last_models(daemon, &Check::of(known, &settings, Version::Skip)))
-        .map(|(models, _)| models)
-        .unwrap_or_default();
     let ids = || models.iter().filter_map(|m| m["id"].as_str());
     let entry = match model.filter(|m| *m != provider::OWN_CHOICE) {
         Some(asked) => provider::listed_model(ids(), asked)
@@ -762,9 +780,14 @@ pub fn agent_runs_on(daemon: &Daemon, agent: &Agent) -> String {
 
 /// `agent_runs_on`, in its parts.
 pub fn agent_named(daemon: &Daemon, agent: &Agent) -> RunsOn {
-    named(
-        daemon,
+    agent_named_among(agent, &models_of(daemon, &agent.provider))
+}
+
+/// [`agent_named`], of the models its provider listed last, read already.
+pub(crate) fn agent_named_among(agent: &Agent, models: &[Value]) -> RunsOn {
+    named_among(
         &agent.provider,
+        models,
         agent
             .taken
             .model

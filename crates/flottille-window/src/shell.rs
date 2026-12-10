@@ -7890,6 +7890,8 @@ impl Shell {
     /// it; a session by its row; another machine's while that machine is the user's.
     fn visit_exists(&self, visit: &crate::history::Visit, cx: &App) -> bool {
         match (&visit.machine, &visit.selection) {
+            // One of this machine asked for already is read again with every read.
+            (None, Selection::Session(id)) if self.seen.wants(id) => true,
             (machine, selection) if *machine == self.front => {
                 self.page_of(selection, cx) != Page::Empty
             }
@@ -8054,6 +8056,14 @@ impl Shell {
             self.services.update(cx, |page, cx| page.opened(cx));
         }
         let page = self.page_of(&selection, cx);
+        // A session of this machine the read left out (one that ended before those "Ended"
+        // lists) is read for its page, which shows once it is (#1744).
+        if page == Page::Empty
+            && self.front.is_none()
+            && let Selection::Session(id) = &selection
+        {
+            self.seen.want(id);
+        }
         self.selected = Some(selection);
         self.tell_window_presence(window);
         self.highlight(cx);

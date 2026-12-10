@@ -139,8 +139,8 @@ fn starts_no_session(_: &Daemon, _: &str) -> bool {
     false
 }
 
-fn no_fact(_: &Daemon, _: &str) -> Option<Value> {
-    None
+fn no_fact(_: &Daemon, _: &[String]) -> std::collections::HashMap<String, Value> {
+    std::collections::HashMap::new()
 }
 
 fn launches_none(_: &Daemon, _: &str) -> Option<&'static str> {

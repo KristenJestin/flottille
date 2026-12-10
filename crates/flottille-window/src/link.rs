@@ -336,6 +336,40 @@ pub struct Seen {
     /// The generation of the machine shown ([`crate::machines::Aim::generations`]): 0 for good
     /// when the window shows only this machine.
     pub aimed: Arc<AtomicU64>,
+    /// The sessions a page asked for that the list may leave out (one that ended before those
+    /// "Ended" lists): each read reads their trees too, while the daemon has them (#1744).
+    wanted: Mutex<HashSet<String>>,
+    /// Starts a read of the shell now, once the link follows the events.
+    reread: Reread,
+}
+
+impl Seen {
+    /// Asks for the session `id` in the reads of the shell from now on, and reads it now: a page
+    /// asked for a session the list left out shows it once read.
+    pub fn want(&self, id: &str) {
+        if !self.wanted.lock().unwrap().insert(id.to_owned()) {
+            return;
+        }
+        if let Some(reread) = self.reread.0.lock().unwrap().as_ref() {
+            reread();
+        }
+    }
+
+    /// Whether the session `id` was asked for and the daemon still has it, as far as the link
+    /// knows.
+    pub fn wants(&self, id: &str) -> bool {
+        self.wanted.lock().unwrap().contains(id)
+    }
+}
+
+/// What starts a read of the shell on the link's own thread and connection.
+#[derive(Default)]
+struct Reread(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
+
+impl std::fmt::Debug for Reread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reread")
+    }
 }
 
 /// How long a request of the link may wait before the window says Flottille is not answering.
@@ -454,7 +488,7 @@ fn watch(asking: &AtomicU64, updates: &Updates, limit: Duration) {
 
 fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
     let mut retry = FIRST_RETRY;
-    let mut briefs = Briefs::default();
+    let shell = ShellReads::default();
     let reads = ProviderReads::default();
     loop {
         let aimed = seen.aimed.load(Ordering::SeqCst);
@@ -464,15 +498,7 @@ fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
             Ok(stream) => {
                 seen.connections.fetch_add(1, Ordering::Relaxed);
                 retry = FIRST_RETRY;
-                match follow(
-                    stream,
-                    &connect,
-                    &updates,
-                    &seen,
-                    &mut briefs,
-                    &reads,
-                    aimed,
-                ) {
+                match follow(stream, &connect, &updates, &seen, &shell, &reads) {
                     Ok(()) => return,
                     Err(why) => why,
                 }
@@ -510,10 +536,9 @@ fn follow(
     stream: UnixStream,
     connect: &Connect,
     updates: &Updates,
-    seen: &Seen,
-    briefs: &mut Briefs,
+    seen: &Arc<Seen>,
+    shell: &ShellReads,
     reads: &ProviderReads,
-    aimed: u64,
 ) -> Result<()> {
     updates.hold(&stream);
     let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
@@ -572,6 +597,17 @@ fn follow(
     {
         return Ok(());
     }
+    // A page that asks for a session the list left out has it read at once.
+    let reread = {
+        let (shell, connect, updates) = (shell.clone(), connect.clone(), updates.clone());
+        let seen = Arc::downgrade(seen);
+        move || {
+            if let Some(seen) = seen.upgrade() {
+                shell.start(&connect, &updates, &seen);
+            }
+        }
+    };
+    *seen.reread.0.lock().unwrap() = Some(Box::new(reread));
     // When what the shell shows, and the providers, were first known to be stale.
     let mut stale = Some(Instant::now());
     let mut providers = Some(Instant::now());
@@ -646,20 +682,18 @@ fn follow(
                 heard = Instant::now();
             }
             None => {
+                // Read off this connection, so that the events that come meanwhile are handled
+                // as they come, never queued behind the read (#1744).
                 if stale.take().is_some() {
-                    let snapshot = read(&mut conn, briefs, seen)?;
-                    if updates
-                        .unbounded_send(Update::Snapshot(snapshot, aimed))
-                        .is_err()
-                    {
-                        return Ok(());
-                    }
-                    seen.snapshots.fetch_add(1, Ordering::Relaxed);
+                    shell.start(connect, updates, seen);
                 }
                 if providers.take().is_some() {
                     reads.start(connect, updates);
                 }
-                // Events that came while it read are queued: they make it stale again.
+                if updates.is_closed() {
+                    return Ok(());
+                }
+                // Events that came while it asked are queued: they are handled now.
                 while let Some(event) = conn.queued() {
                     mark(&event, &mut stale, &mut providers);
                 }
@@ -854,6 +888,91 @@ impl ProviderReads {
     }
 }
 
+/// The reads of what the shell shows, one at a time as the providers' are ([`ProviderReads`]), on
+/// a thread and a connection of their own: the link handles the events while one runs, never
+/// queued behind its ten requests (#1744). A read asked while one runs marks that another is due,
+/// which starts when it ends. A read that fails is tried again after a while, as a link connects
+/// again.
+#[derive(Clone, Default)]
+struct ShellReads {
+    one_at_a_time: ProviderReads,
+    /// The message each root is titled by, kept from a read to the next.
+    briefs: Arc<Mutex<Briefs>>,
+    /// The connection the reads are made on, with the generation of the machine it reaches: kept
+    /// from a read to the next (to another machine, each is a tunnel), made again once broken.
+    kept: Arc<Mutex<Option<(u64, Conn)>>>,
+}
+
+impl ShellReads {
+    fn start(&self, connect: &Connect, updates: &Updates, seen: &Arc<Seen>) {
+        let (reads, connect, updates, seen) =
+            (self.clone(), connect.clone(), updates.clone(), seen.clone());
+        self.one_at_a_time.begin(move || {
+            std::thread::Builder::new()
+                .name("flottille-shell-read".into())
+                .spawn(move || reads.run(&connect, &updates, &seen))
+                .map(drop)
+        });
+    }
+
+    fn run(&self, connect: &Connect, updates: &Updates, seen: &Seen) {
+        let mut retry = FIRST_RETRY;
+        loop {
+            if updates.is_closed() {
+                return;
+            }
+            match self.read(connect, seen) {
+                // Read for another machine than the one shown now: that one is read on its link.
+                Ok(None) => {}
+                Ok(Some((snapshot, aimed))) => {
+                    retry = FIRST_RETRY;
+                    if updates
+                        .unbounded_send(Update::Snapshot(snapshot, aimed))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    seen.snapshots.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(why) => {
+                    eprintln!("flottille: what the window shows cannot be read: {why}");
+                    std::thread::sleep(retry);
+                    retry = (retry * 2).min(LAST_RETRY);
+                    continue;
+                }
+            }
+            if !self.one_at_a_time.ended() {
+                return;
+            }
+        }
+    }
+
+    /// One read, stamped with the generation of the machine it was made for; `None` when another
+    /// machine was chosen meanwhile.
+    fn read(&self, connect: &Connect, seen: &Seen) -> Result<Option<(Snapshot, u64)>> {
+        let aimed = seen.aimed.load(Ordering::SeqCst);
+        let mut kept = self.kept.lock().unwrap();
+        let mut conn = match kept.take() {
+            Some((made_for, conn)) if made_for == aimed => conn,
+            _ => {
+                let stream =
+                    connect().map_err(|error| format!("cannot reach Flottille: {error}"))?;
+                if seen.aimed.load(Ordering::SeqCst) != aimed {
+                    return Ok(None);
+                }
+                let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
+                conn.asking = Some(seen.asking.clone());
+                conn
+            }
+        };
+        let mut briefs = self.briefs.lock().unwrap();
+        // A read that fails leaves its connection behind: the next one makes another.
+        let snapshot = read(&mut conn, &mut briefs, seen)?;
+        *kept = Some((aimed, conn));
+        Ok((seen.aimed.load(Ordering::SeqCst) == aimed).then_some((snapshot, aimed)))
+    }
+}
+
 fn note(seen: &Seen, event: &Event) {
     let last = seen.last_seq.swap(event.seq, Ordering::Relaxed);
     if last != 0 && event.seq != last + 1 {
@@ -969,7 +1088,13 @@ impl Briefs {
 fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     let projects = conn.request("project.list", json!({}))?;
     let workspaces = conn.request("workspace.list", json!({}))?;
-    let agents = conn.request("agent.list", json!({}))?;
+    // The live trees and the sessions that ended last, as many as another machine's "Ended"
+    // shows: not every agent that ever ran (#1744). A daemon of before lists them all.
+    let mut agents = match conn.ask("agent.list", json!({"live": true, "ended": ENDED_THERE}))? {
+        Ok(agents) => agents,
+        Err(_) => conn.request("agent.list", json!({}))?,
+    };
+    read_wanted(conn, &mut agents, seen)?;
     let approvals = conn.request("approval.list", json!({}))?;
     let vault_asks = conn.request("vault.asks", json!({}))?;
     let commands = conn.request("run.list", json!({}))?;
@@ -1021,6 +1146,40 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
         });
     snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
     Ok(snapshot)
+}
+
+/// The trees of the sessions a page asked for that the list left out, added to it; one the
+/// daemon no longer has is asked for no more.
+fn read_wanted(conn: &mut Conn, agents: &mut Value, seen: &Seen) -> Result<()> {
+    let wanted: Vec<String> = seen.wanted.lock().unwrap().iter().cloned().collect();
+    let Some(listed) = agents["agents"].as_array_mut() else {
+        return Ok(());
+    };
+    let mut known: HashSet<String> = listed
+        .iter()
+        .filter_map(|agent| agent["id"].as_str().map(str::to_owned))
+        .collect();
+    for id in &wanted {
+        if known.contains(id) {
+            continue;
+        }
+        match conn.ask("agent.tree", json!({"agent": id}))? {
+            Ok(tree) => {
+                for entry in tree["agents"].as_array().into_iter().flatten() {
+                    let agent = &entry["agent"];
+                    if let Some(id) = agent["id"].as_str()
+                        && known.insert(id.to_owned())
+                    {
+                        listed.push(agent.clone());
+                    }
+                }
+            }
+            Err(_) => {
+                seen.wanted.lock().unwrap().remove(id);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The roots the daemon says need the user, and the open questions of each, as `agent.trees`
@@ -1571,5 +1730,141 @@ mod tests {
         }
         assert_eq!(seen.gaps.load(Ordering::Relaxed), 1);
         assert_eq!(seen.last_seq.load(Ordering::Relaxed), 7);
+    }
+
+    /// A daemon on a socket of a throwaway folder that answers what the link asks, `agent.list`
+    /// only once `release` says so; `asked` hears each method as it comes, and the connection
+    /// that follows the events is kept in `events`, for the scenario to write to.
+    struct SlowDaemon {
+        _folder: tempfile::TempDir,
+        connect: Connect,
+        asked: std::sync::mpsc::Receiver<String>,
+        release: std::sync::mpsc::Sender<()>,
+        events: Arc<Mutex<Option<UnixStream>>>,
+    }
+
+    impl SlowDaemon {
+        fn start() -> SlowDaemon {
+            use std::io::{BufRead, Write};
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("daemon.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let (said, asked) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let released = Arc::new(Mutex::new(released));
+            let events: Arc<Mutex<Option<UnixStream>>> = Arc::default();
+            let watching = events.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let (said, released, watching) =
+                        (said.clone(), released.clone(), watching.clone());
+                    std::thread::spawn(move || {
+                        let mut writer = stream.try_clone().unwrap();
+                        for line in std::io::BufReader::new(stream).lines() {
+                            let Ok(line) = line else { return };
+                            let asked: Value = serde_json::from_str(&line).unwrap();
+                            let method = asked["method"].as_str().unwrap_or_default().to_owned();
+                            let _ = said.send(method.clone());
+                            let result = match method.as_str() {
+                                "events.watch" => {
+                                    *watching.lock().unwrap() = Some(writer.try_clone().unwrap());
+                                    json!({"after": 0})
+                                }
+                                "agent.list" => {
+                                    let _ = released.lock().unwrap().recv();
+                                    json!({"agents": []})
+                                }
+                                "agent.trees" => json!({"trees": [], "more": false}),
+                                _ => json!({}),
+                            };
+                            let answer = json!({"id": asked["id"], "result": result});
+                            if writeln!(writer, "{answer}").is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            let connect: Connect = Arc::new(move || UnixStream::connect(&path));
+            SlowDaemon {
+                _folder: folder,
+                connect,
+                asked,
+                release,
+                events,
+            }
+        }
+
+        /// Waits until the link asks `method`.
+        fn until_asked(&self, method: &str) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.asked.recv_timeout(left) {
+                    Ok(asked) if asked == method => return,
+                    Ok(_) => {}
+                    Err(_) => panic!("{method} was never asked"),
+                }
+            }
+        }
+
+        fn say(&self, event: Value) {
+            use std::io::Write;
+            let mut events = self.events.lock().unwrap();
+            let stream = events.as_mut().expect("the link follows the events");
+            writeln!(stream, "{}", json!({"event": event})).unwrap();
+        }
+    }
+
+    /// The next update of the link, at most `wait` later, skipping what `skip` says.
+    fn next_update(
+        updates: &mut UnboundedReceiver<Update>,
+        wait: Duration,
+        skip: impl Fn(&Update) -> bool,
+    ) -> Option<Update> {
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            match updates.try_recv() {
+                Ok(update) if skip(&update) => {}
+                Ok(update) => return Some(update),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        None
+    }
+
+    /// #1744: the shell is read again on a connection of its own, so that an event that comes
+    /// while a slow read runs is handled at once, not queued until the read ends.
+    #[test]
+    fn an_event_arriving_during_a_slow_refresh_is_shown_before_the_refresh_ends() {
+        let daemon = SlowDaemon::start();
+        let (mut updates, seen) = spawn(daemon.connect.clone());
+        // The first read of the shell waits in `agent.list`.
+        daemon.until_asked("agent.list");
+        daemon.say(json!({"seq": 1, "at": 0, "name": "update.changed",
+            "data": {"available": "9.9.9"}}));
+
+        let said = |update: &Update| matches!(update, Update::UpdateShown(shown) if shown["available"] == "9.9.9");
+        // What it says at its start aside: the event, or the read that ended first.
+        let first = next_update(&mut updates, Duration::from_secs(5), |update| {
+            !said(update) && !matches!(update, Update::Snapshot(..))
+        });
+        assert_eq!(
+            first,
+            Some(Update::UpdateShown(json!({"available": "9.9.9"}))),
+            "the event is handled while the read waits"
+        );
+        assert_eq!(
+            seen.snapshots.load(Ordering::Relaxed),
+            0,
+            "the read still runs"
+        );
+
+        daemon.release.send(()).unwrap();
+        let read = next_update(&mut updates, Duration::from_secs(5), |update| {
+            !matches!(update, Update::Snapshot(..))
+        });
+        assert!(read.is_some(), "the read ends after it");
     }
 }

@@ -504,22 +504,48 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(tree::trees(daemon, &asked)?)
         }
         "agent.list" => {
-            #[derive(serde::Deserialize)]
+            #[derive(serde::Deserialize, Default)]
             #[serde(deny_unknown_fields)]
             struct List {
                 #[serde(default)]
                 project: Option<String>,
+                /// The agents of the trees that are not over only, and the `ended` roots that
+                /// ended last: not every agent that ever ran (#1744).
+                #[serde(default)]
+                live: bool,
+                #[serde(default)]
+                ended: usize,
             }
-            let List { project } = match params {
-                Value::Null => List { project: None },
+            let List {
+                project,
+                live,
+                ended,
+            } = match params {
+                Value::Null => List::default(),
                 params => serde_json::from_value(params)?,
             };
-            let agents = daemon.read(Store::agents)?;
+            let mut agents = match live {
+                false => daemon.read(Store::agents)?,
+                true => daemon.read(|store| {
+                    let mut agents = store.live_tree_agents()?;
+                    agents.retain(|agent| !agent.id.contains('@'));
+                    if ended > 0 {
+                        // A session a live tree's agent led is listed with that tree already.
+                        let listed: HashSet<String> =
+                            agents.iter().map(|agent| agent.id.clone()).collect();
+                        let ended = store.ended_roots(project.as_deref(), ended)?;
+                        agents.extend(ended.into_iter().filter(|root| !listed.contains(&root.id)));
+                    }
+                    Ok(agents)
+                })?,
+            };
+            agents.retain(|a| project.as_ref().is_none_or(|p| &a.project == p));
             let elsewhere = crate::ghost::browsers_elsewhere(daemon);
+            // What each row says, read for all of them at once.
+            let known = tree::Known::of_summaries(daemon, &agents)?;
             Ok(json!({"agents": agents
                 .iter()
-                .filter(|a| project.as_ref().is_none_or(|p| &a.project == p))
-                .map(|agent| tree::summary_with(daemon, agent, &elsewhere))
+                .map(|agent| tree::summary_known(daemon, agent, &elsewhere, &known))
                 .collect::<Vec<_>>()}))
         }
         "agent.read" => {

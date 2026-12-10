@@ -912,3 +912,73 @@ fn routine_commands_round_trip() {
     let missing = user.run(&["routine", "show", "Tickets to review"]);
     assert!(!missing.status.success());
 }
+
+/// The ids of the roots `agent.trees` gives, as the window reads them (#1744).
+fn tree_roots(user: &User) -> Vec<String> {
+    user.call("agent.trees", json!({})).unwrap()["trees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tree| tree["status"]["agent"]["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The ids `agent.list` gives as the window asks it: the live trees, and the sessions that ended
+/// (#1744).
+fn listed_live(user: &User) -> Vec<String> {
+    user.call("agent.list", json!({"live": true, "ended": 50}))
+        .unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|agent| agent["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// #1744: a routine's session, started by the daemon with no user, is read as any root: listed
+/// live while it runs, and among the ended sessions once it ended.
+#[test]
+fn a_routine_s_sessions_are_listed_as_the_window_reads_them() {
+    let user = user();
+    project(&user);
+    add(
+        &user,
+        json!({"name": "Backlog", "prompt": HOLDING, "schedule": "every day 07:00",
+            "zone": "UTC", "mode": "auto"}),
+    );
+    add(
+        &user,
+        json!({"name": "Nightly", "prompt": NIGHTLY, "schedule": "every day 06:00",
+            "zone": "UTC"}),
+    );
+    move_clock_to(&user, "UTC", None, 6, 0);
+    let nightly = ended_run(&user, "Nightly")["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the nightly session ends", || {
+        agent(&user, &nightly)["state"] == "ended"
+    });
+    advance(&user, HOUR);
+    eventually("the backlog run", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "running")
+    });
+    let backlog = runs(&user, "Backlog")[0]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(
+        tree_roots(&user),
+        std::slice::from_ref(&backlog),
+        "the one that runs"
+    );
+    let listed = listed_live(&user);
+    assert!(listed.contains(&backlog), "{listed:?}");
+    assert!(listed.contains(&nightly), "the ended one too: {listed:?}");
+    let tree = user.call("agent.tree", json!({"agent": nightly})).unwrap();
+    assert_eq!(tree["agents"][0]["agent"]["title"], "Nightly", "{tree}");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}

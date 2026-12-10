@@ -2889,7 +2889,12 @@ messages, the oldest first, each cut at 600 characters.
 
 #### `agent.list`
 
-`{"project"?}`. Every agent, or the project's, in short as in `agent.tree`: `{"agents"}`.
+`{"project"?, "live"?, "ended"?}`. Every agent, or the project's, in short as in `agent.tree`:
+`{"agents"}`. With `live: true`, the agents of the trees that are not over only (a live agent and
+every agent under it, ended ones included, with the sessions its agents lead), and the roots that
+ended: each one still kept to be resumed, and the `ended` (0 when left out) that ended last among
+the others, the sessions an agent leads counted out. What the window shows, read in a few queries
+however many agents ever ran (#1744).
 
 #### `agent.trees`
 
@@ -2901,7 +2906,8 @@ reads on after it, even if that root has ended since. `hidden` is how many ended
 listing leaves out. A session an agent leads is in its launcher's tree, unless that tree is not
 listed (another `project`, or a launcher that ended in a live-only listing): it is then a root of
 its own, so that what it needs of the user is still said. `refused` when `before` is not a root agent. The pilot door's `agents_list` and
-`agent_status` are built on it.
+`agent_status` are built on it. A live-only listing reads the live trees alone, never the agents
+of the trees that are over.
 
 #### `agent.show`
 

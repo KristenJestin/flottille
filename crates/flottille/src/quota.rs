@@ -191,9 +191,17 @@ pub fn shown(daemon: &Daemon, agent: &Agent) -> Value {
         return Value::Null;
     }
     match daemon.read(|store| store.quota_wait(&agent.id)) {
-        Ok(Some(wait)) => {
+        Ok(wait) => shown_of(daemon, agent, wait.as_ref()),
+        _ => Value::Null,
+    }
+}
+
+/// [`shown`], of the wait read already (a list reads them all at once).
+pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Value {
+    match wait {
+        Some(wait) if !agent.is_child() => {
             // Nothing is resumed at an instant not read.
-            let resume = wait.reset_at.is_some() && resumes(daemon, &wait);
+            let resume = wait.reset_at.is_some() && resumes(daemon, wait);
             json!({"reset_at": wait.reset_at, "resume": resume, "limited_at": wait.limited_at})
         }
         _ => Value::Null,
