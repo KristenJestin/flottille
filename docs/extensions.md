@@ -1538,7 +1538,12 @@ the browser itself.
   disk cache, which no option carries), `--user-data-dir` (the profile, in the folder of the
   connection's browser, `browsers.rs`, which no other command reaches), `--output-dir` (the
   vault folder's `output/`), `--no-webmcp` (a page would otherwise add tools of its choosing to the
-  connection) and `--headless` unless shown. The command may give the program only `--browser`
+  connection) and `--headless` unless shown. The configuration says `headless` too, either way:
+  left unsaid, Playwright MCP runs headless on Linux wherever no `DISPLAY` is set, a Wayland
+  session's included (#1798); a shown Chrome also gets `--ozone-platform-hint=auto`, so it draws
+  on the session's own display server. The card says `shown` only once Chrome runs with no
+  `--headless` (nor `--ozone-platform=headless`) on its command line; Show that started one
+  headless anyway says why. The command may give the program only `--browser`
   (a Chromium: `chromium`, `chrome…`, `msedge…`), `--device`, `--mobile`, `--viewport-size`,
   `--user-agent`, `--timeout-action`, `--timeout-navigation`, `--timeout-settle`,
   `--console-level`, `--test-id-attribute`, `--snapshot-mode`, `--codegen`,
@@ -2185,7 +2190,13 @@ of the browser's (it has none), and nothing of the window reaches the page.
 - **The daemon looks itself**, after each of the agent's actions of the server, once the agent
   has its answer and under the same turn (no other call meets it), through the server it already
   drives: `browser_tabs` with `list` (the page's address and title) and `browser_take_screenshot`
-  with no file name, at once. Only at a browser that runs: Chrome runs on its profile (below).
+  with no file name, at once, once the page settled: its load done, then a quiet moment (300 ms
+  with nothing of the page changing, two seconds at most), waited by the daemon's own
+  `browser_run_code_unsafe` after the agent has its answer (#1799), with timers alone (a shown
+  window minimized or covered yields no frame), five seconds at most. A picture of one colour, a
+  page that has not painted yet, is taken again once a second later, and a blank one never
+  replaces the card's picture. Both after an agent's action alone: the window's refresh looks at
+  once. Only at a browser that runs: Chrome runs on its profile (below).
   Playwright starts a new browser at its next call, so a look, or the window's refresh, at one the
   user closed would open it again; none is sent, and no card is made of a browser that does not
   run. A picture the same as the last is no change, the daemon compares them itself. The

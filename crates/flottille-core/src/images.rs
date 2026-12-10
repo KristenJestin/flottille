@@ -256,6 +256,22 @@ fn decoded(mime: &str, bytes: &[u8]) -> Result<DynamicImage, Refused> {
     reader.decode().map_err(|_| Refused::Unreadable)
 }
 
+/// Whether the picture `bytes` (any type the `image` crate reads) is of one colour, each channel
+/// within a few steps of its first pixel's: a page not painted yet. One that does not decode is
+/// none.
+pub fn one_colour(bytes: &[u8]) -> bool {
+    let Ok(picture) = image::load_from_memory(bytes) else {
+        return false;
+    };
+    let picture = picture.to_rgb8();
+    let Some(first) = picture.pixels().next().copied() else {
+        return false;
+    };
+    picture
+        .pixels()
+        .all(|pixel| pixel.0.iter().zip(first.0).all(|(a, b)| a.abs_diff(b) <= 4))
+}
+
 /// A picture (png or jpeg) made a small JPEG `width` pixels wide at most, never enlarged, its
 /// proportions kept, and its size: a browser's picture in the window (#1691). Its size is read
 /// from its header first, and what is decoded is bounded as `fit_under` bounds it; `None` for
