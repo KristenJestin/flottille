@@ -379,6 +379,12 @@ async fn browser_state(
     }
 }
 
+/// Whether the browser `key` runs headless, as its Chrome says: `None` when none runs.
+async fn runs_headless(daemon: &Daemon, key: &str, leader: Option<u32>) -> Option<bool> {
+    let browser = crate::browsers::folder(&daemon.paths, key).ok()?;
+    super::adapters::headless_of(browser.profile(), leader).await
+}
+
 /// Whether a server of the connection runs, of any of its browsers.
 pub fn running(daemon: &Daemon, name: &str) -> bool {
     sessions_of(daemon, name)
@@ -2464,7 +2470,8 @@ pub async fn show(
     // runs headless, and Show then says why.
     let current = turn
         .as_ref()
-        .is_some_and(|running| running.display.is_some());
+        .is_some_and(|running| running.display.is_some())
+        && runs_headless(daemon, &key, leader).await != Some(true);
     if current == shown {
         return Ok(json!({"name": name, "session": session, "shown": shown}));
     }
@@ -2522,6 +2529,9 @@ pub async fn show(
         .filter(|url| super::adapters::web_address(url).is_some())
         .unwrap_or_else(|| "about:blank".to_owned());
     own_call(running, super::adapters::OPEN, json!({"url": url})).await;
+    // Given a display, Chrome may still have come up headless: then it is not shown, and said so.
+    let headless_anyway = headed && runs_headless(daemon, &key, running.leader).await == Some(true);
+    let headed = headed && !headless_anyway;
     views.change(name, session, |card| {
         card.lost = Some(super::views::lost(loaded));
     });
@@ -2530,7 +2540,13 @@ pub async fn show(
         false => "after you hid it",
     };
     refreshed(daemon, name, session, running, None, why).await;
-    let not_shown = running.headless.clone().filter(|_| shown);
+    let not_shown = match headless_anyway {
+        true => {
+            Some("its Chrome started headless though it was given the session's display".to_owned())
+        }
+        false => running.headless.clone(),
+    }
+    .filter(|_| shown);
     let said = match (headed, &not_shown) {
         (true, _) => format!(
             "The user showed the browser of the connection {name} on their screen: it was \
@@ -2595,6 +2611,29 @@ pub async fn refresh(daemon: &Arc<Daemon>, name: &str, session: &str) {
         refreshed(daemon, name, session, running, None, "refreshed").await;
     }
 }
+
+/// What the daemon runs in the server before it takes a picture of the page (its own call, never
+/// the agent's): the page's load, then a quiet moment with nothing of the page changing, two
+/// seconds at most, so that a page that paints after its load is pictured painted (#1799). Timers
+/// alone, never a frame: a shown window minimized or covered yields none (#1805).
+const SETTLED: &str = "async (page) => { \
+    await page.waitForLoadState('load', { timeout: 2000 }).catch(() => {}); \
+    await page.evaluate(() => new Promise((settled) => { \
+        const began = performance.now(); let changed = began; \
+        const seen = new MutationObserver(() => { changed = performance.now(); }); \
+        seen.observe(document, { subtree: true, childList: true, attributes: true, \
+            characterData: true }); \
+        const done = () => { seen.disconnect(); settled(); }; \
+        const look = () => { const now = performance.now(); \
+            if (now - changed >= 300 || now - began >= 2000) { done(); } \
+            else { setTimeout(look, 50); } }; \
+        setTimeout(look, 50); setTimeout(done, 2000); \
+    })).catch(() => {}); \
+    return 'settled'; }";
+/// The longest the wait for the page to settle may hold the browser's turn.
+const SETTLE_LIMIT: Duration = Duration::from_secs(5);
+/// How long the daemon waits before it looks again at a page that was still blank.
+const BLANK_AGAIN: Duration = Duration::from_secs(1);
 
 /// How long each of the daemon's own looks at a browser may take.
 const LOOK_LIMIT: Duration = Duration::from_secs(10);
@@ -2709,13 +2748,35 @@ async fn refreshed(
     // at one the user closed would reopen it.
     let live = browser_state(daemon, &key, running.leader).await == super::adapters::Session::Open;
     let before = output.as_deref().map(entries).unwrap_or_default();
-    let (tabs, shot) = match live {
+    // After an agent's action, the picture once the page painted: its load done and a quiet
+    // moment after (#1799). Never on the window's refresh, which comes every two seconds.
+    let after_action = by.is_some();
+    if live && after_action {
+        own_call_within(
+            running,
+            "browser_run_code_unsafe",
+            json!({"code": SETTLED}),
+            SETTLE_LIMIT,
+        )
+        .await;
+    }
+    let (tabs, mut shot) = match live {
         true => tokio::join!(
             own_call(running, "browser_tabs", json!({"action": "list"})),
             own_call(running, "browser_take_screenshot", json!({})),
         ),
         false => (None, None),
     };
+    // A page still blank is looked at once more, a moment later: after an agent's action alone.
+    if after_action
+        && shot
+            .as_ref()
+            .and_then(picture_of)
+            .is_some_and(|bytes| super::views::blank(&bytes))
+    {
+        tokio::time::sleep(BLANK_AGAIN).await;
+        shot = own_call(running, "browser_take_screenshot", json!({})).await;
+    }
     // Under the turn: no file of the agent's was written meanwhile.
     if let Some(output) = &output {
         for made in entries(output).difference(&before) {
@@ -2728,6 +2789,13 @@ async fn refreshed(
         .map(|said| super::adapters::page_of(&said))
         .unwrap_or_default();
     let picture = shot.as_ref().and_then(picture_of);
+    // Blank still: it never replaces the picture the card shows.
+    let picture = picture.filter(|bytes| {
+        !super::views::blank(bytes)
+            || views
+                .card(name, session)
+                .is_none_or(|card| card.picture.is_none())
+    });
     // Decoded and made small off the daemon's threads: 20 to 35 ms for a real page.
     let picture = match picture {
         Some(bytes) => tokio::task::spawn_blocking(move || thumbnail(&bytes))
@@ -2737,7 +2805,11 @@ async fn refreshed(
         None => None,
     };
     let root = by.map(|grant| crate::tree::root_of(daemon, &grant.agent));
-    let shown = running.display.is_some();
+    // Shown is a window that runs: Chrome's own command line says it, not what was asked.
+    let shown = match runs_headless(daemon, &key, running.leader).await {
+        Some(headless) => !headless,
+        None => running.display.is_some(),
+    };
     let now = flottille_core::store::now_ms() as u64;
     // No browser runs: no card is made of it, and one that is there is the watch's to end.
     let changed = live
