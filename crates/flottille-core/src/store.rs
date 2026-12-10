@@ -1176,6 +1176,11 @@ const MIGRATIONS: &[&str] = &[
     INSERT INTO unanswered_since (at)
         VALUES (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));
 ",
+    "
+    -- The sessions an agent launched, found from it: a tree is read by its own agents, not by a
+    -- scan of every agent for each one it reaches (#1744).
+    CREATE INDEX agents_by_launcher ON agents (launched_by);
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -1922,23 +1927,13 @@ impl Store {
     /// other machines' agents among them. One query, however many agents ended in trees that are
     /// over.
     pub fn live_tree_agents(&self) -> Result<Vec<Agent>> {
-        self.agents_below(
-            "SELECT id FROM agents WHERE state NOT IN ('ended', 'failed') AND id NOT LIKE '%@%'",
-            None,
-        )
+        self.agents_below(LIVE_SEEDS, None)
     }
 
     /// The agents `seeds` (a query of ids, of `?1` when `seed` is given) name and those below
     /// them, as a tree holds them.
     fn agents_below(&self, seeds: &str, seed: Option<&str>) -> Result<Vec<Agent>> {
-        let mut statement = self.connection.prepare_cached(&format!(
-            "WITH RECURSIVE tree(id) AS ({seeds} UNION \
-             SELECT a.id FROM agents a JOIN tree t ON a.parent = t.id \
-             OR (a.led = 1 AND a.launched_by = t.id AND a.id NOT LIKE '%@%' \
-             AND (a.parent IS NULL OR a.parent LIKE '%@%'))) \
-             SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT id FROM tree) \
-             ORDER BY created_at, id"
-        ))?;
+        let mut statement = self.connection.prepare_cached(&agents_below_sql(seeds))?;
         let rows = statement.query_map(rusqlite::params_from_iter(seed), agent_row)?;
         rows.map(|row| row?).collect()
     }
@@ -6445,6 +6440,23 @@ fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
         read_at: row.get(8)?,
         resolved: row.get::<_, i64>(9)? != 0,
     })
+}
+
+/// The seeds of [`Store::live_tree_agents`]: the agents of this machine not in a final state.
+const LIVE_SEEDS: &str =
+    "SELECT id FROM agents WHERE state NOT IN ('ended', 'failed') AND id NOT LIKE '%@%'";
+
+/// The query of [`Store::agents_below`]: each step follows the children of what it reached, and
+/// the sessions its agents lead.
+fn agents_below_sql(seeds: &str) -> String {
+    format!(
+        "WITH RECURSIVE tree(id) AS ({seeds} UNION \
+         SELECT a.id FROM agents a JOIN tree t ON a.parent = t.id \
+         OR (a.led = 1 AND a.launched_by = t.id AND a.id NOT LIKE '%@%' \
+         AND (a.parent IS NULL OR a.parent LIKE '%@%'))) \
+         SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT id FROM tree) \
+         ORDER BY created_at, id"
+    )
 }
 
 fn event_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Event>> {
@@ -11722,5 +11734,52 @@ mod tests {
         assert!(store.ghost("bb", "t1").unwrap().is_some());
         store.forget_machine_sessions_except(&[]).unwrap();
         assert_eq!(store.ghost("bb", "t1").unwrap(), None);
+    }
+
+    /// #1744: a tree is read by its own agents, never by a scan of every agent the store holds
+    /// for each one it reaches: 20,000 ended agents beside a tree of 1,001 cost it nothing.
+    #[test]
+    fn a_tree_is_read_without_a_scan_of_every_agent() {
+        let store = Store::open_in_memory().unwrap();
+        let insert = |id: &str, state: &str, parent: Option<&str>, launched_by: Option<&str>| {
+            store
+                .connection
+                .execute(
+                    "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+                     updated_at, instructions, tools, parent, depth, launched_by, led) \
+                     VALUES (?1, 'claude', 'lead', 'app', '/app', ?2, 1, 1, '', '[]', ?3, ?4, ?5, ?6)",
+                    params![
+                        id,
+                        state,
+                        parent,
+                        u64::from(parent.is_some()),
+                        launched_by,
+                        launched_by.is_some()
+                    ],
+                )
+                .unwrap();
+        };
+        store.connection.execute_batch("BEGIN").unwrap();
+        for n in 0..20_000 {
+            insert(&format!("old{n:05}"), "ended", None, None);
+        }
+        insert("r1", "idle", None, None);
+        for n in 0..999 {
+            insert(&format!("c{n:03}"), "ended", Some("r1"), None);
+        }
+        // A session the root leads, in its tree.
+        insert("led1", "ended", None, Some("r1"));
+        store.connection.execute_batch("COMMIT").unwrap();
+
+        for (seeds, seed) in [("SELECT ?1", Some("r1")), (LIVE_SEEDS, None)] {
+            let mut statement = store.connection.prepare(&agents_below_sql(seeds)).unwrap();
+            let read = statement
+                .query_map(rusqlite::params_from_iter(seed), |_| Ok(()))
+                .unwrap()
+                .count();
+            assert_eq!(read, 1_001, "{seeds}");
+            let scanned = statement.get_status(rusqlite::StatementStatus::FullscanStep);
+            assert!(scanned < 5_000, "{seeds}: {scanned} rows scanned");
+        }
     }
 }
