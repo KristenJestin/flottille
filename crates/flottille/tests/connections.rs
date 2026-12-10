@@ -4613,7 +4613,7 @@ const LOCKED: [&str; 7] = [
 ];
 
 /// The fake Playwright MCP 0.0.86, at `version`, with its default tools and the locked ones.
-fn playwright(version: &str) -> Value {
+pub(crate) fn playwright(version: &str) -> Value {
     let tool = |name: &str, properties: Value| {
         json!({"name": name, "description": format!("{name} of the browser."),
             "inputSchema": {"type": "object", "properties": properties,

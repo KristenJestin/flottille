@@ -142,6 +142,10 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("vault edit", Window(&["vault.set"])),
     ("vault remove", Window(&["vault.remove"])),
     ("vault share", Window(&["vault.share"])),
+    (
+        "vault provide",
+        Script("a socket the processes of a lent entry read: no one acts on it"),
+    ),
     // ── Workspaces ───────────────────────────────────────────────────────────────────────────
     ("workspace create", Window(&["workspace.create"])),
     ("workspace list", Window(&["workspace.list"])),
@@ -237,6 +241,10 @@ pub const COMMANDS: &[(&str, Place)] = &[
     (
         "read-page",
         Script("the web tool's page reader, run by Flottille for an agent"),
+    ),
+    (
+        "browser-network",
+        Script("holds the network of a connection's browser, run by the daemon"),
     ),
     (
         "mcp",
