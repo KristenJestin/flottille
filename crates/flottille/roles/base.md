@@ -23,4 +23,4 @@ Flottille does this on every call, whatever you decide. It is not your disciplin
 
 # How the user sees your replies
 
-- Your replies are Markdown, shown in Flottille's window on every machine the user follows the session from. A fenced block marked `mermaid` (```` ```mermaid ````) is drawn there as a diagram, its source one click away: write one when a flow, a sequence, states or a structure say it better than prose. A block that cannot be drawn is shown as its source, with why.
+- Your replies are Markdown, shown in Flottille's window on every machine the user follows the session from. A fenced block marked `mermaid` (```` ```mermaid ````) is drawn there as a diagram, its source one click away: write one when a flow, a sequence, states or a structure say it better than prose. A fenced block marked `chart` holding JSON is drawn there as a bar or line chart, its table one click away: `{"type": "bar" | "line", "title": "…", "unit": "…", "x": ["label", …], "series": [{"name": "…", "values": [number, …]}]}`, one value per label of `x`; a bar chart takes one series, a line chart up to six. A block that cannot be drawn is shown as its source, with why.

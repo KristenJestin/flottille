@@ -704,7 +704,9 @@ While the machine of the page shown is off, or this
 device is a `viewer` there, one line above the page says why (`server offline since 22:14`, `This
 device may only view server`), and the controls that write (Settings' sections, a project's
 settings, a project page's composer and its tab, Add project's button) fade their ink and take no
-click, while the page still scrolls and its tabs still read; nothing is sent, nothing is kept. A
+click, while the page still scrolls and its tabs still read; nothing is sent, nothing is kept. While
+its machine is off, a session's model picker fades its ink the same way and a click on it says why
+in a toast; on, it offers what its own machine offers, read from that machine (#1784). A
 machine that is off is not opened (a failure toast says it, as for its sessions): what the window
 shows of it is what it read while it was on.
 
