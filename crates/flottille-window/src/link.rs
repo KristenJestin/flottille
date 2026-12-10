@@ -152,12 +152,17 @@ pub enum Update {
     /// Where workspaces go was chosen (a project's own when it names one, the default of every
     /// project when `None`), from any client: the sections read it again.
     WorkspacesFolderChanged { project: Option<String> },
+    /// What rings, or when, was changed, from any client: the tab, the project's section and the
+    /// bell's Do not disturb read it again.
+    NotificationSettingsChanged,
     /// An agent created or changed a ticket or a pull request.
     Forged(model::Forged),
     /// An agent said something, reported, or was woken: news for its session.
     News(model::News),
     /// An agent handed the user a link: a toast offers it.
     Link(model::LinkShown),
+    /// The daemon rang a notification in this window, which is focused: a toast tells it.
+    Rang(model::Rang),
     /// An agent was told something (`agent.prompted`): it ends the row of links it was sharing.
     Prompted(String),
     /// An item of the project changed (`item.*`, which names it), or what it declares
@@ -166,6 +171,9 @@ pub enum Update {
         project: String,
         item: Option<crate::items::ItemKey>,
     },
+    /// A routine of the project changed, a run of it ended, or a result of it was opened: the
+    /// Routines tab reads them again.
+    Routines { project: String },
     /// A part of Flottille the window draws in its places was switched or changed what it keeps
     /// (`extension.changed`, `spec.*`), or a project changed: what it shows is read again.
     Extensions,
@@ -611,6 +619,12 @@ fn follow(
         if let Some(link) = model::LinkShown::of(event) {
             let _ = updates.unbounded_send(Update::Link(link));
         }
+        if let Some(project) = routines_of(event) {
+            let _ = updates.unbounded_send(Update::Routines { project });
+        }
+        if let Some(rang) = model::Rang::of(event) {
+            let _ = updates.unbounded_send(Update::Rang(rang));
+        }
         if let Some((project, item)) = items_of(event) {
             let _ = updates.unbounded_send(Update::Items { project, item });
         }
@@ -652,6 +666,17 @@ fn follow(
             }
         }
     }
+}
+
+/// The project whose routines an event says changed: a routine changed, a run ended or a result
+/// was opened.
+fn routines_of(event: &Event) -> Option<String> {
+    matches!(
+        event.name.as_str(),
+        "routine.changed" | "routine.ran" | "routine.opened"
+    )
+    .then(|| event.data["project"].as_str().map(str::to_owned))
+    .flatten()
 }
 
 /// The project whose pull requests and tickets an event says changed, and the item when it names
@@ -744,6 +769,7 @@ fn settings_changed(event: &Event) -> Option<Update> {
         "workspaces_folder.changed" => Update::WorkspacesFolderChanged {
             project: text("project"),
         },
+        "notifications.settings_changed" => Update::NotificationSettingsChanged,
         "vault.changed" => Update::VaultChanged,
         "signin.changed" => Update::ProgramSignIn {
             program: text("program").unwrap_or_default(),
@@ -847,7 +873,8 @@ pub(crate) fn matters(event: &Event) -> bool {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
         // The notification centre: a notification came, was read or was answered, in any client.
-        Some("notifications") => true,
+        // (What rings, or when, is a setting the settings views follow, not a notification.)
+        Some("notifications") => name != "notifications.settings_changed",
         // A request for a vault entry marks its session and rings the bell until it is answered.
         Some("vault") => matches!(name, "vault.asked" | "vault.ask_answered"),
         // A subscription opening or ending moves the session from waiting to rest.
@@ -981,6 +1008,17 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
         subscriptions: &subscriptions,
     });
     snapshot.set_notifications(&notifications);
+    // A daemon that does not know the method says nothing of it: the machine shown may be older.
+    snapshot.desktop_why = conn
+        .ask("notifications.status", json!({}))?
+        .ok()
+        .filter(|status| status["desktop"]["shows"] == false)
+        .map(|status| {
+            status["desktop"]["why"]
+                .as_str()
+                .unwrap_or("no notification server answers")
+                .to_owned()
+        });
     snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
     Ok(snapshot)
 }

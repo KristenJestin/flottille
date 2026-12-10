@@ -54,6 +54,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     agents::forget_kept_sessions(daemon);
     crate::inactive::check(daemon);
     crate::quota::check(daemon);
+    crate::routines::check(daemon);
     crate::unanswered::check(daemon);
     crate::models::check(daemon);
     forget_runs(daemon);

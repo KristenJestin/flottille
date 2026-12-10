@@ -276,6 +276,22 @@ pub const METHODS: &[(&str, Class)] = &[
     ("inbox.list", Read),
     ("notifications.list", Read),
     ("notifications.read", Drive),
+    ("notifications.status", Read),
+    ("notifications.settings", Read),
+    ("notifications.set_settings", Drive),
+    // The window's toast it could not draw, told by the window it was for.
+    ("notifications.unshown", Local),
+    // The window's own presence, told on the connection it keeps: only a window of this machine.
+    ("presence.set", Local),
+    ("routine.list", Read),
+    ("routine.show", Read),
+    ("routine.add", Drive),
+    ("routine.edit", Drive),
+    ("routine.run", Drive),
+    ("routine.pause", Drive),
+    ("routine.resume", Drive),
+    ("routine.remove", Drive),
+    ("routine.open", Drive),
     ("usage.stats", Read),
     ("provider.list", Read),
     ("provider.enable", Drive),
@@ -310,6 +326,7 @@ pub const LAUNCHES: &[&str] = &[
     "spec.from_ticket",
     "spec.develop",
     "review.start",
+    "routine.run",
 ];
 
 /// Whether `method` starts an agent's process.
