@@ -4265,7 +4265,7 @@ fn an_entry_bound_to_plain_http_on_another_host_is_refused_for_a_sign_in() {
         .into_iter()
         .find(|entry| entry.name == "intranet-test")
         .unwrap();
-    kept.url = Some("http://intranet.example.test/login".into());
+    kept.urls = vec!["http://intranet.example.test/login".into()];
     store.put_vault_entry(&kept).unwrap();
     drop(store);
     let said = refused(mcp.call(
