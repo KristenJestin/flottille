@@ -55,13 +55,17 @@ use crate::{now_ms, write_log};
 /// The modal state of a file chooser open, as Playwright says it.
 const CHOOSER: &str = "- [File chooser]: can be handled by browser_file_upload";
 
-/// The pictures a screenshot answers, one per page: a page that changes changes its picture.
+/// The pictures a screenshot answers, one per page: a page that changes changes its picture; each
+/// a colour with a dot, a painted page (one of a single colour is a page not painted yet, #1799).
 const PAGE_PICTURES: [&str; 4] = [
-    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4IScHRwzEcQCxYxBBO0tjggAAAABJRU5ErkJggg==",
-    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOQW2ADRwzEcQCUow+hIao+JAAAAABJRU5ErkJggg==",
-    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGPQcDsBRwzEcQDuAxNhCgfYUQAAAABJRU5ErkJggg==",
-    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGO4s0UEjhiI4wAAt1IaQae+LuwAAAAASUVORK5CYII=",
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAGElEQVR4nGM4IScHRwxA/OvXLwQHRQaOAPHNEisJLFqDAAAAAElFTkSuQmCC",
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAGElEQVR4nGOQW2ADRwxA/OvXLwQHRQaOANcpEZUxquU7AAAAAElFTkSuQmCC",
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAGElEQVR4nGPQsDkBRwxA/OvXLwQHRQaOABo2FIMs7zF9AAAAAElFTkSuQmCC",
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAGUlEQVR4nGO4s0UEjhiA+NevXwgOigwcAQDiXhuL5ZZoSQAAAABJRU5ErkJggg==",
 ];
+
+/// A page that has not painted yet: white, 4×4.
+const BLANK_PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGP4jwQYiOMAANuQL9FuRbCyAAAAAElFTkSuQmCC";
 
 /// The server's browser, while one runs.
 struct Running {
@@ -141,6 +145,10 @@ impl Playwright {
         // The page an action leads to, as the script says it.
         if answer["page"].is_object() {
             held["page"] = answer["page"].clone();
+            // A page an action leads to that paints its content late (#1799).
+            if let Some(late) = held["page"]["paints_after_ms"].as_u64() {
+                held["page"]["painted_at"] = json!(now_ms() + late);
+            }
         }
         if answer["error"].is_string() || answer["sleep_ms"].is_u64() || answer["big"].is_object() {
             self.keep(&held);
@@ -165,6 +173,9 @@ impl Playwright {
                 let landed = page["lands_on"].as_str().unwrap_or(&url).to_owned();
                 let title = page["title"].as_str().unwrap_or("Page").to_owned();
                 held["page"] = json!({"url": landed, "title": title});
+                if let Some(late) = page["paints_after_ms"].as_u64() {
+                    held["page"]["painted_at"] = json!(now_ms() + late);
+                }
                 // A page loaded afresh empties the form.
                 if let Some(form) = login["form"].as_str()
                     && let Some(mut filled) = read_json(form)
@@ -196,6 +207,14 @@ impl Playwright {
                     }
                     write_log(&self.log, json!({"event": "state", "action": "load"}));
                     Some(text("### Result\n\"loaded\""))
+                } else if code.contains("MutationObserver") {
+                    // The daemon's wait for the page to settle (#1799): until it painted, two
+                    // seconds at most.
+                    let painted = held["page"]["painted_at"].as_u64().unwrap_or(0);
+                    let wait = painted.saturating_sub(now_ms()).min(2000);
+                    std::thread::sleep(Duration::from_millis(wait));
+                    write_log(&self.log, json!({"event": "settle", "at": now_ms()}));
+                    Some(text("### Result\n\"settled\""))
                 } else if code.contains("page.url()") {
                     write_log(&self.log, json!({"event": "address"}));
                     let read = json!({"url": held["page"]["url"]}).to_string();
@@ -395,8 +414,16 @@ impl Playwright {
     fn shot(&self, held: &Value) -> Value {
         use base64::Engine as _;
         let url = held["page"]["url"].as_str().unwrap_or("about:blank");
-        let picture =
-            PAGE_PICTURES[url.bytes().map(usize::from).sum::<usize>() % PAGE_PICTURES.len()];
+        // A page not painted yet is a white picture (#1799).
+        let painted = held["page"]["painted_at"]
+            .as_u64()
+            .is_none_or(|at| now_ms() >= at);
+        let picture = match painted {
+            true => {
+                PAGE_PICTURES[url.bytes().map(usize::from).sum::<usize>() % PAGE_PICTURES.len()]
+            }
+            false => BLANK_PICTURE,
+        };
         let mut said = "### Result\n".to_owned();
         if let Some(output) = &self.output {
             let _ = std::fs::create_dir_all(output);

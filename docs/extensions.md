@@ -2188,7 +2188,11 @@ of the browser's (it has none), and nothing of the window reaches the page.
 - **The daemon looks itself**, after each of the agent's actions of the server, once the agent
   has its answer and under the same turn (no other call meets it), through the server it already
   drives: `browser_tabs` with `list` (the page's address and title) and `browser_take_screenshot`
-  with no file name, at once. Only at a browser that runs: Chrome runs on its profile (below).
+  with no file name, at once, once the page settled: its load done, then a quiet moment (300 ms
+  with nothing of the page changing, two seconds at most), waited by the daemon's own
+  `browser_run_code_unsafe` after the agent has its answer (#1799). A picture of one colour, a
+  page that has not painted yet, is taken again once a second later, and a blank one never
+  replaces the card's picture. Only at a browser that runs: Chrome runs on its profile (below).
   Playwright starts a new browser at its next call, so a look, or the window's refresh, at one the
   user closed would open it again; none is sent, and no card is made of a browser that does not
   run. A picture the same as the last is no change, the daemon compares them itself. The

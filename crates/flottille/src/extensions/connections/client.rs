@@ -2612,6 +2612,25 @@ pub async fn refresh(daemon: &Arc<Daemon>, name: &str, session: &str) {
     }
 }
 
+/// What the daemon runs in the server before it takes a picture of the page (its own call, never
+/// the agent's): the page's load, then a quiet moment with nothing of the page changing, two
+/// seconds at most, so that a page that paints after its load is pictured painted (#1799).
+const SETTLED: &str = "async (page) => { \
+    await page.waitForLoadState('load', { timeout: 2000 }).catch(() => {}); \
+    await page.evaluate(() => new Promise((settled) => { \
+        const began = performance.now(); let changed = began; \
+        const seen = new MutationObserver(() => { changed = performance.now(); }); \
+        seen.observe(document, { subtree: true, childList: true, attributes: true, \
+            characterData: true }); \
+        const look = () => { const now = performance.now(); \
+            if (now - changed >= 300 || now - began >= 2000) { seen.disconnect(); settled(); } \
+            else { setTimeout(look, 50); } }; \
+        requestAnimationFrame(() => setTimeout(look, 50)); \
+    })).catch(() => {}); \
+    return 'settled'; }";
+/// How long the daemon waits before it looks again at a page that was still blank.
+const BLANK_AGAIN: Duration = Duration::from_secs(1);
+
 /// How long each of the daemon's own looks at a browser may take.
 const LOOK_LIMIT: Duration = Duration::from_secs(10);
 /// How often the browser the window shows is looked at, to see whether it ended.
@@ -2725,13 +2744,26 @@ async fn refreshed(
     // at one the user closed would reopen it.
     let live = browser_state(daemon, &key, running.leader).await == super::adapters::Session::Open;
     let before = output.as_deref().map(entries).unwrap_or_default();
-    let (tabs, shot) = match live {
+    // The picture once the page painted: its load done and a quiet moment after (#1799).
+    if live {
+        own_call(running, "browser_run_code_unsafe", json!({"code": SETTLED})).await;
+    }
+    let (tabs, mut shot) = match live {
         true => tokio::join!(
             own_call(running, "browser_tabs", json!({"action": "list"})),
             own_call(running, "browser_take_screenshot", json!({})),
         ),
         false => (None, None),
     };
+    // A page still blank is looked at once more, a moment later.
+    if shot
+        .as_ref()
+        .and_then(picture_of)
+        .is_some_and(|bytes| super::views::blank(&bytes))
+    {
+        tokio::time::sleep(BLANK_AGAIN).await;
+        shot = own_call(running, "browser_take_screenshot", json!({})).await;
+    }
     // Under the turn: no file of the agent's was written meanwhile.
     if let Some(output) = &output {
         for made in entries(output).difference(&before) {
@@ -2744,6 +2776,13 @@ async fn refreshed(
         .map(|said| super::adapters::page_of(&said))
         .unwrap_or_default();
     let picture = shot.as_ref().and_then(picture_of);
+    // Blank still: it never replaces the picture the card shows.
+    let picture = picture.filter(|bytes| {
+        !super::views::blank(bytes)
+            || views
+                .card(name, session)
+                .is_none_or(|card| card.picture.is_none())
+    });
     // Decoded and made small off the daemon's threads: 20 to 35 ms for a real page.
     let picture = match picture {
         Some(bytes) => tokio::task::spawn_blocking(move || thumbnail(&bytes))

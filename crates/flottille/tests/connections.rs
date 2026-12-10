@@ -7302,6 +7302,77 @@ fn a_link_in_the_connections_state_folder_is_not_followed_at_start() {
 
 // ── The browser view (#1691) ─────────────────────────────────────────────────────────────────
 
+/// Whether a card's picture (a JPEG in base64) is of one colour: a page not painted yet.
+fn blank(picture: &str) -> bool {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(picture)
+        .unwrap();
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let first = *image.get_pixel(0, 0);
+    image
+        .pixels()
+        .all(|pixel| pixel.0.iter().zip(first.0).all(|(a, b)| a.abs_diff(b) <= 8))
+}
+
+#[test]
+fn a_page_that_paints_its_content_after_its_load_shows_its_content_in_the_thumbnail() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // A single-page application: white for a moment after its load.
+    script["pages"]["https://shop.example.com/products"]["paints_after_ms"] = json!(800);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    let card = server_card(&user, &id);
+    assert!(!blank(card["picture"].as_str().unwrap()), "{card}");
+}
+
+#[test]
+fn a_blank_picture_never_replaces_the_last_one_shown() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // The basket a click leads to stays white longer than the look waits.
+    script["answers"]["browser_click"]["page"] = json!({"url": "https://shop.example.com/basket",
+        "title": "Basket", "paints_after_ms": 20000});
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    let before = server_card(&user, &id)["picture"].clone();
+    assert!(!blank(before.as_str().unwrap()));
+    click_buy(&mcp);
+    eventually("the look after the click", || {
+        server_card(&user, &id)["title"] == "Basket"
+    });
+    // Looked at again once, later: still white, so the last picture stays.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(server_card(&user, &id)["picture"], before);
+}
+
+#[test]
+fn the_agent_s_action_answers_before_its_picture_is_taken() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"]["https://shop.example.com/products"]["paints_after_ms"] = json!(1500);
+    let (id, mcp) = browser_ready(&user, &script);
+    let began = std::time::Instant::now();
+    open_page(&mcp, None);
+    // The agent has its answer before the page painted: the look waits after it.
+    assert!(
+        began.elapsed() < Duration::from_millis(1400),
+        "{:?}",
+        began.elapsed()
+    );
+    let card = server_card(&user, &id);
+    assert!(!blank(card["picture"].as_str().unwrap()));
+    let settled = logged(&user, "browser", "settle")
+        .pop()
+        .expect("the look waited");
+    let navigated = logged(&user, "browser", "call")
+        .into_iter()
+        .find(|call| call["tool"] == "browser_navigate")
+        .unwrap();
+    assert!(settled["at"].as_u64() >= navigated["end_ms"].as_u64());
+}
+
 #[test]
 fn a_session_with_an_open_browser_has_its_card() {
     let user = user();
