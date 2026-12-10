@@ -280,8 +280,8 @@ the wrong code first).
     its close button and a click outside close it, and the window is where it was; an edit inside
     opens its own dialog above it, which Escape closes first. A project's settings are the same
     modal. Settings' tabs are these eight, across the top, in this order: Agents, Approvals, Features, Notifications, Vault,
-    Machines, Usage, General (layout A, #1145; Notifications comes with 0.5, the seven others are
-    there). **A new part is a section of one of them until it grows sections of its own**: then
+    Machines, Usage, General (layout A, #1145; Notifications
+    #1003). **A new part is a section of one of them until it grows sections of its own**: then
     it may become a tab, when it is a subject the user goes to on its own, as Machines (Remote:
     whether it is on, the hub, the devices, the addresses) and Usage did. On a row, a switch is
     for what is on or off, a segmented choice for two to four values that exclude each other (a

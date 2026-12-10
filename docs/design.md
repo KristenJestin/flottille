@@ -1781,7 +1781,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   once it closes (Escape, its close button, a click outside), its title and the machine's picker
   in its header, and an edit inside opens its own dialog above it, which Escape closes first. Its
   tabs are by subject, across the top (`reference/gpui.md`, rule 13; layout A):
-  **Agents**, **Approvals**, **Features**, **Notifications** (with 0.5), **Vault**, **Machines**,
+  **Agents**, **Approvals**, **Features**, **Notifications**, **Vault**, **Machines**,
   **Usage** and **General**, one shown at a time, as in a project's settings. It opens on Agents;
   a link to a section opens its tab with the section in view (an old link to General's machines
   section, `general#machines`, opens Machines). A new part is a section of one of these tabs
