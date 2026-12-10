@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flottille_core::secrets;
-use flottille_core::vault::{self as uses, use_said};
+use flottille_core::vault as uses;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
@@ -1108,13 +1108,12 @@ pub async fn perform(
         });
     let this = uses::connection(name);
     let entry_of = match found {
-        Some(found) if found.bound.as_deref() == Some(&this) => found,
-        Some(found) if found.bound.is_some() => {
-            let own = found.bound.unwrap_or_default();
+        Some(found) if found.bound.contains(&this) => found,
+        Some(found) if !found.bound.is_empty() => {
             return Outcome::Refused(format!(
                 "refused: the vault entry {entry} is bound to {} and serves no other use: login \
                  takes an entry bound to the connection {name}",
-                use_said(&own).unwrap_or(own.clone())
+                uses::uses_said(&found.bound)
             ));
         }
         Some(_) => {
@@ -1137,7 +1136,8 @@ pub async fn perform(
     // Always the entry's own URL: without one, agent-browser fills whatever page is open, which
     // the agent chose; and a page of the agent's, even on the entry's site, may redirect the
     // fill elsewhere.
-    let Some(own) = entry_of.url.clone() else {
+    // Its first URL, the one its login page is.
+    let Some(own) = entry_of.urls.first().cloned() else {
         return Outcome::Refused(format!(
             "refused: the vault entry {entry} has no URL: login signs in on the entry's own site \
              alone, which the user sets in Settings, Vault"
@@ -1852,20 +1852,30 @@ async fn credential(daemon: &Daemon, login: &Login, page: Option<&str>) -> Resul
     let this = uses::connection(&login.connection);
     let entry = entries
         .into_iter()
-        .find(|entry| entry.name == login.entry && entry.bound.as_deref() == Some(&this))
+        .find(|entry| entry.name == login.entry && entry.bound.contains(&this))
         .ok_or_else(|| {
             format!(
                 "the vault entry {} is no longer this connection's",
                 login.entry
             )
         })?;
-    let own = entry.url.as_deref().and_then(site);
+    // Any of the entry's URLs counts: its site is the page's.
     let asked = page.and_then(site);
-    if own.is_none() || own != asked {
+    let own: Vec<String> = entry.urls.iter().filter_map(|url| site(url)).collect();
+    let url = entry
+        .urls
+        .iter()
+        .find(|url| asked.is_some() && site(url) == asked)
+        .cloned();
+    if url.is_none() {
+        let sites = own.join(", ");
         return Err(format!(
             "the vault entry {} is given only to a page of its site, {}, not to {}",
             login.entry,
-            own.as_deref().unwrap_or("which it has none of"),
+            match own.is_empty() {
+                true => "which it has none of",
+                false => sites.as_str(),
+            },
             asked
                 .as_deref()
                 .unwrap_or("a page agent-browser did not name")
@@ -1878,7 +1888,7 @@ async fn credential(daemon: &Daemon, login: &Login, page: Option<&str>) -> Resul
     // A secret gone says so already ("the keyring no longer holds the secret of …").
     let secret = crate::vault::secret(daemon, &login.project, &this, &login.entry).await?;
     secrets::add_vault_login(Some(&username), &secret);
-    Ok(json!({"username": username, "password": secret, "url": entry.url}))
+    Ok(json!({"username": username, "password": secret, "url": url}))
 }
 
 // ── The plugin ───────────────────────────────────────────────────────────────────────────────
