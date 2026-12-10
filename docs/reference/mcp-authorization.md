@@ -138,7 +138,7 @@ client may not assume it gets one. An invalid or expired token is answered `401`
 
 - The tokens (access, refresh, their expiry, the client id and secret, the issuer, the token
   endpoint and the resource) are **one vault entry bound to the connection**
-  (`docs/vault.md`, "Bound to one use"): `<name>.oauth`, `for = "connection:<name>"`, every
+  (`docs/vault.md`, "Bound to its uses"): `<name>.oauth`, `for = "connection:<name>"`, every
   project's. In the system's keyring, never in a file nor the store; no method, event, log or
   error says them, and each token is masked in everything the daemon stores and shows from the
   moment it is received (and again from the keyring at each start of the daemon).

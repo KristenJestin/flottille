@@ -2513,9 +2513,20 @@ pub async fn receive(
         let entry = flottille_core::vault::Entry {
             name: name.clone(),
             project: copy.entry["project"].as_str().map(str::to_owned),
-            bound: copy.entry["for"].as_str().map(str::to_owned),
+            // All its uses, or the one an older machine says in `for`.
+            bound: match copy.entry["uses"].as_array() {
+                Some(uses) => uses
+                    .iter()
+                    .filter_map(|bound| bound.as_str().map(str::to_owned))
+                    .collect(),
+                None => copy.entry["for"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+            },
             description: None,
-            url: None,
+            urls: Vec::new(),
             username: None,
             updated_at: 0,
             shared_from: None,

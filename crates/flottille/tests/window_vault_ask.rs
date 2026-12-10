@@ -476,6 +476,8 @@ fn the_vault_form_shows_the_binding_and_its_host(cx: &mut TestAppContext) {
     let user = user();
     let id = session(&user, "sign in to the shop");
     let (shell, cx) = window(&user, cx);
+    // Tall enough for the whole form, which scrolls on a shorter screen: its uses come last.
+    cx.simulate_resize(size(px(1440.), px(1100.)));
     let (_, at) = waiting_card(&user, &shell, &id, cx);
 
     // A login's entry: the login reads it for the agent's project, so it is that project's.
@@ -495,7 +497,7 @@ fn the_vault_form_shows_the_binding_and_its_host(cx: &mut TestAppContext) {
     assert!(!has("vault-connection-note", cx), "no rule to explain");
     // What the entry will be bound to, and where its secret goes, said in the form itself.
     assert_eq!(
-        label("vault-binding-for", cx).as_deref(),
+        label("vault-use-connection:browser", cx).as_deref(),
         Some("For: the connection browser")
     );
     assert_eq!(
@@ -504,7 +506,7 @@ fn the_vault_form_shows_the_binding_and_its_host(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label("vault-binding-remove", cx).as_deref(),
-        Some("Remove the binding")
+        Some("Remove all uses")
     );
 
     // The user may remove the binding: it folds away, moving, and the entry is saved bound to
@@ -515,7 +517,7 @@ fn the_vault_form_shows_the_binding_and_its_host(cx: &mut TestAppContext) {
         "the binding leaves without moving"
     );
     settle(cx);
-    assert!(!has("vault-binding-for", cx), "still shown");
+    assert!(!has("vault-use-connection:browser", cx), "still shown");
     save(&user, &shell, &vault, (&id, at), cx);
 
     std::fs::write(user.path("fake/release"), "").unwrap();
@@ -537,7 +539,10 @@ fn the_vault_form_says_where_an_unbound_secret_goes(cx: &mut TestAppContext) {
     assert!(vault.read_with(cx, |v, _| v.is_open()), "the form is open");
     // The entry is bound to no use, and the URL's text reads like bank.example: the form, where
     // the secret is typed, says the host as login reads it.
-    assert!(!has("vault-binding-for", cx), "the entry is unbound");
+    assert!(
+        !has("vault-use-item-connection:browser", cx),
+        "the entry is unbound"
+    );
     assert_eq!(
         value(&vault, VaultSection::url_field, cx),
         "https://evil.example\\@bank.example/"

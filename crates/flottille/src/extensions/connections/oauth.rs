@@ -130,16 +130,33 @@ async fn kept(daemon: &Daemon, name: &str) -> Result<Option<Tokens>, String> {
     Ok(Some(tokens))
 }
 
+/// The URLs the tokens' entry keeps: those it has, the user's own additions included, with the
+/// server's `url` first when it is not among them.
+fn kept_urls(has: &[String], url: &str) -> Vec<String> {
+    let mut urls = has.to_vec();
+    if !urls.iter().any(|own| own == url) {
+        urls.insert(0, url.to_owned());
+    }
+    urls
+}
+
 /// Keeps the tokens in the vault, bound to the connection, every project's.
 async fn keep(daemon: &Arc<Daemon>, name: &str, tokens: &Tokens) -> Result<(), String> {
     tokens.masked();
+    let has = daemon
+        .read(|store| store.vault_entries())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|kept| kept.name == entry(name))
+        .map(|kept| kept.urls)
+        .unwrap_or_default();
     crate::vault::call(
         daemon.clone(),
         "vault.set",
         json!({"name": entry(name), "secret": serde_json::to_string(tokens).expect("JSON"),
             "description": format!("The OAuth tokens of the connection {name}, kept by its \
                 sign-in (flottille connection login {name})."),
-            "url": tokens.url, "for": flottille_core::vault::connection(name)}),
+            "url": kept_urls(&has, &tokens.url), "for": flottille_core::vault::connection(name)}),
     )
     .await
     .map_err(|failure| failure.message)?;
@@ -1056,6 +1073,21 @@ async fn answer_page(stream: &mut tokio::net::TcpStream, status: u16, text: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_keeps_the_urls_the_user_added_to_its_entry() {
+        let added = [
+            "https://notes.example.com/mcp".to_owned(),
+            "https://notes.example.com/api".to_owned(),
+        ];
+        assert_eq!(kept_urls(&added, "https://notes.example.com/mcp"), added);
+        // The server's URL, gone from the entry, comes back first.
+        assert_eq!(
+            kept_urls(&added[1..], "https://notes.example.com/mcp"),
+            added
+        );
+        assert_eq!(kept_urls(&[], "https://notes.example.com/mcp"), added[..1]);
+    }
 
     #[test]
     fn a_challenge_gives_its_resource_metadata_and_scope() {
