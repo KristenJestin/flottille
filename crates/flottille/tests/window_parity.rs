@@ -144,7 +144,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("vault share", Window(&["vault.share"])),
     (
         "vault provide",
-        Script("a socket the processes of a lent entry read: no one acts on it"),
+        Script("agent-browser's credential plugin, run by agent-browser during a login"),
     ),
     // ── Workspaces ───────────────────────────────────────────────────────────────────────────
     ("workspace create", Window(&["workspace.create"])),

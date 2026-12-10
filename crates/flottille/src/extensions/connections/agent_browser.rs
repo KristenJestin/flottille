@@ -123,8 +123,8 @@ pub static AGENT_BROWSER: Adapter = Adapter {
         "agent_browser_stream_enable",
         // Past every lock, as batch: chat is agent-browser's own model, which drives it through
         // its own command function; install with withDeps runs the package manager as root
-        // through sudo; upgrade moves the server out of 0.43.x, after which an accepted review
-        // makes the connection generic (no locks, no url or file refusals).
+        // through sudo; upgrade moves the server to a version Flottille was not checked on, whose
+        // actions the user then reviews again.
         "agent_browser_chat",
         "agent_browser_install",
         "agent_browser_upgrade",
@@ -403,9 +403,10 @@ impl Adapter {
             self.hidden_arguments.join(", ")
         ));
         said.push(
-            "an action it does not know, which a version of its range adds, is off at the \
-             review it comes in with, as one may read what the locked ones do, and the user may \
-             turn it on"
+            "an action it does not know, which a later version adds, is off at the review it \
+             comes in with, as one may read what the locked ones do, and the user may turn it \
+             on; one whose name holds cookie, storage, eval, script, network, devtools, file and \
+             the like is off and stays off, at any version"
                 .to_owned(),
         );
         said.push(format!(
@@ -438,8 +439,7 @@ impl Adapter {
             "its server, its login and its browser run in a network of their own, through \
              passt's pasta, where no run reaches Chrome's DevTools, and the browser still reaches \
              the internet and this machine's local servers; without pasta, or where the kernel \
-             refuses user namespaces, the browser runs in the runs' network and login refuses \
-             to fill"
+             refuses user namespaces, its server does not start"
                 .to_owned(),
         );
         said.push(
@@ -1276,6 +1276,17 @@ fn no_session(name: &str, session: &str, open: &[String]) -> String {
     format!(
         "the browser of the connection {name} has no session {session}: {there}. login signs in \
          a session open in this browser, and the server's own without session"
+    )
+}
+
+/// Why the server is not started: its browser cannot run in a network of its own (`why`, passt's
+/// `pasta` missing or the kernel refusing user namespaces), where its DevTools and its stream, on
+/// the loopback with no token, stay out of the runs' reach.
+pub(super) fn network_refused(why: String) -> String {
+    format!(
+        "agent-browser {} passt's pasta cannot make its browser a network of its own, where no run \
+         reaches its DevTools: {why}",
+        super::adapters::REFUSED_START
     )
 }
 

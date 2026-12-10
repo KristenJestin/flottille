@@ -900,10 +900,10 @@ async fn start_with(
                 return Err(why);
             }
             // Where a run would reach its socket, the browser does not run at all: its profile
-            // keeps the user's sign-ins, whatever a login fills. agent-browser's runs in a
-            // network of its own instead (`network.rs`).
+            // keeps the user's sign-ins, whatever a login fills. agent-browser's also needs a
+            // network of its own (`network.rs`), below.
             let agent_browser = adapter.is_some_and(|adapter| adapter.kind == Kind::AgentBrowser);
-            if adapter.is_some() && !agent_browser {
+            if adapter.is_some() {
                 super::adapters::out_of_reach()?;
             }
             let folder = super::adapters::folder(daemon, &declaration.name);
@@ -921,9 +921,9 @@ async fn start_with(
                     let given = crate::browsers::folder(&daemon.paths, &declaration.name)?;
                     let own = vault.insert(vault_of(daemon, &declaration.name)?);
                     if let Some(program) = super::agent_browser::command_line(declaration) {
-                        // Without one it runs as before, its browser in the runs' network, and
-                        // login refuses: the gap is said (`flottille doctor`, the review).
-                        match super::agent_browser::network(
+                        // Without one its browser's DevTools and stream, which no token guards,
+                        // would be on the runs' loopback: it does not start.
+                        let made = super::agent_browser::network(
                             daemon,
                             &declaration.name,
                             &program,
@@ -931,14 +931,8 @@ async fn start_with(
                             own,
                         )
                         .await
-                        {
-                            Ok(made) => network = Some(made),
-                            Err(why) => eprintln!(
-                                "flottille daemon: connection {}: its browser runs in the runs' \
-                                 network, and its login refuses to fill: {why}",
-                                declaration.name
-                            ),
-                        }
+                        .map_err(super::agent_browser::network_refused)?;
+                        network = Some(made);
                     }
                     (display, headless) =
                         super::agent_browser::shown(daemon, declaration, &declaration.name, headed);

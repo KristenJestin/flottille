@@ -181,8 +181,7 @@ pub fn sandbox() -> serde_json::Value {
     if let Err(why) = &browser {
         warnings.push(format!(
             "the agent's browser (a connection to agent-browser) cannot run in a network of its \
-             own, where no run reaches its DevTools: {why}. Its login refuses to fill until \
-             then"
+             own, where no run reaches its DevTools: {why}. It does not start until then"
         ));
     }
     serde_json::json!({

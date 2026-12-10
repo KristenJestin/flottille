@@ -6051,8 +6051,7 @@ fn an_agent_browser_connection_declared_before_is_started_again_without_being_de
 
 #[test]
 fn a_playwright_mcp_connection_still_runs_without_pasta() {
-    // No pasta on this machine: Playwright's browser needs none, agent-browser's login says what
-    // it lacks.
+    // No pasta on this machine: Playwright's browser needs none, agent-browser's does not start.
     let user = user()
         .with_fake_playwright(&fake_mcp())
         .with_env("FLOTTILLE_TEST_PASTA", "/nonexistent/pasta");
@@ -6064,10 +6063,80 @@ fn a_playwright_mcp_connection_still_runs_without_pasta() {
         json!({"action": "browser_navigate", "arguments": {"url": "https://shop.example.com/"}}),
     ));
     assert!(!navigated.is_empty());
-    let said = refused(mcp.call(
-        "conn_browser",
-        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
-    ));
-    assert!(said.contains("pasta"), "{said}");
-    assert!(form(&user).is_none(), "the form was filled");
+    let failing = connection(&user, "browser")["failing"].to_string();
+    assert!(failing.contains("pasta"), "{failing}");
+}
+
+#[test]
+fn an_agent_browser_whose_network_cannot_be_made_does_not_start() {
+    // Its browser's DevTools and stream listen on the loopback with no token: outside a network
+    // of its own a run reaches them, so without pasta it never runs, nor its profile is used.
+    let user = user().with_env("FLOTTILLE_TEST_PASTA", "/nonexistent/pasta");
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    let failing = connection(&user, "browser")["failing"].to_string();
+    assert!(failing.contains("pasta"), "{failing}");
+    assert!(failing.contains("is not started while"), "{failing}");
+    assert!(logged(&user, "browser", "start").is_empty());
+    assert_ne!(connection(&user, "browser")["state"], "ready");
+}
+
+#[test]
+fn an_agent_browser_where_a_run_could_reach_its_socket_does_not_start() {
+    // As Playwright's (#1725): without the private mount namespace, below Landlock's ninth ABI,
+    // `/proc/net/unix` names its daemon's socket to a run, which drives it with no gate.
+    let user = user().with_env("FLOTTILLE_TEST_NO_USER_NAMESPACES", "1");
+    let abi = user.call("daemon.status", json!({})).unwrap()["sandbox"]["landlock_abi"]
+        .as_i64()
+        .unwrap_or(0);
+    if abi >= 9 {
+        eprintln!("skipped: Landlock {abi} rules connecting, a run reaches no socket");
+        return;
+    }
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    let failing = connection(&user, "browser")["failing"].to_string();
+    assert!(failing.contains("a run could drive it"), "{failing}");
+    assert!(logged(&user, "browser", "start").is_empty());
+}
+
+#[test]
+fn a_newer_agent_browser_action_whose_name_holds_a_locked_word_is_locked() {
+    // An action 0.43.0 did not serve, whose name says what it reaches (its cookies), is locked
+    // at any version, as Playwright's are: never the user's to turn on.
+    let user = user();
+    let mut script = agent_browser("0.50.0");
+    script["tools"].as_array_mut().unwrap().push(json!({
+        "name": "agent_browser_cookies_export",
+        "description": "Exports the cookies.",
+        "inputSchema": {"type": "object", "properties": {}}}));
+    browser(&user, &script, json!({}));
+    let refused = user
+        .call(
+            "connection.accept",
+            json!({"name": "browser", "actions": {"agent_browser_cookies_export": "judged"}}),
+        )
+        .unwrap_err();
+    assert!(
+        refused.1.contains("agent_browser_cookies_export"),
+        "{refused:?}"
+    );
+    assert_eq!(setting(&user, "agent_browser_cookies_export"), "off");
+    let review = user
+        .call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    let shown = review["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "agent_browser_cookies_export")
+        .unwrap()
+        .clone();
+    assert!(
+        shown["locked"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("cookie"),
+        "{shown}"
+    );
+    // An action 0.43.0 knows keeps its own lists: its name's words lock nothing more.
+    assert_eq!(setting(&user, "agent_browser_network_unroute"), "judged");
 }

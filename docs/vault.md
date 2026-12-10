@@ -1128,9 +1128,10 @@ namespace's holder, which is its own program by its path, and the login refuses 
 is restarted.
 
 Without pasta on the `PATH`, where the kernel refuses user namespaces, or where Landlock is below
-its second ABI, the server still runs, its browser in the runs' network, and the **login refuses
-to fill**, saying why and its remedy: "install passt (pasta) to let the agent's browser sign in",
-the user namespaces to allow, or the kernel to update. Every other action of the connection works.
+its second ABI, **its server does not start** (#1792, as Playwright's where a run would reach its
+socket): its browser's DevTools and stream would be on the runs' loopback, and its daemon's socket
+named in `/proc/net/unix`. The connection says why and its remedy (install passt, allow the user
+namespaces, or update the kernel). Playwright MCP connections run on.
 `flottille doctor` says whether the browser's isolation is available (`sandbox.browser_network`),
 with the gap and its remedy, once, as a warning. passt is packaged by the main distributions, as
 `passt` (Arch, Debian, Fedora, Ubuntu); Ubuntu from 23.10 restricts unprivileged user namespaces

@@ -1900,9 +1900,10 @@ way in:
   a port of its choice, with no token, and agent-browser's daemon on another port; in a network of
   their own neither is on the runs' loopback, while the browser still reaches the internet and the
   host's local servers (`localhost:<port>`) through passt's `pasta`. **Without pasta, or where the
-  kernel refuses user namespaces, the browser runs in the runs' network, where a run that finds
-  the port drives it, and the login refuses to fill**, saying to install passt; the rest of the
-  connection works, and `flottille doctor` says the gap. The adapter keeps `get_cdp_url`, which
+  kernel refuses user namespaces, its server does not start** (#1792): in the runs' network a run
+  that finds the port would drive it. The connection says why, and to install passt; `flottille
+  doctor` says the gap. Where a run would reach its daemon's socket (no private mount namespace,
+  Landlock below its ninth ABI), it does not start either, as Playwright MCP does not. The adapter keeps `get_cdp_url`, which
   says the address, off. One browser per
   connection, in the mode of the last `agent_browser_open` (any other action goes on in the mode
   that runs, and a call that asks the other mode **restarts the server and closes the browser**,

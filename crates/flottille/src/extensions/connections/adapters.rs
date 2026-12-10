@@ -657,12 +657,28 @@ impl Adapter {
         self.locked.contains(&action) || self.locking_word(action).is_some()
     }
 
-    /// [`locking_word`], for Playwright's adapter: agent-browser's locks by its lists alone.
+    /// [`locking_word`]: for agent-browser, only on an action none of its lists know (a later
+    /// version's `agent_browser_cookies_export`); those it was checked on keep their lists.
     fn locking_word(&self, action: &str) -> Option<(&'static str, &'static str)> {
         match self.kind {
             Kind::Playwright => locking_word(action),
-            Kind::AgentBrowser => None,
+            Kind::AgentBrowser if self.listed(action) => None,
+            Kind::AgentBrowser => locking_word(action),
         }
+    }
+
+    /// Whether `action` is in one of its lists, by name alone.
+    fn listed(&self, action: &str) -> bool {
+        [
+            self.locked,
+            self.scripts,
+            self.files,
+            self.patterns,
+            self.others,
+        ]
+        .iter()
+        .any(|list| list.contains(&action))
+            || self.file_arguments.iter().any(|(name, _)| *name == action)
     }
 
     /// Why no setting turns `action` on, if none does: the word of its name that locks it, or
