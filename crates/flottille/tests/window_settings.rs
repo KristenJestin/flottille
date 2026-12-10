@@ -1,5 +1,5 @@
 //! The redesigned Settings (#702, `docs/design.md` §10, `docs/reference/gpui.md` rules 13 to 15):
-//! six tabs by subject (Machines the sixth, #1144), the Features tab a list of rows that open their page, and each link to a
+//! eight tabs by subject (Notifications the fourth, #1003, Machines the sixth, #1144), the Features tab a list of rows that open their page, and each link to a
 //! former tab opening the new place. On GPUI's test platform in front of a real daemon in
 //! temporary folders, its providers the fake ones. No window opens on a screen.
 
@@ -22,12 +22,14 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 /// The tabs, in order.
-const TABS: [&str; 6] = [
+const TABS: [&str; 8] = [
     "agents",
     "approvals",
     "features",
+    "notifications",
     "vault",
     "machines",
+    "usage",
     "general",
 ];
 
@@ -157,7 +159,7 @@ fn tab(shell: &Entity<Shell>, cx: &mut VisualTestContext, key: &str) {
 }
 
 #[gpui_kit::test]
-fn settings_has_six_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
+fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
@@ -179,6 +181,45 @@ fn settings_has_six_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
         "rules-title",
         "tool-results-title",
         "sessions-title",
+    ] {
+        assert!(visible(cx, id), "{id}");
+    }
+}
+
+#[gpui_kit::test]
+fn notifications_is_a_tab_between_features_and_vault(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, cx);
+
+    let left = |cx: &mut VisualTestContext, key: &str| {
+        cx.update(|window, _| window.find(format!("settings-tabs-{key}")).bounds().left())
+    };
+    let (features, notifications, vault) = (
+        left(cx, "features"),
+        left(cx, "notifications"),
+        left(cx, "vault"),
+    );
+    assert!(
+        features < notifications && notifications < vault,
+        "{features:?} {notifications:?} {vault:?}"
+    );
+
+    tab(&shell, cx, "notifications");
+    assert_eq!(page.read_with(cx, |p, _| p.tab()), 3);
+    assert_eq!(
+        cx.update(|window, _| window.find("settings-tabs-notifications").selected()),
+        Some(true)
+    );
+    // Its sections, inside the modal: what rings, the sound, the quiet hours.
+    until(&shell, cx, "the notification settings are read", |cx| {
+        page.read_with(cx, |p, cx| p.notifications().read(cx).shown().is_some())
+    });
+    settle(cx);
+    for id in [
+        "notifications-kinds-title",
+        "notifications-sound-title",
+        "notifications-quiet-title",
     ] {
         assert!(visible(cx, id), "{id}");
     }

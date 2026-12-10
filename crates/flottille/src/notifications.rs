@@ -47,6 +47,7 @@ const EVENTS: &[&str] = &[
     "run.agent_folders_unchecked",
     "run.agent_folders_put_back",
     "remote.delivery_dropped",
+    "routine.ran",
 ];
 
 #[derive(Default, Deserialize)]
@@ -76,11 +77,27 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             },
         ),
         "notifications.read" => read(daemon, serde_json::from_value(params)?),
+        "notifications.status" => Ok(status(daemon)),
+        "notifications.settings" | "notifications.set_settings" => {
+            crate::notification_settings::call(daemon, method, params)
+        }
         method => Err(Failure::new(
             "unknown-method",
             format!("unknown method `{method}`"),
         )),
     }
+}
+
+/// Whether the desktop shows Flottille's notifications, and what the daemon knows of the window
+/// (#1002).
+fn status(daemon: &Daemon) -> Value {
+    let mut status = daemon.rings.desktop();
+    let desktop = status.take();
+    let window = daemon
+        .presence
+        .current()
+        .map(|presence| json!({"focused": presence.focused, "session": presence.session}));
+    json!({"desktop": desktop, "window": window})
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
@@ -127,8 +144,22 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     let Some(mut live) = daemon.live() else {
         return;
     };
+    // The ringing follows the rows from the last the first keep leaves, and hears the events from
+    // now: what waited before the daemon started is not rung again.
+    let ringing = daemon.live();
     let kept = daemon.clone();
     let _ = tokio::task::spawn_blocking(move || keep(&kept)).await;
+    if let Some(ringing) = ringing {
+        let last = daemon
+            .read(|store| store.last_notification())
+            .unwrap_or_default();
+        tokio::spawn(crate::rings::run(
+            daemon.clone(),
+            ringing,
+            last,
+            stopping.clone(),
+        ));
+    }
     loop {
         // What is awaited is not held across the `spawn_blocking` below: the guard of the watch
         // is not `Send`.
@@ -342,6 +373,12 @@ fn add_while(
             event.data["workspace"].as_str().map(str::to_owned),
         ),
     };
+    // Off for this kind in this project: not kept at all (`notification_settings.rs`).
+    if crate::notification_settings::load(&daemon.paths).level(kind, project.as_deref())
+        == flottille_core::notification_settings::Level::Off
+    {
+        return Ok(Vec::new());
+    }
     let new = New {
         at: event.at,
         kind: kind.to_owned(),
@@ -579,6 +616,53 @@ fn note(
             "A message for another machine was dropped",
             notification::first_line(&crate::across::dropped_text(data)),
         )?,
+        // A routine's run rings when it has something to say, and its routine rings then; one
+        // that could not start says so. Nothing, a skip, and a routine that never rings, are its
+        // history alone.
+        "routine.ran" => {
+            let run = &data["run"];
+            let name = data["routine"]["name"].as_str().unwrap_or_default();
+            let summary = run["summary"].as_str().unwrap_or_default();
+            let rings = match data["routine"]["rings"].as_str() {
+                Some(flottille_core::routine::RINGS_SOMETHING) => true,
+                // Only a list with an item the last run's had not: one without a list has none.
+                Some(flottille_core::routine::RINGS_NEW) => run["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["new"] == true)),
+                _ => false,
+            };
+            let source = format!("routine-run:{}", run["id"]);
+            match run["outcome"].as_str().unwrap_or_default() {
+                flottille_core::routine::SOMETHING if rings => add(
+                    daemon,
+                    event,
+                    "routine",
+                    source,
+                    run["session"].as_str(),
+                    name,
+                    notification::first_line(summary),
+                )?,
+                flottille_core::routine::GOES_ON if rings => add(
+                    daemon,
+                    event,
+                    "routine",
+                    source,
+                    run["session"].as_str(),
+                    name,
+                    notification::first_line(&format!("{summary} · its session goes on")),
+                )?,
+                flottille_core::routine::FAILED if run["session"].is_null() => add(
+                    daemon,
+                    event,
+                    "failure",
+                    source,
+                    None,
+                    format!("{name} could not run"),
+                    notification::first_line(run["why"].as_str().unwrap_or_default()),
+                )?,
+                _ => Vec::new(),
+            }
+        }
         "agent.tool_served" => match notification::forged(event) {
             Some(forged) => add(
                 daemon,

@@ -1,7 +1,8 @@
-//! The settings page, in seven tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
+//! The settings page, in eight tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
 //! providers, the rules for every project, the long tool results, the sessions), Approvals (the
 //! Auto judge and what it is told), Features (a list of rows, each opening its page: the compaction
-//! here, the others drawn from their declaration, `crate::extensions`), Vault, Machines (Remote:
+//! here, the others drawn from their declaration, `crate::extensions`), Notifications (what rings,
+//! the sound, the quiet hours), Vault, Machines (Remote:
 //! whether it is on, where this machine is reached, the hub, the devices, the addresses) and
 //! General (the appearance, the workspaces folder, the developer mode), then Usage (what the
 //! agents used, and the cost per merged task: `crate::usage`). Every provider Flottille knows is
@@ -36,6 +37,7 @@ use crate::all_settings::{AllSettings, Scope};
 use crate::commands::{spaced, stack};
 use crate::extensions::Registry;
 use crate::extensions::connections::{self, ConnectionsSection};
+use crate::notification_settings::NotificationSettings;
 use crate::providers::{NewSession, Provider, Providers};
 use crate::rules::RulesEditor;
 use crate::vault::VaultSection;
@@ -43,10 +45,11 @@ use crate::workspaces_folder::WorkspacesFolder;
 
 /// The tabs of the page, in order (layout A, #1145): each one's key and label. A new part of
 /// Flottille is a section of one of them until it grows sections of its own (rule 13).
-pub const SECTIONS: [(&str, &str); 7] = [
+pub const SECTIONS: [(&str, &str); 8] = [
     ("agents", "Agents"),
     ("approvals", "Approvals"),
     ("features", "Features"),
+    ("notifications", "Notifications"),
     ("vault", "Vault"),
     ("machines", "Machines"),
     ("usage", "Usage"),
@@ -358,6 +361,11 @@ pub const SESSIONS_HINT: &str =
 pub const RESUME_HINT: &str = "A session stopped by its quota goes on at the reset. Each session \
      can change it in its composer.";
 
+/// What the Notifications section says of what rings.
+pub const NOTIFICATIONS_HINT: &str = "What rings is a notification of this desktop when the \
+    window is not focused, a toast in the window when it is, with a short sound. Choose below \
+    what rings, and when.";
+
 /// The minutes the reminder's select offers. The daemon takes any number from 1 to 30
 /// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
 pub const REMIND_MINUTES: [u64; 7] = [1, 2, 3, 5, 10, 15, 30];
@@ -413,6 +421,8 @@ pub struct SettingsPage {
     compaction_pending: bool,
     /// Where the workspaces of every project go, chosen on this page.
     workspaces: Entity<WorkspacesFolder>,
+    /// What rings and when, chosen on this page.
+    notifications: Entity<NotificationSettings>,
     /// Where this machine makes the projects of other machines' launches, chosen on this page.
     travelled: Entity<crate::travelled_folder::TravelledFolder>,
     /// The vault's entries, set and removed on this page.
@@ -438,6 +448,8 @@ pub struct SettingsPage {
     developer: Option<Developer>,
     /// The developer mode's switch flipped, until the daemon answers: what it was asked to become.
     developer_pending: Option<bool>,
+    /// Why the desktop shows none of Flottille's notifications, `None` while it does.
+    desktop_why: Option<String>,
     /// The timings' switch flipped, until the daemon answers: what it was asked to become.
     timings_pending: Option<bool>,
     /// The summary of the timings, once the daemon said it.
@@ -558,6 +570,7 @@ impl SettingsPage {
         judge_guidance: Entity<RulesEditor>,
         compaction_guidance: Entity<RulesEditor>,
         workspaces: Entity<WorkspacesFolder>,
+        notifications: Entity<NotificationSettings>,
         travelled: Entity<crate::travelled_folder::TravelledFolder>,
         vault: Entity<VaultSection>,
         connections: Entity<ConnectionsSection>,
@@ -586,6 +599,7 @@ impl SettingsPage {
             compaction: None,
             compaction_pending: false,
             workspaces,
+            notifications,
             travelled,
             vault,
             connections,
@@ -602,6 +616,7 @@ impl SettingsPage {
             new_session_mode_pending: None,
             developer: None,
             developer_pending: None,
+            desktop_why: None,
             timings_pending: None,
             timings_said: None,
             findings: None,
@@ -1194,6 +1209,11 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    /// What rings and when, as this page chooses it.
+    pub fn notifications(&self) -> &Entity<NotificationSettings> {
+        &self.notifications
+    }
+
     pub fn workspaces_folder(&self) -> &Entity<WorkspacesFolder> {
         &self.workspaces
     }
@@ -1600,6 +1620,56 @@ impl SettingsPage {
             Err(_) => {}
         }
         cx.notify();
+    }
+
+    /// What the daemon says of the desktop's notifications: why it shows none, or nothing.
+    pub fn set_desktop(&mut self, why: Option<String>, cx: &mut Context<Self>) {
+        if self.desktop_why != why {
+            self.desktop_why = why;
+            cx.notify();
+        }
+    }
+
+    /// What rings, and where: the desktop's notification when the window is not focused, a toast
+    /// when it is, and a short sound; and the line that says when the desktop shows none.
+    fn notifications_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let card = div()
+            .id("notifications")
+            .p(space::LG)
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.line)
+            .text_size(px(13.))
+            .child(div().child(NOTIFICATIONS_HINT))
+            .child(
+                presence_of(
+                    "desktop-notifications-line",
+                    self.desktop_why.clone().map(SharedString::from),
+                    move |why| {
+                        div()
+                            .id("desktop-notifications")
+                            .aria_label("This desktop shows no notifications")
+                            .flex()
+                            .flex_col()
+                            .text_size(px(12.5))
+                            .child(
+                                div()
+                                    .text_color(p.text)
+                                    .child("This desktop shows no notifications"),
+                            )
+                            .child(div().text_color(p.mute).child(why))
+                            .test_support()
+                            .into_any_element()
+                    },
+                )
+                .space(space::MD),
+            )
+            .test_support();
+        Section::new("notifications", "Notifications").child(card)
     }
 
     /// The daemon's list of the findings: the rows that came unfold, those that left fold away.
@@ -3381,6 +3451,31 @@ impl Render for SettingsPage {
             ],
             "features" => vec![("features", self.features_tab(cx))],
             "vault" => vec![("vault", self.vault.clone().into_any_element())],
+            // What rings and when (#1003): the desktop's line, then the kinds, the sound and the
+            // quiet hours, each entering after the other.
+            "notifications" => {
+                let desktop = self.notifications_section(cx).into_any_element();
+                let this = self.notifications.downgrade();
+                let view = self.notifications.read(cx);
+                vec![
+                    ("notifications", desktop),
+                    (
+                        "notifications-kinds",
+                        crate::notification_settings::kinds_section(view, this.clone(), cx)
+                            .into_any_element(),
+                    ),
+                    (
+                        "notifications-sound",
+                        crate::notification_settings::sound_section(view, this.clone(), cx)
+                            .into_any_element(),
+                    ),
+                    (
+                        "notifications-quiet",
+                        crate::notification_settings::quiet_section(view, this, cx)
+                            .into_any_element(),
+                    ),
+                ]
+            }
             // Remote (#814, #1144): whether it is on, the hub, the devices.
             "machines" => vec![("machines", self.machines.clone().into_any_element())],
             // What the agents used, and what a merged task cost (#547).

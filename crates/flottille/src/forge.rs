@@ -65,7 +65,8 @@ const SSH_TIME: Duration = Duration::from_secs(5);
 const COMMENT_CHARS: usize = 2000;
 /// What `gh pr view` is asked for.
 const FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
-    isCrossRepository,url,mergeable,reviewDecision,statusCheckRollup,comments,reviews,body,mergedBy,mergedAt";
+    isCrossRepository,url,mergeable,reviewDecision,statusCheckRollup,comments,reviews,body,mergedBy,mergedAt,\
+    reviewRequests";
 /// The ways `forge` `merge` merges a pull request, the first by default.
 pub const MERGE_METHODS: [&str; 3] = ["squash", "merge", "rebase"];
 pub(crate) use pipelines::{HIDDEN_EVERYWHERE, bitbucket_key, with_branch};
@@ -4513,6 +4514,11 @@ impl Pulls {
         // What the list said of it that `gh pr view` is not asked: whom a review waits on.
         let requested = fetched.item.details["requested"].take();
         fetched.item.details = read.item.details;
+        // Whose review is asked, as read now when `gh pr view` says it, else as the list said it.
+        let requested = match viewed["reviewRequests"].is_array() {
+            true => self::requested(&viewed["reviewRequests"]).into(),
+            false => requested,
+        };
         if !requested.is_null() {
             fetched.item.details["requested"] = requested;
         }

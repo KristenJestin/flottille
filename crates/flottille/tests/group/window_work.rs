@@ -43,6 +43,8 @@ mod window_quota;
 mod window_rail_sections;
 #[path = "../window_review.rs"]
 mod window_review;
+#[path = "../window_routines.rs"]
+mod window_routines;
 #[path = "../window_skeletons.rs"]
 mod window_skeletons;
 #[path = "../window_specs.rs"]
