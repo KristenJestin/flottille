@@ -42,7 +42,10 @@ const PLAYED: Duration = Duration::from_secs(5);
 /// The longest text typed or pasted at once.
 const TEXT: usize = 10_000;
 /// The most characters typed by one verb: each plays well within [`PLAYED`], inside the turn.
-const TYPED: usize = 100;
+/// Small, as an Enter it types may submit a form whose page opens a dialog: the verb is then said
+/// played, and the characters of it after the Enter play once the dialog is answered (the parts
+/// after it never do).
+const TYPED: usize = 20;
 /// How long a viewer that read no frame still counts as watching.
 const WATCHING: Duration = Duration::from_secs(5);
 /// The longest wait before a helper that failed is started again.
@@ -96,6 +99,8 @@ struct Stream {
     next: AtomicU64,
     played: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     read_at: Mutex<Instant>,
+    /// The page's size when its helper started (`ready`), before this stream changed it.
+    started_at: Mutex<Option<Value>>,
     /// The windows that read it, by the id each gives, and when each last did.
     viewers: Mutex<HashMap<String, Instant>>,
     /// Asks its task to end the helper's process at once (its own `Child`, never a pid that may
@@ -118,6 +123,10 @@ pub struct Streams {
     /// The browsers whose helper failed to start: how many times in a row, when it may start
     /// again, and why.
     failing: Mutex<HashMap<String, (u32, Instant, String)>>,
+    /// The size each browser's page had before a live view first changed it: what it gets back
+    /// once no view watches, whichever helper changed it, even one that was ended (a helper only
+    /// knows the size the page had when it started).
+    originals: Mutex<HashMap<String, Value>>,
 }
 
 impl Streams {
@@ -270,7 +279,34 @@ pub async fn input(
             return Err(waits());
         }
         // A long text is typed a part at a time, each within its own deadline.
-        for verb in typed_in_parts(verb) {
+        // The page's own size is kept before a view first changes it.
+        if verb["verb"] == "resize" {
+            let at_start = stream.started_at.lock().unwrap().clone();
+            let size = at_start.or_else(|| {
+                let seen = stream.seen.borrow();
+                seen.frame
+                    .as_ref()
+                    .map(|frame| json!({"width": frame.width, "height": frame.height}))
+            });
+            if let Some(size) = size {
+                lives
+                    .originals
+                    .lock()
+                    .unwrap()
+                    .entry(key.clone())
+                    .or_insert(size);
+            }
+        }
+        for (part, verb) in typed_in_parts(verb).into_iter().enumerate() {
+            // A part may have opened a dialog (an Enter that sent a form): the page takes
+            // nothing more until it is answered, and the rest of the text is not typed.
+            if part > 0 && stream.seen.borrow().dialog.is_some() {
+                return Err(
+                    "the page opened a dialog while the text was typed: the rest of it was not \
+                     typed"
+                        .to_owned(),
+                );
+            }
             played_in_time(daemon, &key, &stream, verb).await?;
         }
         Ok(())
@@ -493,6 +529,7 @@ fn streamed(
         next: AtomicU64::new(1),
         played: Mutex::new(HashMap::new()),
         read_at: Mutex::new(Instant::now()),
+        started_at: Mutex::new(None),
         viewers: Mutex::new(HashMap::new()),
         kill,
         task: task.abort_handle(),
@@ -633,6 +670,8 @@ async fn run(
                     if let Some(done) = stream.played.lock().unwrap().remove(&id) {
                         let _ = done.send(());
                     }
+                } else if said["ready"] == true {
+                    *stream.started_at.lock().unwrap() = Some(said["size"].clone());
                 } else if said["unsupported"] == true {
                     unsupported = true;
                 } else if let Some(error) = said["error"].as_str() {
@@ -692,13 +731,39 @@ async fn run(
             }
         }
     };
-    // The page gets back the size it had before the view, under the browser's turn as any input
-    // of the view's: never during an agent's call or a login.
-    if why != "its helper stopped"
-        && let Some(daemon) = daemon.upgrade()
-    {
+    // A helper that never sent a frame failed to start: it waits before the next.
+    let restoring = why != "its helper stopped";
+    let said = match (framed, daemon.upgrade()) {
+        (false, Some(daemon)) if !restoring => {
+            let lives = &daemon.extensions.connections.lives;
+            let wrong = match unsupported {
+                true => UNSUPPORTED.to_owned(),
+                false => said_wrong.map_or(why, |wrong| masked(&daemon, &of, &wrong)),
+            };
+            lives.failed(&key, &wrong, unsupported);
+            lives.waiting(&key).unwrap_or(wrong)
+        }
+        _ => format!("the live view of the browser ended: {why}"),
+    };
+    // It ends for its readers first: a view opened meanwhile starts a stream of its own at once,
+    // its input queued behind this one's restore. Kept here until this task is done: a stream
+    // that is dropped aborts its task.
+    let _kept = stream.upgrade();
+    if let Some(stream) = &_kept {
+        stream.seen.send_modify(|seen| seen.ended = Some(said));
+        if let Some(daemon) = daemon.upgrade() {
+            forget(&daemon, &key, stream);
+        }
+    }
+    // The page gets back the size it had before the first view, under the browser's turn as any
+    // input of the view's: never during an agent's call or a login.
+    if restoring && let Some(daemon) = daemon.upgrade() {
+        let lives = &daemon.extensions.connections.lives;
         let restore = async {
-            let verb = json!({"id": RESTORE, "verb": "restore",
+            let Some(size) = lives.originals.lock().unwrap().get(&key).cloned() else {
+                return;
+            };
+            let verb = json!({"id": RESTORE, "verb": "restore", "size": size,
                 "before": flottille_core::store::now_ms() as u64 + PLAYED.as_millis() as u64});
             if stdin
                 .write_all(format!("{verb}\n").as_bytes())
@@ -712,11 +777,16 @@ async fn run(
                     if serde_json::from_str::<Value>(&line)
                         .is_ok_and(|said| said["done"].as_u64() == Some(RESTORE))
                     {
-                        return;
+                        return true;
                     }
                 }
+                false
             };
-            let _ = tokio::time::timeout(PLAYED, restored).await;
+            // Kept while another view watches: its own end gives it back.
+            if tokio::time::timeout(PLAYED, restored).await == Ok(true) && lives.of(&key).is_none()
+            {
+                lives.originals.lock().unwrap().remove(&key);
+            }
         };
         super::client::in_turn(&daemon, &key, restore).await;
     }
@@ -728,25 +798,6 @@ async fn run(
     {
         let _ = child.start_kill();
         let _ = child.wait().await;
-    }
-    // A helper that never sent a frame failed to start: it waits before the next.
-    let why = match (framed, daemon.upgrade()) {
-        (false, Some(daemon)) if why == "its helper stopped" => {
-            let lives = &daemon.extensions.connections.lives;
-            let wrong = match unsupported {
-                true => UNSUPPORTED.to_owned(),
-                false => said_wrong.map_or(why, |wrong| masked(&daemon, &of, &wrong)),
-            };
-            lives.failed(&key, &wrong, unsupported);
-            lives.waiting(&key).unwrap_or(wrong)
-        }
-        _ => format!("the live view of the browser ended: {why}"),
-    };
-    if let Some(stream) = stream.upgrade() {
-        stream.seen.send_modify(|seen| seen.ended = Some(why));
-        if let Some(daemon) = daemon.upgrade() {
-            forget(&daemon, &key, &stream);
-        }
     }
 }
 

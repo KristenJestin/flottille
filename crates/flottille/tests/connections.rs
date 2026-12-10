@@ -7834,6 +7834,97 @@ fn a_vault_secret_a_page_shows_is_masked_in_the_live_view_and_the_card() {
 }
 
 #[test]
+fn a_dialog_opened_while_typing_stops_the_rest_of_the_text() {
+    let user = user();
+    live_browser(
+        &user,
+        json!({"dialog": {"type": "confirm", "message": "Send the order?"}}),
+    );
+    let first = live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    // Its Enter sends the form, whose page asks to confirm; the rest is not typed.
+    let text = format!("go\n{}", "x".repeat(200));
+    let (code, why) = live_input(&user, json!({"kind": "type", "text": text})).unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(why.contains("opened a dialog"), "{why}");
+    assert_eq!(played(&user, "type").len(), 1);
+    // The view stays up, and the dialog is answered there.
+    let shown = live_frame_until(&user, first["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_object()
+    });
+    live_input(&user, json!({"kind": "dialog", "accept": true})).unwrap();
+    live_frame_until(&user, shown["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_null()
+    });
+    assert_eq!(played(&user, "type").len(), 1);
+}
+
+#[test]
+fn a_view_opened_while_the_last_one_waits_for_its_restore_starts_at_once() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["answers"]["browser_click"]["sleep_ms"] = json!(2000);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    live_input(
+        &user,
+        json!({"kind": "resize", "width": 900, "height": 560}),
+    )
+    .unwrap();
+    std::thread::scope(|scope| {
+        let acting = scope.spawn(|| click_buy(&mcp));
+        std::thread::sleep(Duration::from_millis(300));
+        // The view closes while the agent acts: its restore waits for the turn.
+        live_input(&user, json!({"kind": "end"})).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        // Another opens meanwhile: a stream of its own starts at once.
+        live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+        assert_eq!(logged(&user, "browser", "live").len(), 2);
+        assert!(!acting.is_finished(), "the agent's call ended first");
+        // Its size is asked, and played after the restore, once the call is done.
+        live_input(
+            &user,
+            json!({"kind": "resize", "width": 800, "height": 500}),
+        )
+        .unwrap();
+        acting.join().unwrap();
+    });
+    let page = browser_running(&user).unwrap();
+    assert_eq!(page["viewport"], json!({"width": 800, "height": 500}));
+}
+
+#[test]
+fn a_killed_helper_never_makes_the_view_s_size_the_page_s_own() {
+    let user = user();
+    live_browser(&user, json!({"hang": "Hang"}));
+    live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    live_input(
+        &user,
+        json!({"kind": "resize", "width": 900, "height": 560}),
+    )
+    .unwrap();
+    // The page does not take a key: the helper is ended, the page still at the view's size.
+    assert!(live_input(&user, json!({"kind": "press", "key": "Hang"})).is_err());
+    assert_eq!(
+        browser_running(&user).unwrap()["viewport"],
+        json!({"width": 900, "height": 560})
+    );
+    // The view opens again at its size, then closes: the page gets back its own.
+    live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    live_input(
+        &user,
+        json!({"kind": "resize", "width": 900, "height": 560}),
+    )
+    .unwrap();
+    live_input(&user, json!({"kind": "end"})).unwrap();
+    eventually("the page has its size back", || {
+        !logged(&user, "browser", "live_restore").is_empty()
+    });
+    assert!(browser_running(&user).unwrap()["viewport"].is_null());
+}
+
+#[test]
 fn a_dialog_the_agent_answers_leaves_the_view_and_input_works_again() {
     let user = user();
     let mut script = playwright(PLAYWRIGHT_VERSION);

@@ -11,7 +11,8 @@
 // `null` once gone, whoever answered it), a `filechooser` opened, a verb `done`, an `error`, and
 // `unsupported` when the user's Playwright has no screencast. Its verbs carry coordinates, keys
 // and text, never code: there is no verb that runs a script, and nothing read from stdin is ever
-// evaluated. Its `restore` gives the page back the size it had before the view.
+// evaluated. `ready` says the page's size as the helper found it; `restore` sets the size the
+// daemon gives, the page's own from before the first view (which the daemon keeps).
 'use strict';
 
 const { createRequire } = require('module');
@@ -53,8 +54,6 @@ async function main() {
   let streaming = null;
   // The verb being played, whose `done` a dialog it opens says at once.
   let playing = null;
-  // The page's size before the view first changed it, given back when the view leaves.
-  let before = null;
 
   // The page's dialog gone: answered here, by the agent, or its page left.
   function closed(opened) {
@@ -112,7 +111,7 @@ async function main() {
   context.on('page', () => current());
   browser.on('disconnected', () => process.exit(0));
   current();
-  say({ ready: true });
+  say({ ready: true, size: page ? page.viewportSize() : null });
 
   const lines = readline.createInterface({ input: process.stdin });
   lines.on('close', async () => {
@@ -184,13 +183,16 @@ async function main() {
       case 'insert':
         return page.keyboard.insertText(String(asked.text));
       case 'restore':
-        // The view left: the page gets back the size it had before it (the daemon asks it under
-        // the browser's turn).
-        if (before) await page.setViewportSize(before);
-        before = null;
+        // No view watches any more: the page gets back its own size, which the daemon gives
+        // (under the browser's turn).
+        if (asked.size && typeof asked.size === 'object') {
+          return page.setViewportSize({
+            width: Math.round(number(asked.size.width)),
+            height: Math.round(number(asked.size.height)),
+          });
+        }
         return;
       case 'resize':
-        if (!before) before = page.viewportSize();
         return page.setViewportSize({ width: Math.round(number(asked.width)), height: Math.round(number(asked.height)) });
       case 'still': {
         // The page settled: one picture at the device's scale, sharp.

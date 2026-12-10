@@ -1189,8 +1189,9 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   (the window `viewer`, the id it reads frames with, closed its view: once no window watches, the
   page gets back the size it had before the view, under the browser's turn, and the stream ends).
   While the page shows a dialog, only its answer is taken (the input that opened it is still
-  stuck in the page). A text typed is played 100 characters at a time, each part under its own
-  deadline.
+  stuck in the page). A text typed is played 20 characters at a time, each part under its own
+  deadline; a part that opens a dialog (an Enter that sends a form) stops the rest, refused with
+  why (the characters of that part after the Enter play once the dialog is answered).
   Nothing else: no input carries code. `refused` for any other, while the view is not open, and
   when the page did not take the input within 5 seconds: the helper is then ended with the turn
   still held, nothing queued behind it plays later, and the view starts again at its next read.

@@ -1841,7 +1841,10 @@ it, as the agent does.
 - **At the view's size.** The page's viewport follows the view's box (`setViewportSize`: the page
   is not loaded again, its `resize` handlers run). The agent then works at that size too, while
   the view is open: when the last window watching it closes (or its stream ends unread), the page
-  gets back the size it had, under the browser's turn as any input of the view's.
+  gets back the size it had before the first view, under the browser's turn as any input of the
+  view's. The daemon keeps that size per browser, so a helper that was ended, or a view opened
+  while the last one's restore waits for the turn (it starts a stream of its own at once), never
+  makes the view's size the page's own.
 - **Its start.** The helper is run only by a process of the server's that runs
   `@playwright/mcp`; none found, the view says so. A helper that fails to start is started again
   after 1, 2, 4… seconds, 30 at most, the view saying why meanwhile and keeping the card's
@@ -1866,8 +1869,9 @@ it, as the agent does.
   opened it counts as played. Answered by the agent (`browser_handle_dialog`) or left with its
   page, it leaves the view, and the page takes input again; until then the page is given no other
   input (the one that opened it stays stuck in the page until it is answered). A long text is
-  typed 100 characters at a time, each part under the turn and its own deadline, so that none
-  outlasts it. A
+  typed 20 characters at a time, each part under the turn and its own deadline, so that none
+  outlasts it; a part that opens a dialog stops the rest (the characters of it after its Enter
+  play once the dialog is answered). A
   file chooser the user opens in the view is cancelled by the daemon's own `browser_file_upload`
   with no file: the view offers no file of the user's disk (an agent's upload goes through the
   daemon's checks and the gate, above). A `<select>`'s
