@@ -39,6 +39,14 @@ mod questions;
 mod restart;
 #[path = "../review.rs"]
 mod review;
+#[path = "../routine_events.rs"]
+mod routine_events;
+#[path = "../routine_items.rs"]
+mod routine_items;
+#[path = "../routine_tool.rs"]
+mod routine_tool;
+#[path = "../routines.rs"]
+mod routines;
 #[path = "../runs.rs"]
 mod runs;
 #[path = "../session_blocked.rs"]

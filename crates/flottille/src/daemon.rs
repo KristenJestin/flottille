@@ -398,6 +398,10 @@ pub struct Daemon {
     pub timings: crate::timings::Timings,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
     pub inactive_checked: AtomicU64,
+    /// When the next run of a routine is due, as the store last said (`routines::check`): the
+    /// one deadline of every routine, read by the sweep; 0 to read the store again, `u64::MAX`
+    /// when none is due.
+    pub routine_due: AtomicU64,
     /// What the reminders of what is unanswered keep between two sweeps.
     pub unanswered: crate::unanswered::State,
     /// What the user's phones were told through the hub (`phone`).
@@ -416,6 +420,10 @@ pub struct Daemon {
     pub updates: crate::updates::Live,
     /// What is new since the version last run (`whatsnew`).
     pub whatsnew: crate::whatsnew::Live,
+    /// The windows connected, and whether each is focused and which session it shows (#1002).
+    pub presence: crate::presence::Presences,
+    /// What rings: the sounds and the desktop's notifications (#1002).
+    pub rings: crate::rings::Rings,
     /// The pictures and texts of messages sent in chunks, waiting for their messages (`uploads`).
     pub uploads: crate::uploads::Uploads,
     /// Becomes true when the daemon stops.
@@ -566,6 +574,7 @@ impl Daemon {
             developer: developer::Log::open(paths),
             timings: crate::timings::Timings::new(paths, developer::timings(paths)),
             inactive_checked: AtomicU64::new(0),
+            routine_due: AtomicU64::new(0),
             unanswered: Default::default(),
             phone: crate::phone::Phone::default(),
             vault: crate::vault::Keyring::open(paths),
@@ -574,6 +583,8 @@ impl Daemon {
             remote: std::sync::RwLock::new(None),
             updates: crate::updates::Live::default(),
             whatsnew: crate::whatsnew::Live::default(),
+            presence: crate::presence::Presences::default(),
+            rings: crate::rings::Rings::new(paths),
             uploads: crate::uploads::Uploads::default(),
             stopping: watch::Sender::new(false),
         }
@@ -947,6 +958,7 @@ async fn serve(
     crate::models::check(&daemon);
     crate::inactive::check(&daemon);
     crate::quota::check(&daemon);
+    crate::routines::check(&daemon);
     crate::unanswered::check(&daemon);
 
     let mut connections = JoinSet::new();
@@ -1104,6 +1116,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let mut watched: HashMap<(String, String), forge::Watch> = HashMap::new();
     // Held while this connection is a window's.
     let mut window: Option<items::Window> = None;
+    // This connection's presence, once it said it: dropped with the connection.
+    let mut presence: Option<crate::presence::Hold> = None;
     // This connection's hold on the update (`update.hold`): let go with it.
     let mut update_hold: Option<crate::updates::Hold> = None;
     let client_left = loop {
@@ -1161,6 +1175,24 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             let message = format!("unknown method `{}`", request.method);
             let unknown = Message::error(Some(request.id), code::UNKNOWN_METHOD, message);
             let _ = out.send(unknown).await;
+            continue;
+        }
+        // A window's presence belongs to the connection that tells it: it goes with it.
+        if request.method == "presence.set" {
+            let answer = match serde_json::from_value::<crate::presence::Presence>(request.params) {
+                Ok(said) => {
+                    match &presence {
+                        Some(hold) => hold.set(said),
+                        None => presence = Some(crate::presence::Hold::new(&daemon, said)),
+                    }
+                    Message::result(request.id, serde_json::json!({}))
+                }
+                Err(error) => crate::projects::Failure::new("invalid-params", error.to_string())
+                    .answer(Some(request.id)),
+            };
+            if out.send(answer).await.is_err() {
+                break true;
+            }
             continue;
         }
         let timed = daemon.timings.on().then(|| {
@@ -1356,6 +1388,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     }
     while subscriptions.join_next().await.is_some() {}
     drop(window);
+    drop(presence);
     drop(out);
     let _ = writer.await;
     daemon.timings.connections.fetch_sub(1, Ordering::Relaxed);
@@ -1418,6 +1451,13 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
             },
             None,
         ),
+        "notifications.unshown" => (
+            match crate::rings::unshown_asked(daemon, request.params) {
+                Ok(result) => Message::result(id, result),
+                Err(failure) => failure.answer(Some(id)),
+            },
+            None,
+        ),
         method if method.starts_with("notifications.") => (
             match crate::notifications::call(daemon, method, request.params) {
                 Ok(result) => Message::result(id, result),
@@ -1448,6 +1488,13 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
         ),
         method if method.starts_with("window.") => (
             match crate::drafts::call(daemon, method, request.params) {
+                Ok(result) => Message::result(id, result),
+                Err(failure) => failure.answer(Some(id)),
+            },
+            None,
+        ),
+        method if method.starts_with("routine.") => (
+            match crate::routines::call(daemon, method, request.params) {
                 Ok(result) => Message::result(id, result),
                 Err(failure) => failure.answer(Some(id)),
             },

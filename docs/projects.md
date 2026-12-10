@@ -30,6 +30,13 @@ write the file where it stands, its comments kept (`project.add_repository`,
 one the daemon can use. The tab reads the repositories again when it opens and each time the
 window takes the focus back while it is shown; it has no button for it (`design.md` §10).
 
+**Notifications.** A project's Settings, Notifications tab, says for each kind of notification
+whether it rings in that project: "As Settings: …", the general level (the default, nothing kept), Ring, Centre
+only or Off (a request, a question and a vault entry cannot be Off). The choices are the
+project's, but they are kept in `notifications.toml` of the configuration folder, under
+`[projects.<name>.kinds]`, beside the user's general ones, not in the project's file
+(`docs/protocol.md`, `notifications.set_settings` with `project`); no agent reaches them.
+
 **The branch prefix** starts the branch of a workspace that is given none: `<branch prefix>/<name>`.
 It defaults to a slug of the project's name, and a file that does not hold the key keeps that. It
 may be empty (`branch_prefix = ""`): the branch is then the workspace's name alone, never
@@ -102,7 +109,9 @@ Removing a project cleans up what Flottille made for it and never loses the user
    files were read in) as `project.removal` gave them. One that changed after the preview (an
    agent wrote in it before it was stopped, a new file or more lines in a file already shown) is
    kept, and the result says it changed. A workspace whose state cannot be read is kept;
-4. the project's file is removed and `project.removed` is emitted.
+4. the project's file is removed, its own levels of what rings (`[projects.<name>.kinds]` of
+   `notifications.toml`) with it, so that a new project of the same name starts at the default, and
+   `project.removed` is emitted.
 
 The project is marked from the start: meanwhile no agent, workspace or command run starts in it
 and its file is not edited, each refused with "project <name> is being removed". The folder and the checkouts of its

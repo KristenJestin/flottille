@@ -357,7 +357,8 @@ at a lineage, `between-turns` / `urgent` / `redirect`, pumped as one prompt when
 between turns, pinned as a note on the next tool result when it is mid-turn (with the 30 s
 fallback that cancels the turn and sends it as a prompt; a `run` call that waits answers early
 with it, its run detached, `docs/tools.md`), given back when a turn fails, escaped so
-data can never forge a marker. No timers wake an agent: waking is always a delivery.
+data can never forge a marker. No timers wake an agent: waking is always a delivery. The clock
+starts a session only for a routine (§5.10), as a click would: a new session, never a wake.
 
 One timer the daemon keeps sends a delivery, for the reason the rule exists: nothing an agent asks
 waits for a human (a call held for the user or its parent, a connection's or the vault's write, a
@@ -674,6 +675,122 @@ off ends the wait and sends nothing. A reset already past when the daemon starts
 then: it resumes at once when allowed. The wait ends with a message of the user's (which starts a
 turn anyway), a turn that ran without the limit, the reset, and the end of the session. Only a
 root waits: a child's limit is its parent's to read (§5.3).
+
+### 5.10 Routines
+
+Work that starts by itself: every weekday morning, the list of tickets waiting for the user's
+review, read from the tracker without changing anything. A **routine** is kept by the daemon: a
+name, a project, a prompt (the user's own words), an agent with its provider, model and effort, a
+**schedule** or an **event**, a **mode** and where its result **rings** (`docs/protocol.md`, "The routine
+methods"; `flottille routine`, `docs/cli.md`). The agent the user talks to reads, makes and runs
+them too, with the tool `routine` (`docs/tools.md`, "Routines"), through the gate as every write
+of the project, and never with a mode above its own session's; a write that leaves a routine in
+`ask` or `auto` is the user's to decide in every mode, Full included; a routine an agent made or
+edited says so on its page (`Made by`, `Edited by` and the session's title).
+
+- **Each run is a new root session** of the project, in its folder, started by the daemon as a
+  click would start it, the prompt its first message and the routine's name its title. It is
+  one-shot: it ends with its result, the tool `routine_result` that only a routine's session has
+  (`docs/tools.md`), and the session ends with that turn. A run whose work goes on (an Ask or Auto
+  routine that opened a branch) says `goes_on`: its session stays open as any session, and the
+  notification says so. A session whose turn ends without its result (its end, its tokens spent,
+  a refusal) is reminded once; then, or when it ends or fails without one, or when the user stops
+  its turn, or when its session is gone, its run failed, and the session stays as any session.
+  The routine's history is the list of its runs, each with its session, ended ones too; a skipped
+  run has none.
+- **The schedule** is days and an hour, never a cron line: `every day 07:00`, `weekdays 08:30`,
+  `mondays 09:00`, in the user's time zone (the machine's, or the routine's own). The clock
+  starts a session; no timer wakes an agent, and routines add no timer to the daemon: the next
+  run due of every routine is one deadline, read by the sweep that already runs every few
+  seconds (which also reads the runs under way, to fail one whose session ended without its
+  result), so the daemon stays at rest between runs.
+- **Or an event** instead of a schedule, never both, read from what Flottille already watches of
+  the forges and the tracker (§5.6, `docs/forges.md`, "Routines"): **a workflow run ends** (the
+  workflow, the branch, how it started: by its `schedule`, a `push`, by hand, `manual`, a
+  `pull_request`, or `any`, which is the first three only, what the repository's own people
+  start; "the nightly" is the run its schedule started, even when the same workflow also runs on
+  pushes; a fork's run never counts;
+  its outcome: `failed` or `any`); **a pull request asks the user's review** (the repository, any
+  by default); **the user is mentioned in the tracker** (`@login` in a new comment of a ticket;
+  the tracker's project); **a ticket is assigned to the user** (the tracker's project, its type,
+  any by default). A run that ended, a review asked, a comment, an assignment that were so before
+  the routine first read them are no event, and **an event routine runs only when its event
+  comes**: a green night leaves no row. A user who wants green nights kept chooses the outcome
+  `any`: the agent then answers "nothing", which costs a session. What the event says (the
+  workflow's name, the branch, the comment) comes from outside: each field one line and cut, it is
+  masked, kept with the run (`trigger`), and given to the session as data, never as an instruction
+  of Flottille's: in a `<routine-event>` block after every word of Flottille's, where no `<` of
+  the outside text is left to close it. The user's own comment, and Flottille's posts, are no
+  mention.
+  - **Not before** an hour (`not_before: "08:00"`, in the routine's zone): an event that comes
+    earlier in the day is held until that hour, kept in the store with every event held beside
+    it, so that a restart of the daemon loses none; the run that starts then is told all of them.
+    An event later than the hour runs at once. The newest 20 events held are kept, the earlier
+    ones only counted ("and 5 earlier events"). A paused routine lets go of what it held, and what
+    ends while it is paused is no event once it resumes; one moved to another project forgets
+    what it held and saw.
+  - **At most once** a day or an hour (`at_most_once`, in the routine's zone): an event that comes
+    once a run started in that day or hour is let go, with no row. Together, a night of failures
+    makes one run in the morning.
+  - **At most four runs an hour**, whatever `at_most_once` says: an event past them is let go,
+    and the history says why (a skipped run), so that a forge that says much cannot spend the
+    user's quota.
+  - **No duplicate**: an event that comes while the session of the routine's last run is open (a
+    run under way, or one whose work goes on) is **delivered to that session** (a `routine-event`
+    delivery: what came again, framed as data) instead of starting another, and the history keeps
+    it as a skipped run, `delivered to its session still open, <session>`, only while that session
+    has the routine's mode: one started before the mode changed gets nothing, and a new run starts.
+    An event that comes while the last run's session is still being made waits for it. With `new_session:
+    true` it starts a new session beside one whose work goes on; one still running skips it.
+  - Jira says no one: a mention on Jira is not read yet, and a work item assigned to the user is
+    one that became theirs (`mine`, `docs/items.md`) as its assignee changed, or one first seen
+    theirs with an assignee (one the user reported and gave to someone else at its creation counts
+    too).
+- **A run missed** while the machine was off runs **once** at the next start of the daemon: the
+  last time the schedule names before now, when it was less than 12 hours before (the routine's
+  `missed_hours`), never once for each missed day (off from Saturday to Monday 07:30, Monday's
+  07:00 runs); when even the last is older, it is skipped and said. The next run is the
+  schedule's next after now.
+- **A spent quota** delays the run to the reset: while a session of the routine's provider waits
+  for its quota's known reset (§5.9), the run waits until a minute after it, said in the
+  routine's `delayed`.
+- **One at a time**: a run due while an earlier one still runs, or while the session of one whose
+  work goes on is still open, is skipped, and said in the history and by `routine.ran`;
+  `routine.run` (the user's Run now) is refused then.
+- **The mode**. **Read only** (the default): the gate refuses every call that writes (a ticket's
+  comment or edit, a forge write, a file write, a run, a commit, a session written to, a vault
+  ask), in every mode the session is switched to, Full included, whatever the prompt says; reads
+  go through as usual (the files, the tracker's and the forge's reads, a `GET` with no header
+  and no vault entry). It is checked before the call's class and before anything is read for the
+  call, against a list of what reads, each action checked against its code (`forge checks`
+  reruns failed runs: it is a write): a tool or an action it does not list is a write. The session
+  is marked read only on its own row when the run starts, and so is any child it makes: removing
+  the routine or its runs never lifts it. This is what makes "change nothing in the tracker"
+  true. **Ask** or **Auto**: the gate
+  as for any session in that mode; its requests come to the inbox. The run keeps the mode it
+  started in: an edit of the routine does not reach a session under way.
+- **The result** says whether there is **something to say**, with a one-line summary, or
+  **nothing** (`Nightly green: nothing to do`). Nothing does not ring: it is kept in the history.
+  Something to say is one notification in the centre (`routine.ran`, `docs/events.md`), the
+  summary its excerpt, the run's session its session, unless the routine rings **never** (its
+  history only), or rings **only when something is new** (see below). A run that could not start
+  rings as a failure.
+- **A list.** Most routines return one: tickets to review, pull requests waiting, failing tests.
+  The result then carries `items` (`routine_result`, `docs/tools.md`), each with a stable `id`, a
+  `title`, and optionally a `link`, a sentence, tags and a group, in the order the agent chose, and
+  markdown beside them (`body`). The items are masked as every stored text, one line each with no
+  control character and no invisible one (a bidirectional override, a zero-width space, U+2028),
+  the summary too, and a link is a web address with no user name in it (`https://a.com@b.example/`
+  is refused), shown as it is, with its host on the row, and never fetched.
+  - **Compared with the last run, by id.** The last run is the routine's last **result** (a run
+    that failed or was skipped gave none). An item whose id the last result did not list is **new**
+    (the first result has no last: every item is new), and the ids the last result listed that
+    this one does not are what **left**, said once, with this run: the run after it is compared
+    with this one alone. A routine can ring **only when something is new** (`rings: new`): a result
+    with no new item is kept in its history and rings nothing.
+  - **The next run remembers.** The session of a run is given the last result's items, ids and
+    titles, as data after every word of Flottille's (`<routine-last-items>`, which no title can
+    close), the first 100 items and each title cut at 120 characters, so that the prompt can ask "what changed since yesterday".
 
 ## 6. Projects and workspaces
 
@@ -1225,7 +1342,13 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
   whichever is less; a second window shows the same list and the same marks, following
   `notifications.changed`. What a session changes while its page is open is in sight, and rings
-  nothing;
+  nothing. **Do not disturb** is at the foot of the panel: a switch with "Until you turn it off",
+  "For 1 hour" and "Until tomorrow" beside it, and a line that says until when (`Until 14:30`); the
+  line cross-fades when it changes, and the panel keeps what arrived meanwhile. Settings has a
+  **Notifications** tab (the desktop's status, then **What rings** with each kind's Ring / Centre
+  only / Off and its sound, **Sound** with its switch and volume, **Quiet hours** with the range
+  and the days), and a project's Settings a **Notifications** tab with each kind's level
+  ("As Settings: …", the general level, or Ring, Centre only, Off) for that project only;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
@@ -1513,9 +1636,29 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   with Try again and Edit message. No page change shows "No project yet." while projects are
   listed: a page not known yet is a skeleton (#1579); then its tabs, **Work**, **Pull
   requests** and **Tickets**, **Specs** while Specs is on in the project, and **Progress** while
-  the project declares a tracker (the fifth), the chosen one alone below them (`reference/gpui.md`,
-  rule 13). **Progress** is a project's milestones and their tickets (`tickets.md`, "Progress"),
-  read when the tab opens. Creating a
+  the project declares a tracker (the fifth), and **Routines** in every project, after Progress,
+  the chosen one alone below them (`reference/gpui.md`, rule 13). **Progress** is a project's
+  milestones and their tickets (`tickets.md`, "Progress"), read when the tab opens. **Routines**
+  (§5.10) lists the project's routines, each with its trigger, its mode and its last run, and a
+  dot while its last result with something to say is not opened; the tab's label counts the
+  results not opened (hidden at zero). A routine opens its page in the tab (`Routines / Tickets to
+  review`): its trigger, mode, agent, who made it and who edited it last when an agent did
+  (`Made by`, `Edited by` and the session's title, each unfolding when it comes) and prompt, **Run now**, **Pause** or **Resume**, **Edit**,
+  **Remove…** and its history, each run a session, ended ones too. A run's **result** page,
+  opened from the tab, the history or a notification, shows its report as a reply is drawn (the
+  markdown the result gave beside its items, else its summary), then its **items** as the kit's
+  rows, in the agent's order: the title (the row opens its link with the system's handler), the
+  sentence under it, the tags as chips, `New` first on an item new since the last run, under the
+  heading of their group; at the foot what left (`Left since the last run: ABC-377`), with
+  **Open the session** (read only once it ended); a skipped run has no session and says so; a
+  run whose work goes on shows, read live, only what Flottille knows of its session (its state,
+  its branch, its pull request with its checks, the requests that wait, the agent's last
+  message). A routine is made and edited in the kit's dialog: name, project, prompt; the agent,
+  model and effort side by side; the trigger (a schedule, or an event and the fields of its
+  kind); the mode, each with its line; where the result rings (when it has something to say, only
+  when an item is new, never); and one sentence that says the
+  next run. A project without a routine says what one is and offers **New routine**. No entry in
+  the sidebar: a run whose session goes on shows there as any session. Creating a
   workspace shows the preparation's progress and failure output, removing one asks first.
   **Work** is one column of the project's places: `main` first, then the workspaces from the
   newest to the oldest, in an order nothing changes (activity orders the sidebar, never this
@@ -1583,7 +1726,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the project's Settings, a modal over the window as Settings is (#1145), titled with the
   project's name, its folder under it, opened from the page's Settings, from **Settings…** first in
   the menu of the project's row in the sidebar (a project of this machine or another's, the same
-  entry and the same modal), or from a link to one of its tabs; in six tabs (`reference/gpui.md`,
+  entry and the same modal), or from a link to one of its tabs; in seven tabs (`reference/gpui.md`,
   rule 13), opening on the first.
   **Repositories** holds its **Repositories** (a count; "The git repositories of the project. Each
   workspace gets its own copy of each.", or for a project of one, "The project folder is the
@@ -1638,7 +1781,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   once it closes (Escape, its close button, a click outside), its title and the machine's picker
   in its header, and an edit inside opens its own dialog above it, which Escape closes first. Its
   tabs are by subject, across the top (`reference/gpui.md`, rule 13; layout A):
-  **Agents**, **Approvals**, **Features**, **Notifications** (with 0.5), **Vault**, **Machines**,
+  **Agents**, **Approvals**, **Features**, **Notifications**, **Vault**, **Machines**,
   **Usage** and **General**, one shown at a time, as in a project's settings. It opens on Agents;
   a link to a section opens its tab with the section in view (an old link to General's machines
   section, `general#machines`, opens Machines). A new part is a section of one of these tabs
@@ -2049,12 +2192,87 @@ own view, the growing conversation as a list that does not rebuild what did not 
 
 ## 11. Desktop integration
 
-Through the CLI only: `flottille status --json` (counts of agents running, waiting for the user,
-failed), `flottille watch` (events), `flottille open <agent>` (focus the window on it). A desktop
-shell shows a badge or a notification from these. Nothing of any desktop lives in this
-repository, but the generic XDG entry that puts Flottille in an application launcher with its icon
-(`docs/releases.md`, "The launcher entry"), and the one window a second `flottille window` brings
-to the front.
+**Flottille sends the desktop's own notifications**, generic, through the freedesktop
+Notifications specification (`org.freedesktop.Notifications` on the session bus), which every
+Linux desktop's notification server answers; nothing in it is specific to one desktop. The
+daemon sends them, with a D-Bus library (`zbus`, never `notify-send`), so that they come when the
+window is closed.
+
+- **What rings.** Each new notification of the centre (§10) whose settings say it rings. The user
+  chooses, by kind, **Ring** (the desktop and the sound), **Centre only** (kept in the bell, never
+  rings) or **Off** (not even kept), kinds being request, question, vault entry, report, failure,
+  pull request, ticket, paused and routine; a project may have its own level for a kind, which wins
+  over the general one. A request, a question and a vault entry need the user, so they cannot be
+  Off, only lowered to Centre only. Without a choice, the requests, the questions, the failures and
+  the reports of a root session ring and the rest stays in the centre. **Quiet hours** (a range
+  that may cross midnight, and the days it holds on) and **Do not disturb** (until turned off, for
+  an hour, or until tomorrow morning) silence every ring, never the centre: what came meanwhile is
+  there, and the first ring after says `N new while quiet` (counted in the store, kept across a
+  restart of the daemon). The phone's push (`docs/remote.md`,
+  "Notifications") reads the same: what does not ring here is not told to the phone. The choices
+  are in `notifications.toml`
+  of the configuration folder, read at every ring, so a file edited by hand is followed; no tool of
+  an agent reaches them. The rule is one function of the daemon (`rings.rs`), the settings its
+  input (`notifications.settings`, `notifications.set_settings`, `flottille notifications
+  settings`).
+- **Where it rings.** The window tells the daemon its presence (`presence.set`: focused or not,
+  and the session its page shows), on a connection it keeps open, so that a window that closes or
+  dies is no longer there; it is the presence the remote design uses (`remote.md`,
+  "Notifications"), seen from this machine. **Window focused**: no system notification; the window
+  draws a toast of the kit at the corner, with the same title and text and, for a request,
+  **Deny** (quiet) and **Allow** (primary) when Allow is offered (below); a click opens the
+  session; it folds away after a few seconds unless hovered, and at once when the notification is
+  answered or read. A window that lost the focus before the toast came tells the daemon
+  (`notifications.unshown`), and the desktop shows it instead. Nothing at all, not even a sound,
+  for the session whose page is open: it is in sight. **Window not focused, minimised or
+  closed**: the system notification. The window says its presence again every 30 seconds: a
+  focus not said again for 75 seconds (a window that hangs) counts as away.
+- **Sound.** Each notification that rings plays, unless the sound is off (for all, or for its
+  kind), a short sound at the volume the user set (0 to 100), in the window or out of it, once
+  for a notification: one for what needs the user (a request, a question), another for the rest.
+  They are Flottille's own, made from sine waves by a script and committed under `assets/sounds/`,
+  under the repository's licence, and the daemon plays them through the sound server (PulseAudio's
+  protocol, which PipeWire answers too), never by running `paplay` or `aplay`. The system
+  notification carries no sound hint, so the desktop plays no second one. No sound server: the
+  daemon says it once in its log, plays nothing and goes on. One client of the sound server serves
+  every sound; a sound that rings while another plays is dropped, not queued, and one that does
+  not end within 5 seconds is given up.
+- **Content.** The title (`Request #3 waits for you`), the project and the session, the excerpt:
+  masked with the daemon's secrets too, never a secret. For a request whose call can be said
+  whole, the call and why the gate held it instead (`notification::whole`), on lines of their
+  own. The app name is Flottille, its icon and its launcher
+  entry those of `docs/releases.md`, "The launcher entry".
+- **Actions**, where the server supports them (the `actions` capability): a request has Deny,
+  answered as the window would, through the gate's methods; every notification's default action
+  opens its session (`flottille open <agent>`: the open window comes forward on it, or the
+  window starts there). **Allow only on what is read whole**: what the user allows is what they
+  read, so Allow is offered, on the desktop and in the toast, only when the notification says the
+  whole call and every reason the gate held it for, uncut: a run line, a read of a path or of a
+  URL, with no other argument, one line of at most 120 characters, at most three reasons (the
+  judge's sentence among them) of at most 200 characters each, nothing masked or cut in what is
+  shown. A write (whose content is not shown), a connection's call, an action said in words, a
+  base or forwarded request get Deny and Open only; the window's card says the rest. Nor is Allow
+  offered on the desktop where a confined command may reach the session bus (no private mount
+  namespace, or the bus found at the start replaced: `docs/vault.md`, "The gaps"). Only what a
+  notification offered is done, and only when the server that showed it says it: a server that
+  takes the name later numbers its own from 1 again, and a program that only says the signal is
+  not heard. An answer the daemon refuses (decided meanwhile) is said in its log and in a
+  notification of its own. Every call on the bus is given 5 seconds: a bus or a server that hangs
+  holds nothing up.
+- **Withdrawn when resolved.** A notification answered or read elsewhere (`notifications.changed`)
+  has its desktop notification closed (`CloseNotification`); one desktop notification stands for
+  one notification, never stacked.
+- **No bus, no server.** The daemon says it once in its log, keeps the reason for Settings ("This
+  desktop shows no notifications": `notifications.status`) and goes on; the window's toast and the
+  sound still tell the user.
+- **Other platforms.** macOS and Windows are not built; the sender is one module
+  (`system_notifications.rs`), so that another platform's can sit beside it.
+
+The rest of the desktop is the command line only: `flottille status --json` (counts of agents
+running, waiting for the user, failed), `flottille watch` (events), `flottille open <agent>`
+(focus the window on it). Nothing of any desktop lives in this repository, but the generic XDG
+entry that puts Flottille in an application launcher with its icon (`docs/releases.md`, "The
+launcher entry"), and the one window a second `flottille window` brings to the front.
 
 ## 12. Later: remote
 
@@ -2156,3 +2374,13 @@ nothing built, in [`extensions.md`](extensions.md).
 - A judge silent for 30 seconds, or whose answer is not the JSON verdict, asks the user.
 - Commits and pushes are calls to judge; a forced push, even with a lease, and a rewrite of
   history on a remote are base.
+- Routines (§5.10): read only by default; a run missed while the daemon was off runs within 12
+  hours of its time; the schedule is read in the machine's time zone unless the routine names
+  one; a spent quota delays a run only when its reset is known (an unknown reset starts it, and
+  its session then waits as any session); a routine's name is unique among all routines. An event
+  beyond `at_most_once` is let go rather than kept for the next day or hour; `not_before` holds
+  only the events that come earlier in the day than its hour; a routine's first read of the
+  workflow runs is no event; at most four runs of a routine an hour; a review asked of a team is
+  not the user's, and Bitbucket's reviews asked are not read (its reviewers are named by display
+  name, not an account); an event routine's runs are not given a `missed_hours` (an event
+  held across a restart runs at its hour, however late the daemon starts).

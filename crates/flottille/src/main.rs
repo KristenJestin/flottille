@@ -67,6 +67,7 @@ mod message_checks;
 mod models;
 mod mounts;
 mod nofollow;
+mod notification_settings;
 mod notifications;
 mod notifications_command;
 mod opencode;
@@ -77,6 +78,7 @@ mod pictures;
 mod pilot;
 mod place;
 mod posts;
+mod presence;
 mod program;
 mod programs;
 mod project_command;
@@ -93,7 +95,11 @@ mod remote;
 mod remote_command;
 mod remote_config;
 mod results;
+mod rings;
 mod roles;
+mod routine_command;
+mod routine_tool;
+mod routines;
 mod rules;
 mod run_methods;
 mod runs;
@@ -108,11 +114,13 @@ mod show;
 mod sign_in;
 mod skill_command;
 mod skills;
+mod sounds;
 mod ssh_agent;
 mod ssh_owned;
 mod subject;
 mod subscriptions;
 mod sweep;
+mod system_notifications;
 mod tasks;
 mod test_time;
 mod tickets;
@@ -241,6 +249,11 @@ enum Command {
         #[command(subcommand)]
         action: TunnelAction,
     },
+    /// Routines: sessions the daemon starts by itself on a schedule, their runs and results
+    Routine {
+        #[command(subcommand)]
+        action: Box<routine_command::RoutineAction>,
+    },
     /// The services of the machine, shared by every project: listed, written, started, stopped
     Service {
         #[command(subcommand)]
@@ -342,6 +355,11 @@ enum Command {
         #[arg(long, hide = true)]
         updated: bool,
     },
+    /// Bring the window forward on an agent's session, or start it there
+    Open {
+        /// The agent: its id, or a name that tells it from the others
+        agent: String,
+    },
     /// Replace Flottille with the latest build of a channel, its sum checked first
     Update {
         /// stable, beta or alpha; the one last chosen, or this build's, by default
@@ -407,6 +425,35 @@ enum NotificationsAction {
         /// Mark every notification read
         #[arg(long)]
         all: bool,
+    },
+    /// What rings, and when: read the settings, or change them with the options
+    Settings {
+        /// Change a project's own levels, or read them; the defaults for every project without
+        #[arg(long)]
+        project: Option<String>,
+        /// What a kind does, `<kind>=<ring|centre|off|default>`; repeat for several
+        #[arg(long = "kind", value_name = "KIND=LEVEL")]
+        kinds: Vec<String>,
+        /// The sound, for every kind: on or off
+        #[arg(long, value_parser = ["on", "off"])]
+        sound: Option<String>,
+        /// A kind's own sound, `<kind>=<on|off>`; repeat for several
+        #[arg(long = "sound-kind", value_name = "KIND=on|off")]
+        sound_kinds: Vec<String>,
+        /// How loud sounds are, from 0 to 100
+        #[arg(long)]
+        volume: Option<u64>,
+        /// The quiet hours, `HH:MM-HH:MM`, or `off`
+        #[arg(long)]
+        quiet: Option<String>,
+        /// The days the quiet hours start on, `mon,tue,...`
+        #[arg(long, value_delimiter = ',')]
+        days: Vec<String>,
+        /// Do not disturb: `on` until turned off, `1h`, `tomorrow` (the next 08:00), or `off`
+        #[arg(long, value_name = "on|1h|tomorrow|off")]
+        dnd: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -528,6 +575,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let here = match &cli.command {
         Command::Daemon { action: None } => Some("daemon"),
         Command::Window { .. } => Some("window"),
+        Command::Open { .. } => Some("open"),
         Command::Update { .. } => Some("update"),
         Command::Mcp => Some("mcp"),
         Command::Bridge { .. } => Some("bridge"),
@@ -616,6 +664,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Remote { action } => return remote_command::run(&paths, action),
         Command::Workspace { action } => return workspace_command::run(&paths, action),
         Command::Agent { action } => return agent_command::run(&paths, action),
+        Command::Open { agent } => return agent_command::open(&paths, &agent),
         Command::Named { action } => return command_command::run(&paths, action),
         Command::Doctor { json } => return agent_command::doctor(&paths, json),
         Command::Provider { action } => {
@@ -744,6 +793,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Runs { action } => runs_command::run(&paths, action)?,
         Command::Tunnel { action } => tunnel_command::run(&paths, action, machine)?,
         Command::Service { action } => service_command::run(&paths, action)?,
+        Command::Routine { action } => routine_command::run(&paths, *action)?,
         Command::Approvals { json } => approval_command::approvals(&paths, json)?,
         Command::Approve { number, discard } => approval_command::approve(&paths, number, discard)?,
         Command::Deny { number } => approval_command::deny(&paths, number)?,
@@ -757,6 +807,30 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Some(NotificationsAction::Read { id, all }) => {
                 notifications_command::read(&paths, id, all)?
             }
+            Some(NotificationsAction::Settings {
+                project,
+                kinds,
+                sound,
+                sound_kinds,
+                volume,
+                quiet,
+                days,
+                dnd,
+                json,
+            }) => notifications_command::settings(
+                &paths,
+                notifications_command::Changes {
+                    project,
+                    kinds,
+                    sound,
+                    sound_kinds,
+                    volume,
+                    quiet,
+                    days,
+                    dnd,
+                },
+                json,
+            )?,
             None => notifications_command::list(&paths, unread, json)?,
         },
         Command::Usage {
