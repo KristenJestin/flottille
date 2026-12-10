@@ -7695,6 +7695,115 @@ fn input_queued_behind_a_blocked_one_never_plays_during_a_login() {
 }
 
 #[test]
+fn input_sent_right_after_the_click_that_opens_a_dialog_leaves_the_view_up() {
+    let user = user();
+    live_browser(
+        &user,
+        json!({"dialog": {"type": "confirm", "message": "Empty the basket?"}}),
+    );
+    let first = live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    live_input(&user, json!({"kind": "down", "x": 10, "y": 10})).unwrap();
+    live_input(&user, json!({"kind": "up", "x": 10, "y": 10})).unwrap();
+    // The mouse moves on at once, before the window saw the dialog: the page, which waits for
+    // its dialog, is not given it.
+    let (code, why) = live_input(&user, json!({"kind": "move", "x": 40, "y": 40})).unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(why.contains("waits for its dialog"), "{why}");
+    // The view stays up and the dialog is answered.
+    let shown = live_frame_until(&user, first["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_object()
+    });
+    live_input(&user, json!({"kind": "dialog", "accept": false})).unwrap();
+    live_frame_until(&user, shown["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_null()
+    });
+    live_input(&user, json!({"kind": "press", "key": "Enter"})).unwrap();
+    assert!(played(&user, "move").is_empty());
+    assert_eq!(played(&user, "press").len(), 1);
+}
+
+#[test]
+fn a_long_text_is_typed_a_part_at_a_time_each_within_its_deadline() {
+    let user = user();
+    live_browser(&user, json!({}));
+    live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    let text: String = "Zoë types a long note. ".repeat(40);
+    live_input(&user, json!({"kind": "type", "text": text})).unwrap();
+    let parts = played(&user, "type");
+    assert!(parts.len() >= 9, "{} parts", parts.len());
+    assert!(
+        parts
+            .iter()
+            .all(|part| part["text"].as_str().unwrap().chars().count() <= 100)
+    );
+    assert!(parts.iter().all(|part| part["before"].is_u64()));
+    let typed: String = parts
+        .iter()
+        .map(|part| part["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(typed, text);
+}
+
+/// [`live_frame`], read by the window `viewer`.
+fn live_frame_by(user: &User, viewer: &str) -> Value {
+    user.call(
+        "connection.browser_frame",
+        json!({"name": "browser", "after": 0, "viewer": viewer}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_page_gets_its_size_back_inside_the_turn_once_the_last_view_leaves() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["answers"]["browser_click"]["sleep_ms"] = json!(1500);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    // Two windows watch the browser.
+    live_frame_by(&user, "pc");
+    live_frame_by(&user, "laptop");
+    live_input(
+        &user,
+        json!({"kind": "resize", "width": 900, "height": 560}),
+    )
+    .unwrap();
+    let end = |viewer: &str| {
+        user.call(
+            "connection.browser_input",
+            json!({"name": "browser", "viewer": viewer, "input": {"kind": "end"}}),
+        )
+        .unwrap();
+    };
+    // One leaves: the other still watches, the page keeps the view's size.
+    end("pc");
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(logged(&user, "browser", "live_restore").is_empty());
+    assert!(logged(&user, "browser", "live_end").is_empty());
+    // The last leaves while the agent acts: the size comes back once its call is done.
+    std::thread::scope(|scope| {
+        let acting = scope.spawn(|| click_buy(&mcp));
+        std::thread::sleep(Duration::from_millis(300));
+        end("laptop");
+        acting.join().unwrap();
+    });
+    eventually("the page has its size back", || {
+        !logged(&user, "browser", "live_restore").is_empty()
+    });
+    let call = logged(&user, "browser", "call")
+        .into_iter()
+        .rfind(|call| call["tool"] == "browser_click")
+        .unwrap();
+    let restored = logged(&user, "browser", "live_restore").pop().unwrap();
+    assert!(
+        restored["at"].as_u64().unwrap() >= call["end_ms"].as_u64().unwrap(),
+        "{restored} during {call}"
+    );
+    assert!(browser_running(&user).unwrap()["viewport"].is_null());
+}
+
+#[test]
 fn a_vault_secret_a_page_shows_is_masked_in_the_live_view_and_the_card() {
     let user = user();
     const CODE: &str = "orchard-lantern-4417";

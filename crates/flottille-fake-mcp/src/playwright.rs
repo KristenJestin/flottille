@@ -605,8 +605,9 @@ const FRAMES: [&str; 2] = [
 /// frame of the page at once, then one after each verb that changes the page, and nothing while
 /// nothing changes; each verb is logged (`live_verb`) and said `done`, and one whose `before` has
 /// passed is dropped unplayed (logged `live_late`). `resize` sets the page's size (`viewport` in
-/// `browser.json`) without loading it again, and its input closing gives the page back the size
-/// it had (logged `live_restore`); `still` sends the still picture (`sharp`). The script's `live`
+/// `browser.json`) without loading it again, and `restore` gives the page back the size it had
+/// (logged `live_restore`, with `at`); `still` sends the still picture (`sharp`). While a dialog
+/// is open every other verb waits, stuck, until it is gone, as in Playwright. The script's `live`
 /// says more: `burst` (that many frames at once, 60 a second), `dialog` (`{"type", "message"}`:
 /// the next `up` opens it, kept in `browser.json` as `dialog` until it is answered here or by the
 /// server's `browser_handle_dialog`), `chooser` (a `down` opens a file chooser), `hang` (a key
@@ -690,6 +691,8 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
     }
     // The page's size before the view changed it.
     let mut before: Option<Value> = None;
+    // The verbs that wait for the dialog to be gone.
+    let mut stuck: Vec<Value> = Vec::new();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(asked) = serde_json::from_str::<Value>(&line) else {
@@ -707,6 +710,17 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
         let mut logged = asked.clone();
         logged["event"] = json!("live_verb");
         write_log(&log, logged);
+        // As in Playwright, the page takes nothing while its dialog is open: a verb waits, stuck,
+        // until it is gone.
+        let open = *showing.lock().unwrap();
+        if !open {
+            for waited in stuck.drain(..) {
+                say(json!({"done": waited}));
+            }
+        } else if verb != "dialog" {
+            stuck.push(asked["id"].clone());
+            continue;
+        }
         match verb.as_str() {
             "still" => frame(true),
             "resize" => {
@@ -723,6 +737,18 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
                 *showing.lock().unwrap() = false;
                 say(json!({"dialog": null}));
                 frame(false);
+                for waited in stuck.drain(..) {
+                    say(json!({"done": waited}));
+                }
+            }
+            "restore" => {
+                if let Some(before) = before.take() {
+                    change(&|held| held["viewport"] = before.clone());
+                    write_log(
+                        &log,
+                        json!({"event": "live_restore", "viewport": before, "at": now_ms()}),
+                    );
+                }
             }
             "up" if live["dialog"].is_object() && !*showing.lock().unwrap() => {
                 change(&|held| held["dialog"] = live["dialog"].clone());
@@ -739,10 +765,6 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
             _ => frame(false),
         }
         say(json!({"done": asked["id"]}));
-    }
-    if let Some(before) = before {
-        change(&|held| held["viewport"] = before.clone());
-        write_log(&log, json!({"event": "live_restore", "viewport": before}));
     }
     write_log(&log, json!({"event": "live_end"}));
 }

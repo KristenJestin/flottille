@@ -2591,17 +2591,27 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
                 Ok(json!({}))
             }),
             "connection.browser_frame" => match (named(&params), browser_session(&params)) {
-                (Ok(name), Ok(session)) => {
-                    live::frame(&daemon, &name, &session, params["after"].as_u64())
-                        .await
-                        .map_err(|why| Failure::refused(&why))
-                }
+                (Ok(name), Ok(session)) => live::frame(
+                    &daemon,
+                    &name,
+                    &session,
+                    params["after"].as_u64(),
+                    params["viewer"].as_str().unwrap_or_default(),
+                )
+                .await
+                .map_err(|why| Failure::refused(&why)),
                 (Err(failure), _) | (_, Err(failure)) => Err(failure),
             },
             "connection.browser_input" => match (named(&params), browser_session(&params)) {
-                (Ok(name), Ok(session)) => live::input(&daemon, &name, &session, &params["input"])
-                    .await
-                    .map_err(|why| Failure::refused(&why)),
+                (Ok(name), Ok(session)) => live::input(
+                    &daemon,
+                    &name,
+                    &session,
+                    &params["input"],
+                    params["viewer"].as_str().unwrap_or_default(),
+                )
+                .await
+                .map_err(|why| Failure::refused(&why)),
                 (Err(failure), _) | (_, Err(failure)) => Err(failure),
             },
             "connection.proposed" => requests::proposed(&daemon, &params),

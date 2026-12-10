@@ -133,7 +133,18 @@ impl Live {
     pub fn start(connect: Connect, name: String, session: String, news: Tell) -> Live {
         let stop = Arc::new(AtomicBool::new(false));
         let (inputs, asked) = channel();
-        let browser = json!({"name": name, "session": session});
+        // Its own id among the windows that watch the browser: the stream ends only once the
+        // last of them leaves.
+        static VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let viewer = format!(
+            "{}-{}-{}",
+            std::process::id(),
+            VIEWS.fetch_add(1, Ordering::Relaxed),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        );
+        let browser = json!({"name": name, "session": session, "viewer": viewer});
         {
             let (connect, stop, news, browser) =
                 (connect.clone(), stop.clone(), news.clone(), browser.clone());

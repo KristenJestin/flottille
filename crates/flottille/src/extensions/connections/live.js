@@ -11,7 +11,7 @@
 // `null` once gone, whoever answered it), a `filechooser` opened, a verb `done`, an `error`, and
 // `unsupported` when the user's Playwright has no screencast. Its verbs carry coordinates, keys
 // and text, never code: there is no verb that runs a script, and nothing read from stdin is ever
-// evaluated. When its input closes, the page gets back the size it had before the view.
+// evaluated. Its `restore` gives the page back the size it had before the view.
 'use strict';
 
 const { createRequire } = require('module');
@@ -116,8 +116,6 @@ async function main() {
 
   const lines = readline.createInterface({ input: process.stdin });
   lines.on('close', async () => {
-    // The page gets back the size it had before the view changed it.
-    if (before && page && !page.isClosed()) await page.setViewportSize(before).catch(() => {});
     await stream(null).catch(() => {});
     // Disconnects only: the browser stays the agent's.
     await browser.close().catch(() => {});
@@ -185,6 +183,12 @@ async function main() {
         return page.keyboard.type(String(asked.text));
       case 'insert':
         return page.keyboard.insertText(String(asked.text));
+      case 'restore':
+        // The view left: the page gets back the size it had before it (the daemon asks it under
+        // the browser's turn).
+        if (before) await page.setViewportSize(before);
+        before = null;
+        return;
       case 'resize':
         if (!before) before = page.viewportSize();
         return page.setViewportSize({ width: Math.round(number(asked.width)), height: Math.round(number(asked.height)) });

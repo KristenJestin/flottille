@@ -1165,7 +1165,7 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   title, its address, its picture) while its server runs and no call holds it; it answers at
   once, and the card's change comes as `connection.browser`. The window no longer asks it: its
   larger view is live (`connection.browser_frame`).
-- `connection.browser_frame {name, session?, after?}` reads the live view of a browser of the
+- `connection.browser_frame {name, session?, after?, viewer?}` reads the live view of a browser of the
   connection (#1734, `docs/extensions.md`, "The live view"): `{name, session, seq, picture, width,
   height, sharp, dialog}`, the newest frame once its `seq` is above `after` (the last the window
   has), waiting two seconds at most; with none newer, the same `seq` and `picture` `null`.
@@ -1178,7 +1178,7 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   screencast is said so (the card's picture stays). Ten frames a second at most, the newest of those that came, whoever reads; none
   while the page does not change. Frames are in memory only: never an event, never the store.
   `refused` when the connection has no such browser open, or its browser does not run.
-- `connection.browser_input {name, session?, input}` plays the user's input in the page of the
+- `connection.browser_input {name, session?, input, viewer?}` plays the user's input in the page of the
   live view, once the browser's turn is free (behind the agent's call or a login that holds it),
   and answers once it is played. `input` is one of `{kind: "move" | "down" | "up", x, y, button?,
   count?}` (CSS pixels of the page; `left`, `right` or `middle`), `{kind: "wheel", x, y, dx, dy}`,
@@ -1186,7 +1186,11 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   text}`, `{kind: "paste", text}` (inserted as it is), `{kind: "resize", width, height}` (the
   page's size, 100 to 4000 pixels: the page follows without loading again), `{kind: "dialog",
   accept, text?}` (the page's dialog answered, at once, never behind the turn) and `{kind: "end"}`
-  (the view closed: the stream ends and the page gets back the size it had before the view).
+  (the window `viewer`, the id it reads frames with, closed its view: once no window watches, the
+  page gets back the size it had before the view, under the browser's turn, and the stream ends).
+  While the page shows a dialog, only its answer is taken (the input that opened it is still
+  stuck in the page). A text typed is played 100 characters at a time, each part under its own
+  deadline.
   Nothing else: no input carries code. `refused` for any other, while the view is not open, and
   when the page did not take the input within 5 seconds: the helper is then ended with the turn
   still held, nothing queued behind it plays later, and the view starts again at its next read.

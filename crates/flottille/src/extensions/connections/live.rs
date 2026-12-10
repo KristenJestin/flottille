@@ -41,8 +41,15 @@ const WAIT: Duration = Duration::from_secs(2);
 const PLAYED: Duration = Duration::from_secs(5);
 /// The longest text typed or pasted at once.
 const TEXT: usize = 10_000;
+/// The most characters typed by one verb: each plays well within [`PLAYED`], inside the turn.
+const TYPED: usize = 100;
+/// How long a viewer that read no frame still counts as watching.
+const WATCHING: Duration = Duration::from_secs(5);
 /// The longest wait before a helper that failed is started again.
 const BACK_OFF: Duration = Duration::from_secs(30);
+/// The id of the verb that gives the page back its size, which no input takes (one the helper's
+/// numbers carry exactly).
+const RESTORE: u64 = 1 << 50;
 /// What the view says when the user's Playwright cannot stream.
 const UNSUPPORTED: &str = "the Playwright that runs this browser has no screencast, which the \
                            live view needs: the view shows the card's picture. A newer \
@@ -89,8 +96,11 @@ struct Stream {
     next: AtomicU64,
     played: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     read_at: Mutex<Instant>,
-    /// The helper's process, ended at once when a verb does not play in time.
-    pid: Option<u32>,
+    /// The windows that read it, by the id each gives, and when each last did.
+    viewers: Mutex<HashMap<String, Instant>>,
+    /// Asks its task to end the helper's process at once (its own `Child`, never a pid that may
+    /// be another's), and is told once it is ended.
+    kill: mpsc::UnboundedSender<oneshot::Sender<()>>,
     /// What reads and writes its streams, aborted with the stream.
     task: tokio::task::AbortHandle,
 }
@@ -161,6 +171,7 @@ pub async fn frame(
     name: &str,
     session: &str,
     after: Option<u64>,
+    viewer: &str,
 ) -> Result<Value, String> {
     let views = &daemon.extensions.connections.views;
     if views.card(name, session).is_none() {
@@ -169,6 +180,11 @@ pub async fn frame(
     let key = super::adapters::browser_key(name, session);
     let stream = streamed(daemon, name, session, &key)?;
     *stream.read_at.lock().unwrap() = Instant::now();
+    stream
+        .viewers
+        .lock()
+        .unwrap()
+        .insert(viewer.to_owned(), Instant::now());
     let mut seen = stream.seen.subscribe();
     let after = after.unwrap_or(0);
     let newer = tokio::time::timeout(
@@ -198,14 +214,18 @@ pub async fn frame(
     }))
 }
 
-/// `connection.browser_input {name, session?, input}`: the user's input, played in the page the
-/// live view shows, once the browser's turn is free; answered once it is played. `end`: the view
-/// closed, its stream ends and the page gets back its size.
+/// `connection.browser_input {name, session?, input, viewer?}`: the user's input, played in the
+/// page the live view shows, once the browser's turn is free; answered once it is played. While
+/// the page waits for its dialog, the dialog's answer alone is taken: the input that opened it
+/// stays stuck in the page until then, and anything behind it would wait for it. `end`: the
+/// window `viewer` closed its view; once no window watches, the page gets back its size, inside
+/// the turn, and the stream ends.
 pub async fn input(
     daemon: &Arc<Daemon>,
     name: &str,
     session: &str,
     input: &Value,
+    viewer: &str,
 ) -> Result<Value, String> {
     let verb = verb(input)?;
     let key = super::adapters::browser_key(name, session);
@@ -213,8 +233,14 @@ pub async fn input(
     let answered = json!({"name": name, "session": session});
     if verb["verb"] == "end" {
         if let Some(stream) = lives.of(&key) {
-            // An empty line is the stream's own word to end: the helper's input closes.
-            let _ = stream.verbs.send(String::new());
+            let mut viewers = stream.viewers.lock().unwrap();
+            viewers.remove(viewer);
+            viewers.retain(|_, read| read.elapsed() < WATCHING);
+            // An empty line is the stream's own word to end: its task gives the page back its
+            // size under the turn, then closes the helper's input.
+            if viewers.is_empty() {
+                let _ = stream.verbs.send(String::new());
+            }
         }
         return Ok(answered);
     }
@@ -225,20 +251,45 @@ pub async fn input(
     // call that holds the turn.
     if verb["verb"] == "dialog" {
         played_in_time(daemon, &key, &stream, verb).await?;
-    } else {
-        super::client::in_turn(daemon, &key, async {
-            // The stream may have ended while the input waited for the turn.
-            if stream.seen.borrow().ended.is_some() {
-                return Err(format!(
-                    "the live view of the browser of {name} is not open"
-                ));
-            }
-            played_in_time(daemon, &key, &stream, verb).await
-        })
-        .await
-        .ok_or_else(|| "its browser does not run".to_owned())??;
+        return Ok(answered);
     }
+    let waits = || "the page waits for its dialog to be answered first".to_owned();
+    if stream.seen.borrow().dialog.is_some() {
+        return Err(waits());
+    }
+    super::client::in_turn(daemon, &key, async {
+        // The stream may have ended, or the page opened a dialog, while the input waited for
+        // the turn.
+        let seen = stream.seen.borrow().clone();
+        if seen.ended.is_some() {
+            return Err(format!(
+                "the live view of the browser of {name} is not open"
+            ));
+        }
+        if seen.dialog.is_some() {
+            return Err(waits());
+        }
+        // A long text is typed a part at a time, each within its own deadline.
+        for verb in typed_in_parts(verb) {
+            played_in_time(daemon, &key, &stream, verb).await?;
+        }
+        Ok(())
+    })
+    .await
+    .ok_or_else(|| "its browser does not run".to_owned())??;
     Ok(answered)
+}
+
+/// `verb`, a text to type cut into verbs of [`TYPED`] characters at most; any other alone.
+fn typed_in_parts(verb: Value) -> Vec<Value> {
+    let Some(text) = verb["text"].as_str().filter(|_| verb["verb"] == "type") else {
+        return vec![verb];
+    };
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .chunks(TYPED)
+        .map(|part| json!({"verb": "type", "text": part.iter().collect::<String>()}))
+        .collect()
 }
 
 /// `verb` played by the helper within [`PLAYED`]; else its helper is ended there and then, the
@@ -256,16 +307,17 @@ async fn played_in_time(
         "the page did not take the input within {} seconds: the live view starts again",
         PLAYED.as_secs()
     );
-    ended_now(daemon, key, stream, &why);
+    ended_now(daemon, key, stream, &why).await;
     Err(why)
 }
 
-/// The helper of `stream` ended at once, `why` said to its readers.
-fn ended_now(daemon: &Daemon, key: &str, stream: &Arc<Stream>, why: &str) {
-    if let Some(pid) = stream.pid.and_then(|pid| i32::try_from(pid).ok()) {
-        // SAFETY: a signal to the helper the daemon started, which it has not waited for yet:
-        // the pid is still its own.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+/// The helper of `stream` ended at once by its own task, which holds its `Child` (a process the
+/// daemon reaped is never signalled: its pid may be another's by then), `why` said to its
+/// readers.
+async fn ended_now(daemon: &Daemon, key: &str, stream: &Arc<Stream>, why: &str) {
+    let (ack, acked) = oneshot::channel();
+    if stream.kill.send(ack).is_ok() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), acked).await;
     }
     stream.task.abort();
     stream
@@ -412,7 +464,6 @@ fn streamed(
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err("the live view's streams could not be opened".into());
     };
-    let pid = child.id();
     // Its numbers go on from the time it starts: a window that read a stream before reads the
     // new one's frames as newer.
     let (seen, _) = watch::channel(Seen {
@@ -420,6 +471,7 @@ fn streamed(
         ..Seen::default()
     });
     let (verbs, asked) = mpsc::unbounded_channel();
+    let (kill, kills) = mpsc::unbounded_channel();
     // The task is given its stream once it is made: it never looks for one that is not yet.
     let (give, given) = oneshot::channel::<Weak<Stream>>();
     let (owner, of) = (
@@ -432,7 +484,7 @@ fn streamed(
     );
     let task = tokio::spawn(async move {
         if let Ok(stream) = given.await {
-            run(owner, of, stream, child, stdin, stdout, asked).await;
+            run(owner, of, stream, child, stdin, stdout, (asked, kills)).await;
         }
     });
     let stream = Arc::new(Stream {
@@ -441,7 +493,8 @@ fn streamed(
         next: AtomicU64::new(1),
         played: Mutex::new(HashMap::new()),
         read_at: Mutex::new(Instant::now()),
-        pid,
+        viewers: Mutex::new(HashMap::new()),
+        kill,
         task: task.abort_handle(),
     });
     let _ = give.send(Arc::downgrade(&stream));
@@ -499,7 +552,10 @@ async fn run(
     mut child: tokio::process::Child,
     mut stdin: tokio::process::ChildStdin,
     stdout: tokio::process::ChildStdout,
-    mut asked: mpsc::UnboundedReceiver<String>,
+    (mut asked, mut kills): (
+        mpsc::UnboundedReceiver<String>,
+        mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    ),
 ) {
     let mut lines = tokio::io::BufReader::new(stdout).lines();
     let mut sent_at: Option<Instant> = None;
@@ -595,6 +651,14 @@ async fn run(
                     break "its helper stopped".to_owned();
                 }
             }
+            Some(ack) = kills.recv() => {
+                // A verb did not play in time: the helper ends now, while its caller holds the
+                // turn; that caller says why and forgets the stream.
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                let _ = ack.send(());
+                return;
+            }
             _ = tick.tick() => {}
         }
         let Some(stream) = stream.upgrade() else {
@@ -628,6 +692,34 @@ async fn run(
             }
         }
     };
+    // The page gets back the size it had before the view, under the browser's turn as any input
+    // of the view's: never during an agent's call or a login.
+    if why != "its helper stopped"
+        && let Some(daemon) = daemon.upgrade()
+    {
+        let restore = async {
+            let verb = json!({"id": RESTORE, "verb": "restore",
+                "before": flottille_core::store::now_ms() as u64 + PLAYED.as_millis() as u64});
+            if stdin
+                .write_all(format!("{verb}\n").as_bytes())
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let restored = async {
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if serde_json::from_str::<Value>(&line)
+                        .is_ok_and(|said| said["done"].as_u64() == Some(RESTORE))
+                    {
+                        return;
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(PLAYED, restored).await;
+        };
+        super::client::in_turn(&daemon, &key, restore).await;
+    }
     // Its input closed, the helper leaves the browser to the agent; then it is ended.
     drop(stdin);
     if tokio::time::timeout(Duration::from_secs(2), child.wait())
