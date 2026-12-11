@@ -711,7 +711,7 @@ const SERVED: [Definition; 35] = [
                 "url": {"type": "string", "description": "ask, propose: where the secret goes (a login page)."},
                 "username": {"type": "string", "description": "ask, propose: the account, if known."},
                 "description": {"type": "string", "description": "propose: what the entry is for, as agents read it."},
-                "for": {"type": "string", "description": "ask, propose: its one use: worklog, or connection:<name> (a login)."},
+                "for": {"type": "string", "description": "ask, propose: its one use: connection:<name> (a login)."},
                 "project": {"type": "string", "enum": ["this", "every"], "description": "ask: whose it is, this project's when left out; an entry a connection's server is given is every project's. propose: whose it becomes."},
                 "connection": {"type": "string", "description": "ask: the connection it is for, declared or that your request asks to add: the entry is every project's, at the connection's address."}
             }, "required": ["action"], "additionalProperties": false})

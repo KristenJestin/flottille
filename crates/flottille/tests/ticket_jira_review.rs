@@ -123,7 +123,7 @@ fn fixture(user: &User, entry: bool) {
     project(user, tracker, entry);
 }
 
-/// The project over `tracker`; the vault's entry `jira-time` is set when `entry`.
+/// The project over `tracker`; the tracker's key is set when `entry`.
 fn project(user: &User, tracker: Value, entry: bool) {
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -136,14 +136,6 @@ fn project(user: &User, tracker: Value, entry: bool) {
     );
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    if entry {
-        user.call(
-            "vault.set",
-            json!({"name": "jira-time", "secret": SECRET, "username": "casey@example.org",
-                "project": "app"}),
-        )
-        .unwrap();
-    }
     user.call(
         "project.set_settings",
         json!({"name": "app",
@@ -151,6 +143,14 @@ fn project(user: &User, tracker: Value, entry: bool) {
             "tracker": tracker}),
     )
     .unwrap();
+    // The tracker's key, once the tracker is Jira: a key is a feature's.
+    if entry {
+        user.call(
+            "key.set",
+            json!({"feature": "tracker:app", "secret": SECRET, "account": "casey@example.org"}),
+        )
+        .unwrap();
+    }
 }
 
 fn root_in(user: &User) -> Mcp {
@@ -411,12 +411,12 @@ fn the_tool_says_which_account_is_the_user() {
 }
 
 #[test]
-fn the_account_of_the_user_needs_the_connection_s_entry() {
+fn the_account_of_the_user_needs_the_tracker_s_key() {
     let (jira, _user, mcp) = setup(false, review_script());
 
     let answer = mcp.call("tickets", json!({"action": "me"}));
 
-    assert!(answer.text.contains("entry"), "{}", answer.text);
+    assert!(answer.text.contains("tracker key"), "{}", answer.text);
     assert_eq!(jira.asked("/rest/api/3/myself"), 0);
 }
 

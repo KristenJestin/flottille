@@ -41,6 +41,7 @@ mod drafts;
 mod exception_command;
 mod exceptions;
 mod extensions;
+mod feature_keys;
 mod files;
 mod finding_issues;
 mod findings;

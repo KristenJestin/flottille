@@ -43,13 +43,12 @@ fn keyring_untouchable(user: &User) {
     std::fs::write(&file, format!("fail_stores = 1000\n{kept}")).unwrap();
 }
 
-/// The entry `tracker`, the project app's worklog token and what the connection `jira_api` is
-/// given.
+/// The entry `tracker`, what the connections `notes` and `jira_api` are given.
 fn both_uses(user: &User) -> Value {
     user.call(
         "vault.set",
         json!({"name": "tracker", "secret": SECRET, "username": "dev@example.com",
-            "for": ["worklog:app", "connection:jira_api"]}),
+            "for": ["connection:notes", "connection:jira_api"]}),
     )
     .unwrap()
 }
@@ -60,21 +59,23 @@ fn an_entry_saved_with_one_use_reads_as_before() {
     project(&user, "app");
     user.call(
         "vault.set",
-        json!({"name": "tracker", "secret": SECRET, "for": "worklog:app"}),
+        json!({"name": "tracker", "secret": SECRET, "for": "connection:notes"}),
     )
     .unwrap();
 
     let entry = entry_of(&user, "tracker");
-    assert_eq!(entry["for"], "worklog:app", "{entry}");
-    assert_eq!(entry["uses"], json!(["worklog:app"]), "{entry}");
-    assert_eq!(entry["project"], "app", "{entry}");
+    assert_eq!(entry["for"], "connection:notes", "{entry}");
+    assert_eq!(entry["uses"], json!(["connection:notes"]), "{entry}");
     // Set again without a use, it keeps the one it has.
     user.call(
         "vault.set",
         json!({"name": "tracker", "description": "Logs time"}),
     )
     .unwrap();
-    assert_eq!(entry_of(&user, "tracker")["uses"], json!(["worklog:app"]));
+    assert_eq!(
+        entry_of(&user, "tracker")["uses"],
+        json!(["connection:notes"])
+    );
     // An unbound entry has no use, as before.
     user.call("vault.set", json!({"name": "notes", "secret": SECRET}))
         .unwrap();
@@ -84,17 +85,15 @@ fn an_entry_saved_with_one_use_reads_as_before() {
 }
 
 #[test]
-fn an_entry_bound_to_a_worklog_and_a_connection_is_listed_with_both() {
+fn an_entry_bound_to_two_connections_is_listed_with_both() {
     let user = User::with_fake_agent();
     project(&user, "app");
     let set = both_uses(&user);
     assert_eq!(
         set["uses"],
-        json!(["worklog:app", "connection:jira_api"]),
+        json!(["connection:notes", "connection:jira_api"]),
         "{set}"
     );
-    // The worklog's keeps it its project's.
-    assert_eq!(set["project"], "app", "{set}");
     assert_eq!(entry_of(&user, "tracker")["uses"], set["uses"]);
 }
 
@@ -110,18 +109,18 @@ fn a_third_use_is_refused_naming_the_two_it_has() {
             json!({"name": "tracker", "secret": SECRET, "for": "connection:wiki"}),
         )
         .unwrap_err();
-    for says in ["the worklog of the project app", "the connection jira_api"] {
+    for says in ["the connection notes", "the connection jira_api"] {
         assert!(refused.contains(says), "{says}: {refused}");
     }
     assert!(!refused.contains(SECRET), "{refused}");
     assert_eq!(
         entry_of(&user, "tracker")["uses"],
-        json!(["worklog:app", "connection:jira_api"])
+        json!(["connection:notes", "connection:jira_api"])
     );
 }
 
 #[test]
-fn a_use_that_shows_the_entry_to_another_project_is_refused_before_it_is_saved() {
+fn a_feature_s_own_use_is_refused_before_it_is_saved() {
     let user = User::with_fake_agent();
     project(&user, "app");
     project(&user, "web");
@@ -130,13 +129,13 @@ fn a_use_that_shows_the_entry_to_another_project_is_refused_before_it_is_saved()
     let (_, refused) = user
         .call(
             "vault.set",
-            json!({"name": "tracker", "for": ["worklog:app", "worklog:web"]}),
+            json!({"name": "tracker", "for": ["connection:jira_api", "worklog:web"]}),
         )
         .unwrap_err();
-    assert!(refused.contains("web"), "{refused}");
+    assert!(refused.contains("Settings, Tracker"), "{refused}");
     assert_eq!(
         entry_of(&user, "tracker")["uses"],
-        json!(["worklog:app", "connection:jira_api"]),
+        json!(["connection:notes", "connection:jira_api"]),
         "nothing saved"
     );
 }
@@ -151,10 +150,13 @@ fn the_user_unbinds_an_entry_without_typing_its_secret_again() {
     // One use removed, then all of them: the metadata alone is rewritten.
     user.call(
         "vault.set",
-        json!({"name": "tracker", "project": "app", "for": ["worklog:app"]}),
+        json!({"name": "tracker", "project": "app", "for": ["connection:notes"]}),
     )
     .unwrap();
-    assert_eq!(entry_of(&user, "tracker")["uses"], json!(["worklog:app"]));
+    assert_eq!(
+        entry_of(&user, "tracker")["uses"],
+        json!(["connection:notes"])
+    );
     user.call(
         "vault.set",
         json!({"name": "tracker", "project": "app", "for": []}),
@@ -167,12 +169,12 @@ fn the_user_unbinds_an_entry_without_typing_its_secret_again() {
     user.call(
         "vault.set",
         json!({"name": "tracker", "project": "app",
-            "for": ["worklog:app", "connection:jira_api"]}),
+            "for": ["connection:notes", "connection:jira_api"]}),
     )
     .unwrap();
     assert_eq!(
         entry_of(&user, "tracker")["uses"],
-        json!(["worklog:app", "connection:jira_api"])
+        json!(["connection:notes", "connection:jira_api"])
     );
 }
 
@@ -237,7 +239,7 @@ fn an_agent_s_ask_adding_a_use_to_an_existing_entry_waits_for_the_user() {
     connection(&user, "jira_api");
     user.call(
         "vault.set",
-        json!({"name": "tracker", "secret": SECRET, "for": "worklog:app"}),
+        json!({"name": "tracker", "secret": SECRET, "for": "connection:notes"}),
     )
     .unwrap();
     let run = user
@@ -255,12 +257,15 @@ fn an_agent_s_ask_adding_a_use_to_an_existing_entry_waits_for_the_user() {
     assert!(!answer.error, "{}", answer.text);
     assert!(answer.text.contains("held for the user"), "{}", answer.text);
     // Nothing is applied by itself: the entry keeps its one use until the user accepts.
-    assert_eq!(entry_of(&user, "tracker")["uses"], json!(["worklog:app"]));
+    assert_eq!(
+        entry_of(&user, "tracker")["uses"],
+        json!(["connection:notes"])
+    );
     let asks = user.call("vault.asks", json!({})).unwrap()["asks"].clone();
     let request = &asks[0];
     assert_eq!(
         request["edit"]["for"],
-        json!({"before": ["worklog:app"], "after": ["worklog:app", "connection:jira_api"]}),
+        json!({"before": ["connection:notes"], "after": ["connection:notes", "connection:jira_api"]}),
         "{request}"
     );
     keyring_untouchable(&user);
@@ -271,7 +276,7 @@ fn an_agent_s_ask_adding_a_use_to_an_existing_entry_waits_for_the_user() {
     .unwrap();
     assert_eq!(
         entry_of(&user, "tracker")["uses"],
-        json!(["worklog:app", "connection:jira_api"])
+        json!(["connection:notes", "connection:jira_api"])
     );
-    assert!(!answer.text.contains("worklog"), "{}", answer.text);
+    assert!(!answer.text.contains("notes"), "{}", answer.text);
 }

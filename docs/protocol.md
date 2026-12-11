@@ -243,6 +243,11 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `vault.asks` | read |
 | `vault.ask_dismiss` | drive |
 | `vault.ask_accept` | drive |
+| `key.list` | read |
+| `key.set` | drive |
+| `key.remove` | drive |
+| `key.lend` | drive |
+| `key.told` | drive |
 | `remote.machines` | read |
 | `remote.members` | read |
 | `remote.launches` | read |
@@ -1633,7 +1638,7 @@ while no daemon ran), and the folders no draft names (a write that ended halfway
 The user's secrets, kept by the keyring, that agents use and never see (`docs/vault.md`). No
 method answers a secret, and an error about a call that carried one never repeats it. The user's
 door alone reaches them: an agent's only part is the `vault` tool, which lists, and asks the user
-for an entry a feature names and that is missing.
+for an entry.
 
 - `vault.list {project?}` answers `{"entries": [{"name", "description", "url", "username",
   "project", "for", "shared_from"}]}`, by name, `for` the use it is bound to or `null` (`docs/vault.md`, "Bound to
@@ -1641,10 +1646,9 @@ for an entry a feature names and that is missing.
   own; with `project`, the entries its agents see (its own and every project's).
 - `vault.set {name, secret, description?, url?, username?, project?, for?}` keeps the secret in
   the keyring and the rest in the store, in place of the entry of that name if there is one, and
-  answers the entry as listed. `for` binds it to one use (`worklog:<project>`,
-  `connection:<name>`); left out, the entry keeps the use it has. `refused` for another use, an
-  unknown project in it, a worklog's entry another project alone sees, a connection's entry one
-  project alone sees, or a bound entry given another use (naming the one it has). `invalid-params` for a secret that is not a text; `refused` for a
+  answers the entry as listed. `for` binds it to one use (`connection:<name>`); left out, the
+  entry keeps the use it has. `refused` for another use, a feature's own (`worklog:<project>`: the
+  tracker's key is set in its settings), a connection's entry one project alone sees, or a bound entry given another use (naming the one it has). `invalid-params` for a secret that is not a text; `refused` for a
   name that is not letters, digits, `.`, `_` and `-` (64 at most) or a secret under 6 characters;
   `not-found` for an unknown project; `unavailable` when the keyring cannot be reached, with its
   reason. An empty `description`, `url`, `username` or `project` is left out.
@@ -1664,11 +1668,39 @@ for an entry a feature names and that is missing.
   22:14`) or a keyring that cannot be read here; `not-found` for an unknown entry or machine.
 
 Both writes emit `vault.changed`, and give the agents of every project the tools their roles have
-now (`vault` is listed to an agent whose project sees an entry, misses one a feature names, or has
+now (`vault` is listed to an agent whose project sees an entry, or has
 a connection whose `login` takes one). A set answers the open requests for that entry's name
 (`set`), telling only the agents whose project sees the entry; an entry bound to a connection on
 plain `http` to another machine is refused, and so is an entry an open request with
 `takes_username` asks for, saved without a username.
+
+The keys of Flottille's features (`docs/vault.md`, "Feature keys"), each by its `feature`
+(`tracker:<project>`), never a vault entry and never returned:
+
+- `key.list` answers `{"keys": [{"feature", "said", "setting", "account", "state", "updated_at",
+  "moved_from", "made_from", "left"}]}`, by feature: each key set (but one of a project that is
+  gone), and each feature that takes one and has
+  none (`state: "missing"`, with `feature`, `said` and `setting` alone). `said` names the feature
+  (`The tracker of the project app`), `setting` where it is set (`{"project": "app", "at":
+  "tracker"}`), `state` `set`, `refused` (its service answered `401` to it the last time) or
+  `missing`, `moved_from` and `made_from` the vault entry the upgrade moved into it or made it
+  from, and `left` the entries it left in the vault, until `key.told`. A project's removal removes
+  its tracker's key.
+- `key.set {feature, account?, secret?}` keeps the secret in the keyring (an item of its own,
+  `flottille-feature = <feature>`) and the rest in the store, and answers the key as listed. Left
+  out, `secret` keeps the key the keyring holds. `refused` for a feature Flottille has no such
+  key for (a project with no Jira tracker), a secret under 6 characters, a first key with no
+  secret, or a tracker's key with no account; `invalid-params` for a secret that is not a text;
+  `unavailable` when the keyring cannot be reached. An error never repeats the secret.
+- `key.remove {feature}` deletes the secret from the keyring, then the key, and answers
+  `{"removed": <feature>}`; `not-found` when there is none.
+- `key.lend {feature, name, for}` makes the vault entry `name` from the key, its secret copied by
+  the daemon, bound to `for`, the key's account as its username, and answers the entry as
+  `vault.set` does; `refused` for a name the vault holds or a feature's own use, and for what
+  `vault.set` refuses.
+- `key.told {feature}` forgets `moved_from`, `made_from` and `left`: the window said them once.
+
+Each write emits `key.changed`.
 
 The requests agents made for an entry (`docs/vault.md`, "Asking the user for an entry"):
 

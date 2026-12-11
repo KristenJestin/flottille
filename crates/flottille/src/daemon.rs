@@ -1257,6 +1257,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             "service.",
             "items.",
             "vault.",
+            "key.",
             "remote.",
             "tunnel.",
             "whatsnew.",
@@ -1301,6 +1302,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         crate::services::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("vault.") {
                         crate::vault::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("key.") {
+                        crate::feature_keys::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("remote.") {
                         crate::link::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("tunnel.") {

@@ -1130,6 +1130,40 @@ fn the_window_draws_no_frame_at_rest_on_the_vault(cx: &mut TestAppContext) {
     );
 }
 
+/// #1808: the vault's "Feature keys" unfolded, the tracker's key in it.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_vault_s_feature_keys(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "tracker": {"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]}}),
+    )
+    .unwrap();
+    user.call(
+        "key.set",
+        json!({"feature": "tracker:app", "account": "dev@example.com",
+            "secret": "at-rest-tr4cker-key"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    until(&shell, cx, "the keys are listed", |cx| {
+        cx.update(|window, _| window.try_find("vault-keys").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "folded");
+    cx.update(|window, cx| window.click("vault-keys", cx));
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "unfolded");
+}
+
 /// #1185: the forges' section of Settings, Agents, and a program's sign-in dialog open on its
 /// address and its code.
 #[gpui_kit::test]
@@ -2873,17 +2907,10 @@ fn the_window_draws_no_frame_at_rest_on_a_session_whose_rail_holds_a_vault_ask(
             {"say": "Asked."}]}
     ]}));
     let id = idle_session(&user);
-    // The tracker names an entry the vault lacks: the agent may ask for it.
-    user.git(
-        &user.path("work/app"),
-        &["remote", "add", "origin", "git@github.com:acme/app.git"],
-    );
+    // The project sees an entry: its agent has the `vault` tool, and may ask for another.
     user.call(
-        "project.set_settings",
-        json!({"name": "app",
-            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
-            "tracker": {"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"],
-                "worklog_token": "hippocampe-key"}}),
+        "vault.set",
+        json!({"name": "seen", "secret": "s33n-by-the-project", "project": "app"}),
     )
     .unwrap();
     user.call("agent.send", json!({"agent": id, "message": "log my time"}))

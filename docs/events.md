@@ -456,6 +456,17 @@ secret.
 | `for` | The use it is bound to, `null` for none; absent when it was removed. |
 | `removed` | `true` when it was removed; absent when it was set. |
 
+### `key.changed`
+
+A key of one of Flottille's features was set, removed, refused by its service or told once after
+the upgrade (`key.set`, `key.remove`, `key.told`, `docs/vault.md`, "Feature keys"). Never a
+secret.
+
+| Field | |
+|---|---|
+| `feature` | The feature (`tracker:<project>`). |
+| `removed` | `true` when it was removed; absent otherwise. |
+
 ### `vault.asked`, `vault.ask_joined`, `vault.ask_answered`
 
 An agent asked the user to add a vault entry (`vault {action: "ask"}`, `docs/vault.md`, "Asking
@@ -999,7 +1010,7 @@ activity.
 | `link` | Only for a `forge` `run` that was done and whose answer gave the run's link: that link. |
 | `pictures` | Only when a result carried images the agent was given (a connection's, an image file `fs_read` opened, an image page `web` read): their names, in order, which `agent.image` gives back (`docs/extensions.md`, "Connections"). The bytes are in the agent's folder of images, never in the event. |
 | `cut` | Only when the result was cut at the source (`docs/tools.md`, "Long results"): `{"result", "chars", "left_out"}`, the id the whole text is read by, its length and how many characters the agent was not shown. |
-| `setup` | Only on a `tickets` `log_time`, `worklog_edit`, `worklog_delete` or `worklogs` that was refused for want of the project's vault entry (none named, one the project does not see, or one with no username): `time_logging` (the value keeps its name though the entry serves more than worklogs: the window calls it Jira API access). The window says it in the conversation, with a button to the project's Settings, Tracker (`docs/tickets.md`, "Logging time"). |
+| `setup` | Only on a `tickets` `log_time`, `worklog_edit`, `worklog_delete` or `worklogs` that was refused for want of the project's tracker key (none set, or one with no account): `time_logging` (the value keeps its name though the key serves more than worklogs: the window calls it Jira API access). The window says it in the conversation, with a button to the project's Settings, Tracker (`docs/tickets.md`, "Logging time"). |
 
 #### `agent.link_shown`
 

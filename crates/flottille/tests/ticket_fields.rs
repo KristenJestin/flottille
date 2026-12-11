@@ -228,8 +228,8 @@ fn jira_with(user: &User, entry: Option<&str>) {
 /// The entry `jira-time` of the project, with its secret and its account.
 fn entry(user: &User) {
     user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "username": ACCOUNT, "project": "app"}),
+        "key.set",
+        json!({"feature": "tracker:app", "secret": SECRET, "account": ACCOUNT}),
     )
     .unwrap();
 }
@@ -428,7 +428,7 @@ fn fields_without_a_vault_entry_say_how_to_set_one() {
 
     assert!(answer.error, "{}", answer.text);
     assert!(answer.text.starts_with("refused:"), "{}", answer.text);
-    for how in ["worklog_token", "[tracker]", "vault", "Settings"] {
+    for how in ["Settings, Tracker", "key"] {
         assert!(
             answer.text.contains(how),
             "{how} is not said: {}",

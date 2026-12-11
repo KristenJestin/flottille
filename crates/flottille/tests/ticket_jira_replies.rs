@@ -275,8 +275,8 @@ fn jira_with(user: &User, entry: Option<&str>) {
 
 fn entry(user: &User) {
     user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "username": ACCOUNT, "project": "app"}),
+        "key.set",
+        json!({"feature": "tracker:app", "secret": SECRET, "account": ACCOUNT}),
     )
     .unwrap();
 }
@@ -564,31 +564,17 @@ fn a_jira_reply_without_a_tracker_entry_is_refused_before_anything_runs() {
 
     let said = refused_at_once(&user, &mcp, ask.clone());
 
-    assert!(said.contains("no Jira API vault entry to reply"), "{said}");
-    assert!(said.contains("worklog_token"), "{said}");
-
-    // An entry the project names and the vault does not hold: the agent may ask the user for it.
-    let named = self::user(&jira);
-    jira_with(&named, Some("jira-time"));
-    script(
-        &named,
-        json!([viewed("20000", "Ana", ANA, "I can reproduce")]),
-    );
-    let mcp = root_in(&named);
-    let said = refused_at_once(&named, &mcp, ask);
-    assert!(said.contains("jira-time"), "{said}");
-    assert!(said.contains("action: \"ask\""), "{said}");
+    assert!(said.contains("no tracker key to reply"), "{said}");
+    assert!(said.contains("Settings, Tracker"), "{said}");
 
     // Never a separate comment in its place, and no call to the site.
-    for user in [&user, &named] {
-        assert!(
-            acli_calls(user)
-                .iter()
-                .all(|call| !call.starts_with("jira workitem comment create")),
-            "{:?}",
-            acli_calls(user)
-        );
-    }
+    assert!(
+        acli_calls(&user)
+            .iter()
+            .all(|call| !call.starts_with("jira workitem comment create")),
+        "{:?}",
+        acli_calls(&user)
+    );
     assert!(jira.received().is_empty(), "{:?}", jira.received());
 }
 
@@ -707,10 +693,7 @@ fn a_mention_in_a_jira_comment_without_a_tracker_entry_is_refused() {
             "body": format!("[@Ana Example](mention:{ANA}) fixed")}),
     );
 
-    assert!(
-        said.contains("no Jira API vault entry to mention"),
-        "{said}"
-    );
+    assert!(said.contains("no tracker key to mention"), "{said}");
     // A comment with no mention is as it was: held for the user.
     held(&mcp.call(
         "tickets",
@@ -732,7 +715,7 @@ fn a_mention_in_a_jira_comment_without_a_tracker_entry_is_refused() {
 }
 
 #[test]
-fn the_refusal_without_a_tracker_entry_says_how_to_get_one() {
+fn the_refusal_without_the_tracker_s_key_says_how_to_set_it() {
     let jira = Jira::with_comments(json!([]));
     let user = user(&jira);
     jira_with(&user, None);
@@ -746,7 +729,7 @@ fn the_refusal_without_a_tracker_entry_says_how_to_get_one() {
             "body": format!("[@Ana Example](mention:{ANA}) fixed")}),
     );
 
-    assert!(said.contains("vault ask"), "{said}");
+    assert!(said.contains("Settings, Tracker, Key"), "{said}");
 }
 
 /// The people of the fake site that the search finds, and the work item they can see.
@@ -920,7 +903,7 @@ fn people_without_the_entry_says_it_searched_the_assignees_only() {
     let said = people_said(&mcp, json!({"action": "people", "query": "ben"}));
 
     assert!(said.contains("Only the assignees were searched"), "{said}");
-    assert!(said.contains("no Jira API vault entry"), "{said}");
+    assert!(said.contains("no tracker key"), "{said}");
     assert!(jira.received().is_empty(), "{:?}", jira.received());
 }
 
@@ -1050,10 +1033,7 @@ fn a_description_with_a_mention_without_a_tracker_entry_is_refused() {
         json!({"action": "create", "title": "A new one", "project": "ABC", "body": body}),
     ] {
         let said = refused_at_once(&user, &mcp, ask);
-        assert!(
-            said.contains("no Jira API vault entry to mention"),
-            "{said}"
-        );
+        assert!(said.contains("no tracker key to mention"), "{said}");
     }
     // Neither `acli` nor the site was called.
     assert!(
@@ -1165,7 +1145,7 @@ fn a_mention_in_an_edited_jira_comment_goes_through_jiras_api() {
     let line = notified_line(&user);
     assert!(line.contains("Ben Sample") && line.contains(BEN), "{line}");
     assert!(
-        card_of_the_last(&user).contains("through Jira's API with the vault entry jira-time"),
+        card_of_the_last(&user).contains("through Jira's API with the project's tracker key"),
         "{}",
         card_of_the_last(&user)
     );
@@ -1227,10 +1207,7 @@ fn a_mention_in_an_edited_jira_comment_without_a_tracker_entry_is_refused() {
             "body": format!("[@Ana Example](mention:{ANA}) second")}),
     );
 
-    assert!(
-        said.contains("no Jira API vault entry to mention"),
-        "{said}"
-    );
+    assert!(said.contains("no tracker key to mention"), "{said}");
     assert!(jira.received().is_empty(), "{:?}", jira.received());
 }
 
@@ -1297,7 +1274,7 @@ fn the_card_says_who_a_mention_notifies() {
         "{card}"
     );
     assert!(
-        card.contains("through Jira's API with the vault entry jira-time"),
+        card.contains("through Jira's API with the project's tracker key"),
         "{card}"
     );
 
