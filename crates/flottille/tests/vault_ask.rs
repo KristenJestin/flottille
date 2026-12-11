@@ -280,12 +280,7 @@ fn the_ask_for_an_entry_has_no_field_for_a_secret() {
     assert!(refused.error, "{}", refused.text);
     assert!(!refused.text.contains(SECRET), "{}", refused.text);
     assert!(asks(&user).is_empty());
-    assert!(
-        user.call("vault.list", json!({})).unwrap()["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(names(&user), ["seen"], "nothing was kept");
 }
 
 #[test]
@@ -323,15 +318,20 @@ fn a_dismissed_name_may_be_asked_again() {
         .unwrap();
     assert!(asks(&user).is_empty());
 
-    // Still offered by the refusal, and asked again: the ask only opens the user's own form.
-    let said = mcp.call(
-        "tickets",
-        json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
-    );
-    assert!(said.text.contains("action: \"ask\""), "{}", said.text);
+    // Asked again: the ask only opens the user's own form.
     let again = ask(&mcp, "jira-time", "to log time, again");
     assert!(!again.error, "{}", again.text);
     assert_eq!(asks(&user).len(), 1);
+}
+
+/// The names of the vault's entries.
+fn names(user: &User) -> Vec<String> {
+    user.call("vault.list", json!({})).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// A second project `other` over its own throwaway repository.
@@ -556,12 +556,7 @@ fn a_connection_entry_on_plain_http_to_another_machine_is_refused_at_save() {
         assert!(refused.contains(says), "{says}: {refused}");
     }
     assert!(!refused.contains(TYPED), "{refused}");
-    assert!(
-        user.call("vault.list", json!({})).unwrap()["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(names(&user), ["seen"], "nothing was kept");
 
     // Its https address is kept; replacing it with plain http, the binding kept, is refused too.
     user.call(
@@ -621,12 +616,7 @@ fn a_connection_entry_whose_url_login_cannot_read_is_refused_at_save() {
         assert!(refused.contains(&says), "{url}: {refused}");
         assert!(!refused.contains(TYPED), "{refused}");
     }
-    assert!(
-        user.call("vault.list", json!({})).unwrap()["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(names(&user), ["seen"], "nothing was kept");
 
     // A URL edited to something login cannot read does not replace the one it could.
     user.call(

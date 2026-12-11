@@ -411,12 +411,12 @@ fn the_tool_says_which_account_is_the_user() {
 }
 
 #[test]
-fn the_account_of_the_user_needs_the_connection_s_entry() {
+fn the_account_of_the_user_needs_the_tracker_s_key() {
     let (jira, _user, mcp) = setup(false, review_script());
 
     let answer = mcp.call("tickets", json!({"action": "me"}));
 
-    assert!(answer.text.contains("entry"), "{}", answer.text);
+    assert!(answer.text.contains("tracker key"), "{}", answer.text);
     assert_eq!(jira.asked("/rest/api/3/myself"), 0);
 }
 

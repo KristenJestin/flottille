@@ -86,7 +86,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// A session of `app`, which sees the entry `seen` and not `jira-time`, told `message`:
+/// A session of `app`, which sees the entry `zone-login` and not `jira-time`, told `message`:
 /// its turn holds until the test releases it, so the card stays in sight while it is answered.
 fn session(user: &User, message: &str) -> String {
     if message.contains("shop") {
@@ -122,7 +122,7 @@ fn session(user: &User, message: &str) -> String {
     // An entry the project sees: its agents have the `vault` tool to ask for another.
     user.call(
         "vault.set",
-        json!({"name": "seen", "secret": "s33n-by-the-project", "project": "app"}),
+        json!({"name": "zone-login", "secret": "s33n-by-the-project", "project": "app"}),
     )
     .unwrap();
     let answer = user
@@ -353,9 +353,8 @@ fn the_card_of_a_vault_ask_opens_the_vault_form_prefilled(cx: &mut TestAppContex
     );
 }
 
-/// What a card says of the entry once "Details" is open, a feature's own description included
-/// (the Jira one runs to two hundred characters), must not push Dismiss and New entry out of
-/// the rail's sight: the user answers from the card without scrolling to the buttons.
+/// What a card says of the entry once "Details" is open must not push Dismiss and New entry out
+/// of the rail's sight: the user answers from the card without scrolling to the buttons.
 #[gpui_kit::test]
 fn the_buttons_of_a_card_stay_in_sight_once_its_details_are_open(cx: &mut TestAppContext) {
     let user = user();
@@ -366,7 +365,7 @@ fn the_buttons_of_a_card_stay_in_sight_once_its_details_are_open(cx: &mut TestAp
     cx.update(|window, cx| window.click(format!("vault-ask-{at}-details"), cx));
     settle(cx);
     cx.update(|window, _| {
-        for part in ["what", "source", "dismiss", "add"] {
+        for part in ["source", "dismiss", "add"] {
             let id = format!("vault-ask-{at}-{part}");
             let found = window.try_find(id.clone());
             assert!(

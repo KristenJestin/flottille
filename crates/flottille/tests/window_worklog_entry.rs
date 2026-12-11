@@ -160,7 +160,7 @@ fn tracker_dialog(
     settle(cx);
     cx.update(|window, cx| window.click("tracker-row", cx));
     until(shell, cx, "the key's field is drawn", |cx| {
-        has("tracker-key-field", cx)
+        has("tracker-key-field-label", cx)
     });
     settle(cx);
     assert_eq!(
@@ -252,7 +252,7 @@ fn the_tracker_s_token_is_set_in_the_tracker_s_settings(cx: &mut TestAppContext)
     settle(cx);
     cx.update(|window, cx| window.click("tracker-row", cx));
     until(&shell, cx, "the dialog is open", |cx| {
-        has("tracker-key-field", cx)
+        has("tracker-key-field-label", cx)
     });
     settle(cx);
     assert!(has("tracker-key-set", cx), "the state says it is set");

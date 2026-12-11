@@ -2631,8 +2631,7 @@ mod tests {
             ),
             (
                 json!({"name": "jira", "for": "worklog:gone"}),
-                "the vault entry jira is bound to the worklog of the project gone, which is not on \
-                 this machine: add the project here first",
+                "the tracker's key of the project gone is set in the project's Settings",
             ),
             (
                 json!({"name": "notes", "project": "gone"}),

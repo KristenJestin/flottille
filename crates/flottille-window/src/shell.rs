@@ -6098,6 +6098,8 @@ impl Shell {
             self.ask_appearance(None);
             // The bell's Do not disturb says what the daemon holds, on any page.
             self.actions.send(Command::NotificationSettingsRead);
+            // What the upgrade moved out of the vault is said once, on any page.
+            self.actions.send(Command::FeatureKeys);
         }
         if let Some(name) = self
             .project_settings

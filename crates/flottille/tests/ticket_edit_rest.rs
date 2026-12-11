@@ -602,7 +602,7 @@ fn a_failed_acli_after_the_api_says_what_was_set() {
 }
 
 #[test]
-fn the_card_of_an_edit_says_it_goes_through_jiras_api_with_the_entry() {
+fn the_card_of_an_edit_says_it_goes_through_jiras_api_with_the_tracker_s_key() {
     let jira = Jira::accepting();
     let (user, mcp) = signed_in(&jira);
 
@@ -616,7 +616,7 @@ fn the_card_of_an_edit_says_it_goes_through_jiras_api_with_the_entry() {
         .find(|r| r["number"] == number)
         .unwrap()
         .to_string();
-    for said in ["ABC-1", "Jira's API", "jira-time"] {
+    for said in ["ABC-1", "Jira's API", "the project's tracker key"] {
         assert!(card.contains(said), "{said} is not on the card: {card}");
     }
     assert!(!card.contains(SECRET), "{card}");

@@ -715,7 +715,7 @@ fn a_mention_in_a_jira_comment_without_a_tracker_entry_is_refused() {
 }
 
 #[test]
-fn the_refusal_without_a_tracker_entry_says_how_to_get_one() {
+fn the_refusal_without_the_tracker_s_key_says_how_to_set_it() {
     let jira = Jira::with_comments(json!([]));
     let user = user(&jira);
     jira_with(&user, None);
@@ -729,7 +729,7 @@ fn the_refusal_without_a_tracker_entry_says_how_to_get_one() {
             "body": format!("[@Ana Example](mention:{ANA}) fixed")}),
     );
 
-    assert!(said.contains("vault ask"), "{said}");
+    assert!(said.contains("Settings, Tracker, Key"), "{said}");
 }
 
 /// The people of the fake site that the search finds, and the work item they can see.
