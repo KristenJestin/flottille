@@ -445,6 +445,114 @@ fn a_caller_whose_user_wrote_on_its_machine_is_not_woken_for_its_call_elsewhere(
     assert_eq!(prompts_with(&linked.pc, "[flottille:incident]"), 0);
 }
 
+fn fake_mcp() -> std::path::PathBuf {
+    let path =
+        std::path::Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-mcp");
+    assert!(
+        path.exists(),
+        "{} is missing: `cargo build -p flottille-fake-mcp` first",
+        path.display()
+    );
+    path
+}
+
+/// The connection `browser` of `server` on the fake Playwright MCP, its navigation passed.
+fn server_browser(server: &Machine) {
+    let user = &server.user;
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    let script = json!({
+        "server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
+        "tools": [{"name": "browser_navigate", "description": "Opens a page.",
+            "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}],
+        "pages": {"https://shop.example.com/": {"title": "Shop · Invented shop"}},
+    });
+    std::fs::write(user.path("browser-script.json"), script.to_string()).unwrap();
+    user.call(
+        "connection.add",
+        json!({"name": "browser", "about": "A browser for the tests.",
+            "command": ["playwright-mcp"]}),
+    )
+    .unwrap();
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_navigate": "passes"}}),
+    )
+    .unwrap();
+}
+
+/// The lines of the fake browser of `server` whose event is `event`.
+fn browser_logged(server: &Machine, event: &str) -> Vec<Value> {
+    std::fs::read_to_string(server.user.path("browser-log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == event)
+        .collect()
+}
+
+/// Whether the connection `browser` of `server` runs its server.
+fn browser_runs(server: &Machine) -> bool {
+    server.user.call("connection.list", json!({})).unwrap()["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["name"] == "browser" && row["running"] == true)
+}
+
+#[test]
+fn a_caller_s_browser_tabs_on_another_machine_close_when_it_ends() {
+    let user = server_user(None).with_fake_playwright(&fake_mcp());
+    let linked = linked(user);
+    server_browser(&linked.server);
+    // pc's root opens a page in the server's browser: its tab is its stand-in's (#1846).
+    let mut caller = linked.caller.clone();
+    caller["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("conn_browser"));
+    let answers = sent_with(
+        &linked.key,
+        &linked.server,
+        vec![forged_tool_call(
+            &linked.root,
+            &linked.night,
+            &linked.root,
+            "full",
+            "conn_browser",
+            json!({"action": "browser_navigate",
+                "arguments": {"url": "https://shop.example.com/"}}),
+            &caller,
+        )],
+    );
+    let answer = answers[0].clone().unwrap();
+    assert_eq!(answer["outcome"], "ok", "{answer:#}");
+    eventually("the look marked its tab", || {
+        browser_logged(&linked.server, "call").iter().any(|line| {
+            line["tool"] == "browser_run_code_unsafe"
+                && line["arguments"]["code"]
+                    .as_str()
+                    .is_some_and(|code| code.contains("__flottilleTabs"))
+        })
+    });
+    assert!(browser_runs(&linked.server));
+
+    // The root ends on pc: on the server, its tab closes and the browser, left with none, stops.
+    back_on(&linked.pc);
+    linked
+        .pc
+        .user
+        .call("agent.stop", json!({"agent": linked.root}))
+        .unwrap();
+    eventually("the server's browser stops", || {
+        !browser_runs(&linked.server)
+    });
+    assert_eq!(browser_logged(&linked.server, "tabs_closed").len(), 1);
+}
+
 /// What a machine sends for a caller of the receiver's, by the route of what its daemon delivered
 /// to that caller's stand-in there: a delivery `id` of `kind` for `agent`.
 fn stood_in(id: &str, agent: &str, kind: &str, body: &str) -> MachineMessage {

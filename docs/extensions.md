@@ -1142,7 +1142,23 @@ Its cost in the agent's context is about one tool line:
 Calls to one connection run one at a time, in order: a browser or a desktop has one state. A call
 has 120 seconds, then it is cancelled and answers `the call failed: …`. The server starts at the
 first call, stays while a session of any project runs and for ten minutes after, and its whole
-process group is stopped then, with the daemon, and when the connection is turned off. A server that
+process group is stopped then, with the daemon, and when the connection is turned off. **A
+session's browser tabs close with it** (#1846): the tabs an agent's action of a browser opens (a
+navigation that starts the browser, a new tab, a popup it caused) are that agent's. The daemon
+tells them by its marks on Playwright's page objects (below, "A card per tab"), read before the
+action under the same turn and again in the look after it: a tab marked after it and not before
+is the agent's, one already open (the user's, in a shown browser, or one the browser opened
+alone) is no one's. When the agent ends or fails (`agent.ended`, `agent.failed`, each of a tree
+that stops, deepest first, so a child's tabs close with the child and in any case with its
+tree), each of its tabs still open is closed, in every browser of every connection, by the
+daemon's own `browser_run_code_unsafe` under the browser's turn (after the call that runs), and
+the look after it takes them out of the card. A browser left with no tab open stops at once,
+its server with it, rather than after ten minutes. A tab no one owns is never closed by an end:
+it is left to the rule above. A close the server does not answer is logged in the daemon's log
+and never holds nor fails the end. Another machine's session that uses this machine's browser is
+a session here (its stand-in), its tabs its own, closed when its machine says it ended
+(`docs/remote.md`, `deliver` `ended`). agent-browser 0.43 names its tabs by their place alone, which
+moves as one before closes, and gives no mark: its tabs are left to the rule above. A server that
 fails to start answers `the call failed: the connection could not start: <what happened to it>`,
 and is tried again at the next call, never in the background. What happened is how its process
 ended (`the server exited with 2`, `the server was killed by signal 9`, `the server closed its

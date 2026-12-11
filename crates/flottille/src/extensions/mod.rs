@@ -262,6 +262,11 @@ pub async fn close_left_at_start(daemon: &Daemon) {
     review::close_left_at_start(daemon).await;
 }
 
+/// The browser tabs the agent `agent` opened, closed as it ends or fails (#1846).
+pub fn agent_ended(daemon: &Arc<Daemon>, agent: &str) {
+    connections::close_tabs_of(daemon, agent);
+}
+
 /// Stops what the extensions keep running, as the daemon stops.
 pub async fn stop_all(daemon: &Arc<Daemon>) {
     connections::stop_all(daemon).await;

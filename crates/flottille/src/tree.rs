@@ -2749,6 +2749,8 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
     // A launch of another machine's agent held for the user, whose request just went with it.
     crate::launches::cancelled(daemon, id);
     deliveries::forget(daemon, id);
+    // The browser tabs it opened close with it (#1846).
+    crate::extensions::agent_ended(daemon, id);
     crate::subscriptions::ended(daemon, id);
     let why = match state {
         AgentState::Failed => format!("failed: {reason}"),
