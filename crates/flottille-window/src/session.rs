@@ -9304,17 +9304,17 @@ pub fn second_line(agent: &RailAgent) -> String {
     }
 }
 
-/// Whether a row's fold is open until the user folds or unfolds it: a review's while it runs, and
-/// a one-shot child's; a lasting launch's own launches are folded (#1537).
-fn opens_by_default(lasting: bool, facts: &serde_json::Value) -> bool {
-    match facts["review"]["kind"] == "pilot" {
-        true => review_runs(facts),
-        false => !lasting,
-    }
-}
+/// The rows of the Agents panels the user folded or unfolded, by their agent: kept while the
+/// window is open, whatever page is shown meanwhile, never stored. Any other row is folded
+/// (#1804).
+#[derive(Default)]
+struct RailFolds(HashMap<String, bool>);
 
-fn review_runs(facts: &serde_json::Value) -> bool {
-    !matches!(facts["review"]["state"].as_str(), Some("done" | "failed"))
+impl gpui_kit::Global for RailFolds {}
+
+/// What a row that holds agents says of them beside its own line: `3 agents`.
+fn held_said(held: usize) -> String {
+    format!("{held} agent{}", if held == 1 { "" } else { "s" })
 }
 
 /// What a review's row says under its title, from its pilot's facts: `3/4 checks · 2 findings`,
@@ -9428,9 +9428,6 @@ pub struct SessionRail {
     /// How far each fold of a row is unfolded (a review's, a launch's): what is under it stays
     /// drawn until a fold ends.
     ended_folds: HashMap<String, EndedFold>,
-    /// The rows the user folded or unfolded by hand, by their agent; the others are as they come:
-    /// a review open while it runs and folded once it ended, a launch's own launches folded.
-    review_choice: HashMap<String, bool>,
     /// The agents that came into the tree since it was first read: their rows unfold on the next
     /// frame (#1537).
     arriving: HashSet<String>,
@@ -9553,7 +9550,6 @@ impl SessionRail {
             leaving: HashMap::new(),
             agents_scroll: ScrollHandle::new(),
             ended_folds: HashMap::new(),
-            review_choice: HashMap::new(),
             gauges: HashMap::new(),
             last_runs: HashMap::new(),
             remote_seen: HashMap::new(),
@@ -9733,35 +9729,37 @@ impl SessionRail {
     }
 
     /// What the rail draws of the agents: the ones in their place, and the folded rows.
-    pub fn rows(&self) -> Vec<RailRow> {
-        self.rows_among(&self.open_keys())
+    pub fn rows(&self, cx: &App) -> Vec<RailRow> {
+        self.rows_among(&self.open_keys(cx))
     }
 
-    /// Whether a row's fold is open: as the user left it, else a review while it runs, and a
-    /// launch's own launches folded.
-    fn review_open(&self, pilot: &RailAgent) -> bool {
-        self.review_choice
-            .get(&pilot.id)
+    /// Whether a row's fold is open: as the user left it, else folded (#1804).
+    fn review_open(&self, pilot: &str, cx: &App) -> bool {
+        cx.try_global::<RailFolds>()
+            .and_then(|folds| folds.0.get(pilot))
             .copied()
-            .unwrap_or_else(|| opens_by_default(pilot.lasting, &pilot.extensions))
+            .unwrap_or(false)
     }
 
     /// The keys of the folds that are open.
-    fn open_keys(&self) -> HashSet<String> {
+    fn open_keys(&self, cx: &App) -> HashSet<String> {
         self.agents
             .iter()
-            .filter(|a| self.review_open(a))
+            .filter(|a| self.review_open(&a.id, cx))
             .map(|a| fold_key(&a.id))
             .collect()
     }
 
-    /// Folds or unfolds a row's fold, over [`PANEL`], and keeps what the user chose.
+    /// Folds or unfolds a row's fold, over [`PANEL`], and keeps what the user chose while the
+    /// window is open.
     pub fn toggle_review(&mut self, pilot: &str, cx: &mut Context<Self>) {
-        let Some(agent) = self.agents.iter().find(|a| a.id == pilot) else {
+        if !self.agents.iter().any(|a| a.id == pilot) {
             return;
-        };
-        let open = !self.review_open(agent);
-        self.review_choice.insert(pilot.to_owned(), open);
+        }
+        let open = !self.review_open(pilot, cx);
+        cx.default_global::<RailFolds>()
+            .0
+            .insert(pilot.to_owned(), open);
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         self.ended_folds
@@ -9788,8 +9786,36 @@ impl SessionRail {
     /// [`SessionRail::rows`] with the folds of `open` unfolded. An agent whose row folds away
     /// keeps it until the fold ends.
     fn rows_among(&self, open: &HashSet<String>) -> Vec<RailRow> {
-        let nodes: Vec<Node> = self
-            .agents
+        rail_rows(&self.nodes(), open)
+    }
+
+    /// How many agents each row that holds some has under it, at any depth, as its rows would be
+    /// listed unfolded.
+    fn held(&self) -> HashMap<String, usize> {
+        let nodes = self.nodes();
+        let all: HashSet<String> = nodes.iter().map(|n| fold_key(n.id)).collect();
+        let mut held: HashMap<String, usize> = HashMap::new();
+        let rows = rail_rows(&nodes, &all);
+        let parent_of: HashMap<&str, &str> = nodes
+            .iter()
+            .filter_map(|n| n.parent.map(|p| (n.id, p)))
+            .collect();
+        for row in &rows {
+            let id = match row {
+                RailRow::Agent(id) | RailRow::Fold { holder: id, .. } => id.as_str(),
+            };
+            let mut at = parent_of.get(id).copied();
+            while let Some(parent) = at {
+                *held.entry(parent.to_owned()).or_default() += 1;
+                at = parent_of.get(parent).copied();
+            }
+        }
+        held
+    }
+
+    /// The agents of the tree and its launches on other machines, as [`rail_rows`] reads them.
+    fn nodes(&self) -> Vec<Node<'_>> {
+        self.agents
             .iter()
             .map(|a| Node {
                 id: &a.id,
@@ -9803,8 +9829,7 @@ impl SessionRail {
                 ended: false,
                 pilot: false,
             }))
-            .collect();
-        rail_rows(&nodes, open)
+            .collect()
     }
 
     /// The Workspace section's "⋯" menu.
@@ -9883,7 +9908,6 @@ impl SessionRail {
         let here = |id: &str| agents.iter().any(|agent| agent.id == id);
         self.leaving.retain(|id, _| here(id));
         self.arriving.retain(|id| here(id));
-        self.review_choice.retain(|id, _| here(id));
         for gone in self.agents.iter().filter(|agent| !here(&agent.id)) {
             self.ended_folds.remove(&fold_key(&gone.id));
         }
@@ -9903,38 +9927,15 @@ impl SessionRail {
                 }
             }
         }
-        // A review folds when it ends and unfolds when it runs, unless the user chose: what they
-        // chose holds until the review ends.
-        let before: HashMap<String, (bool, bool)> = self
-            .agents
-            .iter()
-            .filter(|a| a.extensions["review"]["kind"] == "pilot")
-            .map(|a| {
-                (
-                    a.id.clone(),
-                    (self.review_open(a), review_runs(&a.extensions)),
-                )
-            })
-            .collect();
         self.agents = agents;
+        // Each row's fold is as the user left it, the tree changing or not: one unfolded on a
+        // page shown before is drawn unfolded at once (#1804).
         for at in 0..self.agents.len() {
-            let agent = &self.agents[at];
-            if agent.extensions["review"]["kind"] != "pilot" {
-                continue;
-            }
-            let id = agent.id.clone();
-            let was = before.get(&id).copied();
-            if was.is_some_and(|(_, runs)| runs != review_runs(&agent.extensions)) {
-                self.review_choice.remove(&id);
-            }
-            let open = self.review_open(&self.agents[at]);
-            let fold = self
-                .ended_folds
+            let id = self.agents[at].id.clone();
+            let open = self.review_open(&id, cx);
+            self.ended_folds
                 .entry(fold_key(&id))
-                .or_insert_with(|| EndedFold::at(was.map_or(open, |(open, _)| open)));
-            if was.is_some_and(|(was, _)| was != open) {
-                fold.animate(open, now, reduce);
-            }
+                .or_insert_with(|| EndedFold::at(open));
         }
         self.sync_marks(cx);
         cx.notify();
@@ -9944,7 +9945,7 @@ impl SessionRail {
     /// mark of what it hides when that one is more urgent. It cross-fades as it changes.
     fn sync_marks(&mut self, cx: &mut Context<Self>) {
         let folded: HashSet<String> = self
-            .rows_among(&self.open_keys())
+            .rows_among(&self.open_keys(cx))
             .into_iter()
             .filter_map(|row| match row {
                 RailRow::Fold {
@@ -10264,7 +10265,7 @@ impl Render for SessionRail {
         }
         let arriving = self.coming.clone();
         // A folding row still has what is under it until the fold ends.
-        let open_now = self.open_keys();
+        let open_now = self.open_keys(cx);
         let mut drawn_open = open_now.clone();
         for (parent, fold) in &mut self.ended_folds {
             if fold.motion.is_running(now) {
@@ -10401,6 +10402,8 @@ impl Render for SessionRail {
             })
             .collect();
         let agent_menu = self.agent_menu.clone();
+        // A row that holds agents says how many beside its own line, folded or not (#1804).
+        let held = self.held();
         // An agent waiting on its wake says when it is due, as its row in the sidebar does.
         let wakes: HashMap<String, u64> = self
             .subscriptions
@@ -10488,6 +10491,7 @@ impl Render for SessionRail {
             let review = agent.extensions["review"]["kind"] == "pilot";
             let (name, said) = match kid {
                 false => (runs, None),
+                // A review's line counts its checks already.
                 true if review => (agent.name.clone(), Some(review_said(&agent.extensions))),
                 // A session it leads is named by its own title, as the sidebar would.
                 true => (
@@ -10499,7 +10503,13 @@ impl Render for SessionRail {
                             .to_owned(),
                         false => agent.name.clone(),
                     },
-                    Some(second_line(agent)),
+                    Some(match held.get(&agent.id) {
+                        Some(&held) if fold.is_some() => match second_line(agent) {
+                            line if line.is_empty() => held_said(held),
+                            line => format!("{line} · {}", held_said(held)),
+                        },
+                        _ => second_line(agent),
+                    }),
                 ),
             };
             let waiting_line = says_what_it_waits_for(agent).then(|| {
@@ -10846,7 +10856,7 @@ impl Render for SessionRail {
                 Some(agent) => {
                     let chevron = fold.map(|_| {
                         (
-                            self.review_open(agent),
+                            self.review_open(&agent.id, cx),
                             turns.get(&fold_key(&id)).copied().unwrap_or(0.0),
                         )
                     });
@@ -13981,27 +13991,6 @@ mod tests {
         led.needs_user = false;
         led.waiting_on = Some("pilot".into());
         assert_eq!(state_of(&led), AgentState::Waiting);
-    }
-
-    #[test]
-    fn a_launch_s_own_launches_are_folded_by_default_and_a_child_s_agents_are_not() {
-        let row = |lasting: bool, review: Option<bool>| {
-            let mut extensions = serde_json::json!({});
-            if let Some(runs) = review {
-                extensions = serde_json::json!({"review": {"kind": "pilot",
-                    "state": if runs { "running" } else { "done" }}});
-            }
-            (lasting, extensions)
-        };
-        let (lasting, extensions) = row(true, None);
-        assert!(!opens_by_default(lasting, &extensions));
-        let (lasting, extensions) = row(false, None);
-        assert!(opens_by_default(lasting, &extensions));
-        let (lasting, extensions) = row(false, Some(false));
-        assert!(
-            !opens_by_default(lasting, &extensions),
-            "a review that ended"
-        );
     }
 
     #[test]

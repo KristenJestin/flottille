@@ -260,8 +260,27 @@ fn review_rail_of_models<'a>(
     review_rail_scripted(user, review_script(models, false), cx)
 }
 
-/// [`review_rail`] for a fake agent that follows `script`.
+/// [`review_rail`] for a fake agent that follows `script`, its review unfolded by hand.
 fn review_rail_scripted<'a>(
+    user: &User,
+    script: Value,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    &'a mut VisualTestContext,
+    String,
+    String,
+    String,
+    Mcp,
+) {
+    let (shell, cx, session, pilot_id, check, pilot) = review_rail_folded(user, script, cx);
+    cx.update(|window, cx| window.click(chevron(&pilot_id), cx));
+    settle(cx);
+    (shell, cx, session, pilot_id, check, pilot)
+}
+
+/// [`review_rail_scripted`] as the panel first shows it: the review folded.
+fn review_rail_folded<'a>(
     user: &User,
     script: Value,
     cx: &'a mut TestAppContext,
@@ -314,33 +333,126 @@ fn chevron(pilot: &str) -> gpui_kit::ElementId {
 }
 
 #[gpui_kit::test]
-fn a_review_is_a_row_with_its_checks_under_it(cx: &mut TestAppContext) {
+fn a_child_with_children_appears_folded_its_children_hidden(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
-    let (shell, cx, session, pilot_id, check, _) = review_rail(&user, cx);
+    let script = review_script(json!(["fake-small", "fake-large"]), false);
+    let (shell, cx, session, pilot_id, check, _) = review_rail_folded(&user, script, cx);
 
     // One row: the review's own, with no line above it that folds the agents under it.
     assert!(!present(cx, &format!("rail-review-{pilot_id}")));
     let page = page(&shell, cx);
-    let rows = page.read_with(cx, |p, cx| p.rail().read(cx).rows());
-    assert_eq!(rows[0], RailRow::Agent(session.clone()));
+    let rows = page.read_with(cx, |p, cx| p.rail().read(cx).rows(cx));
     assert_eq!(
-        rows[1],
-        RailRow::Fold {
-            holder: pilot_id.clone(),
-            count: 1,
-            open: true
-        }
+        rows,
+        [
+            RailRow::Agent(session.clone()),
+            RailRow::Fold {
+                holder: pilot_id.clone(),
+                count: 1,
+                open: false
+            }
+        ]
     );
     assert_eq!(
         label(cx, &format!("rail-name-{pilot_id}")).as_deref(),
         Some("Review, round 1")
     );
-    // What the separate line said is its second line, in the words of the window.
+    // What the separate line said is its second line, in the words of the window: it counts
+    // its checks already.
     let said = label(cx, &format!("rail-runs-on-{pilot_id}")).unwrap();
     assert_eq!(said, "0/2 checks");
     assert!(!said.contains("pass"), "{said}");
-    // Unfolded while it runs: its check is under it.
+    // Folded while it runs: its check is hidden, its chevron points right.
+    assert!(!present(cx, &format!("rail-row-{check}")));
+    assert_eq!(behind(&pilot_id, cx), None);
+    assert_eq!(
+        cx.update(|window, _| window.find(chevron(&pilot_id)).expanded()),
+        Some(false)
+    );
+    at_rest(cx);
+}
+
+#[gpui_kit::test]
+fn the_chevron_unfolds_and_folds_a_row(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let script = review_script(json!(["fake-small", "fake-large"]), false);
+    let (shell, cx, session, pilot_id, check, _) = review_rail_folded(&user, script, cx);
+    let page = page(&shell, cx);
+
+    // A click unfolds it, growing into place from the first frame, the chevron turning.
+    cx.update(|window, cx| window.click(chevron(&pilot_id), cx));
+    assert_eq!(page.read_with(cx, |p, _| p.shown().to_owned()), session);
+    let first = behind(&pilot_id, cx).expect("drawn from the first frame");
+    assert!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "it moves"
+    );
+    settle(cx);
+    assert!(first < behind(&pilot_id, cx).unwrap(), "it grows");
     assert!(present(cx, &format!("rail-row-{check}")));
+    assert_eq!(
+        cx.update(|window, _| window.find(chevron(&pilot_id)).expanded()),
+        Some(true)
+    );
+
+    // A second one folds it away over a moment, then nothing under it is drawn.
+    cx.update(|window, cx| window.click(chevron(&pilot_id), cx));
+    assert!(behind(&pilot_id, cx).is_some(), "folding, not gone");
+    settle(cx);
+    assert_eq!(behind(&pilot_id, cx), None);
+    assert!(!present(cx, &format!("rail-row-{check}")));
+    at_rest(cx);
+}
+
+#[gpui_kit::test]
+fn a_row_folded_by_the_user_stays_folded_after_the_tree_changes(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let script = review_script(json!(["fake-small", "fake-large"]), false);
+    let (shell, cx, _, pilot_id, check, pilot) = review_rail_folded(&user, script, cx);
+
+    // Unfolded, then folded again by hand.
+    cx.update(|window, cx| window.click(chevron(&pilot_id), cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(chevron(&pilot_id), cx));
+    settle(cx);
+
+    // A second check starts under it: the tree changes, the row stays folded.
+    let ran = pilot.call("review", json!({"action": "run_pass", "pass": "standards"}));
+    assert!(!ran.error, "{}", ran.text);
+    let page = page(&shell, cx);
+    until(&shell, cx, "the second check is in the tree", |cx| {
+        page.read_with(cx, |p, cx| {
+            p.rail()
+                .read(cx)
+                .agents()
+                .iter()
+                .filter(|a| a.parent.as_deref() == Some(pilot_id.as_str()))
+                .count()
+                == 2
+        })
+    });
+    settle(cx);
+    assert_eq!(behind(&pilot_id, cx), None, "still folded");
+    assert!(!present(cx, &format!("rail-row-{check}")));
+
+    // Unfolded by hand, it stays unfolded once the review ends, its findings under it.
+    cx.update(|window, cx| window.click(chevron(&pilot_id), cx));
+    settle(cx);
+    let reported = pilot.call(
+        "review",
+        json!({"action": "report", "findings": [{"severity": "low", "confidence": "confirmed",
+            "concerns": "code", "file": "login.rs", "lines": "1", "text": "no doc comment",
+            "case": "read it"}]}),
+    );
+    assert!(!reported.error, "{}", reported.text);
+    until(&shell, cx, "the review ended", |cx| {
+        label(cx, &format!("rail-runs-on-{pilot_id}"))
+            .is_some_and(|said| said.ends_with("1 finding"))
+    });
+    settle(cx);
+    assert!(behind(&pilot_id, cx).is_some(), "still unfolded");
+    assert!(present(cx, &format!("rail-finding-row-{pilot_id}-F1")));
+    at_rest(cx);
 }
 
 /// Whether two positions are within half a pixel of each other: a line of one pixel is centred.
@@ -445,10 +557,7 @@ fn the_review_s_fold_is_on_the_right_and_holds_its_passes_and_findings(cx: &mut 
             .is_some_and(|said| said.ends_with("1 finding"))
     });
     settle(cx);
-    // Folded once done, whatever was chosen while it ran: unfolded by hand again.
-    assert_eq!(behind(&pilot_id, cx), None);
-    cx.update(|window, cx| window.click(chevron(&pilot_id), cx));
-    settle(cx);
+    // Unfolded as the user left it: its findings are under its checks.
     assert!(label(cx, &finding).is_some_and(|said| said.contains("no doc comment")));
     assert!(label(cx, &finding).unwrap().contains("· open:"));
     let after = bounds(cx, &finding);
@@ -468,8 +577,9 @@ fn the_review_s_fold_is_on_the_right_and_holds_its_passes_and_findings(cx: &mut 
 #[gpui_kit::test]
 fn a_done_review_is_folded_and_says_its_findings(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
-    let (shell, cx, _, pilot_id, check, pilot) = review_rail(&user, cx);
-    assert!(behind(&pilot_id, cx).is_some(), "unfolded while it runs");
+    let script = review_script(json!(["fake-small", "fake-large"]), false);
+    let (shell, cx, _, pilot_id, check, pilot) = review_rail_folded(&user, script, cx);
+    assert_eq!(behind(&pilot_id, cx), None, "folded while it runs");
 
     let reported = pilot.call(
         "review",
@@ -482,8 +592,6 @@ fn a_done_review_is_folded_and_says_its_findings(cx: &mut TestAppContext) {
     until(&shell, cx, "the row says the findings", |cx| {
         label(cx, &said).is_some_and(|said| said.ends_with("· 1 finding"))
     });
-    // It folds away over a moment rather than at once, and then nothing under it is drawn.
-    assert!(behind(&pilot_id, cx).is_some(), "folding, not gone");
     settle(cx);
     assert_eq!(behind(&pilot_id, cx), None);
     assert!(!present(cx, &format!("rail-row-{check}")));

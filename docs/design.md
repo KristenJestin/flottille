@@ -1503,9 +1503,14 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   <question>` while it waits on its launcher; a machine's mark when it is not this machine (a
   launch's row, its machine's icon and name, drawn at the same place, as before). A row that holds
   agents of its own (a review's checks, a launch's own launches) has a chevron at its right: they
-  fold under it at any depth, a launch's own launches folded by default, a review's open while it
-  runs; the chevron turns and what is under it folds or unfolds over `PANEL`. A review is a row as
-  the others, `3/4 checks · 2 findings` on line 2, its checks under its chevron. **No ended agents
+  fold under it at any depth. **The panel shows one level** (#1804): every such row is folded until
+  the user unfolds it, one that gains agents while shown too, and what the user chose holds for
+  that row while the window is open, whatever page is shown meanwhile and however the tree changes
+  (a review that ends stays as it was left); the chevron turns and what is under it folds or
+  unfolds over `PANEL`. Its line 2 says how many agents it holds after what it says, `main · 3
+  agents`, its words fading as they change, and a folded row's mark is the most urgent of what it
+  hides, so that nothing that needs the user is hidden. A review is a row as the others, `3/4
+  checks · 2 findings` on line 2 (which counts its agents already), its checks under its chevron. **No ended agents
   in the panel**: an agent that ended (reported, stopped, closed by its launcher) folds its row away
   and leaves; there is no "N ended" row, the conversation says what it reported. The list scrolls
   within about half the window's height, so that it never pushes the sections under it out of

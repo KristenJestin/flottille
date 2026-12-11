@@ -396,6 +396,52 @@ fn a_folded_row_takes_the_most_urgent_mark_it_hides(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_folded_row_whose_child_waits_for_the_user_says_so_on_the_row(cx: &mut TestAppContext) {
+    // The led session leads one of its own, which asks the user to allow a launch of its own.
+    let user = user(json!([
+        launch_docs(),
+        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "led"}}}]},
+        {"when": "Proofread the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Index", "brief": "Index the docs", "kind": "handed"}}}]}
+    ]));
+    let (lead, led) = docs(&user);
+    eventually("its own launch is held", || !requests(&user).is_empty());
+    let number = requests(&user)[0]["number"].as_u64().unwrap();
+    let proofs = allow(&user, &led, number);
+    eventually("the launch of its child is held", || {
+        requests(&user)
+            .iter()
+            .any(|request| request["agent"] == proofs.as_str())
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+
+    // Folded, its child hidden: its mark says the child needs the user, its line how many it
+    // holds beside what it said.
+    until(
+        &shell,
+        cx,
+        "the folded row says its child needs the user",
+        |cx| rail_mark(&shell, &led, cx) == Some(AgentState::NeedsYou),
+    );
+    settle(cx);
+    assert!(!present(
+        cx,
+        ElementId::Name(format!("rail-row-{proofs}").into())
+    ));
+    let said = label(cx, format!("rail-runs-on-{led}")).unwrap();
+    assert!(said.ends_with(" · 1 agent"), "{said}");
+    assert!(
+        said.len() > " · 1 agent".len(),
+        "beside its own line: {said}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_launcher_s_row_carries_the_most_urgent_mark_of_its_tree(cx: &mut TestAppContext) {
     let user = user(json!([
         launch_docs(),
