@@ -11,6 +11,8 @@ mod common;
 mod android_apk;
 #[path = "../appearance.rs"]
 mod appearance;
+#[path = "../apt_install.rs"]
+mod apt_install;
 #[path = "../cli_open.rs"]
 mod cli_open;
 #[path = "../commands.rs"]

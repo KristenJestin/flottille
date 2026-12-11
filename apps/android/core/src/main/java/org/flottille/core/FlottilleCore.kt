@@ -2,6 +2,7 @@ package org.flottille.core
 
 import android.content.Context
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -49,15 +50,24 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
      * events in batches, each with the view state. Collecting ends with the app in the background.
      */
     fun batches(): Flow<Batch> = callbackFlow {
-        core.connect(
-            object : Listener {
-                override fun batch(batch: Batch) {
-                    trySend(batch)
-                }
-            },
-        )
+        try {
+            core.connect(
+                object : Listener {
+                    override fun batch(batch: Batch) {
+                        trySend(batch)
+                    }
+                },
+            )
+        } catch (cancelled: CancellationException) {
+            // Collecting ended while the hub was dialled: the core's own work goes on unless told.
+            core.disconnect()
+            throw cancelled
+        }
         awaitClose { core.disconnect() }
     }.buffer(Channel.UNLIMITED)
+
+    /** Android says the network changed: a hub the core dials again is dialled at once. */
+    fun networkChanged() = core.networkChanged()
 
     /** Removes this device from the user's list: the hub sends the list back without it. */
     suspend fun leave() = core.leave()
