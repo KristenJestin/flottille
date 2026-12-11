@@ -524,3 +524,85 @@ fn an_incident_still_open_wakes_no_one() {
 
     assert!(wakes(&user).is_empty(), "{:#?}", wakes(&user));
 }
+
+#[test]
+fn a_session_whose_user_answered_its_question_meanwhile_is_not_woken() {
+    let pages = open_incident();
+    let user = user(&pages).with_env(KEEP, "300");
+    jira_project(&user);
+    let (id, mcp) = session(&user);
+    assert!(show(&mcp, "ABC-9").error);
+    let asked = mcp.call("ask", json!({"question": "Shall I wait for Jira?"}));
+    assert!(!asked.error, "{}", asked.text);
+    let question = |user: &User| {
+        user.call("agent.trees", json!({})).unwrap()["trees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|tree| tree["agents"].as_array().unwrap().clone())
+            .find(|entry| entry["agent"]["id"] == id.as_str())
+            .and_then(|entry| entry["questions"][0]["seq"].as_u64())
+    };
+    eventually("the question", || question(&user).is_some());
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": question(&user).unwrap(),
+            "answers": [{"text": "No, work on the docs."}]}),
+    )
+    .unwrap();
+    eventually("the answer taken", || {
+        user.received_requests("session/prompt")
+            .iter()
+            .any(|p| p.to_string().contains("work on the docs"))
+            && state(&user, &id) == "idle"
+    });
+
+    resolve(&user, &pages);
+
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(wakes(&user).is_empty(), "{:#?}", wakes(&user));
+}
+
+#[test]
+fn a_session_waiting_on_two_incidents_is_woken_once_both_end_naming_both() {
+    let pages = StatusPages::start(Page::Incidents(json!([
+        incident("inc1", "Degraded performance in EU region"),
+        incident("inc2", "Search is slow"),
+    ])));
+    let user = user(&pages).with_env(KEEP, "300");
+    jira_project(&user);
+    let (_id, mcp) = session(&user);
+    assert!(show(&mcp, "ABC-9").error);
+    eventually("both notified", || incidents_notified(&user).len() == 2);
+
+    // One ends: the other is still open, and wakes no one.
+    pages.set(Page::Incidents(json!([
+        resolved("inc1", "Degraded performance in EU region"),
+        incident("inc2", "Search is slow"),
+    ])));
+    eventually("the first resolved", || {
+        incidents_notified(&user)
+            .iter()
+            .any(|row| row["resolved"] == true)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(wakes(&user).is_empty(), "{:#?}", wakes(&user));
+
+    pages.set(Page::Incidents(json!([
+        resolved("inc1", "Degraded performance in EU region"),
+        resolved("inc2", "Search is slow"),
+    ])));
+
+    eventually("the session woken", || !wakes(&user).is_empty());
+    std::thread::sleep(Duration::from_millis(600));
+    let woken = wakes(&user);
+    assert_eq!(woken.len(), 1, "{woken:#?}");
+    assert!(
+        woken[0].contains(
+            "Atlassian answers again: the incidents \"Degraded performance in EU region\" and \
+             \"Search is slow\" are resolved"
+        ),
+        "{}",
+        woken[0]
+    );
+}

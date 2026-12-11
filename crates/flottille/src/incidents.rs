@@ -316,9 +316,16 @@ struct State {
     open: HashMap<&'static str, Vec<Incident>>,
     /// The services whose page is read again while an incident is open.
     following: HashSet<&'static str>,
-    /// The sessions a failed call left waiting on incidents (#1786), by agent: by service, the
-    /// incidents whose end wakes it once none of them is open.
-    waiting: HashMap<String, HashMap<&'static str, HashSet<String>>>,
+    /// The sessions a failed call left waiting on incidents (#1786), by agent, by service.
+    waiting: HashMap<String, HashMap<&'static str, Waited>>,
+}
+
+/// What a session waits on of one service: the incidents still open, and those that ended. It
+/// is woken once none is open, told of every one.
+#[derive(Default)]
+struct Waited {
+    open: HashSet<String>,
+    ended: Vec<Incident>,
 }
 
 impl Incidents {
@@ -377,6 +384,7 @@ fn wait_on(daemon: &Daemon, agent: &str, service: &'static Service, incidents: &
         .or_default()
         .entry(service.key)
         .or_default()
+        .open
         .extend(ids);
 }
 
@@ -388,9 +396,9 @@ pub fn user_wrote(daemon: &Daemon, agent: &str) {
 /// The kind of the delivery that wakes a session when an incident ends.
 pub const KIND: &str = "incident";
 
-/// `incident` of `service` ended, the last `agent` waited on: the session is told, once, unless
-/// it ended.
-fn wake(daemon: &Arc<Daemon>, service: &Service, agent: &str, incident: &Incident) {
+/// The `incidents` of `service` that `agent` waited on ended, the last of them now: the session
+/// is told of each, once, unless it ended.
+fn wake(daemon: &Arc<Daemon>, service: &Service, agent: &str, incidents: &[Incident]) {
     let live = matches!(
         daemon.read(|store| store.agent(agent)),
         Ok(Some(found)) if !found.state.is_final()
@@ -398,19 +406,33 @@ fn wake(daemon: &Arc<Daemon>, service: &Service, agent: &str, incident: &Inciden
     if !live {
         return;
     }
-    // The incident's name is the page's words: quoted, never Flottille's.
+    let Some(last) = incidents.last() else {
+        return;
+    };
+    // The incidents' names are the page's words: quoted, never Flottille's.
+    let names: Vec<String> = incidents.iter().map(|i| format!("{:?}", i.name)).collect();
+    let pages: Vec<String> = incidents.iter().map(|i| i.link(service)).collect();
+    let said = match names.split_last() {
+        Some((name, [])) => format!("the incident {name} is resolved"),
+        Some((name, before)) => format!(
+            "the incidents {} and {name} are resolved",
+            before.join(", ")
+        ),
+        None => return,
+    };
+    let pages = match pages.len() {
+        1 => format!("Its page: {}", pages[0]),
+        _ => format!("Their pages: {}", pages.join(", ")),
+    };
     let body = format!(
-        "{} answers again: the incident {:?} is resolved. What failed on it may be called again. \
-         Its page: {}",
-        service.name,
-        incident.name,
-        incident.link(service)
+        "{} answers again: {said}. What failed on it may be called again. {pages}",
+        service.name
     );
     crate::deliveries::deliver(
         daemon,
         agent,
         KIND,
-        Some(format!("{KIND}-{}-{}-{agent}", service.key, incident.id)),
+        Some(format!("{KIND}-{}-{}-{agent}", service.key, last.id)),
         &body,
         flottille_core::approval::BETWEEN_TURNS,
     );
@@ -503,16 +525,21 @@ fn track(daemon: &Arc<Daemon>, service: &'static Service, status: &Status) {
         if !now.is_empty() {
             state.open.insert(service.key, now.to_vec());
         }
-        // A session is woken once none of the incidents it waits on is open, by the last to end.
+        // A session is woken once none of the incidents it waits on is open, told of them all.
         let mut woken = Vec::new();
         for incident in &resolved {
             for (agent, services) in state.waiting.iter_mut() {
-                if let Some(ids) = services.get_mut(service.key)
-                    && ids.remove(&incident.id)
-                    && ids.is_empty()
+                let Some(waited) = services.get_mut(service.key) else {
+                    continue;
+                };
+                if !waited.open.remove(&incident.id) {
+                    continue;
+                }
+                waited.ended.push(incident.clone());
+                if waited.open.is_empty()
+                    && let Some(waited) = services.remove(service.key)
                 {
-                    services.remove(service.key);
-                    woken.push((agent.clone(), incident.clone()));
+                    woken.push((agent.clone(), waited.ended));
                 }
             }
         }
@@ -525,8 +552,8 @@ fn track(daemon: &Arc<Daemon>, service: &'static Service, status: &Status) {
     for incident in &resolved {
         let _ = daemon.emit("incident.resolved", data(service, incident));
     }
-    for (agent, incident) in &woken {
-        wake(daemon, service, agent, incident);
+    for (agent, incidents) in &woken {
+        wake(daemon, service, agent, incidents);
     }
     if follow {
         tokio::spawn(following(daemon.clone(), service));
