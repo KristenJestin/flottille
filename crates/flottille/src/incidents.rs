@@ -316,17 +316,21 @@ struct State {
     open: HashMap<&'static str, Vec<Incident>>,
     /// The services whose page is read again while an incident is open.
     following: HashSet<&'static str>,
+    /// The sessions a failed call left waiting on incidents (#1786), by agent, by service.
+    waiting: HashMap<String, HashMap<&'static str, Waited>>,
+}
+
+/// What a session waits on of one service: the incidents still open, and those that ended. It
+/// is woken once none is open, told of every one.
+#[derive(Default)]
+struct Waited {
+    open: HashSet<String>,
+    ended: Vec<Incident>,
 }
 
 impl Incidents {
     fn slot(&self, key: &'static str) -> Arc<Slot> {
         self.reads.lock().unwrap().entry(key).or_default().clone()
-    }
-
-    /// The incidents open now, by service: what a later wake reads (#1786).
-    #[allow(dead_code)]
-    pub fn open(&self) -> HashMap<&'static str, Vec<Incident>> {
-        self.state.lock().unwrap().open.clone()
     }
 }
 
@@ -347,13 +351,91 @@ pub async fn status(daemon: &Arc<Daemon>, service: &'static Service) -> Status {
     status
 }
 
-/// What the failed tool's result carries of each service it met failing.
-pub async fn said(daemon: &Arc<Daemon>, services: &[&'static Service]) -> Vec<String> {
+/// What the failed tool's result carries of each service it met failing. An incident it carries
+/// leaves `agent` waiting on it: its end wakes the session.
+pub async fn said(daemon: &Arc<Daemon>, agent: &str, services: &[&'static Service]) -> Vec<String> {
     let mut said = Vec::new();
     for &service in services {
-        said.push(line(service, &status(daemon, service).await));
+        let status = status(daemon, service).await;
+        if let Status::Open(incidents) = &status {
+            wait_on(daemon, agent, service, incidents);
+        }
+        said.push(line(service, &status));
     }
     said
+}
+
+/// `agent`'s call failed while `service` listed `incidents`: those still open wake it when they
+/// end. Several failures on one incident wait on it once.
+fn wait_on(daemon: &Daemon, agent: &str, service: &'static Service, incidents: &[Incident]) {
+    let mut state = daemon.incidents.state.lock().unwrap();
+    let open = state.open.get(service.key).cloned().unwrap_or_default();
+    let ids: Vec<String> = incidents
+        .iter()
+        .filter(|incident| open.iter().any(|o| o.id == incident.id))
+        .map(|incident| incident.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    state
+        .waiting
+        .entry(agent.to_owned())
+        .or_default()
+        .entry(service.key)
+        .or_default()
+        .open
+        .extend(ids);
+}
+
+/// The user wrote to `agent`: they lead it now, and the end of an incident does not wake it.
+pub fn user_wrote(daemon: &Daemon, agent: &str) {
+    daemon.incidents.state.lock().unwrap().waiting.remove(agent);
+}
+
+/// The kind of the delivery that wakes a session when an incident ends.
+pub const KIND: &str = "incident";
+
+/// The `incidents` of `service` that `agent` waited on ended, the last of them now: the session
+/// is told of each, once, unless it ended.
+fn wake(daemon: &Arc<Daemon>, service: &Service, agent: &str, incidents: &[Incident]) {
+    let live = matches!(
+        daemon.read(|store| store.agent(agent)),
+        Ok(Some(found)) if !found.state.is_final()
+    );
+    if !live {
+        return;
+    }
+    let Some(last) = incidents.last() else {
+        return;
+    };
+    // The incidents' names are the page's words: quoted, never Flottille's.
+    let names: Vec<String> = incidents.iter().map(|i| format!("{:?}", i.name)).collect();
+    let pages: Vec<String> = incidents.iter().map(|i| i.link(service)).collect();
+    let said = match names.split_last() {
+        Some((name, [])) => format!("the incident {name} is resolved"),
+        Some((name, before)) => format!(
+            "the incidents {} and {name} are resolved",
+            before.join(", ")
+        ),
+        None => return,
+    };
+    let pages = match pages.len() {
+        1 => format!("Its page: {}", pages[0]),
+        _ => format!("Their pages: {}", pages.join(", ")),
+    };
+    let body = format!(
+        "{} answers again: {said}. What failed on it may be called again. {pages}",
+        service.name
+    );
+    crate::deliveries::deliver(
+        daemon,
+        agent,
+        KIND,
+        Some(format!("{KIND}-{}-{}-{agent}", service.key, last.id)),
+        &body,
+        flottille_core::approval::BETWEEN_TURNS,
+    );
 }
 
 /// The agent's line of what `service`'s page says.
@@ -427,7 +509,7 @@ fn track(daemon: &Arc<Daemon>, service: &'static Service, status: &Status) {
         Status::Clear => &[],
         Status::Unanswered => return,
     };
-    let (opened, resolved, follow) = {
+    let (opened, resolved, follow, woken) = {
         let mut state = daemon.incidents.state.lock().unwrap();
         let was = state.open.remove(service.key).unwrap_or_default();
         let opened: Vec<Incident> = now
@@ -443,13 +525,35 @@ fn track(daemon: &Arc<Daemon>, service: &'static Service, status: &Status) {
         if !now.is_empty() {
             state.open.insert(service.key, now.to_vec());
         }
-        (opened, resolved, follow)
+        // A session is woken once none of the incidents it waits on is open, told of them all.
+        let mut woken = Vec::new();
+        for incident in &resolved {
+            for (agent, services) in state.waiting.iter_mut() {
+                let Some(waited) = services.get_mut(service.key) else {
+                    continue;
+                };
+                if !waited.open.remove(&incident.id) {
+                    continue;
+                }
+                waited.ended.push(incident.clone());
+                if waited.open.is_empty()
+                    && let Some(waited) = services.remove(service.key)
+                {
+                    woken.push((agent.clone(), waited.ended));
+                }
+            }
+        }
+        state.waiting.retain(|_, services| !services.is_empty());
+        (opened, resolved, follow, woken)
     };
     for incident in &opened {
         let _ = daemon.emit("incident.opened", data(service, incident));
     }
     for incident in &resolved {
         let _ = daemon.emit("incident.resolved", data(service, incident));
+    }
+    for (agent, incidents) in &woken {
+        wake(daemon, service, agent, incidents);
     }
     if follow {
         tokio::spawn(following(daemon.clone(), service));

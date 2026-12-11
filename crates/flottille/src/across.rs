@@ -727,8 +727,11 @@ pub(crate) fn tell_plain_turn_end(
 }
 
 /// The user wrote to `agent`, a session an agent of another machine leads here: that machine is
-/// told, where the following is, one waiting at most per launch (`USER_WROTE`).
+/// told, where the following is, one waiting at most per launch (`USER_WROTE`). And each runner
+/// of the user's, where a call of `agent` may have left its stand-in waiting, is told
+/// (`to_stand_ins`).
 pub(crate) fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
+    to_stand_ins(daemon, agent);
     let Some(launch) = launch_here(daemon, agent)
         .filter(|launch| launch.kind == "led" && launch.asked["following"] != "ended")
     else {
@@ -755,6 +758,62 @@ pub(crate) fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
             merged: &latest,
         }),
     );
+}
+
+/// The user wrote to `agent`, an agent of this machine: each other runner forgets what the
+/// stand-in there waited on for it (an outside service's incident, #1786), as this machine forgets
+/// its own (`incidents::user_wrote`). Which machines hold one is not known here: every runner is
+/// told, one message at most waiting for each, and one with no stand-in of it does nothing.
+fn to_stand_ins(daemon: &Arc<Daemon>, agent: &str) {
+    if is_stand_in(agent) {
+        return;
+    }
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return;
+    };
+    let body = format!("the user wrote to agent {agent}.");
+    let prefix = format!("{USER_WROTE}-{agent}-");
+    for (key, name) in remote.runners() {
+        let id = format!(
+            "{prefix}{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        );
+        let message = MachineMessage::Deliver(Box::new(Deliver {
+            id: id.clone(),
+            launch: STOOD_IN.to_owned(),
+            agent: agent.to_owned(),
+            kind: USER_WROTE.to_owned(),
+            body: body.clone(),
+            urgency: approval::BETWEEN_TURNS.to_owned(),
+            ended: false,
+        }));
+        let latest = |_: Vec<String>| body.clone();
+        let _ = keep_replacing(
+            daemon,
+            &hex(key.as_bytes()),
+            STOOD_IN,
+            &name,
+            id,
+            &message,
+            false,
+            false,
+            Some(&Replacing {
+                prefix: &prefix,
+                merged: &latest,
+            }),
+        );
+    }
+}
+
+/// Whether `outgoing` is a user's write told to the stand-ins of another machine
+/// (`to_stand_ins`): dropped, it says nothing to the user, as a machine that cannot take it holds
+/// no wait of the agent.
+fn told_stand_ins(outgoing: &Outgoing) -> bool {
+    outgoing.launch == STOOD_IN
+        && matches!(
+            serde_json::from_value::<MachineMessage>(outgoing.message.clone()),
+            Ok(MachineMessage::Deliver(deliver)) if deliver.kind == USER_WROTE
+        )
 }
 
 /// Tells the agent of another machine that asked the held `launch` the user's answer here, as a
@@ -1259,6 +1318,9 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                          dropped: {reason}"
                     );
                     forget(daemon, &outgoing.id);
+                    if told_stand_ins(&outgoing) {
+                        continue;
+                    }
                     let _ = daemon.emit(
                         "remote.delivery_dropped",
                         dropped(daemon, &outgoing, Some(&reason), None),
@@ -1371,14 +1433,14 @@ pub(crate) fn drop_old(daemon: &Daemon) {
     let old = daemon
         .write(|store| store.drop_outgoing_before(before).map(|old| (old, None)))
         .unwrap_or_default();
-    for outgoing in old {
+    for outgoing in old.iter().filter(|outgoing| !told_stand_ins(outgoing)) {
         eprintln!(
             "flottille daemon: a message kept 30 days for {} is dropped",
             outgoing.name
         );
         let _ = daemon.emit(
             "remote.delivery_dropped",
-            dropped(daemon, &outgoing, None, None),
+            dropped(daemon, outgoing, None, None),
         );
     }
 }
@@ -1479,6 +1541,14 @@ fn delivered(
     }
     if deliver.launch.starts_with("request-") {
         return delivered_answer(daemon, remote, &machine, &name, &deliver);
+    }
+    // The user wrote to the sender's agent there: its stand-in here forgets what it waited on,
+    // as the agent there does (`to_stand_ins`).
+    if deliver.launch == STOOD_IN && deliver.kind == USER_WROTE {
+        if agent_word(&deliver.agent) {
+            crate::incidents::user_wrote(daemon, &format!("{}@{machine}", deliver.agent));
+        }
+        return Ok(json!({}));
     }
     if deliver.launch == STOOD_IN {
         return delivered_stood_in(daemon, remote.role_of(from), &machine, &deliver);

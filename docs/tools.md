@@ -2828,9 +2828,23 @@ make one request.
   only then, the daemon reads that page again every 5 minutes; once the page no longer lists it,
   it is resolved (`incident.resolved`) and so is its notification, which leaves the desktop. A
   daemon that restarts follows again the incidents its centre still shows open.
+- **The session is woken when it ends** (#1786). A failed call whose result carried open
+  incidents leaves its session waiting on them, as a reminder does (`docs/design.md` §5.2): once
+  the page no longer lists any of them, the session gets one `incident` delivery, between turns:
+  `Atlassian answers again: the incident "Degraded performance in EU region" is resolved. What
+  failed on it may be called again. Its page: <link>`. Several failures on one incident wake it
+  once; waiting on several incidents of one service, it is woken once the last ends, the delivery
+  naming each (`the incidents "…" and "…" are resolved`, `Their pages: …`); a session that ended,
+  or whose user wrote to it meanwhile, is not woken; an incident still open wakes no one. The wait is the daemon's memory, not the store's: a daemon that restarts
+  resolves the incidents it follows again, and wakes no one for them.
 
 Machines are one: each machine checks for the calls it runs, and a session shown from another
-machine shows the same result.
+machine shows the same result. The machine that ran the call wakes its session, a stand-in of
+another machine's agent as its own, the delivery going to that agent as every delivery to a
+stand-in does (`docs/remote.md`). The user writing to the agent on its own machine tells each
+of the user's runners (a `deliver` of kind `user-wrote` under `stand-in`, one waiting per machine
+and agent at most), where its stand-in forgets what it waited on: on one machine or across, a
+session the user wrote to is not woken.
 
 ## The gate
 

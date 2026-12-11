@@ -180,6 +180,7 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         &crate::commands::Message::plain(&message),
     )?;
     crate::subscriptions::user_wrote(daemon, &agent.id);
+    crate::incidents::user_wrote(daemon, &agent.id);
     // Its pilot was woken with the question and may answer it too: it is told at its next wake.
     if to == "pilot" {
         crate::subscriptions::question_answered(daemon, &agent.id, asked.question, &message);
@@ -288,6 +289,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             crate::subscriptions::user_wrote(daemon, &agent.id);
             wake_the_signed_out(daemon, &agent.id);
             crate::quota::user_wrote(daemon, &agent.id);
+            crate::incidents::user_wrote(daemon, &agent.id);
             Ok(json!({"agent": agent.to_json(), "after": after, "delivery": delivery}))
         }
         "agent.answer" => answer(daemon, serde_json::from_value(params)?),
