@@ -465,9 +465,11 @@ fn a_feature_s_key_never_appears_in_an_answer_a_log_an_event_or_the_vault_tool_s
     let jira = Jira::accepting();
     let user = user(&jira);
     project(&user);
-    let watch = user.watch(&[]);
     tracker_key(&user);
-    let events = watch.until(|event| event["name"] == "key.changed");
+    // Read from the start of the log: a watch started before the set may subscribe after it.
+    let events = user
+        .watch(&["--after", "0"])
+        .until(|event| event["name"] == "key.changed");
     assert!(!json!(events).to_string().contains(SECRET), "{events:?}");
 
     let mcp = root_in(&user);
