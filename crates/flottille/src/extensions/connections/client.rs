@@ -1703,6 +1703,9 @@ pub async fn call(
         }
         return Outcome::Refused(format!("refused: {why}"));
     }
+    // Started by this call: Playwright's browser, which ends with its server, is a new one, whose
+    // first tab is the one the action uses (the daemon's own checks below may open it first).
+    let started = turn.is_none();
     if turn.is_none() {
         let running = match start(daemon, &declaration, session, headed).await {
             Ok(running) => running,
@@ -1864,6 +1867,7 @@ pub async fn call(
         (true, true) if action != super::agent_browser::CLOSE => {
             agent_browser::tabs_now(daemon, name, running, place.as_deref(), true).await
         }
+        (true, false) if action != super::adapters::CLOSE && started => Some(Vec::new()),
         (true, false) if action != super::adapters::CLOSE => {
             marks_before(daemon, &key, running).await
         }
