@@ -2411,6 +2411,17 @@ impl Remote {
         members.by_machine(key).map(|member| member.role)
     }
 
+    /// The machines of the user's runners this one is linked to, each key with its name: those
+    /// that may hold a stand-in of an agent of this machine.
+    pub(crate) fn runners(&self) -> Vec<(PublicKey, String)> {
+        self.peers()
+            .machines
+            .into_iter()
+            .filter(|peer| self.role_of(&peer.key) == Some(flottille_link::Role::Runner))
+            .map(|peer| (peer.key, peer.name))
+            .collect()
+    }
+
     /// The name of the machine of `key`, while this one trusts it.
     pub(crate) fn name_of(&self, key: &PublicKey) -> Option<String> {
         self.trusted(key).map(|peer| peer.name)

@@ -386,7 +386,10 @@ machine may override (`crates/flottille/src/unanswered.rs`).
 The same path wakes an agent about its own command: a command that outlived its call (it keeps
 running, or ran past the call's wait) delivers `command-ended` to the agent that started it when it
 ends: the line, the exit code, the duration and the last lines of the output, masked
-(`docs/tools.md`, "Commands").
+(`docs/tools.md`, "Commands"). And about an outside service it met failing: a call that failed
+while the service's status page listed an incident wakes its session once, by an `incident`
+delivery, when the page no longer lists it, unless the session ended or its user wrote to it
+meanwhile (`docs/tools.md`, "An outside service's incident").
 
 An agent that pilots a session (`agent_launch` with `kind: led`) is woken, between turns, by
 `session-turn-ended` at each end of a turn of that session, asked or reported or not, and when
