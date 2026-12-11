@@ -198,11 +198,19 @@ fn logged(user: &User, mcp: &Mcp) -> String {
     store(user).delivery(&id).unwrap().unwrap().body
 }
 
+/// The trackers' keys `key.list` lists: the web search's, listed too, is another feature's.
 fn keys(user: &User) -> Vec<Value> {
     user.call("key.list", json!({})).unwrap()["keys"]
         .as_array()
         .unwrap()
-        .clone()
+        .iter()
+        .filter(|key| {
+            key["feature"]
+                .as_str()
+                .is_some_and(|f| f.starts_with("tracker:"))
+        })
+        .cloned()
+        .collect()
 }
 
 fn entries(user: &User) -> Vec<Value> {

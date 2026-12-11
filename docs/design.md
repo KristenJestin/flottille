@@ -1845,8 +1845,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   which always ask before anything destructive."): its editor, Reset to default and Save once it
   changed; a link to the guidance opens this tab with the guidance in view.
   **Features** is the list of the parts of Flottille the user turns on or off (`Subpage`, rule
-  13): Specs, Review, Compaction, then Connections and later the handbook, one row each with its
-  icon, its state as a tag (`On`, `Off`, `2 on`) and one line saying what it is for; a click opens
+  13): Specs, Review, Compaction, then Connections, Web (the web tool: its search's Brave Search
+  key, `vault.md`, "Feature keys") and later the handbook, one row each with its icon, its state
+  as a tag (`On`, `Off`, `2 on`, the web's provider asked first) and one line saying what it is
+  for; a click opens
   its page in place of the list, under the path `Features / Review` (`docs/extensions.md`, "In
   the window").
   **Vault** holds the entries, then **Feature keys**, folded: the keys Flottille's features use,

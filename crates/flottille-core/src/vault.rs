@@ -102,17 +102,20 @@ pub fn feature_said(feature: &str) -> Option<String> {
         ("tracker", project) if crate::project::valid_name(project) => {
             Some(format!("The tracker of the project {project}"))
         }
+        ("web", "brave") => Some("The web search".to_owned()),
         _ => None,
     }
 }
 
 /// Where the setting of a feature's key is, for the link that opens it: a project's Settings, at
-/// one of its parts.
+/// one of its parts, or Settings' own page of a feature.
 pub fn feature_setting(feature: &str) -> Option<Value> {
     match feature.split_once(':')? {
         ("tracker", project) if crate::project::valid_name(project) => {
             Some(json!({"project": project, "at": "tracker"}))
         }
+        // Settings, Features, Web.
+        ("web", "brave") => Some(json!({"at": "web"})),
         _ => None,
     }
 }
