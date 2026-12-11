@@ -4628,7 +4628,7 @@ pub(crate) fn playwright(version: &str) -> Value {
         tool(
             "browser_tabs",
             json!({"action": {"type": "string"}, "url": {"type": "string"},
-                "isolatedContext": {"type": "string"}}),
+                "index": {"type": "integer"}, "isolatedContext": {"type": "string"}}),
         ),
         tool(
             "browser_snapshot",

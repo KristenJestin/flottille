@@ -601,7 +601,9 @@ fn live_verbs(user: &User) -> Vec<Value> {
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|line| line["event"] == "live_verb" && line["verb"] != "still")
+        .filter(|line| {
+            line["event"] == "live_verb" && line["verb"] != "still" && line["verb"] != "watch"
+        })
         .collect()
 }
 
@@ -1165,9 +1167,16 @@ fn the_large_view_of_a_background_tab_shows_that_tab_and_leaves_the_agent_s_curr
         "https://shop.example.com/products"
     );
     until(&shell, cx, "the helper streams that tab", |_| {
-        live_verbs(&user)
-            .iter()
+        std::fs::read_to_string(user.path("browser-log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .any(|verb| verb["verb"] == "watch" && verb["index"] == 0)
+    });
+    until(&shell, cx, "that tab's first frame", |cx| {
+        shown.read_with(cx, |page, cx| {
+            page.browsers(cx).read(cx).live_frame().is_some()
+        })
     });
     // A click in it goes to that page.
     cx.update(|window, cx| {
