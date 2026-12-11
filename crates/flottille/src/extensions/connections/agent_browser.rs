@@ -1967,6 +1967,50 @@ pub fn provide(socket: &Path) -> std::process::ExitCode {
     }
 }
 
+/// The ids of the tabs `agent_browser_tab_list` answered (#1846), in its order: each tab's CDP
+/// target id when its structured answer gives them all (stable across agent-browser's daemon
+/// restarts), else its `t<N>` id (0.27.1 and later, never given again in a session), read from
+/// the structured answer or from its lines (`→ [t1] <title> - <url>`). `None` when no tab has
+/// one (a version that names its tabs by their place alone, whose places move): its tabs are
+/// no one's.
+pub(super) fn tab_ids(result: &Value) -> Option<Vec<String>> {
+    if let Some(tabs) = result
+        .pointer("/structuredContent/response/data/tabs")
+        .and_then(Value::as_array)
+    {
+        let field = |name: &str| -> Option<Vec<String>> {
+            tabs.iter()
+                .map(|tab| {
+                    tab[name]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        };
+        if let Some(ids) = field("targetId").or_else(|| field("tabId")) {
+            return Some(ids);
+        }
+    }
+    let text = result["content"]
+        .as_array()?
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ids: Vec<String> = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start().trim_start_matches('→').trim_start();
+            let id = line.strip_prefix('[')?.split_once(']')?.0;
+            let number = id.strip_prefix('t')?;
+            (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| id.to_owned())
+        })
+        .collect();
+    (!ids.is_empty()).then_some(ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2303,5 +2347,37 @@ mod tests {
         let _live = std::os::unix::net::UnixListener::bind(sockets.join("live.sock")).unwrap();
         assert_eq!(answering(vault.path()).await.len(), 1, "a live browser");
         assert!(sockets.join("live.sock").exists());
+    }
+
+    #[test]
+    fn the_tabs_ids_are_read_from_the_structured_answer_the_target_ids_first() {
+        let tabs = json!({"structuredContent": {"response": {"data": {"tabs": [
+            {"tabId": "t1", "targetId": "A1B2", "url": "https://a.test/"},
+            {"tabId": "t3", "targetId": "C3D4", "url": "https://b.test/"}]}}},
+            "content": [{"type": "text", "text": "→ [t1] A - https://a.test/"}]});
+        assert_eq!(
+            tab_ids(&tabs),
+            Some(vec!["A1B2".to_owned(), "C3D4".to_owned()])
+        );
+        let no_targets = json!({"structuredContent": {"response": {"data": {"tabs": [
+            {"tabId": "t1"}, {"tabId": "t4"}]}}}});
+        assert_eq!(
+            tab_ids(&no_targets),
+            Some(vec!["t1".to_owned(), "t4".to_owned()])
+        );
+    }
+
+    #[test]
+    fn the_tabs_ids_are_read_from_its_lines_without_a_structured_answer() {
+        let text =
+            "→ [t1] Shop [new] - https://a.test/\n  [t7] docs Help - https://a.test/help (live)";
+        let tabs = json!({"content": [{"type": "text", "text": text}]});
+        assert_eq!(tab_ids(&tabs), Some(vec!["t1".to_owned(), "t7".to_owned()]));
+    }
+
+    #[test]
+    fn tabs_named_by_their_place_alone_have_no_ids() {
+        let tabs = json!({"content": [{"type": "text", "text": "→ [0] Shop - https://a.test/\n  [1] Help - https://a.test/help"}]});
+        assert_eq!(tab_ids(&tabs), None);
     }
 }

@@ -340,6 +340,127 @@ pub(super) async fn refreshed(
     }
 }
 
+/// The ids of the tabs open in agent-browser's session `place` (the server's own for `None`)
+/// (#1846), through the daemon's own `agent_browser_tab_list`: asked only while that session's
+/// Chrome runs (a command would start one), none when it does not and `before` an action, which
+/// then starts it. `None` when they cannot be read (`connections::agent_browser::tab_ids`).
+pub(super) async fn tabs_now(
+    daemon: &Daemon,
+    name: &str,
+    running: &Running,
+    place: Option<&str>,
+    before: bool,
+) -> Option<Vec<String>> {
+    let session = place.unwrap_or(SERVER_SESSION);
+    let vault = vault_of(daemon, name).ok()?;
+    let open = connections::agent_browser::session_states(vault.path())
+        .await
+        .iter()
+        .any(|(named, state)| named == session && *state == Session::Open);
+    if !open {
+        return before.then(Vec::new);
+    }
+    let mut arguments = json!({});
+    if let Some(place) = place {
+        arguments["session"] = json!(place);
+    }
+    own_call(running, "agent_browser_tab_list", arguments)
+        .await
+        .filter(|result| result["isError"] != true)
+        .as_ref()
+        .and_then(connections::agent_browser::tab_ids)
+}
+
+/// The tabs of agent-browser's session `place` that `grant`'s agent opened by its action, those
+/// not among `opened` (open before it), recorded as its own.
+pub(super) async fn tabs_owned(
+    daemon: &Daemon,
+    name: &str,
+    running: &Running,
+    grant: &Grant,
+    (place, opened): (Option<&str>, &[String]),
+) {
+    let Some(now) = tabs_now(daemon, name, running, place, false).await else {
+        return;
+    };
+    super::owned(
+        daemon,
+        (name, connections::adapters::FIRST_SESSION),
+        (None, place.unwrap_or(SERVER_SESSION)),
+        &now,
+        Some((grant, opened)),
+    );
+}
+
+/// The tabs `mine` (each by agent-browser's session and its id) of an agent that ended, closed
+/// by the daemon's own `agent_browser_tab_close`; a session of its own whose every tab is
+/// the agent's is closed whole (`agent_browser_close`). What is left of the server's own
+/// session: `Left::None` when every tab was the agent's, which the caller closes with the
+/// server.
+pub(super) async fn tabs_closed(
+    daemon: &Daemon,
+    name: &str,
+    running: &Running,
+    mine: &[(String, String)],
+) -> Option<super::Left> {
+    use super::Left;
+    let places: std::collections::BTreeSet<&str> =
+        mine.iter().map(|(place, _)| place.as_str()).collect();
+    let mut server = Some(Left::Some);
+    for place in places {
+        let ids: Vec<&String> = mine
+            .iter()
+            .filter(|(at, _)| at == place)
+            .map(|(_, id)| id)
+            .collect();
+        let named = (place != SERVER_SESSION).then_some(place);
+        let Some(listed) = tabs_now(daemon, name, running, named, false).await else {
+            continue;
+        };
+        let left = match (listed.iter().all(|id| ids.contains(&id)), named) {
+            (true, None) => Left::None,
+            (true, Some(session)) => {
+                match own_call(
+                    running,
+                    super::super::agent_browser::CLOSE,
+                    json!({"session": session}),
+                )
+                .await
+                .and_then(|result| said_by(&result))
+                {
+                    Some(_) => Left::None,
+                    None => Left::Unknown,
+                }
+            }
+            (false, _) => {
+                let mut left = Left::Some;
+                for id in ids.into_iter().filter(|id| listed.contains(id)) {
+                    let mut arguments = json!({"tab": id});
+                    if let Some(session) = named {
+                        arguments["session"] = json!(session);
+                    }
+                    let closed = own_call(running, "agent_browser_tab_close", arguments)
+                        .await
+                        .and_then(|result| said_by(&result));
+                    if closed.is_none() {
+                        left = Left::Unknown;
+                    }
+                }
+                left
+            }
+        };
+        match named {
+            None => server = Some(left),
+            Some(session) if left == Left::Unknown => eprintln!(
+                "flottille daemon: connection {name}: the tabs of session {session} could not be \
+                 closed: its server did not answer"
+            ),
+            Some(_) => {}
+        }
+    }
+    server
+}
+
 /// The file a switch saved this visit's state to, removed when it is dropped, whatever was said
 /// of it: it holds the session's cookies, a credential, so it never outlives the switch.
 pub(super) struct Saved {
