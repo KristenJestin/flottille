@@ -395,3 +395,51 @@ fn the_colours_fade_in_from_the_block_s_ink_then_nothing_moves(cx: &mut TestAppC
         "and stays in its ink"
     );
 }
+
+#[gpui_kit::test]
+fn code_lines_streamed_one_at_a_time_inside_an_open_fence_stay_plain_until_it_closes(
+    cx: &mut TestAppContext,
+) {
+    let lines = [
+        "Here:\n\n```rust\nfn main() {\n",
+        "    let greeting = \"hello\";\n",
+        "    let answer = 42;\n",
+        "}\n",
+    ];
+    let reply = format!("{}```\n\nThat is all.", lines.concat());
+    // Each chunk is recorded when the agent asks a permission, then the next waits for its file.
+    let asks = json!({"permission": {"tool": "Bash", "title": "ls"}});
+    let mut steps = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        steps.push(json!({"say": line}));
+        steps.push(asks.clone());
+        steps.push(json!({"hold": format!("chunk-{at}")}));
+    }
+    steps.push(json!({"say": &reply[lines.concat().len()..]}));
+    let user = user(json!({"turns": [{"when": "stream it", "do": steps}]}));
+    project(&user);
+    let agent = run(&user, "stream it");
+    let (shell, cx) = window(&user, None, &agent, cx);
+
+    let mut said = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        said.push_str(line);
+        until(&shell, cx, "the chunk shows", |cx| shows(&shell, cx, &said));
+        settle(&shell, cx);
+        assert_eq!(
+            cx.update(|_, cx| Highlights::made(cx)),
+            0,
+            "nothing coloured while the fence is open, after chunk {at}"
+        );
+        std::fs::write(user.path(&format!("fake/chunk-{at}")), "").unwrap();
+    }
+    until(&shell, cx, "the fence closes", |cx| {
+        shows(&shell, cx, &reply)
+    });
+    let code = lines.concat()["Here:\n\n```rust\n".len()..]
+        .trim_end()
+        .to_owned();
+    until(&shell, cx, "the block is coloured", |cx| {
+        coloured(cx, &code)
+    });
+}

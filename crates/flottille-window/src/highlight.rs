@@ -463,13 +463,14 @@ fn colours_of(
     None
 }
 
-/// Whether the block at `span` of a text still arriving has ended: text after it ended it,
-/// whatever ended it, or its closing fence is written.
+/// Whether the block at `span` of a text still arriving has ended: its closing fence is written.
+///
+/// Only the block's own text is read. The view draws the last parse while the next runs in the
+/// background, so `span` may be that of a parse older than `text`: what follows it in `text` is
+/// then the block's next lines, not what ended it. A block ended by its list item or quote is
+/// coloured when the reply ends.
 fn ended(text: &str, span: Range<usize>) -> bool {
-    let followed = text
-        .get(span.end..)
-        .is_some_and(|rest| !rest.trim().is_empty());
-    followed || text.get(span).is_some_and(crate::drawn_blocks::closed)
+    text.get(span).is_some_and(crate::drawn_blocks::closed)
 }
 
 #[cfg(test)]
@@ -562,7 +563,8 @@ mod tests {
         assert!(!ended(text, 7..text.len()));
         let closed = "Look:\n\n```rust\nfn a() {}\n```";
         assert!(ended(closed, 7..closed.len()));
-        let followed = "- ```rust\n  fn a() {}\n- next";
-        assert!(ended(followed, 2..21));
+        // A span older than the text: the line after it is the block's next one.
+        let grown = "Look:\n\n```rust\nfn a() {}\nfn b() {}\n";
+        assert!(!ended(grown, 7..text.len()));
     }
 }
