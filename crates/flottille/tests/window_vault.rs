@@ -284,8 +284,8 @@ fn the_vault_creates_with_new_entry_and_saves_with_add(cx: &mut TestAppContext) 
     assert_eq!(
         label_of("vault-usage", cx).as_deref(),
         Some(
-            "An agent names an entry; Flottille puts the secret where it goes. A project's \
-             tracker and a connection pick theirs here."
+            "An agent names an entry; Flottille puts the secret where it goes. A connection \
+             picks its own here."
         )
     );
 
@@ -670,10 +670,36 @@ fn partway_then_whole(id: &str, cx: &mut VisualTestContext) -> (f32, f32) {
     (partway, height(cx))
 }
 
+/// The connection `name` declared on the fake MCP server, never reviewed: a use an entry may be
+/// bound to.
+fn connection(user: &User, name: &str) {
+    let fake =
+        std::path::Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-mcp");
+    assert!(fake.exists(), "`cargo build -p flottille-fake-mcp` first");
+    let script = user.path(&format!("{name}-script.json"));
+    std::fs::write(
+        &script,
+        json!({"server": {"name": name, "version": "1.0.0"}, "tools": []}).to_string(),
+    )
+    .unwrap();
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    user.call(
+        "connection.add",
+        json!({"name": name, "about": format!("The {name} of the tests."),
+            "command": [fake, "--script", script]}),
+    )
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
     let user = User::new();
     project(&user, "app");
+    connection(&user, "notes");
     user.call(
         "vault.set",
         json!({"name": "tracker", "secret": SECRET, "for": "connection:jira_api"}),
@@ -696,8 +722,8 @@ fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
     assert!(!shown("vault-widens", cx), "nothing added yet");
     click("vault-use-add", cx);
     settle(cx);
-    click("vault-use-add-worklog:app", cx);
-    let (partway, whole) = partway_then_whole("vault-use-item-worklog:app", cx);
+    click("vault-use-add-connection:notes", cx);
+    let (partway, whole) = partway_then_whole("vault-use-item-connection:notes", cx);
     assert!(partway < whole, "the use unfolds: {partway} then {whole}");
     assert_eq!(
         label_of("vault-widens", cx).as_deref(),
@@ -710,16 +736,12 @@ fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
     let entry = listed(&user)[0].clone();
     assert_eq!(
         entry["uses"],
-        json!(["connection:jira_api", "worklog:app"]),
+        json!(["connection:jira_api", "connection:notes"]),
         "{entry}"
-    );
-    assert_eq!(
-        entry["project"], "app",
-        "the worklog's keeps it its project's"
     );
     until(&shell, cx, "the row says both uses", |cx| {
         label_of("vault-tracker-line", cx).as_deref()
-            == Some("For the connection jira_api and the worklog of the project app alone")
+            == Some("For the connection jira_api and the connection notes alone")
     });
     settle(cx);
 
@@ -741,7 +763,7 @@ fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
     until(&shell, cx, "the use is removed", |cx| {
         !section.read_with(cx, |s, _| s.is_open())
     });
-    assert_eq!(listed(&user)[0]["uses"], json!(["worklog:app"]));
+    assert_eq!(listed(&user)[0]["uses"], json!(["connection:notes"]));
 }
 
 #[gpui_kit::test]
@@ -753,7 +775,7 @@ fn the_user_unbinds_an_entry_from_its_dialog_without_typing_its_secret_again(
     user.call(
         "vault.set",
         json!({"name": "tracker", "secret": SECRET,
-            "for": ["worklog:app", "connection:jira_api"]}),
+            "for": ["connection:notes", "connection:jira_api"]}),
     )
     .unwrap();
     let (shell, cx) = window(&user, cx);
@@ -766,7 +788,7 @@ fn the_user_unbinds_an_entry_from_its_dialog_without_typing_its_secret_again(
     );
     click("vault-binding-remove", cx);
     settle(cx);
-    assert!(!shown("vault-use-item-worklog:app", cx));
+    assert!(!shown("vault-use-item-connection:notes", cx));
     assert!(!shown("vault-binding-remove", cx), "nothing left to remove");
     // The secret's field is left empty: the one the keyring holds is kept.
     click("save-vault-entry", cx);
@@ -775,7 +797,6 @@ fn the_user_unbinds_an_entry_from_its_dialog_without_typing_its_secret_again(
     });
     let entry = listed(&user)[0].clone();
     assert_eq!(entry["uses"], json!([]), "{entry}");
-    assert_eq!(entry["project"], "app", "the project chosen stays");
 }
 
 #[gpui_kit::test]

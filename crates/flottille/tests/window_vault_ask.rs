@@ -86,7 +86,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// A session of `app`, whose Jira tracker names the missing entry `jira-time`, told `message`:
+/// A session of `app`, which sees the entry `zone-login` and not `jira-time`, told `message`:
 /// its turn holds until the test releases it, so the card stays in sight while it is answered.
 fn session(user: &User, message: &str) -> String {
     if message.contains("shop") {
@@ -116,8 +116,13 @@ fn session(user: &User, message: &str) -> String {
         "project.set_settings",
         json!({"name": "app",
             "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
-            "tracker": {"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"],
-                "worklog_token": "jira-time"}}),
+            "tracker": {"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]}}),
+    )
+    .unwrap();
+    // An entry the project sees: its agents have the `vault` tool to ask for another.
+    user.call(
+        "vault.set",
+        json!({"name": "zone-login", "secret": "s33n-by-the-project", "project": "app"}),
     )
     .unwrap();
     let answer = user
@@ -277,7 +282,7 @@ fn the_card_of_a_vault_ask_opens_the_vault_form_prefilled(cx: &mut TestAppContex
     let (shell, cx) = window(&user, cx);
     let (_, at) = waiting_card(&user, &shell, &id, cx);
 
-    // What the feature prefilled and the agent's reason, each with its visible label.
+    // What the agent asked and its reason, each with its visible label.
     assert_eq!(
         label(format!("vault-ask-{at}-name"), cx).as_deref(),
         Some("Entry: jira-time")
@@ -289,10 +294,8 @@ fn the_card_of_a_vault_ask_opens_the_vault_form_prefilled(cx: &mut TestAppContex
     // What is for and who asked are under Details.
     cx.update(|window, cx| window.click(format!("vault-ask-{at}-details"), cx));
     settle(cx);
-    assert_eq!(
-        label(format!("vault-ask-{at}-for"), cx).as_deref(),
-        Some("For: the worklog of the project app")
-    );
+    // Asked for no use, it says none.
+    assert!(!has(format!("vault-ask-{at}-for"), cx));
     assert!(
         label(format!("vault-ask-{at}-source"), cx)
             .is_some_and(|said| said.starts_with("asked by the conversation")),
@@ -318,10 +321,6 @@ fn the_card_of_a_vault_ask_opens_the_vault_form_prefilled(cx: &mut TestAppContex
     let vault = vault_form(&shell, cx);
     assert!(vault.read_with(cx, |v, _| v.is_open()), "the form is open");
     assert_eq!(value(&vault, VaultSection::name_field, cx), "jira-time");
-    assert!(
-        value(&vault, VaultSection::description_field, cx).contains("Jira"),
-        "what it is for"
-    );
     // The agent's reason is the hint of what it is for.
     assert_eq!(
         label("vault-description-field-hint", cx),
@@ -342,8 +341,9 @@ fn the_card_of_a_vault_ask_opens_the_vault_form_prefilled(cx: &mut TestAppContex
     assert_eq!(set["name"], "jira-time");
     assert_eq!(set["project"], "app");
     assert_eq!(
-        set["for"], "worklog:app",
-        "bound as the feature asks: {set}"
+        set["for"],
+        serde_json::Value::Null,
+        "bound to no use: {set}"
     );
     settle(cx);
     assert_eq!(
@@ -353,9 +353,8 @@ fn the_card_of_a_vault_ask_opens_the_vault_form_prefilled(cx: &mut TestAppContex
     );
 }
 
-/// What a card says of the entry once "Details" is open, a feature's own description included
-/// (the Jira one runs to two hundred characters), must not push Dismiss and New entry out of
-/// the rail's sight: the user answers from the card without scrolling to the buttons.
+/// What a card says of the entry once "Details" is open must not push Dismiss and New entry out
+/// of the rail's sight: the user answers from the card without scrolling to the buttons.
 #[gpui_kit::test]
 fn the_buttons_of_a_card_stay_in_sight_once_its_details_are_open(cx: &mut TestAppContext) {
     let user = user();
@@ -366,7 +365,7 @@ fn the_buttons_of_a_card_stay_in_sight_once_its_details_are_open(cx: &mut TestAp
     cx.update(|window, cx| window.click(format!("vault-ask-{at}-details"), cx));
     settle(cx);
     cx.update(|window, _| {
-        for part in ["what", "source", "dismiss", "add"] {
+        for part in ["source", "dismiss", "add"] {
             let id = format!("vault-ask-{at}-{part}");
             let found = window.try_find(id.clone());
             assert!(

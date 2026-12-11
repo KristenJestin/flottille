@@ -1,5 +1,5 @@
 //! Logging time on a Jira work item (#383, `docs/tickets.md`, "Logging time"): `tickets log_time`
-//! posts a worklog on the tracker's site with the vault entry the project names, under the gate,
+//! posts a worklog on the tracker's site with the tracker's key, under the gate,
 //! and `tickets time_spent` sums the turns of a session. Jira is a fake HTTP server on this
 //! machine, the vault's keyring the daemon's memory, and the `acli` the fake: no test reaches a
 //! site, the user's keyring or anyone's sign-in.
@@ -152,11 +152,11 @@ fn jira_with(user: &User, entry: Option<&str>) {
     fixture(user, tracker);
 }
 
-/// The entry `jira-time` of the project, with its secret and its account.
+/// The tracker's key of the project, with its account (`docs/vault.md`, "Feature keys").
 fn entry(user: &User) {
     user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "username": ACCOUNT, "project": "app"}),
+        "key.set",
+        json!({"feature": "tracker:app", "secret": SECRET, "account": ACCOUNT}),
     )
     .unwrap();
 }
@@ -373,11 +373,10 @@ fn log_time_is_refused_on_github() {
 }
 
 #[test]
-fn log_time_without_a_configured_entry_is_refused() {
+fn log_time_without_the_tracker_s_key_is_refused() {
     let jira = Jira::accepting();
     let user = user(&jira);
     jira_with(&user, None);
-    entry(&user);
     let (mcp, _) = root_in(&user);
 
     let said = refused_at_once(
@@ -385,32 +384,10 @@ fn log_time_without_a_configured_entry_is_refused() {
         &mcp,
         json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
     );
-    // It says how to set one: the key of the tracker, and the entry that holds the token.
-    for how in ["worklog_token", "[tracker]", "vault"] {
+    // It says how to set it: the tracker's settings, never the vault.
+    for how in ["Settings, Tracker", "key"] {
         assert!(said.contains(how), "{how} is not said: {said}");
     }
-    // The window first, the file second: the user's way is the project's Settings.
-    let (window, file) = (said.find("Settings"), said.find("worklog_token"));
-    assert!(
-        window.is_some() && window < file,
-        "the window is not said before the file: {said}"
-    );
-
-    // An entry named, but not in the vault (or not seen by the project), is refused too.
-    user.call(
-        "project.set_settings",
-        json!({"name": "app",
-            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
-            "tracker": {"kind": "jira", "site": SITE, "projects": ["ABC"],
-                "worklog_token": "nowhere"}}),
-    )
-    .unwrap();
-    let said = refused_at_once(
-        &user,
-        &mcp,
-        json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
-    );
-    assert!(said.contains("nowhere"), "{said}");
     assert!(jira.received().is_empty());
 }
 
@@ -568,9 +545,10 @@ fn time_spent_sums_the_turns_of_a_session() {
 }
 
 #[test]
-fn an_entry_bound_elsewhere_is_refused_to_the_worklog_and_its_own_logs_time() {
+fn a_vault_entry_the_file_names_is_not_the_tracker_s_key() {
     let jira = Jira::accepting();
     let user = user(&jira);
+    // A file a former version wrote names an entry: the worklog reads the key alone.
     jira_with(&user, Some("jira-time"));
     user.call(
         "vault.set",
@@ -580,23 +558,16 @@ fn an_entry_bound_elsewhere_is_refused_to_the_worklog_and_its_own_logs_time() {
     .unwrap();
     let (mcp, _) = root_in(&user);
 
-    // Named by the worklog, but another feature's: refused, naming its use, before any card.
     let said = refused_at_once(
         &user,
         &mcp,
         json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
     );
-    assert!(said.contains("the connection almanac"), "{said}");
+    assert!(said.contains("Settings, Tracker"), "{said}");
     assert!(!said.contains(SECRET), "{said}");
 
-    // Bound to this project's worklog, it logs time as an unbound entry does.
-    user.call(
-        "vault.set",
-        json!({"name": "app-time", "secret": SECRET, "username": ACCOUNT,
-            "for": "worklog:app"}),
-    )
-    .unwrap();
-    jira_with_entry(&user, "app-time");
+    // Its key set, it logs time.
+    entry(&user);
     let number = held(&mcp.call(
         "tickets",
         json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
@@ -605,20 +576,8 @@ fn an_entry_bound_elsewhere_is_refused_to_the_worklog_and_its_own_logs_time() {
     assert_eq!(jira.received()[0].authorization, basic());
 }
 
-/// The project's tracker naming the entry `entry` to log time with.
-fn jira_with_entry(user: &User, entry: &str) {
-    user.call(
-        "project.set_settings",
-        json!({"name": "app",
-            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
-            "tracker": {"kind": "jira", "site": SITE, "projects": ["ABC"],
-                "worklog_token": entry}}),
-    )
-    .unwrap();
-}
-
 // Reading the worklogs of a day (#1010, `docs/tickets.md`, "Reading worklogs"): `tickets
-// worklogs` asks Jira's REST API with the same vault entry as `log_time`, never held.
+// worklogs` asks Jira's REST API with the same tracker key as `log_time`, never held.
 
 /// The account the token belongs to, as `GET /rest/api/3/myself` says it.
 const MINE: &str = "5b10a2844c20165700ede21a";
@@ -1035,11 +994,10 @@ fn worklogs_over_a_range_are_totalled_per_day() {
 }
 
 #[test]
-fn worklogs_without_the_vault_entry_say_how_to_add_it() {
+fn worklogs_without_the_tracker_s_key_say_how_to_set_it() {
     let jira = ledger(Vec::new(), false, 100);
     let user = zoned(&jira);
     jira_with(&user, None);
-    entry(&user);
     let (mcp, _) = root_in(&user);
 
     let said = refused_at_once(
@@ -1047,18 +1005,9 @@ fn worklogs_without_the_vault_entry_say_how_to_add_it() {
         &mcp,
         json!({"action": "worklogs", "from": "2026-11-06"}),
     );
-    for how in ["worklog_token", "[tracker]", "vault", "Settings"] {
+    for how in ["Settings, Tracker", "key"] {
         assert!(said.contains(how), "{how} is not said: {said}");
     }
-
-    // An entry named but not in the vault is refused too, saying which.
-    jira_with_entry(&user, "nowhere");
-    let said = refused_at_once(
-        &user,
-        &mcp,
-        json!({"action": "worklogs", "from": "2026-11-06"}),
-    );
-    assert!(said.contains("nowhere"), "{said}");
     assert!(jira.received().is_empty(), "{:?}", jira.received());
 }
 
@@ -1136,12 +1085,11 @@ fn a_changed_entry_is_asked_for_its_account_again() {
     worklogs(&mcp, json!({"from": "2026-11-06"}));
     assert_eq!(asked(&jira, "/rest/api/3/myself").len(), 1);
 
-    // The user sets the entry again, with another token: another account may be behind it.
+    // The user sets the key again, with another token: another account may be behind it.
     std::thread::sleep(Duration::from_millis(5));
     user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": "an0ther-t0ken", "username": ACCOUNT,
-            "project": "app"}),
+        "key.set",
+        json!({"feature": "tracker:app", "secret": "an0ther-t0ken", "account": ACCOUNT}),
     )
     .unwrap();
     worklogs(&mcp, json!({"from": "2026-11-06"}));
@@ -1418,7 +1366,6 @@ fn a_refused_worklogs_offers_to_set_up_time_logging() {
     let jira = ledger(Vec::new(), false, 100);
     let user = zoned(&jira);
     jira_with(&user, None);
-    entry(&user);
     let (mcp, agent) = root_in(&user);
 
     refused_at_once(
@@ -1880,7 +1827,7 @@ fn worklog_edit_and_delete_are_refused_on_github() {
 }
 
 #[test]
-fn worklog_edit_and_delete_without_an_entry_say_how_to_add_one() {
+fn worklog_edit_and_delete_without_the_tracker_s_key_say_how_to_set_it() {
     let jira = ledger_to_correct();
     let user = zoned(&jira);
     jira_with(&user, None);
@@ -1888,7 +1835,7 @@ fn worklog_edit_and_delete_without_an_entry_say_how_to_add_one() {
 
     for action in ["worklog_edit", "worklog_delete"] {
         let said = refused_at_once(&user, &mcp, changing(action, "ABC-1", "13600"));
-        assert!(said.contains("worklog_token"), "{said}");
+        assert!(said.contains("Settings, Tracker"), "{said}");
     }
     assert!(jira.received().is_empty());
 }

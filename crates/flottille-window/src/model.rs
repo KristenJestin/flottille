@@ -1336,6 +1336,9 @@ struct Carried {
     runs: String,
     subject: Option<Subject>,
     run_red: bool,
+    /// The user named it, or its agent did in a later turn than its first: its title wins over
+    /// its subject's, as on a session of this machine (#1788).
+    renamed: bool,
     /// While it waits on someone else: whom, and its mark's words and its row's line of it.
     blocked: Option<(Blocked, String, String)>,
     /// While it waits between turns for what happens outside (a wake, a pull request, a run, a
@@ -1411,6 +1414,7 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         runs: session.runs,
         subject: session.subject,
         run_red: session.run_red,
+        renamed: session.renamed,
     })
     .unwrap_or_default()
 }
@@ -2014,7 +2018,7 @@ impl Snapshot {
                 blocked,
                 subject: there.subject,
                 run_red: there.run_red,
-                renamed: false,
+                renamed: there.renamed,
                 held: 0,
                 own_mark: None,
                 launcher: None,
@@ -2159,7 +2163,7 @@ impl Snapshot {
                     blocked,
                     subject: there.subject,
                     run_red: there.run_red,
-                    renamed: false,
+                    renamed: there.renamed,
                     held: 0,
                     own_mark: None,
                     launcher: None,
@@ -2703,6 +2707,44 @@ mod tests {
             .map(|line| (line.key.as_str(), line.title.as_str()))
             .collect();
         assert_eq!(keys, [("s2", "Work s2")]);
+    }
+
+    /// The row of `s1` of `pc`, a session holding the ticket #5, as `server` lists it, its line
+    /// saying it was titled by `titled_by`.
+    fn row_of_pc_titled_by(titled_by: Value) -> Session {
+        let mut line = agent("s1", None, "idle", None);
+        line["subject"] = json!({"kind": "ticket", "key": "#5", "title": "The login fails"});
+        line["title"] = json!("Move the site to Astro");
+        line["titled_by"] = titled_by;
+        let mut session = listed("s1", "app", 5);
+        session.title = "Move the site to Astro".to_owned();
+        session.line = line;
+        let machines = machines_listing("server", vec![("pc", vec![session])]);
+        let snapshot = build(json!({"agents": []}), json!({}), &[]).with_lists(&machines, None);
+        let row = snapshot.elsewhere.iter().find(|s| s.id == "s1@pc");
+        row.expect("its row, of the list of pc").clone()
+    }
+
+    #[test]
+    fn a_title_an_agent_of_another_machine_gave_in_its_first_turn_leaves_the_ticket_s_title() {
+        let row = row_of_pc_titled_by(json!("agent"));
+        assert!(!row.renamed);
+        assert_eq!(
+            first_line(row.subject.as_ref(), row.renamed, false, &row.title),
+            "The login fails"
+        );
+    }
+
+    #[test]
+    fn a_session_on_another_machine_renamed_by_its_agent_after_its_first_turn_shows_the_new_title()
+    {
+        // Its machine stores that title `by` `user`, as Rename… does.
+        let row = row_of_pc_titled_by(json!("user"));
+        assert!(row.renamed);
+        assert_eq!(
+            first_line(row.subject.as_ref(), row.renamed, false, &row.title),
+            "Move the site to Astro"
+        );
     }
 
     /// `c1` of this machine, a child `b1` of `pc` launched here, whose tree's root there is `b0`.

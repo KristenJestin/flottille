@@ -400,6 +400,13 @@ pub enum Command {
         project: String,
         settings: Value,
     },
+    /// The tracker's dialog saved: the settings, then the tracker's key (`key.set`) and its loan
+    /// to agents (`key.lend`) when the dialog changed them.
+    SaveTracker {
+        project: String,
+        settings: Value,
+        key: Option<TrackerKey>,
+    },
     /// Writes one of the project's conventions, `key` of `project.set_conventions`, empty for
     /// none.
     SaveConvention {
@@ -505,6 +512,10 @@ pub enum Command {
     SignOut(String),
     /// The vault's entries, their metadata (`vault.list`).
     Vault,
+    /// The keys of Flottille's features, their metadata and state (`key.list`).
+    FeatureKeys,
+    /// The window said once that the upgrade made these keys (`key.told`).
+    FeatureKeysTold(Vec<String>),
     /// An entry set or removed (`vault.set`, `vault.remove`).
     VaultWrite(VaultWrite),
     /// The machines an entry may be shared with: the user's others that are online.
@@ -893,6 +904,25 @@ pub enum SkillWrite {
     },
 }
 
+/// What the tracker's dialog sets of its key: the account, the key when one was typed (left out,
+/// the keyring keeps the one it has), and the vault entry it is lent as, with the use picked.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TrackerKey {
+    pub account: String,
+    pub secret: Option<String>,
+    pub lend: Option<(String, String)>,
+}
+
+/// What a debug line may say of it: never its secret.
+impl std::fmt::Debug for TrackerKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackerKey")
+            .field("account", &self.account)
+            .field("lend", &self.lend)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A change to the vault, as the daemon takes it.
 #[derive(Clone, PartialEq)]
 pub enum VaultWrite {
@@ -1276,6 +1306,10 @@ pub enum Outcome {
     /// A change to the vault was made, or refused with why.
     VaultWritten {
         refused: Option<String>,
+    },
+    /// The keys of Flottille's features, or why they cannot be read.
+    FeatureKeys {
+        listed: Result<Vec<crate::vault::FeatureKeyRow>, String>,
     },
     /// The user's other machines that are online, by name, or why they cannot be read.
     ShareMachines {
@@ -3430,6 +3464,38 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             saved: false,
         },
+        Command::SaveTracker {
+            project,
+            settings,
+            key,
+        } => {
+            let mut read = answer(ask_alone(
+                connect,
+                "project.set_settings",
+                settings,
+                bounds.quick,
+            ));
+            if let (Ok(_), Some(key)) = (&read, key) {
+                let feature = flottille_core::vault::tracker(&project);
+                let set = json!({"feature": feature, "account": key.account,
+                    "secret": key.secret});
+                let mut said = answer(ask_alone(connect, "key.set", set, bounds.quick))
+                    .map_err(|why| format!("The tracker was saved, not its key: {why}"));
+                if let (Ok(_), Some((name, bound))) = (&said, key.lend) {
+                    let lend = json!({"feature": feature, "name": name, "for": bound});
+                    said = answer(ask_alone(connect, "key.lend", lend, bounds.quick))
+                        .map_err(|why| format!("The key was saved, not lent: {why}"));
+                }
+                if let Err(why) = said {
+                    read = Err(why);
+                }
+            }
+            Outcome::ProjectSettings {
+                read,
+                project,
+                saved: true,
+            }
+        }
         Command::SaveProjectSettings { project, settings } => Outcome::ProjectSettings {
             read: answer(ask_alone(
                 connect,
@@ -3737,6 +3803,22 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                         .map(crate::vault::VaultEntry::of)
                         .collect()
                 }),
+            }
+        }
+        Command::FeatureKeys => Outcome::FeatureKeys {
+            listed: feature_keys(connect, bounds.quick),
+        },
+        Command::FeatureKeysTold(features) => {
+            for feature in features {
+                let _ = ask_alone(
+                    connect,
+                    "key.told",
+                    json!({"feature": feature}),
+                    bounds.quick,
+                );
+            }
+            Outcome::FeatureKeys {
+                listed: feature_keys(connect, bounds.quick),
             }
         }
         Command::VaultWrite(write) => {
@@ -4861,6 +4943,21 @@ fn all_settings_shown(
     let connections =
         answer(ask_alone(connect, "connection.list", json!({}), bound)).unwrap_or_default();
     Ok(crate::all_settings::Shown::of(&shared, &connections))
+}
+
+/// The keys of Flottille's features as the daemon lists them (`key.list`).
+fn feature_keys(
+    connect: &Connect,
+    bound: Duration,
+) -> Result<Vec<crate::vault::FeatureKeyRow>, String> {
+    answer(ask_alone(connect, "key.list", json!({}), bound)).map(|listed| {
+        listed["keys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(crate::vault::FeatureKeyRow::of)
+            .collect()
+    })
 }
 
 fn answer(asked: Result<Result<Value, String>, String>) -> Result<Value, String> {

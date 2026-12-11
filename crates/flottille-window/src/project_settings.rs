@@ -32,7 +32,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-use crate::actions::Command;
+use crate::actions::{Command, TrackerKey};
 use crate::commands::{
     CommandsSection, boxed, boxed_short, menu_of, problem_line, section_blocks, spaced, stack,
 };
@@ -48,7 +48,7 @@ use crate::rules::RulesEditor;
 use crate::setup::SetupSection;
 use crate::skills::SkillsSection;
 use crate::tasks::TasksSection;
-use crate::vault::VaultEntry;
+use crate::vault::{FeatureKeyRow, VaultEntry};
 use crate::workspaces_folder::WorkspacesFolder;
 
 /// A text field in Flottille's colours.
@@ -422,11 +422,23 @@ struct Fields {
     repository: Entity<InputState>,
     site: Entity<InputState>,
     keys: Entity<InputState>,
+    /// The tracker key's account, the key itself (masked, emptied as soon as it is sent) and the
+    /// name of the vault entry it is lent as.
+    account: Entity<InputState>,
+    key: Entity<InputState>,
+    lend_name: Entity<InputState>,
     /// The base branch to add.
     branch: Entity<InputState>,
     /// What the picker of dependencies searches the other repositories with.
     depends: Entity<InputState>,
 }
+
+/// What "Lend it to agents too" says of the entry it makes.
+pub const LEND_NOTE: &str = "It becomes a vault entry of its own, with the same secret: changing \
+                             the key later does not change the entry, nor the entry the key.";
+
+/// What it says when no connection can be given the entry.
+pub const NO_CONNECTION: &str = "No connection yet: declare one, then lend the key to it.";
 
 /// A row of the Repositories section: a repository of the project, or one found in its folder.
 #[derive(Clone, Debug, PartialEq)]
@@ -504,8 +516,12 @@ pub struct ProjectSettingsPage {
     forge_kind: ForgeKind,
     tracker_kind: TrackerKind,
     tracker_repository: Option<String>,
-    /// The vault entry the dialog logs time with; none when it chooses none.
-    worklog: Option<String>,
+    /// The tracker's key as the daemon lists it (`docs/vault.md`, "Feature keys"), its state
+    /// said beside its field; `None` until listed.
+    tracker_key: Option<FeatureKeyRow>,
+    /// "Lend it to agents too" is open, and the connection it lends the key to, by its index.
+    lend_open: bool,
+    lend_use: usize,
     /// The vault's entries as last listed (their metadata, never a secret): the project sees some.
     vault: Vec<VaultEntry>,
     /// The Vault tab's rows as drawn: an entry added or removed unfolds or folds away.
@@ -662,7 +678,9 @@ impl ProjectSettingsPage {
             forge_kind: ForgeKind::None,
             tracker_kind: TrackerKind::None,
             tracker_repository: None,
-            worklog: None,
+            tracker_key: None,
+            lend_open: false,
+            lend_use: 0,
             vault: Vec::new(),
             vault_rows: Listing::default(),
             vault_read: false,
@@ -1227,6 +1245,13 @@ impl ProjectSettingsPage {
                 repository: line("acme/api", window, cx),
                 site: line("acme.atlassian.net", window, cx),
                 keys: line("ABC, DEF", window, cx),
+                account: line("me@example.com", window, cx),
+                key: cx.new(|cx| {
+                    let mut field = InputState::new(window, cx).masked(true);
+                    follow_theme(&mut field, cx);
+                    field
+                }),
+                lend_name: line("jira-api", window, cx),
                 branch: line("develop", window, cx),
                 depends: line("Add a repository…", window, cx),
             };
@@ -1243,7 +1268,15 @@ impl ProjectSettingsPage {
                     _ => {}
                 },
             ));
-            for field in [&fields.host, &fields.repository, &fields.site, &fields.keys] {
+            for field in [
+                &fields.host,
+                &fields.repository,
+                &fields.site,
+                &fields.keys,
+                &fields.account,
+                &fields.key,
+                &fields.lend_name,
+            ] {
                 self._subscriptions
                     .push(cx.subscribe(field, |this, _, event, cx| {
                         if matches!(event, InputEvent::Change) && this.dialog_error.take().is_some()
@@ -1384,17 +1417,29 @@ impl ProjectSettingsPage {
             }
             _ => (String::new(), String::new()),
         };
+        let account = self
+            .tracker_key
+            .as_ref()
+            .and_then(|key| key.account.clone())
+            .unwrap_or_default();
+        let lend_name = format!("{}-jira", self.name);
         let fields = self.fields(window, cx);
         let (site_field, keys_field) = (fields.site.clone(), fields.keys.clone());
+        let (account_field, key_field, lend_field) = (
+            fields.account.clone(),
+            fields.key.clone(),
+            fields.lend_name.clone(),
+        );
         site_field.update(cx, |f, cx| f.set_value(site, window, cx));
         keys_field.update(cx, |f, cx| f.set_value(keys, window, cx));
+        account_field.update(cx, |f, cx| f.set_value(account, window, cx));
+        key_field.update(cx, |f, cx| f.set_value("", window, cx));
+        lend_field.update(cx, |f, cx| f.set_value(lend_name, window, cx));
+        self.lend_open = false;
+        self.lend_use = 0;
         self.tracker_kind = TrackerKind::of(self.tracker.as_ref());
         self.tracker_repository = match &self.tracker {
             Some(ProjectTracker::Github { repository }) => Some(repository.clone()),
-            _ => None,
-        };
-        self.worklog = match &self.tracker {
-            Some(ProjectTracker::Jira { worklog_token, .. }) => worklog_token.clone(),
             _ => None,
         };
         self.dialog = Some(Dialog::Tracker);
@@ -1425,15 +1470,62 @@ impl ProjectSettingsPage {
         cx.notify();
     }
 
-    /// The entry the dialog logs time with, `None` for none.
-    pub fn choose_worklog(&mut self, entry: Option<String>, cx: &mut Context<Self>) {
-        self.worklog = entry;
+    /// The tracker dialog's Account, its masked Key, and the name of the entry it lends.
+    pub fn account_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.account)
+    }
+
+    pub fn key_input(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.key)
+    }
+
+    pub fn lend_name_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.lend_name)
+    }
+
+    /// The keys of the features, as the daemon lists them: the dialog says its tracker's.
+    pub fn keys_listed(&mut self, keys: &[FeatureKeyRow], cx: &mut Context<Self>) {
+        let feature = flottille_core::vault::tracker(&self.name);
+        self.tracker_key = keys.iter().find(|key| key.feature == feature).cloned();
         cx.notify();
     }
 
-    /// The entry the dialog logs time with.
-    pub fn worklog_choice(&self) -> Option<String> {
-        self.worklog.clone()
+    /// The state of the tracker's key: `set`, `missing` or `refused`.
+    pub fn tracker_key_state(&self) -> &str {
+        self.tracker_key
+            .as_ref()
+            .map_or("missing", |key| key.state.as_str())
+    }
+
+    /// "Lend it to agents too": the entry's name and the connection to pick unfold or fold away.
+    pub fn toggle_lend(&mut self, cx: &mut Context<Self>) {
+        self.lend_open = !self.lend_open;
+        cx.notify();
+    }
+
+    pub fn lend_is_open(&self) -> bool {
+        self.lend_open
+    }
+
+    /// The connection the key is lent to, by its index among those offered.
+    pub fn choose_lend_use(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.lend_use = index;
+        cx.notify();
+    }
+
+    /// The connections a lent key may be given to, each as its use: those the window knows.
+    pub fn lend_uses(&self, cx: &App) -> Vec<String> {
+        let Some(shell) = self.shell.upgrade() else {
+            return Vec::new();
+        };
+        let connections = shell.read(cx).connections(cx);
+        connections
+            .read(cx)
+            .servers()
+            .unwrap_or_default()
+            .iter()
+            .map(|server| flottille_core::vault::connection(&server.name))
+            .collect()
     }
 
     /// The vault's entries, as the daemon lists them: the select offers those the project sees.
@@ -1461,35 +1553,6 @@ impl ProjectSettingsPage {
         seen
     }
 
-    /// What the `Jira API access with` select offers, each as its key and its label: none first, then
-    /// the entries the project sees (its own and the global ones) and no other use is bound to,
-    /// by name, with their username. The entry the file names stays in the list when the project
-    /// does not see it, said so.
-    pub fn worklog_options(&self) -> Vec<(String, String)> {
-        let worklog = flottille_core::vault::worklog(&self.name);
-        let mut seen: Vec<&VaultEntry> = self
-            .vault
-            .iter()
-            .filter(|entry| entry.project.as_deref().is_none_or(|p| p == self.name))
-            .filter(|entry| entry.bound.is_empty() || entry.bound.contains(&worklog))
-            .collect();
-        seen.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut options = vec![("none".to_owned(), "None".to_owned())];
-        options.extend(seen.into_iter().map(|entry| {
-            let account = match entry.username.as_deref().map(str::trim) {
-                Some(account) if !account.is_empty() => account,
-                _ => "no username",
-            };
-            (entry.name.clone(), format!("{} · {account}", entry.name))
-        }));
-        if let Some(chosen) = &self.worklog
-            && !options.iter().any(|(key, _)| key == chosen)
-        {
-            options.push((chosen.clone(), format!("{chosen} · not in the vault")));
-        }
-        options
-    }
-
     /// The repositories whose forge is GitHub: those whose issues can be the tracker.
     pub fn github_paths(&self) -> Vec<String> {
         self.forms
@@ -1504,8 +1567,31 @@ impl ProjectSettingsPage {
     }
 
     /// Save in the open dialog.
-    pub fn save_dialog(&mut self, cx: &mut Context<Self>) {
-        let Some(fields) = &self.fields else {
+    /// What the tracker's dialog changes of its key: an account changed, a key typed, a loan
+    /// asked; `None` when it changes nothing of it.
+    fn key_change(&self, fields: &Fields, cx: &App) -> Option<TrackerKey> {
+        let value = |field: &Entity<InputState>| field.read(cx).value().trim().to_owned();
+        let account = value(&fields.account);
+        let secret = Some(fields.key.read(cx).value().to_string()).filter(|key| !key.is_empty());
+        let lend = self
+            .lend_open
+            .then(|| self.lend_uses(cx).get(self.lend_use).cloned())
+            .flatten()
+            .map(|bound| (value(&fields.lend_name), bound));
+        let account_was = self
+            .tracker_key
+            .as_ref()
+            .and_then(|key| key.account.clone())
+            .unwrap_or_default();
+        (secret.is_some() || lend.is_some() || account != account_was).then_some(TrackerKey {
+            account,
+            secret,
+            lend,
+        })
+    }
+
+    pub fn save_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = self.fields.clone() else {
             return;
         };
         let value = |field: &Entity<InputState>| field.read(cx).value().trim().to_owned();
@@ -1578,11 +1664,32 @@ impl ProjectSettingsPage {
                             .filter(|key| !key.is_empty())
                             .map(str::to_owned)
                             .collect(),
-                        worklog_token: self.worklog.clone(),
+                        worklog_token: None,
                     }),
                 };
+                let key = match &tracker {
+                    Some(ProjectTracker::Jira { .. }) => self.key_change(&fields, cx),
+                    _ => None,
+                };
+                // The key leaves the field as it is sent: nothing of the window keeps it.
+                if key.as_ref().is_some_and(|key| key.secret.is_some()) {
+                    fields
+                        .key
+                        .update(cx, |field, cx| field.set_value("", window, cx));
+                }
                 let settings = self.params(None, None, Some(tracker));
-                self.send(settings, Saving::Tracker, cx);
+                if self.saving.is_some() || !self.loaded {
+                    return;
+                }
+                self.saving = Some(Saving::Tracker);
+                self.dialog_error = None;
+                let command = Command::SaveTracker {
+                    project: self.name.clone(),
+                    settings,
+                    key,
+                };
+                crate::commands::perform_later(&self.shell, command, cx);
+                cx.notify();
             }
             None => {}
         }
@@ -2405,7 +2512,7 @@ impl ProjectSettingsPage {
             }
             _ => None,
         };
-        let worklog = self.worklog_field(cx);
+        let worklog = self.key_field(&fields, cx);
         let error = problem_line(
             "settings-modal-error",
             self.dialog_error.clone(),
@@ -2414,7 +2521,7 @@ impl ProjectSettingsPage {
         );
         let save = Button::primary("save-settings-modal", "Save")
             .disabled(self.saving.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.save_dialog(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.save_dialog(window, cx)));
         match self.dialog.clone() {
             None => modal,
             Some(Dialog::Repository(path)) => {
@@ -2653,61 +2760,125 @@ impl ProjectSettingsPage {
         }
     }
 
-    /// `Jira API access with`: the vault entry whose token logs time on Jira, and the way to add one.
-    fn worklog_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The tracker's key (`docs/vault.md`, "Feature keys"): the account and the masked key, the
+    /// key's state beside them, and "Lend it to agents too", which makes a vault entry of it.
+    fn key_field(&self, fields: &Fields, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
-        let options = self.worklog_options();
-        let chosen = self
-            .worklog
-            .as_ref()
-            .and_then(|name| options.iter().position(|(key, _)| key == name))
-            .unwrap_or(0);
-        let keys: Vec<String> = options.iter().map(|(key, _)| key.clone()).collect();
+        let state = self.tracker_key_state().to_owned();
+        let set = state != "missing";
+        let states = [
+            ("set", "Set", p.ok),
+            ("missing", "Missing", p.mute),
+            ("refused", "Refused by Jira", p.fail),
+        ];
+        let mut said = div().flex().flex_col();
+        for (name, text, ink) in states {
+            said = said.child(presence(
+                SharedString::from(format!("tracker-key-state-{name}")),
+                state == name,
+                div()
+                    .id(SharedString::from(format!("tracker-key-{name}")))
+                    .aria_label(SharedString::from(format!("Key: {text}")))
+                    .text_size(px(12.))
+                    .text_color(ink)
+                    .child(format!("Key: {text}"))
+                    .test_support(),
+            ));
+        }
+        let uses = self.lend_uses(cx);
+        let lend_use = self.lend_use.min(uses.len().saturating_sub(1));
         let this = cx.entity().downgrade();
-        let select = Select::new(
-            "tracker-worklog",
-            options.into_iter().map(|(key, label)| {
-                SelectOption::new(SharedString::from(key), SharedString::from(label))
-            }),
-            chosen,
-        )
-        .on_choose(move |index, _, cx| {
-            let entry = (index > 0).then(|| keys[index].clone());
-            this.update(cx, |this, cx| this.choose_worklog(entry, cx))
-                .ok();
-        });
-        let (shell, project) = (self.shell.clone(), self.name.clone());
+        let chosen = this.clone();
+        let lend_for = match uses.is_empty() {
+            true => div()
+                .id("tracker-lend-none")
+                .aria_label(NO_CONNECTION)
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .child(NO_CONNECTION)
+                .test_support()
+                .into_any_element(),
+            false => Field::new(
+                "tracker-lend-use-field",
+                "For",
+                Select::new(
+                    "tracker-lend-use",
+                    uses.iter().map(|bound| {
+                        let said =
+                            flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.clone());
+                        SelectOption::new(SharedString::from(bound.clone()), said)
+                    }),
+                    lend_use,
+                )
+                .on_choose(move |index, _, cx| {
+                    chosen
+                        .update(cx, |this, cx| this.choose_lend_use(index, cx))
+                        .ok();
+                }),
+            )
+            .into_any_element(),
+        };
+        let lend = div()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .child(Field::new(
+                "tracker-lend-name-field",
+                "Entry name",
+                boxed("tracker-lend-name", Input::new(&fields.lend_name), cx),
+            ))
+            .child(lend_for)
+            .child(
+                div()
+                    .id("tracker-lend-note")
+                    .aria_label(LEND_NOTE)
+                    .text_size(px(12.5))
+                    .text_color(p.mute)
+                    .child(LEND_NOTE)
+                    .test_support(),
+            );
+        let key_hint = match set {
+            true => "Leave empty to keep the current key. Kept by your keyring, never shown again.",
+            false => "A Jira API token. Kept by your keyring, never shown again.",
+        };
         div()
             .flex()
             .flex_col()
             .gap(space::SM)
             .child(
-                Field::new("tracker-worklog-field", "Jira API access with", select)
-                    .hint("A Jira API token in the vault, its username your Jira e-mail: it logs time, replies, mentions and finds people."),
+                Field::new(
+                    "tracker-account-field",
+                    "Account",
+                    boxed("tracker-account", Input::new(&fields.account), cx),
+                )
+                .hint("Your Jira account's e-mail: Jira's API takes it with the key."),
             )
+            .child(
+                Field::new(
+                    "tracker-key-field",
+                    "Key",
+                    boxed("tracker-key", Input::new(&fields.key), cx),
+                )
+                .hint(key_hint),
+            )
+            .child(said)
             .child(
                 div().flex().child(hoverable(
                     div()
-                        .id("tracker-worklog-add")
-                        .aria_label("New entry in the vault")
+                        .id("tracker-lend")
+                        .aria_label("Lend it to agents too")
+                        .aria_expanded(self.lend_open)
                         .text_size(px(12.))
                         .text_color(p.run)
                         .cursor_pointer()
-                        .child("New entry in the vault")
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            shell
-                                .update(cx, |shell, cx| {
-                                    let prefill = VaultEntry {
-                                        bound: vec![flottille_core::vault::worklog(&project)],
-                                        ..VaultEntry::default()
-                                    };
-                                    shell.add_vault_entry(&prefill, None, window, cx)
-                                })
-                                .ok();
+                        .child("Lend it to agents too")
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            this.update(cx, |this, cx| this.toggle_lend(cx)).ok();
                         }),
                     move |link, t| link.bg(p.hover.opacity(t)),
                 )),
             )
+            .child(presence("tracker-lend-block", self.lend_open, lend).space(space::SM))
     }
 
     /// Where it was opened at, from the project page.
@@ -2888,7 +3059,7 @@ impl ProjectSettingsPage {
                                 "no-project-vault",
                                 Icon::Key,
                                 "No entry this project sees yet. Add a secret its agents need, \
-                                 such as a tracker's token. In Ask and Auto they use it through \
+                                 such as a test account's login. In Ask and Auto they use it through \
                                  Flottille's tools without seeing it. In Full, a command they run \
                                  can read it.",
                             ),

@@ -337,12 +337,13 @@ repository"). It is one of:
 `[tracker]` says where the project's tickets are (`docs/tickets.md`): `kind = "github"` with
 `repository`, the path of one of the project's repositories whose forge is GitHub (its issues), or
 `kind = "jira"` with `site` (the Jira Cloud site, `acme.atlassian.net`) and `projects`, the keys of
-its Jira projects (at least one), and optionally `worklog_token`, the name of the vault entry that
-logs time on Jira (`docs/tickets.md`, "Logging time"). A project with no `[tracker]` takes no
-ticket. With Jira chosen, the Tracker dialog has the field `Jira API access with`: a select of the vault
-entries the project sees (its own and the global ones; name and username, never a secret), `None`
-first, saved as `worklog_token`; under it a link, `New entry in the vault`, opens Settings, Vault on
-a new entry and goes back to the project's Tracker when that dialog closes.
+its Jira projects (at least one). Its Jira API token is not in the file: it is the tracker's key
+(`docs/vault.md`, "Feature keys"), set in the window. A project with no `[tracker]` takes no
+ticket. With Jira chosen, the Tracker dialog has **Account** (the Jira account's e-mail) and
+**Key**, a masked field emptied as soon as it is saved, the key's state under them (`Key: Set`,
+`Key: Missing`, `Key: Refused by Jira`), and **Lend it to agents too**, which makes a vault entry
+of the key for a connection. A `worklog_token` a former version wrote is read once, for the
+upgrade that makes the key, and left out at the file's next write.
 
 The forges and the tracker are set in the project's **Settings** in the window (the project page's
 header): each repository's forge is pre-filled from its remote's address, nothing is active until

@@ -139,11 +139,16 @@ fn text_key(action: &str) -> &'static str {
 
 /// Why a Jira text cannot be written, before anyone is asked: a mention that names no account, a
 /// reply or a text that mentions without the entry the project's tracker names.
-pub(super) fn unwritable(tracker: &ProjectTracker, action: &str, args: &Value) -> Option<String> {
-    let ProjectTracker::Jira { worklog_token, .. } = tracker else {
+pub(super) fn unwritable(
+    tracker: &ProjectTracker,
+    keyed: bool,
+    action: &str,
+    args: &Value,
+) -> Option<String> {
+    let ProjectTracker::Jira { .. } = tracker else {
         return None;
     };
-    if action == "reply" && worklog_token.is_none() {
+    if action == "reply" && !keyed {
         return Some(super::worklog::no_entry_to(
             "reply under a Jira comment with",
             "replies",
@@ -167,8 +172,7 @@ pub(super) fn unwritable(tracker: &ProjectTracker, action: &str, args: &Value) -
             super::masked(id)
         ));
     }
-    (!mentioned.is_empty() && worklog_token.is_none())
-        .then(|| super::worklog::no_entry_to(to, never))
+    (!mentioned.is_empty() && !keyed).then(|| super::worklog::no_entry_to(to, never))
 }
 
 pub(super) fn text_of(outcome: Outcome) -> String {
@@ -255,7 +259,7 @@ async fn mentions_say(
     };
     if let Some(what) = what {
         says.push(format!(
-            "It {what} through Jira's API with the vault entry {entry}, so that its mentions \
+            "It {what} through Jira's API with {entry}, so that its mentions \
              notify"
         ));
     }
@@ -334,7 +338,7 @@ pub async fn says(daemon: &Daemon, project: &Project, args: &Value) -> Result<Ve
                 super::cut(&root.body, QUOTED_CHARS)
             ),
             format!("Its answer: {body}"),
-            format!("It posts it through Jira's API with the vault entry {entry}"),
+            format!("It posts it through Jira's API with {entry}"),
         ];
         card.append(&mut says);
         return Ok(card);
@@ -427,18 +431,12 @@ pub(super) async fn threaded(
     key: &Key,
     ticket: &mut super::Ticket,
 ) -> Option<String> {
-    let (
-        Some(ProjectTracker::Jira {
-            site,
-            worklog_token,
-            ..
-        }),
-        Key::Jira(work_item),
-    ) = (&project.tracker, key)
+    let (Some(ProjectTracker::Jira { site, .. }), Key::Jira(work_item)) = (&project.tracker, key)
     else {
         return None;
     };
-    if worklog_token.is_none() || ticket.comments.is_empty() {
+    let keyed = crate::feature_keys::has(daemon, &flottille_core::vault::tracker(&project.name));
+    if !keyed || ticket.comments.is_empty() {
         return None;
     }
     let jira = match super::worklogs::signed_in(daemon, project, site, String::new()).await {
@@ -463,7 +461,7 @@ pub(super) async fn threaded(
 /// set the entry. `to` completes "no Jira API vault entry to …", `never` is what Flottille never does with
 /// a sign-in it was not given.
 pub(super) async fn signed_in<'a>(
-    daemon: &Daemon,
+    daemon: &'a Daemon,
     project: &Project,
     site: &'a str,
     (to, never): (&str, &str),

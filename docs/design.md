@@ -254,8 +254,9 @@ Flottille's own tools:
   leave for the pair, asked once (§7.2). Without `session` (or with the
   caller's own id) it reads this session: its id, its role and its tree's mode, asked of nobody.
 - `session_title {title}` (a root): names its session for the user, 3 to 8 words on one line, at
-  most 60 characters, in its first turn and again when the work changes, until the user renames
-  it (`docs/tools.md`, "The session's title").
+  most 60 characters, in its first turn and again while that turn lasts, until the user renames
+  it; called in a later turn the user started it answers their request to rename the session and is
+  the user's title (`docs/tools.md`, "The session's title").
 - `agent_send {agent_id, message}`: a message to one of the caller's children.
 - `agent_status {agent_id?, action?, detail?, after?}`: for one child or all of them: state, what
   it is doing now (thinking, in a tool call, which command runs and for how long, waiting for
@@ -1588,7 +1589,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   when it ended. A session that never held anything has no subject and shows
   its title. The row's first line says its title across the row's width (the ticket's title, else `#12` and
   the pull request's title, else `Free · nothing in hand`); the session's own title stays in the
-  line's tooltip. The page's header says the row's first line, by the same rule, at once when the
+  line's tooltip. A title its agent gives with `session_title` in a later turn the user started
+  answers them and is theirs, as Rename… sets it (#1788): it wins the first line and the header
+  at once, with the motion of a rename, on any machine. The page's header says the row's first line, by the same rule, at once when the
   row is clicked: the ticket's or the pull request's title, unless the user renamed it or it leads
   others; a free session's header says its own title rather than `Free · nothing in hand`. Rename…
   opens holding those words, and saving them unchanged names nothing. The ticket's key is never on the first line, where it
@@ -1751,7 +1754,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   time the window takes the focus back while the tab is shown, in silence (only a line that changes
   moves). Under them, its **Tracker** ("Where the project's tickets come from."): **Tickets from**,
   `Nowhere`, `GitHub issues` or `Jira`, its fields, the state of `gh` or `acli` said as a
-  repository's forge says it, and Jira API access with (`projects.md`). **Workspaces** holds its
+  repository's forge says it, and the tracker's key, Account and Key with its state and "Lend it
+  to agents too" (`projects.md`, `vault.md`, "Feature keys"). **Workspaces** holds its
   **Folder**, with no sentence: **Where**, `As in Settings` (its line the folder it gives, relative
   to `~`) or `A folder for this project`, whose field unfolds under it; its **Branches** ("How new
   workspaces name their branch."): **Prefix** (its line `New workspaces get feat/<name>.`) and
@@ -1844,7 +1848,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   icon, its state as a tag (`On`, `Off`, `2 on`) and one line saying what it is for; a click opens
   its page in place of the list, under the path `Features / Review` (`docs/extensions.md`, "In
   the window").
-  **Vault** holds the entries (`vault.md`).
+  **Vault** holds the entries, then **Feature keys**, folded: the keys Flottille's features use,
+  read-only, each with a link to its setting (`vault.md`, "Feature keys").
   **General** holds first **About you** ("What every agent is told about you, before the rules, and
   what an agent writes for another one follows. Each field is optional."): the page says **Name**,
   **How to refer to you** and **Anything every agent should know**, each labelled, its value or

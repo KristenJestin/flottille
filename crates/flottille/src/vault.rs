@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use flottille_core::approval::BETWEEN_TURNS;
-use flottille_core::declared::ProjectTracker;
 use flottille_core::paths::Paths;
 use flottille_core::project::{Project, valid_name};
 use flottille_core::secrets::{self, VAULT_SHORTEST};
@@ -32,6 +31,40 @@ const CHOICE: &str = "keyring.toml";
 /// The attribute every item of Flottille's has in the keyring, and the one naming its entry.
 const APPLICATION: (&str, &str) = ("application", "flottille");
 const ENTRY: &str = "flottille-entry";
+/// The attribute naming the feature of a feature's key (`docs/vault.md`, "Feature keys").
+const FEATURE: &str = "flottille-feature";
+
+/// One item of Flottille's in the keyring: an entry of the vault, or the key of a feature.
+#[derive(Clone, Copy)]
+pub(crate) enum Item<'a> {
+    Entry(&'a str),
+    Feature(&'a str),
+}
+
+impl Item<'_> {
+    fn attributes(&self) -> [(&str, &str); 2] {
+        match self {
+            Item::Entry(name) => [APPLICATION, (ENTRY, name)],
+            Item::Feature(feature) => [APPLICATION, (FEATURE, feature)],
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Item::Entry(name) => format!("Flottille: {name}"),
+            Item::Feature(feature) => format!("Flottille: key of {feature}"),
+        }
+    }
+
+    /// Its key in the memory keyring: a feature is `<kind>:<…>`, and an entry's name never holds
+    /// a `:`, so neither is taken for the other.
+    fn kept(&self) -> &str {
+        match self {
+            Item::Entry(name) => name,
+            Item::Feature(feature) => feature,
+        }
+    }
+}
 
 /// The writes in progress, one lock per entry name: a Save, a removal and a share each check
 /// what the vault holds, await the keyring, then write the store, and two of them on one name
@@ -41,7 +74,7 @@ static WRITES: std::sync::LazyLock<Mutex<HashMap<String, std::sync::Arc<tokio::s
 
 /// Waits until no other write of the entry `name` is in progress; it is this one's until the
 /// guard is dropped.
-async fn writing(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+pub(crate) async fn writing(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
     let lock = {
         let mut writes = WRITES.lock().unwrap();
         // A lock no write holds nor waits for is forgotten: the map keeps the names in use only.
@@ -119,6 +152,11 @@ impl Keyring {
     }
 
     async fn store(&self, name: &str, secret: &str) -> Result<(), String> {
+        self.store_item(Item::Entry(name), secret).await
+    }
+
+    pub(crate) async fn store_item(&self, item: Item<'_>, secret: &str) -> Result<(), String> {
+        let name = item.kept();
         match self {
             Keyring::Memory { kept, file } => {
                 // An await, as the system's keyring's call over D-Bus is: two writes that
@@ -133,12 +171,7 @@ impl Keyring {
             Keyring::Os => {
                 let keyring = os().await?;
                 keyring
-                    .create_item(
-                        &format!("Flottille: {name}"),
-                        &[APPLICATION, (ENTRY, name)],
-                        secret,
-                        true,
-                    )
+                    .create_item(&item.label(), &item.attributes(), secret, true)
                     .await
                     .map_err(said)
             }
@@ -148,6 +181,11 @@ impl Keyring {
     /// The secret of `name`, or `LOCKED` at once: a locked item is never read, which would ask
     /// the user to unlock it and wait.
     async fn read(&self, name: &str) -> Result<Option<String>, String> {
+        self.read_item(Item::Entry(name)).await
+    }
+
+    pub(crate) async fn read_item(&self, item: Item<'_>) -> Result<Option<String>, String> {
+        let name = item.kept();
         match self {
             Keyring::Memory { kept, file } => {
                 // An await, as the system's keyring's search over D-Bus is.
@@ -160,7 +198,7 @@ impl Keyring {
             Keyring::Os => {
                 let keyring = os().await?;
                 let items = keyring
-                    .search_items(&[APPLICATION, (ENTRY, name)])
+                    .search_items(&item.attributes())
                     .await
                     .map_err(said)?;
                 let Some(item) = items.first() else {
@@ -178,16 +216,48 @@ impl Keyring {
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
+        self.delete_item(Item::Entry(name)).await
+    }
+
+    pub(crate) async fn delete_item(&self, item: Item<'_>) -> Result<(), String> {
         match self {
             Keyring::Memory { kept, file } => {
-                Self::memory(kept, file)?.remove(name);
+                Self::memory(kept, file)?.remove(item.kept());
                 Ok(())
             }
-            Keyring::Os => os()
-                .await?
-                .delete(&[APPLICATION, (ENTRY, name)])
-                .await
-                .map_err(said),
+            Keyring::Os => os().await?.delete(&item.attributes()).await.map_err(said),
+        }
+    }
+
+    /// Makes the item `from` the item `to`, its secret as it is: on the system's keyring only its
+    /// label and attributes are rewritten, the secret never read. `false` when there is no `from`.
+    pub(crate) async fn move_item(&self, from: Item<'_>, to: Item<'_>) -> Result<bool, String> {
+        match self {
+            Keyring::Memory { kept, file } => {
+                tokio::task::yield_now().await;
+                let mut map = Self::memory(kept, file)?;
+                let Some(secret) = map
+                    .remove(from.kept())
+                    .or_else(|| held_before(file, from.kept()))
+                else {
+                    return Ok(false);
+                };
+                map.insert(to.kept().to_owned(), secret);
+                Ok(true)
+            }
+            Keyring::Os => {
+                let keyring = os().await?;
+                let items = keyring
+                    .search_items(&from.attributes())
+                    .await
+                    .map_err(said)?;
+                let Some(item) = items.first() else {
+                    return Ok(false);
+                };
+                item.set_attributes(&to.attributes()).await.map_err(said)?;
+                item.set_label(&to.label()).await.map_err(said)?;
+                Ok(true)
+            }
         }
     }
 }
@@ -919,24 +989,12 @@ pub async fn receive(
         }
         _ => {}
     }
-    // What this machine lacks is said as such: the project the entry is for must be here.
-    let here = |project: &str| crate::projects::load_project(daemon, project).is_ok();
     let bound = shared
         .uses
         .unwrap_or_else(|| shared.bound.into_iter().collect());
-    if let Some(missing) = bound.iter().find(|bound| {
-        bound
-            .strip_prefix("worklog:")
-            .is_some_and(|project| !here(project))
-    }) {
-        return Err(format!(
-            "the vault entry {name} is bound to {}, which is not on this machine: add the \
-             project here first",
-            use_said(missing).unwrap_or_default()
-        ));
-    }
+    // What this machine lacks is said as such: the project the entry is for must be here.
     if let Some(project) = &shared.project
-        && !here(project)
+        && crate::projects::load_project(daemon, project).is_err()
     {
         return Err(format!(
             "the vault entry {name} is the project {project}'s, which is not on this machine: \
@@ -1031,16 +1089,9 @@ pub(crate) async fn forget_copy(daemon: &Daemon, name: &str, from: &str) {
 }
 
 /// The user's Share of the entry `name` from an agent's connection request: every project's from
-/// now on, the rest of it as it was. A worklog's entry stays its project's alone.
+/// now on, the rest of it as it was.
 pub async fn shared(daemon: &Daemon, name: &str) -> Result<Value, Failure> {
     rewritten(daemon, name, |entry| {
-        if let Some(bound) = entry.bound.iter().find(|b| b.starts_with("worklog:")) {
-            return Err(Failure::refused(format!(
-                "the vault entry {name} is bound to {}, which is its project's alone: name \
-                 another entry for the connection",
-                use_said(bound).unwrap_or_else(|| bound.to_owned())
-            )));
-        }
         entry.project = None;
         Ok(())
     })
@@ -1099,19 +1150,14 @@ fn checked(
     if let Some(project) = &project {
         crate::projects::load_project(daemon, project)?;
     }
-    // A worklog's entry is its project's alone: no other project's agent learns it exists. Twice:
-    // the project a worklog gives it is the one every other use is checked with.
-    for _ in 0..2 {
-        for bound in bound {
-            project = bound_checked(daemon, name, bound, project.as_deref(), urls)?;
-        }
+    for bound in bound {
+        project = bound_checked(daemon, name, bound, project.as_deref(), urls)?;
     }
     Ok(project)
 }
 
 /// The project an entry bound to `bound` has, if Flottille knows the use and it fits the entry's
-/// `project`: a project's worklog reads only an entry that project sees, so the entry is the
-/// project's; a connection's entry is any project's when its login reads it for the calling
+/// `project` (a feature's own use is refused: its key is set in its settings); a connection's entry is any project's when its login reads it for the calling
 /// agent's project, every project's when its server is given it at its start (that server serves
 /// every project's agents), and its `url` is no plain `http` to another machine (its login would
 /// type the password there in clear).
@@ -1122,10 +1168,13 @@ fn bound_checked(
     project: Option<&str>,
     urls: &[String],
 ) -> Result<Option<String>, Failure> {
+    if let Some(why) = uses::feature_use_refused(bound) {
+        return Err(Failure::refused(why));
+    }
     let Some(said) = use_said(bound).filter(|_| !bound.contains('\n')) else {
         return Err(Failure::refused(format!(
-            "an entry is bound to worklog:<project>, connection:<name> or file:<project>/<path>: \
-             {bound} is none of them"
+            "an entry is bound to connection:<name> or file:<project>/<path>: {bound} is none \
+             of them"
         )));
     };
     if !crate::extensions::bound_possible(bound) {
@@ -1133,17 +1182,6 @@ fn bound_checked(
             "no connection can be named as {bound} says: a connection's name is lowercase \
              letters, digits and _"
         )));
-    }
-    if let Some(("worklog", of)) = bound.split_once(':')
-        && let Err(failure) = crate::projects::load_project(daemon, of)
-    {
-        return Err(Failure::refused(match failure.code {
-            "not-found" => format!("no project is named {of}"),
-            _ => format!(
-                "the file of the project {of} cannot be read: {}",
-                failure.message
-            ),
-        }));
     }
     for url in urls.iter().filter(|_| bound.starts_with("connection:")) {
         if let Some(host) = in_clear(url) {
@@ -1159,10 +1197,6 @@ fn bound_checked(
         }
     }
     match (bound.split_once(':'), project) {
-        (Some(("worklog", of)), Some(own)) if of != own => Err(Failure::refused(format!(
-            "an entry the project {own} alone sees cannot be bound to {said}"
-        ))),
-        (Some(("worklog", of)), _) => Ok(Some(of.to_owned())),
         (Some(("connection", _)), Some(own)) => {
             match crate::extensions::bound_given_to_server(daemon, bound, name) {
                 Ok(false) => Ok(Some(own.to_owned())),
@@ -1184,17 +1218,7 @@ fn bound_checked(
 /// Whether the feature the use `bound` stands for names the entry `name` now; why it cannot be
 /// told when the files that declare it cannot be read.
 fn named_by(daemon: &Daemon, bound: &str, name: &str) -> Result<bool, String> {
-    match bound.split_once(':') {
-        // A project that is gone names nothing; one whose file cannot be read cannot say.
-        Some(("worklog", project)) => match crate::projects::load_project(daemon, project) {
-            Ok(project) => Ok(matches!(&project.tracker, Some(ProjectTracker::Jira {
-                worklog_token: Some(token), ..
-            }) if token == name)),
-            Err(failure) if failure.code == "not-found" => Ok(false),
-            Err(failure) => Err(failure.message),
-        },
-        _ => crate::extensions::bound_names(daemon, bound, name),
-    }
+    crate::extensions::bound_names(daemon, bound, name)
 }
 
 /// Why `url` is no address a secret may go to: the words of the ask's refusal and of Save's.
@@ -1233,67 +1257,12 @@ fn retool(daemon: &Daemon) {
     }
 }
 
-/// Whether the agents of `project` have the `vault` tool: the project sees an entry, or a feature
-/// of Flottille names one it misses (an agent that has a connection has it too, `agents::tools_of`).
+/// Whether the agents of `project` have the `vault` tool: the project sees an entry (an agent
+/// that has a connection has it too, `agents::tools_of`).
 pub fn listed_to(daemon: &Daemon, project: &Project) -> bool {
     daemon
         .read(|store| store.vault_entries())
         .is_ok_and(|entries| entries.iter().any(|entry| entry.seen_by(&project.name)))
-        || !needs(daemon, project).is_empty()
-}
-
-/// An entry a feature of Flottille names for a project and the vault does not give it: an ask for
-/// it is prefilled by the feature, not by the agent.
-pub struct Need {
-    pub name: String,
-    pub description: String,
-    /// The use the feature reads it for.
-    pub bound: String,
-    /// The entry is of no use without its username (Jira's API takes the account's e-mail).
-    pub takes_username: bool,
-}
-
-/// The entries the features of `project` name and its agents cannot use: the tracker's
-/// `worklog_token` naming no entry the project sees.
-pub fn needs(daemon: &Daemon, project: &Project) -> Vec<Need> {
-    let entries = daemon
-        .read(|store| store.vault_entries())
-        .unwrap_or_default();
-    let mut needs = Vec::new();
-    if let Some(ProjectTracker::Jira {
-        site,
-        worklog_token: Some(name),
-        ..
-    }) = &project.tracker
-        && !entries
-            .iter()
-            .any(|entry| &entry.name == name && entry.seen_by(&project.name))
-    {
-        needs.push(Need {
-            name: name.clone(),
-            description: format!(
-                "The Jira API token tickets uses on {site} where acli falls short (time, \
-                 worklogs, fields, edits, replies, mentions); its username is the Jira \
-                 account's e-mail"
-            ),
-            bound: uses::worklog(&project.name),
-            takes_username: true,
-        });
-    }
-    needs
-}
-
-/// What a refusal for the missing entry `name` a feature names adds: the agent may ask the user
-/// for it.
-pub fn offer(daemon: &Daemon, project: &Project, name: &str) -> String {
-    if !needs(daemon, project).iter().any(|need| need.name == name) {
-        return String::new();
-    }
-    format!(
-        "; or ask the user for it, who types only the secret: vault {{action: \"ask\", name: \
-         \"{name}\", why: \"<what you need it for>\"}}, answered at once, the user's answer \
-         coming later as a delivery"
-    )
 }
 
 /// A request for an entry, open until the user saves it or dismisses the card: its number is the
@@ -1543,6 +1512,9 @@ fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, answer: Answer) {
 /// Masks the value of every entry from the daemon's start: they are read from the keyring once,
 /// off the requests' way (the keyring may ask the user to unlock it).
 pub async fn load(daemon: &Daemon) {
+    // Before the values are read: an entry the upgrade moves is read as the key it became.
+    crate::feature_keys::upgrade(daemon).await;
+    crate::feature_keys::load(daemon).await;
     let Ok(entries) = daemon.read(|store| store.vault_entries()) else {
         return;
     };
@@ -1768,14 +1740,13 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             format!("refused: the name {name} is taken in the vault: ask under another name")
         });
     }
-    let need = needs(daemon, &project)
-        .into_iter()
-        .find(|need| need.name == name);
-    let bound = match (&need, given(asked.bound).as_deref()) {
-        (Some(need), _) => Some(need.bound.clone()),
-        (None, None) => None,
-        (None, Some("worklog")) => Some(uses::worklog(&project.name)),
-        (None, Some(bound))
+    let bound = match given(asked.bound).as_deref() {
+        None => None,
+        Some("worklog") => {
+            let why = uses::feature_use_refused(&uses::worklog(&project.name)).unwrap_or_default();
+            return Outcome::Refused(format!("refused: {why}"));
+        }
+        Some(bound)
             if bound.starts_with("connection:") && crate::extensions::bound_possible(bound) =>
         {
             let connection = &bound["connection:".len()..];
@@ -1790,10 +1761,8 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                 Err(why) => return Outcome::Failed(why),
             }
         }
-        (None, Some(bound)) => {
-            return Outcome::Refused(format!(
-                "refused: for is worklog (this project's) or connection:<name>, not {bound}"
-            ));
+        Some(bound) => {
+            return Outcome::Refused(format!("refused: for is connection:<name>, not {bound}"));
         }
     };
     // The connection whose server is given the entry: named, or the one this agent's own request
@@ -1832,11 +1801,6 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     }
     // A connection's server is given to every project: its entry is every project's.
     let every = match (project_asked.as_deref(), &bound) {
-        (Some("every"), Some(b)) if b.starts_with("worklog:") => {
-            return Outcome::Refused(
-                "refused: an entry for this project's worklog is this project's alone".into(),
-            );
-        }
         (Some("every"), _) => true,
         (None | Some("this"), _) => connection.is_some(),
         (Some(other), _) => {
@@ -1845,8 +1809,6 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     };
     let masked = |text: String| crate::mcp::masked(&text, &grant.place);
     let why = masked(why);
-    let description = need.as_ref().map(|need| need.description.clone());
-    let takes_username = need.as_ref().is_some_and(|need| need.takes_username);
     let mut urls: Vec<String> = asked
         .url
         .map(Uses::listed)
@@ -1910,10 +1872,10 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                     &grant.agent,
                     "vault.asked",
                     json!({"agent": grant.agent, "project": project.name, "name": name,
-                        "why": why, "description": description, "url": urls.first(),
+                        "why": why, "description": null, "url": urls.first(),
                         "urls": urls, "host": host,
                         "username": username, "for": bound, "every": every,
-                        "connection": connection, "takes_username": takes_username}),
+                        "connection": connection, "takes_username": false}),
                     false,
                 )?,
                 false,
@@ -2013,7 +1975,10 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     };
     match trimmed(asked.bound).as_deref() {
         None => {}
-        Some("worklog") => add(uses::worklog(&project.name)),
+        Some("worklog") => {
+            let why = uses::feature_use_refused(&uses::worklog(&project.name)).unwrap_or_default();
+            return Outcome::Refused(format!("refused: {why}"));
+        }
         Some(bound)
             if bound.starts_with("connection:") && crate::extensions::bound_possible(bound) =>
         {
@@ -2029,20 +1994,8 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             }
         }
         Some(bound) => {
-            return Outcome::Refused(format!(
-                "refused: for is worklog (this project's) or connection:<name>, not {bound}"
-            ));
+            return Outcome::Refused(format!("refused: for is connection:<name>, not {bound}"));
         }
-    }
-    if after
-        .bound
-        .iter()
-        .any(|bound| bound.starts_with("worklog:"))
-        && after.project.is_none()
-    {
-        return Outcome::Refused(
-            "refused: an entry for this project's worklog is this project's alone".into(),
-        );
     }
     let fields = |of: &Entry| {
         [
@@ -2678,8 +2631,7 @@ mod tests {
             ),
             (
                 json!({"name": "jira", "for": "worklog:gone"}),
-                "the vault entry jira is bound to the worklog of the project gone, which is not on \
-                 this machine: add the project here first",
+                "the tracker's key of the project gone is set in the project's Settings",
             ),
             (
                 json!({"name": "notes", "project": "gone"}),
