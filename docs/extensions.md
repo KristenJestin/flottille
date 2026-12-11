@@ -728,8 +728,9 @@ or without a spec. Project-scoped.
 - **In the window**: a review is **one row** of the session's rail, its own agent's: its title
   (`Review, round 1`) and, on its second line, its state (`3/4 checks · 2 findings`). A chevron at
   the end of the row, on the right as the sidebar's rows have it, folds and unfolds what is under
-  it: its checks, as children, then its findings. It is unfolded while the review runs and folded
-  once it is done; what the user chose by hand holds until the review ends. Its conversation, opened by a
+  it: its checks, as children, then its findings. It is folded until the user unfolds it, as
+  every row of the panel that holds agents, and what the user chose holds for it while the window
+  is open, whether the review runs or ended (#1804). Its conversation, opened by a
   click on the row, shows its steps and, while checks run, one line saying what it waits for
   (`Waiting for 3 checks: bugs, standards, security`).
 - **Instructions**: its fixed text, the project's rules from the base branch (the standards pass
