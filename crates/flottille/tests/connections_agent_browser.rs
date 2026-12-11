@@ -6458,15 +6458,14 @@ fn ending_an_agent_keeps_the_server_of_another_session_s_browser() {
     user.call(
         "connection.accept",
         json!({"name": "browser", "actions": {"agent_browser_open": "passes",
-            "agent_browser_tab_new": "passes", "agent_browser_session": "passes"}}),
+            "agent_browser_tab_new": "passes"}}),
     )
     .unwrap();
     restart(&user, "browser");
     open_page(&mcp_a, None);
     server_card(&user, &a);
-    // b works in a session of agent-browser's own, another Chrome of the same server.
+    // b works in a session of agent-browser's own alone, another Chrome of the same server.
     let (_b, mcp_b) = other_session(&user);
-    second_session_opened(&mcp_b);
     done(mcp_b.call(
         "conn_browser",
         json!({"action": "agent_browser_tab_new",

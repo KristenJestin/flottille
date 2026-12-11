@@ -699,7 +699,17 @@ pub fn tabs(
     }
     // A session of its own (`session`) is another Chrome, whose tabs are its own file's.
     let (file, mut held) = match arguments["session"].as_str() {
-        Some(session) => session_file(session)?,
+        // agent-browser's daemon for that session answers on its socket from then on.
+        Some(session) => {
+            let folder = std::env::var_os("AGENT_BROWSER_SOCKET_DIR")?;
+            if !std::path::Path::new(&folder)
+                .join(format!("{session}.sock"))
+                .exists()
+            {
+                self::session(session);
+            }
+            session_file(session)?
+        }
         None => browser_file()?,
     };
     let mut tabs = tabs_held(&held);
