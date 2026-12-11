@@ -1,6 +1,6 @@
-//! A session's title (#589, `docs/tools.md`, "The session's title"): its root's agent names it
-//! with `session_title` in its first turn and may correct it, the user renames it and then holds
-//! it, and the title is checked and masked. Against the real daemon with the fake ACP agent,
+//! A session's title (#589, #1788, `docs/tools.md`, "The session's title"): its root's agent
+//! names it with `session_title` in its first turn, one it gives later answers the user and is
+//! theirs, the user renames it, and the title is checked and masked. Against the real daemon with the fake ACP agent,
 //! throwaway repositories and temporary XDG folders.
 
 use crate::common;
@@ -19,6 +19,14 @@ fn user() -> User {
         {"when": "rework the site", "do": [
             {"mcp": {"tool": "session_title", "arguments": {"title": "Rework the Flottille site"}}},
             {"say": "On it."}
+        ]},
+        {"when": "title it twice", "do": [
+            {"mcp": {"tool": "session_title", "arguments": {"title": "Rework the Flottille site"}}},
+            {"mcp": {"tool": "session_title", "arguments": {"title": "Move the site to Astro"}}}
+        ]},
+        {"when": "title it when I have named it", "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "session_title", "arguments": {"title": "Rework the Flottille site"}}}
         ]}
     ]}));
     user
@@ -144,10 +152,6 @@ fn a_call_refused_for_its_input_says_so_at_its_end_and_another_refusal_does_not(
         json!({"title": "Rework the Flottille site"}),
     );
     assert!(!answer.error, "{}", answer.text);
-    user.call("agent.rename", json!({"agent": id, "title": "The site"}))
-        .unwrap();
-    refused(mcp.call("session_title", json!({"title": "Move the site to Astro"})));
-
     let ends: Vec<(Value, Value)> = served(&user, &id)
         .iter()
         .map(|end| (end["outcome"].clone(), end["input_refused"].clone()))
@@ -159,19 +163,16 @@ fn a_call_refused_for_its_input_says_so_at_its_end_and_another_refusal_does_not(
             (json!("refused"), json!(true)),
             (json!("refused"), json!(true)),
             (json!("ok"), Value::Null),
-            (json!("refused"), Value::Null),
         ]
     );
 }
 
 #[test]
-fn an_agent_retitles_its_session_while_the_user_has_not_named_it() {
+fn an_agent_retitles_its_session_in_its_first_turn() {
     let user = user();
     project(&user);
-    let (id, mcp) = root(&user, "rework the site");
+    let (id, _) = root(&user, "title it twice");
 
-    let answer = mcp.call("session_title", json!({"title": "Move the site to Astro"}));
-    assert!(!answer.error, "{}", answer.text);
     assert_eq!(
         title_of(&user, &id),
         (json!("Move the site to Astro"), json!("agent"))
@@ -180,10 +181,96 @@ fn an_agent_retitles_its_session_while_the_user_has_not_named_it() {
 }
 
 #[test]
-fn the_user_renames_a_session_and_the_agent_can_no_longer_retitle_it() {
+fn a_title_the_agent_gives_in_a_later_turn_is_the_user_s() {
     let user = user();
     project(&user);
     let (id, mcp) = root(&user, "rework the site");
+    assert_eq!(
+        title_of(&user, &id).1,
+        json!("agent"),
+        "its own, in its first turn"
+    );
+
+    let answer = mcp.call("session_title", json!({"title": "Move the site to Astro"}));
+    assert!(!answer.error, "{}", answer.text);
+
+    assert_eq!(
+        title_of(&user, &id),
+        (json!("Move the site to Astro"), json!("user"))
+    );
+    assert_eq!(
+        titled(&user, &id).last().unwrap(),
+        &json!({"agent": id, "title": "Move the site to Astro", "by": "user"})
+    );
+    // The title is checked as ever.
+    let why = refused(mcp.call("session_title", json!({"title": "Site"})));
+    assert!(why.contains("3 to 8 words"), "{why}");
+    assert_eq!(title_of(&user, &id).0, json!("Move the site to Astro"));
+}
+
+#[test]
+fn a_title_the_agent_gives_in_a_later_turn_replaces_the_one_the_user_gave() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = root(&user, "rework the site");
+    user.call(
+        "agent.rename",
+        json!({"agent": id, "title": "Site, take two"}),
+    )
+    .unwrap();
+
+    // The user asked it to rename itself: that is the user's title, as the last they gave.
+    let answer = mcp.call("session_title", json!({"title": "Move the site to Astro"}));
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(
+        title_of(&user, &id),
+        (json!("Move the site to Astro"), json!("user"))
+    );
+}
+
+#[test]
+fn the_user_renames_a_session_and_the_agent_cannot_retitle_it_in_its_first_turn() {
+    let user = user();
+    project(&user);
+    let id = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "title it when I have named it"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The turn holds: it is the agent's first.
+    user.call(
+        "agent.rename",
+        json!({"agent": id, "title": "Site, take two"}),
+    )
+    .unwrap();
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the turn's end", || {
+        shown(&user, &id)["agent"]["state"] == "idle"
+    });
+
+    assert_eq!(
+        title_of(&user, &id),
+        (json!("Site, take two"), json!("user"))
+    );
+    assert_eq!(
+        served(&user, &id)
+            .iter()
+            .map(|end| (end["outcome"].clone(), end["input_refused"].clone()))
+            .collect::<Vec<_>>(),
+        [(json!("refused"), Value::Null)],
+        "refused for the user's title, not for its input"
+    );
+}
+
+#[test]
+fn the_user_renames_a_session_again_as_often_as_they_like() {
+    let user = user();
+    project(&user);
+    let (id, _) = root(&user, "rework the site");
 
     let renamed = user
         .call(
@@ -200,14 +287,6 @@ fn the_user_renames_a_session_and_the_agent_can_no_longer_retitle_it() {
         titled(&user, &id).last().unwrap(),
         &json!({"agent": id, "title": "Site, take two", "by": "user"})
     );
-
-    let why = refused(mcp.call("session_title", json!({"title": "Move the site to Astro"})));
-    assert!(why.contains("the user named this session"), "{why}");
-    assert_eq!(
-        title_of(&user, &id),
-        (json!("Site, take two"), json!("user"))
-    );
-    // The user renames it again as often as they like.
     user.call("agent.rename", json!({"agent": id, "title": "The site"}))
         .unwrap();
     assert_eq!(title_of(&user, &id).0, json!("The site"));

@@ -159,7 +159,8 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
         None => "You are the root agent of this session: the user started you and writes to \
                  you, and what your children's requests need from the user reaches them through \
                  you. In your first turn, title the session with session_title, in the user's \
-                 language: 3 to 8 words that say the work."
+                 language: 3 to 8 words that say the work. Call it again only when the user asks \
+                 you to rename the session: then the title you give is theirs."
             .to_owned(),
         Some(title) => format!(
             "Your task: {title}. Your parent launched you for it; you never talk to the user."
@@ -559,6 +560,8 @@ mod tests {
         assert!(after.contains(
             "In your first turn, title the session with session_title, in the user's language"
         ));
+        // A later call answers the user's request (#1788).
+        assert!(after.contains("Call it again only when the user asks you to rename the session"));
 
         let worker = instructions(
             role(WORKER).unwrap(),
