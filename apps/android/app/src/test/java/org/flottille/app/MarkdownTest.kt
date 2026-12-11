@@ -172,4 +172,12 @@ class MarkdownTest {
         // The block did not move as it grew.
         assertEquals(top, rule.onNodeWithTag("code").fetchSemanticsNode().positionInRoot)
     }
+
+    @Test
+    fun a_quote_nested_past_its_depth_is_drawn_as_its_words() {
+        show { "> ".repeat(200) + "Deep down." }
+        // Drawn, not refused: the words past the depth are text, inside the quotes above them.
+        rule.onNodeWithText("Deep down.").assertExists()
+        rule.onAllNodes(hasText(">", substring = true)).assertCountEquals(0)
+    }
 }

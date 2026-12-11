@@ -105,9 +105,11 @@ private val Mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp
  * A message's text, as the daemon sent it (masked already), rendered as Markdown: nothing is read
  * or asked for to draw it. A message still arriving is parsed again as it grows; a fence still
  * open is code until it closes, as CommonMark reads it. A long press copies the Markdown source.
+ * A link is handed to [onLink], never opened here: the page opens it as it opens a link card
+ * (a page of the web in the browser, the machine's own through a tunnel, any other scheme not at all).
  */
 @Composable
-fun Markdown(source: String, modifier: Modifier = Modifier, onCopied: () -> Unit = {}) {
+fun Markdown(source: String, modifier: Modifier = Modifier, onCopied: () -> Unit = {}, onLink: (String) -> Unit = {}) {
     val palette = LocalPalette.current
     val clipboard = LocalClipboardManager.current
     val current by rememberUpdatedState(source)
@@ -153,20 +155,27 @@ fun Markdown(source: String, modifier: Modifier = Modifier, onCopied: () -> Unit
             .animateContentSize(Motion.spec(Motion.ENTER)),
         verticalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
-        MarkdownBlocks(document, palette.text, onCopied)
+        MarkdownBlocks(document, palette.text, Actions(onCopied, onLink), 0)
     }
 }
 
 private fun Node.children(): List<Node> = generateSequence(firstChild) { it.next }.toList()
 
 @Composable
-private fun MarkdownBlocks(parent: Node, ink: Color, onCopied: () -> Unit) {
-    for (node in parent.children()) MarkdownBlock(node, ink, onCopied)
+private fun MarkdownBlocks(parent: Node, ink: Color, actions: Actions, depth: Int) {
+    for (node in parent.children()) MarkdownBlock(node, ink, actions, depth)
 }
 
 @Composable
-private fun MarkdownBlock(node: Node, ink: Color, onCopied: () -> Unit) {
+private fun MarkdownBlock(node: Node, ink: Color, actions: Actions, depth: Int) {
     val palette = LocalPalette.current
+    val onCopied = actions.onCopied
+    // Quotes and lists nest only so deep: deeper, their words are text, so that no message can
+    // nest the page's drawing past what a phone's stack holds.
+    if (depth >= MAX_DEPTH && (node is BlockQuote || node is BulletList || node is OrderedList)) {
+        BasicText(plainText(node), style = Body.copy(color = ink))
+        return
+    }
     when (node) {
         is Paragraph -> {
             val only = node.firstChild
@@ -174,15 +183,15 @@ private fun MarkdownBlock(node: Node, ink: Color, onCopied: () -> Unit) {
                 // The window draws a picture; the phone shows its source, labelled.
                 SourceBlock("Picture", null, imageSource(only), "drawn:picture", onCopied)
             } else {
-                BasicText(inlines(node, palette), style = Body.copy(color = ink))
+                BasicText(inlines(node, palette, actions), style = Body.copy(color = ink))
             }
         }
-        is Heading -> BasicText(inlines(node, palette), style = heading(node.level).copy(color = ink))
-        is BulletList -> ListBlock(node.children().map { "•" to it }, ink, onCopied)
+        is Heading -> BasicText(inlines(node, palette, actions), style = heading(node.level).copy(color = ink))
+        is BulletList -> ListBlock(node.children().map { "•" to it }, ink, actions, depth + 1)
         is OrderedList -> {
             val start = node.markerStartNumber ?: 1
             val delimiter = node.markerDelimiter ?: "."
-            ListBlock(node.children().mapIndexed { i, item -> "${start + i}$delimiter" to item }, ink, onCopied)
+            ListBlock(node.children().mapIndexed { i, item -> "${start + i}$delimiter" to item }, ink, actions, depth + 1)
         }
         is BlockQuote -> {
             val bar = palette.line2
@@ -192,7 +201,7 @@ private fun MarkdownBlock(node: Node, ink: Color, onCopied: () -> Unit) {
                     .drawBehind { drawRect(bar, Offset.Zero, Size(3.dp.toPx(), size.height)) }
                     .padding(start = Space.Md),
                 verticalArrangement = Arrangement.spacedBy(Space.Xs),
-            ) { MarkdownBlocks(node, palette.mute, onCopied) }
+            ) { MarkdownBlocks(node, palette.mute, actions, depth + 1) }
         }
         is FencedCodeBlock -> {
             val code = node.literal.orEmpty().removeSuffix("\n")
@@ -205,8 +214,8 @@ private fun MarkdownBlock(node: Node, ink: Color, onCopied: () -> Unit) {
         is IndentedCodeBlock -> SourceBlock("Code", null, node.literal.orEmpty().removeSuffix("\n"), "code", onCopied)
         is HtmlBlock -> BasicText(node.literal.orEmpty().trimEnd(), style = Body.copy(color = ink))
         is ThematicBreak -> Box(Modifier.fillMaxWidth().height(1.dp).background(palette.line))
-        is TableBlock -> Table(node, ink)
-        else -> MarkdownBlocks(node, ink, onCopied)
+        is TableBlock -> Table(node, ink, actions)
+        else -> MarkdownBlocks(node, ink, actions, depth)
     }
 }
 
@@ -218,14 +227,14 @@ private fun heading(level: Int): TextStyle = when (level) {
 
 /** A list: each item its mark, then its blocks (a nested list among them). */
 @Composable
-private fun ListBlock(items: List<Pair<String, Node>>, ink: Color, onCopied: () -> Unit) {
+private fun ListBlock(items: List<Pair<String, Node>>, ink: Color, actions: Actions, depth: Int) {
     val palette = LocalPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
         for ((mark, item) in items) {
             Row(Modifier.fillMaxWidth()) {
                 BasicText(mark, Modifier.widthIn(min = 20.dp).padding(end = Space.Xs), style = Body.copy(color = palette.mute))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
-                    if (item is ListItem) MarkdownBlocks(item, ink, onCopied) else MarkdownBlock(item, ink, onCopied)
+                    if (item is ListItem) MarkdownBlocks(item, ink, actions, depth) else MarkdownBlock(item, ink, actions, depth)
                 }
             }
         }
@@ -275,7 +284,7 @@ private fun SourceBlock(label: String, meta: String?, code: String, tag: String,
 
 /** A table: its columns as wide as their widest cell, each cell one line; it scrolls sideways. */
 @Composable
-private fun Table(table: TableBlock, ink: Color) {
+private fun Table(table: TableBlock, ink: Color, actions: Actions) {
     val palette = LocalPalette.current
     val rows = table.children().flatMap { it.children() }.filterIsInstance<TableRow>()
         .map { row -> row.children().filterIsInstance<TableCell>() }
@@ -305,7 +314,7 @@ private fun Table(table: TableBlock, ink: Color) {
                             },
                         ) {
                             val style = Body.copy(color = ink, fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal)
-                            BasicText(cell?.let { inlines(it, palette) } ?: AnnotatedString(""), style = style, softWrap = false, maxLines = 1)
+                            BasicText(cell?.let { inlines(it, palette, actions) } ?: AnnotatedString(""), style = style, softWrap = false, maxLines = 1)
                         }
                     }
                 }
@@ -315,30 +324,64 @@ private fun Table(table: TableBlock, ink: Color) {
 }
 
 /** The inline content of [node]: its emphasis, code and links as styles, no mark of Markdown left. */
-private fun inlines(node: Node, palette: Palette): AnnotatedString = buildAnnotatedString { inline(node, palette) }
+private fun inlines(node: Node, palette: Palette, actions: Actions): AnnotatedString =
+    buildAnnotatedString { inline(node, palette, actions) }
 
-private fun AnnotatedString.Builder.inline(node: Node, palette: Palette) {
+private fun AnnotatedString.Builder.inline(node: Node, palette: Palette, actions: Actions) {
     val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = palette.card2)
     for (child in node.children()) {
         when (child) {
             is Text -> append(child.literal)
             is Code -> withStyle(code) { append(child.literal) }
-            is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inline(child, palette) }
-            is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { inline(child, palette) }
-            is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inline(child, palette) }
-            // Opened by the system's handler (the platform's UriHandler): nothing of the app's own.
-            is Link -> withLink(
-                LinkAnnotation.Url(
-                    child.destination,
-                    TextLinkStyles(SpanStyle(color = palette.run, textDecoration = TextDecoration.Underline)),
-                ),
-            ) { inline(child, palette) }
+            is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inline(child, palette, actions) }
+            is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { inline(child, palette, actions) }
+            is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inline(child, palette, actions) }
+            // Handed to the page, never to Compose's own handler, which would open any scheme.
+            is Link -> {
+                val url = child.destination.orEmpty()
+                withLink(
+                    LinkAnnotation.Url(
+                        url,
+                        TextLinkStyles(SpanStyle(color = palette.run, textDecoration = TextDecoration.Underline)),
+                    ) { actions.onLink(url) },
+                ) { inline(child, palette, actions) }
+            }
             is Image -> withStyle(code) { append(imageSource(child)) }
             is SoftLineBreak, is HardLineBreak -> append("\n")
             is HtmlInline -> append(child.literal)
-            else -> inline(child, palette)
+            else -> inline(child, palette, actions)
         }
     }
+}
+
+/** What a message's blocks hand back: a copy made, a link tapped. */
+private class Actions(val onCopied: () -> Unit, val onLink: (String) -> Unit)
+
+/** How deep quotes and lists nest before their words are drawn as text. */
+private const val MAX_DEPTH = 6
+
+/** The words of [node] and all it holds, a line for each paragraph, walked without recursion. */
+private fun plainText(node: Node): String {
+    val out = StringBuilder()
+    val stack = ArrayDeque<Node>().apply { addLast(node) }
+    while (stack.isNotEmpty()) {
+        val next = stack.removeLast()
+        when (next) {
+            is Text -> out.append(next.literal)
+            is Code -> out.append(next.literal)
+            is FencedCodeBlock -> out.append(next.literal)
+            is IndentedCodeBlock -> out.append(next.literal)
+            is SoftLineBreak, is HardLineBreak -> out.append('\n')
+            is Paragraph, is Heading -> if (out.isNotEmpty() && !out.endsWith("\n")) out.append('\n')
+            else -> Unit
+        }
+        var child = next.lastChild
+        while (child != null) {
+            stack.addLast(child)
+            child = child.previous
+        }
+    }
+    return out.toString().trim()
 }
 
 /** A picture's Markdown, as it was written. */
