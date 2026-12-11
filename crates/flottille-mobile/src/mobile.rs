@@ -1304,9 +1304,25 @@ impl Inner {
             }
         };
         // Handled once: the hub sends again what it keeps at each new session.
-        {
+        let handled = (machine_id(&from), number);
+        if self.state().noticed.contains(&handled) {
+            return;
+        }
+        let asked = json!({"after": number.saturating_sub(1), "limit": 1});
+        let read = self
+            .linked_call(&machine, "notifications.list", asked)
+            .await;
+        let row = match &read {
+            Ok(listed) => listed["notifications"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == number).cloned())
+                .unwrap_or_default(),
+            Err(_) => Value::Null,
+        };
+        // Counted handled once its row was read: a row that could not be is read again when the
+        // hub sends the notice again.
+        if read.is_ok() {
             let mut state = self.state();
-            let handled = (machine_id(&from), number);
             if state.noticed.contains(&handled) {
                 return;
             }
@@ -1316,17 +1332,11 @@ impl Inner {
             }
             let _ = write_json(&self.folder.join(NOTICED_FILE), &state.noticed);
         }
-        let asked = json!({"after": number.saturating_sub(1), "limit": 1});
-        let row = match self
-            .linked_call(&machine, "notifications.list", asked)
-            .await
-        {
-            Ok(listed) => listed["notifications"]
-                .as_array()
-                .and_then(|rows| rows.iter().find(|row| row["id"] == number).cloned())
-                .unwrap_or_default(),
-            Err(_) => Value::Null,
-        };
+        // Read or answered at another client: its dismissal may never have come (the runner's
+        // session to the hub down then, or the runner started again since).
+        if !row["read_at"].is_null() || row["resolved"] == true {
+            return;
+        }
         let said = |field: &str| row[field].as_str().unwrap_or_default().to_owned();
         self.state().view.noticed(NoticeView {
             machine,

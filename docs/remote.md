@@ -1974,7 +1974,10 @@ core reads what each notice is about and the app draws it.
   and reads its row back (`notifications.list {"after": n - 1, "limit": 1}`): the title and the
   excerpt are the runner's own words. Each notice is handled once: the core keeps the runner's
   machine key and the number of the last 512 it handled (`noticed.json`, in its folder, so across a
-  start of the app too) and drops one the hub sends again. The view state gains `notices` (what was told and is not
+  start of the app too) and drops one the hub sends again. A notice counts as handled once its row
+  was read: one whose row could not be read is read again when the hub sends it again. A notice
+  whose row was read or answered (`read_at`, `resolved`) is not shown: its `dismissed` may never
+  have reached the hub (the runner's session to it down then, or the runner started again). The view state gains `notices` (what was told and is not
   dismissed, the newest 32) and `dismissed` (the notices dismissed since the core started, the
   newest 32). A request's notice carries `request`, the request its row names (`notifications.list`,
   `request`), fixed when the notice is read: what Allow and Deny answer, and nothing else, however
