@@ -449,9 +449,14 @@ into `next/*`, below): the `pre-commit` hook refuses a commit on them.
 - **It receives only backports of fixes already merged into `dev`**: nothing reaches a line that
   is not in `dev`. Its versions and its release: "The version" and "Releasing" above. Its
   changelog lists the line's commits since its previous tag.
-- **A backport by label.** A pull request into `dev` labelled `backport X.Y`, once merged (or
-  labelled after its merge), is brought by `.github/workflows/backport.yml`: the cherry-pick of
-  its squash (`-x`: its message ends with where it was picked from) on `backport/<pr>-X.Y`, a
+- **A backport by label.** A pull request into `dev` labelled `backport X.Y`, once merged, is
+  brought by `.github/workflows/backport.yml`, started by the push of its squash to `dev` (as
+  `forward.yml` is), which finds the pull request of that commit and reads its labels; a label
+  added after the merge is brought by starting it by hand, `gh workflow run backport.yml -f
+  pr=<number>` (or its "Run workflow" button on the Actions page). It does not use
+  `pull_request_target`: GitHub blocks that trigger in a public repository unless an Actions
+  policy allows it, and every run ended in `startup_failure` since 2 December 2026. It makes the
+  cherry-pick of its squash (`-x`: its message ends with where it was picked from) on `backport/<pr>-X.Y`, a
   branch from `stable/X.Y`, and a pull request into the line, titled as the one it brings, merged
   by squash with the same CI. When the pick does not apply, a comment on the pull request merged
   says so, and nothing is opened. Run again after a failure, it finishes what was left: a branch
@@ -464,15 +469,6 @@ into `next/*`, below): the `pre-commit` hook refuses a commit on them.
   the line's tip). A pull request opened with the workflow's token starts no run of its own, so the
   workflow starts `ci.yml` on the branch (`workflow_dispatch`), whose `verify` is the check of the
   pull request's head.
-
-  **The repository needs an Actions policy for it.** Since 2 December 2026 GitHub blocks
-  `pull_request_target` in a public repository unless an Actions policy allows it; a blocked run
-  ends in `startup_failure` ("This run likely failed because of a workflow file issue"), with no
-  job and no log, and the file is not at fault. The runs until then succeeded, the first failures
-  were the announced brownouts of 16 November, and none has started since the 3rd. In the
-  repository's Settings, Actions, Policies: a policy in `Active` status, on this repository,
-  with `pull_request_target` allowed for the workflow file `.github/workflows/backport.yml` only
-  (workflow file targeting), so that no other workflow gains the trigger.
 - **A backport by hand**, when the pick does not apply: `git switch -c backport/<pr>-X.Y
   origin/stable/X.Y`, `git cherry-pick -x <squash>`, the conflicts solved, pushed, and a pull
   request into `stable/X.Y`.
@@ -856,6 +852,6 @@ request shown merged, `ci.yml` started on `main` by it, the stable tag on the co
 the release marked latest. The first stable line proves the rest of it: its first push an rc,
 its first `Release` run the annotated tag made through the API and `ci.yml` started on the tag,
 `verified-on-dev` finding the line's run, the release marked latest above the latest; the first label
-`backport X.Y` the workflow on `pull_request_target`, the cherry-pick through the API, its pull
+`backport X.Y` the workflow on the squash's push, the cherry-pick through the API, its pull
 request and the `ci.yml` it starts taken as that pull request's check; the first `next/X.Y` the
 merges forward through the API and the `ci.yml` they start.
