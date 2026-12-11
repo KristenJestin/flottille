@@ -10020,3 +10020,204 @@ fn every_tab_a_view_resized_gets_its_size_back_after_a_helper_ended() {
         "{restore}"
     );
 }
+
+// ── A session's tabs close with it (#1846) ───────────────────────────────────────────────────
+
+/// Another session of `app`, in Full, on the same browser as the first.
+fn other_session(user: &User) -> (String, Mcp) {
+    let (id, mcp) = session(user, "app");
+    set_mode(user, &id, "full");
+    (id, mcp)
+}
+
+/// The ids of the tabs the daemon asked the server to close, every ask in order.
+fn tabs_closed(user: &User) -> Vec<Vec<u64>> {
+    logged(user, "browser", "tabs_closed")
+        .iter()
+        .map(|line| serde_json::from_value(line["ids"].clone()).unwrap_or_default())
+        .collect()
+}
+
+/// The addresses of the tabs the fake browser holds open: none once it no longer runs.
+fn open_tabs(user: &User) -> Vec<String> {
+    browser_running(user)
+        .and_then(|held| held["tabs"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|tab| tab["url"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// The id of the card's tab at `url`.
+fn tab_id(tabs: &[Value], url: &str) -> u64 {
+    tabs.iter()
+        .find(|tab| tab["url"] == url)
+        .and_then(|tab| tab["id"].as_u64())
+        .unwrap_or_else(|| panic!("no tab at {url}: {tabs:?}"))
+}
+
+fn agent_state(user: &User, id: &str) -> String {
+    user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn a_session_s_tabs_close_when_it_ends_and_another_session_s_stay() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready(&user);
+    tabs_action(
+        &mcp_a,
+        json!({"action": "new", "url": "https://shop.example.com/basket"}),
+    );
+    tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    let (b, mcp_b) = other_session(&user);
+    tabs_action(
+        &mcp_b,
+        json!({"action": "new", "url": "https://shop.example.com/help"}),
+    );
+    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 3);
+    let mut mine = vec![
+        tab_id(&tabs, "https://shop.example.com/products"),
+        tab_id(&tabs, "https://shop.example.com/basket"),
+    ];
+    mine.sort();
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("a's tabs closed", || {
+        open_tabs(&user) == ["https://shop.example.com/help"]
+    });
+    let mut asked = tabs_closed(&user).concat();
+    asked.sort();
+    assert_eq!(asked, mine, "a's two tabs, and no other");
+    // The server keeps running for b, and its panel shows b's tab alone.
+    assert_eq!(connection(&user, "browser")["running"], true);
+    let left = tabs_until(&user, &b, |tabs| tabs.len() == 1);
+    assert_eq!(left[0]["url"], "https://shop.example.com/help");
+}
+
+#[test]
+fn the_last_session_s_end_closes_its_tab_and_stops_the_server_at_once() {
+    let user = user();
+    let (a, _mcp_a) = tabs_ready(&user);
+    let (b, mcp_b) = other_session(&user);
+    tabs_action(
+        &mcp_b,
+        json!({"action": "new", "url": "https://shop.example.com/help"}),
+    );
+    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    let help = tab_id(&tabs, "https://shop.example.com/help");
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("a's tab closed", || open_tabs(&user).len() == 1);
+
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    // No ten-minute wait: the server stops as its last tab closes.
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert!(tabs_closed(&user).iter().any(|ids| ids == &[help]));
+    eventually("its card goes", || browsers_of(&user, &b).is_empty());
+}
+
+#[test]
+fn a_child_s_tab_closes_when_its_root_is_stopped() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready(&user);
+    let opened = user.received_requests("session/new").len();
+    let launched = mcp_a.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "help", "brief": "Read the help."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let (url, authorization) = server_of(&user, opened);
+    let child = Mcp::initialize(&url, &authorization);
+    tabs_action(
+        &child,
+        json!({"action": "new", "url": "https://shop.example.com/help"}),
+    );
+    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    let help = tab_id(&tabs, "https://shop.example.com/help");
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert!(
+        tabs_closed(&user).concat().contains(&help),
+        "{:?}",
+        tabs_closed(&user)
+    );
+}
+
+#[test]
+fn a_session_that_fails_has_its_tabs_closed() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "die", "do": [{"die": 3}]},
+        {"when": "", "do": [{"say": "ready"}]}]}));
+    let (a, _mcp_a) = tabs_ready(&user);
+    let (_b, mcp_b) = other_session(&user);
+    tabs_action(
+        &mcp_b,
+        json!({"action": "new", "url": "https://shop.example.com/help"}),
+    );
+    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    let products = tab_id(&tabs, "https://shop.example.com/products");
+
+    user.call("agent.send", json!({"agent": a, "message": "die now"}))
+        .unwrap();
+    eventually("a failed", || agent_state(&user, &a) == "failed");
+    eventually("its tab closed", || {
+        open_tabs(&user) == ["https://shop.example.com/help"]
+    });
+    assert_eq!(tabs_closed(&user), [vec![products]]);
+}
+
+#[test]
+fn a_tab_with_no_recorded_owner_is_left_open_and_the_idle_rule_still_stops_the_server() {
+    let user = User::with_fake_agent()
+        .with_fake_playwright(&fake_mcp())
+        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "3000");
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    let (a, mcp_a) = tabs_ready(&user);
+    tabs_until(&user, &a, |tabs| tabs.len() == 1);
+    // A tab the browser opened alone, no call of a session's running.
+    let state = last_browser(&user).unwrap()["state_file"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut held = browser_running(&user).unwrap();
+    let mut tabs = held["tabs"].as_array().cloned().unwrap();
+    tabs.push(json!({"url": "https://shop.example.com/basket",
+        "title": "Basket · Invented shop", "id": 2}));
+    held["tabs"] = json!(tabs);
+    std::fs::write(&state, held.to_string()).unwrap();
+    // The session's next action meets it there: it is not the session's.
+    open_page(&mcp_a, None);
+    tabs_until(&user, &a, |tabs| tabs.len() == 2);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("a's tab closed", || {
+        open_tabs(&user) == ["https://shop.example.com/basket"]
+    });
+    assert_eq!(tabs_closed(&user), [vec![1]]);
+    assert_eq!(connection(&user, "browser")["running"], true);
+    // The fallback: no agent runs, and the server stops once it idled.
+    eventually("the idle server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+}
+
+#[test]
+fn a_server_that_does_not_answer_the_close_still_lets_the_session_end_and_is_logged() {
+    let user = user();
+    let (a, _mcp) = tabs_ready_with(&user, json!({}), json!({"close_tabs_fail": true}));
+    tabs_until(&user, &a, |tabs| tabs.len() == 1);
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    assert_eq!(agent_state(&user, &a), "ended");
+    eventually("the close tried", || tabs_closed(&user).len() == 1);
+    eventually("the failure logged", || {
+        common::desktop::daemon_log(&user).contains("could not be closed")
+    });
+}

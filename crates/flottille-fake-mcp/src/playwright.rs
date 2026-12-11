@@ -24,7 +24,9 @@
 //! - `browser_run_code_unsafe` plays the daemon's three scripts: reading the session cookies
 //!   (`cookies()`) and adding them (`addCookies(…)`), each logged `state`, and reading the
 //!   page's address (`page.url()`, logged `address`); and the daemon's picture of a tab in the
-//!   background (`pages()[<index>]`, logged `tab_shot`), a picture of its address;
+//!   background (`pages()[<index>]`, logged `tab_shot`), a picture of its address; and the
+//!   daemon's close of the tabs of a session that ended (`const closing = [<ids>]`, logged
+//!   `tabs_closed`, `close_tabs_fail` failing it), answering how many tabs are left;
 //! - `browser_evaluate` of Flottille's look at a form answers the fields of `login.fields` (a
 //!   standard sign-in form without it; `login.eval_fail` fails it);
 //! - `browser_type` fills the field of its `target` in the form file `login.form`, a secret's name
@@ -272,7 +274,44 @@ impl Playwright {
             }
             "browser_run_code_unsafe" => {
                 let code = arguments["code"].as_str().unwrap_or_default();
-                if code.contains("__flottilleTab") {
+                if let Some(at) = code.find("const closing = ") {
+                    // The daemon closing the tabs of a session that ended, by their marks
+                    // (#1846): logged `tabs_closed` with the ids asked; `close_tabs_fail` fails it.
+                    let ids: Vec<u64> = code[at + "const closing = ".len()..]
+                        .split(';')
+                        .next()
+                        .and_then(|ids| serde_json::from_str(ids).ok())
+                        .unwrap_or_default();
+                    write_log(&self.log, json!({"event": "tabs_closed", "ids": ids}));
+                    if script["close_tabs_fail"] == true {
+                        Some(error(
+                            "Error: Target page, context or browser has been closed",
+                        ))
+                    } else {
+                        let tabs = tabs_of(&held);
+                        let current = held["current"].as_u64().unwrap_or(0) as usize;
+                        let current_id = tabs.get(current).map(|tab| tab["id"].clone());
+                        let left: Vec<Value> = tabs
+                            .into_iter()
+                            .filter(|tab| !tab["id"].as_u64().is_some_and(|id| ids.contains(&id)))
+                            .collect();
+                        // As Playwright MCP: the current tab stays, else the last one is.
+                        let current = left
+                            .iter()
+                            .position(|tab| Some(&tab["id"]) == current_id.as_ref())
+                            .unwrap_or(left.len().saturating_sub(1));
+                        if let Some(tab) = left.get(current) {
+                            held["page"] = json!({"url": tab["url"], "title": tab["title"]});
+                        }
+                        held["current"] = json!(current);
+                        let count = left.len();
+                        held["tabs"] = json!(left);
+                        Some(text(&format!(
+                            "### Result\n{}",
+                            json!(json!({"left": count}).to_string())
+                        )))
+                    }
+                } else if code.contains("__flottilleTab") {
                     // The daemon's marks on the pages, in the list's order (#1801).
                     let ids: Vec<Value> =
                         tabs_of(&held).iter().map(|tab| tab["id"].clone()).collect();
