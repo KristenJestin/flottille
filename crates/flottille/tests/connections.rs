@@ -10389,3 +10389,54 @@ fn a_page_a_login_reopens_keeps_the_agents_of_the_page_before() {
         connection(&user, "browser")["running"] == false
     });
 }
+
+#[test]
+fn a_session_whose_look_failed_still_keeps_the_tab_it_acted_in() {
+    let user = user();
+    // b's click is followed by a look that fails once.
+    let (a, _mcp_a) = tabs_ready_with(
+        &user,
+        json!({"browser_click": {"text": "clicked", "fails_next_look": true}}),
+        json!({}),
+    );
+    tabs_until(&user, &a, |tabs| tabs.len() == 1);
+    let (b, mcp_b) = other_session(&user);
+    click_buy(&mcp_b);
+    std::thread::sleep(Duration::from_millis(500));
+
+    // b clicked in a's tab: a ends, the tab stays for b.
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
+    assert_eq!(connection(&user, "browser")["running"], true);
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+}
+
+#[test]
+fn the_tab_current_after_an_action_is_its_agent_s_when_before_cannot_be_read() {
+    let user = user();
+    // a's click makes the daemon's read before the next action fail once.
+    let (a, mcp_a) = tabs_ready_with(
+        &user,
+        json!({"browser_click": {"text": "clicked", "fails_next_before": true}}),
+        json!({}),
+    );
+    click_buy(&mcp_a);
+    tabs_until(&user, &a, |tabs| tabs.len() == 1);
+    let (b, mcp_b) = other_session(&user);
+    act_navigate(&mcp_b, "https://shop.example.com/basket");
+    tabs_until(&user, &a, |tabs| {
+        tabs[0]["url"] == "https://shop.example.com/basket"
+    });
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+}

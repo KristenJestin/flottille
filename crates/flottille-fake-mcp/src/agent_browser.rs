@@ -678,7 +678,7 @@ pub fn origin(url: &str) -> String {
 /// them as agent-browser prints them (`→ [t1] <title> - <url>`, the active one marked) and in its
 /// structured answer (`response.data.tabs`, each with a `targetId` of its own, unless the script
 /// says `tabs_text_only`); a tab is closed by either id; a `session` has its tabs in a file of its
-/// own;
+/// own; an answer's `fails_next_list` fails the next list once;
 /// `agent_browser_tab_close` closes the tab `tab` (logged `tab_closed`, `tab_close_fail` failing
 /// it). An answer's `opens_tab` (`{"url", "title"}`) opens a tab it does not make active, as a
 /// popup does. `None` for any other tool.
@@ -694,6 +694,13 @@ pub fn tabs(
         tool,
         "agent_browser_tab_new" | "agent_browser_tab_list" | "agent_browser_tab_close"
     );
+    // The next list fails once: the daemon's look after this action (#1846).
+    if answer["fails_next_list"] == true
+        && let Some((file, mut held)) = browser_file()
+    {
+        held["fail_list"] = json!(true);
+        let _ = std::fs::write(&file, held.to_string());
+    }
     if !opens && !tab_tool {
         return None;
     }
@@ -737,6 +744,12 @@ pub fn tabs(
             tabs.push(json!({"tabId": id, "url": url, "title": title}));
             active = tabs.len() - 1;
             Some(json!({"content": [{"type": "text", "text": format!("✓ Tab {id}")}]}))
+        }
+        "agent_browser_tab_list" if held["fail_list"] == true => {
+            held["fail_list"] = json!(false);
+            let _ = std::fs::write(&file, held.to_string());
+            return Some(json!({"content": [{"type": "text",
+                "text": "✗ Browser not responding"}], "isError": true}));
         }
         "agent_browser_tab_list" => {
             let lines: Vec<String> = tabs

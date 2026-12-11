@@ -24,7 +24,8 @@
 //! - `browser_run_code_unsafe` plays the daemon's three scripts: reading the session cookies
 //!   (`cookies()`) and adding them (`addCookies(…)`), each logged `state`, and reading the
 //!   page's address (`page.url()`, logged `address`); the daemon's marks (`__flottilleTab`),
-//!   with the current page's before an action (`current:`); and the daemon's picture of a tab in the
+//!   with the current page's before an action (`current:`), an answer's `fails_next_look` or
+//!   `fails_next_before` failing the next of them once; and the daemon's picture of a tab in the
 //!   background (`pages()[<index>]`, logged `tab_shot`), a picture of its address; and the
 //!   daemon's close of the tabs of a session that ended (`const closing = [<ids>]`, logged
 //!   `tabs_closed`, `close_tabs_fail` failing it), answering how many tabs are left;
@@ -150,6 +151,16 @@ impl Playwright {
         }
         // A page an action opens in a tab of its own, which Playwright MCP does not select
         // (a link with `target=_blank`, #1801).
+        // The daemon's next marks fail once: its look after this action (`fails_next_look`), or
+        // its read before the next action (`fails_next_before`, #1846).
+        for (key, flag) in [
+            ("fails_next_look", "fail_look"),
+            ("fails_next_before", "fail_before"),
+        ] {
+            if answer[key] == true {
+                held[flag] = json!(true);
+            }
+        }
         if answer["opens_tab"].is_object() {
             let mut tabs = tabs_of(&held);
             let tab = opened(&tabs, &answer["opens_tab"]);
@@ -312,6 +323,15 @@ impl Playwright {
                             json!(json!({"left": count}).to_string())
                         )))
                     }
+                } else if code.contains("__flottilleTab")
+                    && let flag = match code.contains("current:") {
+                        true => "fail_before",
+                        false => "fail_look",
+                    }
+                    && held[flag] == true
+                {
+                    held[flag] = json!(false);
+                    Some(error("Error: Execution context was destroyed"))
                 } else if code.contains("__flottilleTab") {
                     // The daemon's marks on the pages, in the list's order (#1801), and before
                     // an action the current page's (`current:`, #1846).
