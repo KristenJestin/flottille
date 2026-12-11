@@ -575,6 +575,46 @@ fn the_review_s_fold_is_on_the_right_and_holds_its_passes_and_findings(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn a_row_unfolded_by_the_user_stays_unfolded_when_its_page_is_shown_again(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let (shell, cx, session, pilot_id, check, _) = review_rail(&user, cx);
+    assert!(behind(&pilot_id, cx).is_some(), "unfolded by hand");
+
+    // Two other sessions shown meanwhile: the window keeps the page shown and the one before it
+    // only, so the review's page is made again when it is shown again.
+    let others: Vec<String> = ["Sort the notes", "Tidy the readme"]
+        .into_iter()
+        .map(|message| {
+            user.call("agent.start", json!({"project": "app", "message": message}))
+                .unwrap()["agent"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let first = page(&shell, cx);
+    for other in &others {
+        click_when_drawn(&shell, cx, &format!("session-{other}"));
+        until(&shell, cx, "the other session's page", |cx| {
+            page(&shell, cx).read_with(cx, |p, _| p.id() == other.as_str())
+        });
+    }
+    cx.update(|window, cx| window.click(session_id(&session), cx));
+    until(&shell, cx, "the review's page again", |cx| {
+        page(&shell, cx).read_with(cx, |p, _| p.id() == session.as_str())
+            && present(cx, &format!("rail-row-{pilot_id}"))
+    });
+    assert_ne!(
+        page(&shell, cx).entity_id(),
+        first.entity_id(),
+        "a page made again"
+    );
+    settle(cx);
+    assert!(behind(&pilot_id, cx).is_some(), "still unfolded");
+    assert!(present(cx, &format!("rail-row-{check}")));
+}
+
+#[gpui_kit::test]
 fn a_done_review_is_folded_and_says_its_findings(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let script = review_script(json!(["fake-small", "fake-large"]), false);
