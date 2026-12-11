@@ -2841,44 +2841,51 @@ impl ProjectSettingsPage {
             true => "Leave empty to keep the current key. Kept by your keyring, never shown again.",
             false => "A Jira API token. Kept by your keyring, never shown again.",
         };
+        // The block that comes and goes holds its own space: its parent column has no gap, so
+        // what is always there is spaced by the column inside it.
         div()
             .flex()
             .flex_col()
-            .gap(space::SM)
             .child(
-                Field::new(
-                    "tracker-account-field",
-                    "Account",
-                    boxed("tracker-account", Input::new(&fields.account), cx),
-                )
-                .hint("Your Jira account's e-mail: Jira's API takes it with the key."),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(
+                        Field::new(
+                            "tracker-account-field",
+                            "Account",
+                            boxed("tracker-account", Input::new(&fields.account), cx),
+                        )
+                        .hint("Your Jira account's e-mail: Jira's API takes it with the key."),
+                    )
+                    .child(
+                        Field::new(
+                            "tracker-key-field",
+                            "Key",
+                            boxed("tracker-key", Input::new(&fields.key), cx),
+                        )
+                        .hint(key_hint),
+                    )
+                    .child(said)
+                    .child(
+                        div().flex().child(hoverable(
+                            div()
+                                .id("tracker-lend")
+                                .aria_label("Lend it to agents too")
+                                .aria_expanded(self.lend_open)
+                                .text_size(px(12.))
+                                .text_color(p.run)
+                                .cursor_pointer()
+                                .child("Lend it to agents too")
+                                .on_click(move |_: &ClickEvent, _, cx| {
+                                    this.update(cx, |this, cx| this.toggle_lend(cx)).ok();
+                                }),
+                            move |link, t| link.bg(p.hover.opacity(t)),
+                        )),
+                    ),
             )
-            .child(
-                Field::new(
-                    "tracker-key-field",
-                    "Key",
-                    boxed("tracker-key", Input::new(&fields.key), cx),
-                )
-                .hint(key_hint),
-            )
-            .child(said)
-            .child(
-                div().flex().child(hoverable(
-                    div()
-                        .id("tracker-lend")
-                        .aria_label("Lend it to agents too")
-                        .aria_expanded(self.lend_open)
-                        .text_size(px(12.))
-                        .text_color(p.run)
-                        .cursor_pointer()
-                        .child("Lend it to agents too")
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            this.update(cx, |this, cx| this.toggle_lend(cx)).ok();
-                        }),
-                    move |link, t| link.bg(p.hover.opacity(t)),
-                )),
-            )
-            .child(presence("tracker-lend-block", self.lend_open, lend).space(space::SM))
+            .child(presence("tracker-lend-block", self.lend_open, lend).space(space::LG))
     }
 
     /// Where it was opened at, from the project page.
