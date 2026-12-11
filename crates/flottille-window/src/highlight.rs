@@ -33,6 +33,8 @@ use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator as _};
 /// The longest block coloured, in bytes: a longer one stays plain. Half of what an event keeps of
 /// a reply's text (64 KiB), so that a reply holding a block past it arrives whole.
 pub const MOST: usize = 32 * 1024;
+/// How far a thought's colours go from its muted ink toward their own.
+const MUTED: f32 = 0.5;
 /// How many blocks keep their colours.
 const KEPT: usize = 256;
 
@@ -357,6 +359,8 @@ pub struct Made {
     syntax: Syntax,
     /// The block's own ink, which the colours fade in from.
     ink: Hsla,
+    /// How far the colours go from that ink: half way in a thought, drawn muted.
+    strength: f32,
     made: usize,
     /// The time of the frame while colours fade in, none at rest.
     now: Option<Instant>,
@@ -372,8 +376,14 @@ impl Made {
 }
 
 /// What a piece's highlighter is made for now, in `syntax` over the block's `ink`; `arriving` is
-/// the piece's text while its reply is still arriving.
-pub fn made(syntax: Syntax, ink: Hsla, arriving: Option<Arc<str>>, cx: &mut App) -> Made {
+/// the piece's text while its reply is still arriving. A `muted` piece (a thought) mutes them.
+pub fn made(
+    syntax: Syntax,
+    ink: Hsla,
+    muted: bool,
+    arriving: Option<Arc<str>>,
+    cx: &mut App,
+) -> Made {
     let kept = Highlights::of(cx).kept.clone();
     let now = cx.background_executor().now();
     let (made, fading) = kept
@@ -383,6 +393,7 @@ pub fn made(syntax: Syntax, ink: Hsla, arriving: Option<Arc<str>>, cx: &mut App)
     Made {
         syntax,
         ink,
+        strength: if muted { MUTED } else { 1. },
         made,
         now: fading.filter(|until| now < *until).map(|_| now),
         arriving,
@@ -393,12 +404,13 @@ pub fn made(syntax: Syntax, ink: Hsla, arriving: Option<Arc<str>>, cx: &mut App)
 pub fn highlighter(view: EntityId, made: &Made, cx: &mut App) -> Highlighter {
     let highlights = Highlights::of(cx);
     let (kept, jobs) = (highlights.kept.clone(), highlights.jobs.clone());
-    let (syntax, ink, now, arriving) = (made.syntax, made.ink, made.now, made.arriving.clone());
+    let (syntax, ink, strength) = (made.syntax, made.ink, made.strength);
+    let (now, arriving) = (made.now, made.arriving.clone());
     let colours = move |block: &CodeBlock| {
         let code = block.code();
         let styles = colours_of(block, &code, arriving.as_deref(), &kept, &jobs, view)
             .map(|(found, motion)| {
-                let t = now.map_or(1., |now| motion.value(now));
+                let t = now.map_or(1., |now| motion.value(now)) * strength;
                 found
                     .iter()
                     .map(|(range, token)| {

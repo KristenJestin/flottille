@@ -7108,7 +7108,7 @@ impl MarkdownPiece {
         cx: &mut Context<Self>,
     ) -> crate::highlight::Highlighter {
         let syntax = gpui_design_system::syntax(cx);
-        let made = crate::highlight::made(syntax, ink, self.text.clone(), cx);
+        let made = crate::highlight::made(syntax, ink, self.muted, self.text.clone(), cx);
         if made.fading() {
             window.request_animation_frame();
         }

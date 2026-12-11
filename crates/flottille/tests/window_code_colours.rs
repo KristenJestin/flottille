@@ -443,3 +443,58 @@ fn code_lines_streamed_one_at_a_time_inside_an_open_fence_stay_plain_until_it_cl
         coloured(cx, &code)
     });
 }
+
+#[gpui_kit::test]
+fn the_colours_of_a_thought_s_code_are_muted_as_its_text(cx: &mut TestAppContext) {
+    let code = "fn think() {}";
+    let thought = format!("Maybe:\n\n```rust\n{code}\n```");
+    let user = user(json!({"turns": [{"when": "show it", "do": [
+        {"think": thought}, {"say": "Done."}
+    ]}]}));
+    project(&user);
+    let agent = run(&user, "show it");
+    eventually("the turn ended", || {
+        let shown: Value = user.call("agent.show", json!({"agent": agent})).unwrap();
+        shown["agent"]["state"] == "idle"
+    });
+    let (shell, cx) = window(&user, None, &agent, cx);
+    until(&shell, cx, "the reply shows", |cx| {
+        shows(&shell, cx, "Done.")
+    });
+    settle(&shell, cx);
+    // The thought is folded in its group, then under its own toggle.
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    let at = page
+        .read_with(cx, |page, cx| {
+            page.conversation()
+                .read(cx)
+                .blocks()
+                .iter()
+                .position(|b| matches!(b, Block::Thought { .. }))
+        })
+        .expect("the thought");
+    let groups = page.read_with(cx, |page, cx| page.conversation().read(cx).groups());
+    if let Some(group) = groups.into_iter().find(|group| group.contains(&at)) {
+        let line = page
+            .read_with(cx, |page, cx| page.conversation().read(cx).group_id(&group))
+            .expect("a group's line");
+        if cx.update(|window, _| window.find(line.clone()).expanded()) == Some(false) {
+            cx.update(|window, cx| window.click(line, cx));
+            settle(&shell, cx);
+        }
+    }
+    cx.update(|window, cx| window.click(format!("row-{at}-thought-toggle"), cx));
+    until(&shell, cx, "the thought's code is coloured", |cx| {
+        coloured(cx, code)
+    });
+    settle(&shell, cx);
+
+    let ink = ink_of(&given(cx, code).unwrap(), "fn").unwrap();
+    let (keyword, mute) = (
+        inks(cx).keyword,
+        cx.update(|_, cx| gpui_design_system::palette(cx).mute),
+    );
+    assert!(ink != keyword && ink != mute, "between the two: {ink:?}");
+}
