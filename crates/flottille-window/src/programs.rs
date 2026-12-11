@@ -257,6 +257,11 @@ impl ProgramChecks {
         self.waiting.is_some()
     }
 
+    /// Whether the daemon has answered a read, with the programs or with a problem.
+    pub fn has_read(&self) -> bool {
+        self.read.is_some() || self.failed
+    }
+
     /// Whether the programs were never read: the last read failed and nothing was known before.
     /// The page then says it on the line of each program it needs, with Check again.
     pub fn is_unread(&self) -> bool {
