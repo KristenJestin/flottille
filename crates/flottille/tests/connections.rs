@@ -9581,3 +9581,209 @@ fn the_real_browser_is_shown_headed_on_a_wayland_session() {
     }
     assert_eq!(server_card(&user, &id)["shown"], true);
 }
+
+// ── Every tab its card (#1801) ────────────────────────────────────────────────────────────────
+
+/// The connection `browser` as `browser_ready` makes it, `browser_tabs` passed too: the agent
+/// opens, selects and closes tabs.
+fn tabs_ready(user: &User) -> (String, Mcp) {
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"]["https://shop.example.com/basket"] = json!({"title": "Basket · Invented shop"});
+    script["answers"]["browser_click"] = json!({"text": "clicked",
+        "opens_tab": {"url": "https://shop.example.com/help", "title": "Help · Invented shop"}});
+    browser(user, &script, json!({}));
+    let (id, mcp) = signed_up(user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_click": "passes",
+            "browser_navigate": "passes", "browser_close": "passes",
+            "browser_snapshot": "passes", "browser_type": "passes", "browser_tabs": "passes"}}),
+    )
+    .unwrap();
+    restart(user, "browser");
+    open_page(&mcp, None);
+    server_card(user, &id);
+    (id, mcp)
+}
+
+/// The agent's `browser_tabs` with `arguments`.
+fn tabs_action(mcp: &Mcp, arguments: Value) -> String {
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_tabs", "arguments": arguments}),
+    ))
+}
+
+/// The tabs of the connection `browser`'s card, once `wanted` accepts them.
+fn tabs_until(user: &User, root: &str, wanted: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let mut tabs = Vec::new();
+    eventually("the tabs wanted", || {
+        tabs = server_card(user, root)["tabs"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        wanted(&tabs)
+    });
+    tabs
+}
+
+/// The agent's own selections of a tab, as the server saw them: the daemon makes none.
+fn selections(user: &User) -> usize {
+    logged(user, "browser", "call")
+        .iter()
+        .filter(|line| line["tool"] == "browser_tabs" && line["arguments"]["action"] == "select")
+        .count()
+}
+
+#[test]
+fn a_second_tab_the_agent_opens_shows_as_a_second_card_under_its_browser() {
+    let user = user();
+    let (id, mcp) = tabs_ready(&user);
+    let first = tabs_until(&user, &id, |tabs| tabs.len() == 1);
+    assert_eq!(first[0]["url"], "https://shop.example.com/products");
+    assert_eq!(first[0]["current"], true);
+    tabs_action(
+        &mcp,
+        json!({"action": "new", "url": "https://shop.example.com/basket"}),
+    );
+    let tabs = tabs_until(&user, &id, |tabs| {
+        tabs.len() == 2 && tabs[1]["picture"].is_string()
+    });
+    // The first keeps its id, its page and its picture; the second is the agent's now.
+    assert_eq!(tabs[0]["id"], first[0]["id"]);
+    assert_eq!(tabs[0]["url"], "https://shop.example.com/products");
+    assert_eq!(tabs[0]["current"], false);
+    assert!(tabs[0]["picture"].is_string());
+    assert_ne!(tabs[1]["id"], tabs[0]["id"]);
+    assert_eq!(tabs[1]["url"], "https://shop.example.com/basket");
+    assert_eq!(tabs[1]["title"], "Basket · Invented shop");
+    assert_eq!(tabs[1]["current"], true);
+    assert_eq!(tabs[1]["why"], "after tabs");
+    assert_ne!(tabs[1]["picture"], tabs[0]["picture"]);
+    // The card's own page is the current tab's, as a machine of before reads it.
+    let card = server_card(&user, &id);
+    assert_eq!(card["url"], "https://shop.example.com/basket");
+}
+
+#[test]
+fn a_tab_opened_in_the_background_has_its_own_picture() {
+    let user = user();
+    let (id, mcp) = tabs_ready(&user);
+    // The click opens the help in a tab of its own, which the agent does not select.
+    click_buy(&mcp);
+    let tabs = tabs_until(&user, &id, |tabs| {
+        tabs.len() == 2 && tabs[1]["picture"].is_string()
+    });
+    assert_eq!(tabs[0]["current"], true);
+    assert_eq!(tabs[1]["current"], false);
+    assert_eq!(tabs[1]["url"], "https://shop.example.com/help");
+    assert_ne!(tabs[1]["picture"], tabs[0]["picture"]);
+    // Taken through the context's pages, never by selecting it.
+    assert_eq!(logged(&user, "browser", "tab_shot").len(), 1);
+    assert_eq!(selections(&user), 0);
+    // Once taken, it is kept: the next look takes none.
+    click_buy(&mcp);
+    tabs_until(&user, &id, |tabs| tabs.len() == 3);
+    assert_eq!(logged(&user, "browser", "tab_shot").len(), 2);
+}
+
+#[test]
+fn a_tab_the_agent_closes_leaves_the_panel() {
+    let user = user();
+    let (id, mcp) = tabs_ready(&user);
+    tabs_action(
+        &mcp,
+        json!({"action": "new", "url": "https://shop.example.com/basket"}),
+    );
+    let two = tabs_until(&user, &id, |tabs| tabs.len() == 2);
+    tabs_action(&mcp, json!({"action": "close", "index": 0}));
+    let left = tabs_until(&user, &id, |tabs| tabs.len() == 1);
+    assert_eq!(
+        left[0]["id"], two[1]["id"],
+        "the closed one left, not the other"
+    );
+    assert_eq!(left[0]["url"], "https://shop.example.com/basket");
+    assert_eq!(left[0]["current"], true);
+}
+
+#[test]
+fn the_current_tab_is_marked_and_follows_the_agent_s_tab_selection() {
+    let user = user();
+    let (id, mcp) = tabs_ready(&user);
+    tabs_action(
+        &mcp,
+        json!({"action": "new", "url": "https://shop.example.com/basket"}),
+    );
+    let two = tabs_until(&user, &id, |tabs| {
+        tabs.len() == 2 && tabs[1]["current"] == true
+    });
+    tabs_action(&mcp, json!({"action": "select", "index": 0}));
+    let tabs = tabs_until(&user, &id, |tabs| tabs[0]["current"] == true);
+    assert_eq!(tabs[1]["current"], false);
+    assert_eq!(
+        (&tabs[0]["id"], &tabs[1]["id"]),
+        (&two[0]["id"], &two[1]["id"])
+    );
+    assert_eq!(
+        server_card(&user, &id)["url"],
+        "https://shop.example.com/products"
+    );
+}
+
+#[test]
+fn the_large_view_of_a_background_tab_shows_that_tab_and_leaves_the_agent_s_current_tab_unchanged()
+{
+    let user = user();
+    let (id, mcp) = tabs_ready(&user);
+    tabs_action(
+        &mcp,
+        json!({"action": "new", "url": "https://shop.example.com/basket"}),
+    );
+    let tabs = tabs_until(&user, &id, |tabs| tabs.len() == 2);
+    let background = tabs[0]["id"].clone();
+    // The view of the first tab, in the background: its page streams, by its place among the
+    // browser's pages.
+    let frame = user
+        .call(
+            "connection.browser_frame",
+            json!({"name": "browser", "tab": background, "after": 0}),
+        )
+        .unwrap();
+    assert_eq!(frame["tab"], background);
+    eventually("the helper watches that tab", || {
+        played(&user, "watch").iter().any(|verb| verb["index"] == 0)
+    });
+    // The user's input goes to that page.
+    user.call(
+        "connection.browser_input",
+        json!({"name": "browser", "tab": background,
+            "input": {"kind": "press", "key": "End"}}),
+    )
+    .unwrap();
+    let pressed = played(&user, "press");
+    assert_eq!(pressed.last().unwrap()["index"], 0, "{pressed:?}");
+    // The agent's tab is the one it had: nothing selected another, and its next action goes there.
+    assert_eq!(selections(&user), 0);
+    act_navigate(&mcp, "https://shop.example.com/products");
+    let after = tabs_until(&user, &id, |tabs| {
+        tabs[1]["url"] == "https://shop.example.com/products"
+    });
+    assert_eq!(after[1]["current"], true);
+    assert_eq!(after[0]["current"], false);
+    // A tab that is no longer open is refused.
+    let (_, why) = user
+        .call(
+            "connection.browser_frame",
+            json!({"name": "browser", "tab": 999, "after": 0}),
+        )
+        .unwrap_err();
+    assert!(why.contains("no tab"), "{why}");
+}
+
+/// The agent opens `url` in its current tab.
+fn act_navigate(mcp: &Mcp, url: &str) -> String {
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": url}}),
+    ))
+}

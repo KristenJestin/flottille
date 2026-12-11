@@ -77,21 +77,23 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 }
 
 /// The actions of the fake Playwright MCP the agents use, each passed.
-const ACTIONS: [&str; 2] = ["browser_navigate", "browser_close"];
+const ACTIONS: [&str; 3] = ["browser_navigate", "browser_close", "browser_tabs"];
 
 /// The fake Playwright MCP's script: an invented shop that a navigation lands on, the close, and
 /// the daemon's own looks (the tabs, a picture).
 fn script() -> Value {
     let tools = ACTIONS.map(|name| {
         json!({"name": name, "description": format!("{name} of the browser."),
-            "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}})
+            "inputSchema": {"type": "object", "properties": {"url": {"type": "string"},
+                "action": {"type": "string"}}}})
     });
     json!({
         "server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
         "instructions": "Navigate, then snapshot.",
         "tools": tools,
         "pages": {"https://shop.example.com/": {"title": "Delivery · Invented shop",
-            "lands_on": "https://shop.example.com/products"}},
+            "lands_on": "https://shop.example.com/products"},
+            "https://shop.example.com/help": {"title": "Help · Invented shop"}},
         // Its live view: the page sends sixty frames a second, for a second.
         "live": {"burst": 60},
     })
@@ -318,7 +320,7 @@ fn a_session_on_another_machine_shows_the_same_live_view(cx: &mut TestAppContext
     let card = cards(&shown, cx).into_iter().next().unwrap();
     settle(cx);
     // Its larger view streams from the machine the browser runs on, through the link.
-    cx.update(|window, cx| window.click(format!("browser-thumb-{}", card.key()), cx));
+    cx.update(|window, cx| window.click(format!("browser-thumb-{}", card.pages()[0].key()), cx));
     let heard = |cx: &mut VisualTestContext| {
         shown.read_with(cx, |page, cx| {
             page.browsers(cx).read(cx).live_frames_heard()
@@ -575,4 +577,58 @@ fn a_live_child_s_browsers_catch_up_when_its_root_s_machine_is_back() {
         browsers_of(&pc, &id) == 1
     });
     assert_eq!(ghost(&pc, &session).unwrap()["events"], json!([]));
+}
+
+#[gpui_kit::test]
+fn a_session_on_another_machine_shows_the_same_tab_cards(cx: &mut TestAppContext) {
+    // Machines are one: a child's browser on another machine shows a card per tab in its root's
+    // rail, under its browser, as one of this machine's does (#1801).
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    act(
+        &child,
+        "browser_navigate",
+        json!({"url": "https://shop.example.com/"}),
+    );
+    act(
+        &child,
+        "browser_tabs",
+        json!({"action": "new", "url": "https://shop.example.com/help"}),
+    );
+    let (shell, cx) = window(&pc, cx);
+    until(&shell, cx, "the root is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the root's page shows", |cx| {
+        page(&shell, cx).is_some_and(|page| page.read_with(cx, |page, _| page.id() == id))
+    });
+    let shown = page(&shell, cx).unwrap();
+    until(&shell, cx, "the child's browser has its two tabs", |cx| {
+        cards(&shown, cx)
+            .iter()
+            .any(|card| card.via.is_some() && card.pages().len() == 2)
+    });
+    settle(cx);
+    let card = cards(&shown, cx).into_iter().next().unwrap();
+    let pages = card.pages();
+    assert_eq!(pages[0].url, "https://shop.example.com/products");
+    assert_eq!(pages[1].url, "https://shop.example.com/help");
+    assert!(pages[1].current && !pages[0].current);
+    for page in &pages {
+        assert!(page.picture.is_some(), "{}", page.key());
+        assert_eq!(
+            label(cx, format!("browser-title-{}", page.key())).unwrap(),
+            page.title
+        );
+    }
+    assert_eq!(
+        label(cx, format!("browser-current-{}", pages[1].key())).unwrap(),
+        "current"
+    );
+    assert_eq!(
+        label(cx, format!("browser-name-{}", card.browser_key())).unwrap(),
+        "browser"
+    );
 }
