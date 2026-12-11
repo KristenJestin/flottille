@@ -107,12 +107,14 @@ fn logged(user: &User, name: &str, event: &str) -> Vec<Value> {
 }
 
 /// The tools the daemon calls itself to show a browser in the window (#1691), never an agent's.
-const DAEMON_LOOKS: [&str; 5] = [
+const DAEMON_LOOKS: [&str; 6] = [
     "agent_browser_get_title",
     "agent_browser_get_url",
     "agent_browser_screenshot",
     "agent_browser_state_save",
     "agent_browser_state_load",
+    // Which tabs an action opened (#1846).
+    "agent_browser_tab_list",
 ];
 
 /// `logged`, without the lines of the daemon's own looks at the browser: what the agents did. A
@@ -6158,4 +6160,145 @@ fn a_newer_agent_browser_action_whose_name_holds_a_locked_word_is_locked() {
     );
     // An action 0.43.0 knows keeps its own lists: its name's words lock nothing more.
     assert_eq!(setting(&user, "agent_browser_network_unroute"), "judged");
+}
+
+// ── A session's tabs close with it (#1846) ───────────────────────────────────────────────────
+
+/// `agent_browser_viewed`, its tabs listed and closed by agent-browser's ids (`t1`, …).
+fn agent_browser_tabbed() -> Value {
+    let mut script = agent_browser_viewed();
+    script["pages"]["https://shop.example.com/help"] = json!({"title": "Help · Invented shop"});
+    for name in ["agent_browser_tab_list", "agent_browser_tab_close"] {
+        script["tools"].as_array_mut().unwrap().push(json!({
+            "name": name, "description": format!("{name} of the browser."),
+            "inputSchema": {"type": "object", "properties": {"tab": {"type": "string"}}}}));
+    }
+    script
+}
+
+/// The connection `browser` on `script`, the agent's actions passed, and a session whose page
+/// is open: its tab, `t1`, is the session's.
+fn tabs_ready_on(user: &User, script: &Value) -> (String, Mcp) {
+    browser(user, script, json!({}));
+    let (id, mcp) = signed_up(user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"agent_browser_click": "passes",
+            "agent_browser_open": "passes", "agent_browser_close": "passes",
+            "agent_browser_tab_new": "passes"}}),
+    )
+    .unwrap();
+    restart(user, "browser");
+    open_page(&mcp, None);
+    server_card(user, &id);
+    (id, mcp)
+}
+
+/// Another session of `app`, in Full, on the same browser.
+fn other_session(user: &User) -> (String, Mcp) {
+    let (id, mcp) = session(user, "app");
+    set_mode(user, &id, "full");
+    (id, mcp)
+}
+
+/// The agent opens the help in a new tab.
+fn help_tab(mcp: &Mcp) {
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "agent_browser_tab_new",
+            "arguments": {"url": "https://shop.example.com/help"}}),
+    ));
+}
+
+/// The ids of the tabs the fake browser holds open: none once it no longer runs.
+fn open_tab_ids(user: &User) -> Vec<String> {
+    let Some(held) = browser_running(user) else {
+        return Vec::new();
+    };
+    match held["tabs"].as_array() {
+        Some(tabs) => tabs
+            .iter()
+            .map(|tab| tab["tabId"].as_str().unwrap_or_default().to_owned())
+            .collect(),
+        None => vec!["t1".to_owned()],
+    }
+}
+
+/// The tabs the daemon closed by their ids, in order.
+fn closed_tab_ids(user: &User) -> Vec<String> {
+    logged(user, "browser", "tab_closed")
+        .iter()
+        .map(|line| line["tab"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_agent_browser_session_s_tabs_close_when_it_ends_and_another_session_s_stay() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready_on(&user, &agent_browser_tabbed());
+    help_tab(&mcp_a);
+    let (_b, mcp_b) = other_session(&user);
+    help_tab(&mcp_b);
+    assert_eq!(open_tab_ids(&user), ["t1", "t2", "t3"]);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("a's tabs closed", || open_tab_ids(&user) == ["t3"]);
+    let mut closed = closed_tab_ids(&user);
+    closed.sort();
+    assert_eq!(closed, ["t1", "t2"], "a's two tabs, and no other");
+    assert_eq!(connection(&user, "browser")["running"], true);
+}
+
+#[test]
+fn an_agent_browser_whose_every_tab_was_the_session_s_closes_and_its_server_stops() {
+    let user = user();
+    let (a, _mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    // No ten-minute wait: the browser closes whole, its server with it.
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    eventually("the browser closed", || browser_running(&user).is_none());
+    eventually("its card goes", || browsers_of(&user, &a).is_empty());
+}
+
+#[test]
+fn an_agent_browser_tab_of_no_one_s_is_left_open_after_a_session_s_end() {
+    let user = user();
+    let (a, mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
+    // A tab the browser opened alone, no call of a session's running.
+    let file = socket_folder(&user).unwrap().join("browser.json");
+    let mut held = browser_running(&user).unwrap();
+    held["tabs"] = json!([
+        {"tabId": "t1", "url": held["page"]["url"], "title": held["page"]["title"]},
+        {"tabId": "t9", "url": "https://shop.example.com/help", "title": "Help · Invented shop"}]);
+    held["next_tab"] = json!(9);
+    std::fs::write(&file, held.to_string()).unwrap();
+    // The session's next action meets it there: it is not the session's.
+    open_page(&mcp, None);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("a's tab closed", || open_tab_ids(&user) == ["t9"]);
+    assert_eq!(closed_tab_ids(&user), ["t1"]);
+    assert_eq!(connection(&user, "browser")["running"], true);
+}
+
+#[test]
+fn an_agent_browser_that_does_not_answer_the_close_still_lets_the_session_end_and_is_logged() {
+    let user = user();
+    let mut script = agent_browser_tabbed();
+    script["tab_close_fail"] = json!(true);
+    let (a, _mcp_a) = tabs_ready_on(&user, &script);
+    let (_b, mcp_b) = other_session(&user);
+    help_tab(&mcp_b);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    assert_eq!(
+        user.call("agent.show", json!({"agent": a})).unwrap()["agent"]["state"],
+        "ended"
+    );
+    eventually("the close tried", || closed_tab_ids(&user) == ["t1"]);
+    eventually("the failure logged", || {
+        common::desktop::daemon_log(&user).contains("could not be closed")
+    });
 }

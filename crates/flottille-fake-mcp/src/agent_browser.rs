@@ -671,3 +671,126 @@ pub fn origin(url: &str) -> String {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     format!("{scheme}://{authority}")
 }
+
+/// agent-browser's tabs (#1846), as 0.27.1 and later keep them in the browser of
+/// `AGENT_BROWSER_SOCKET_DIR`: each with an id `t<N>` never given again, the active one the page
+/// open. `agent_browser_tab_new` opens `url` in a new tab, active; `agent_browser_tab_list` lists
+/// them as agent-browser prints them (`→ [t1] <title> - <url>`, the active one marked) and in its
+/// structured answer (`response.data.tabs`, unless the script says `tabs_text_only`);
+/// `agent_browser_tab_close` closes the tab `tab` (logged `tab_closed`, `tab_close_fail` failing
+/// it). An answer's `opens_tab` (`{"url", "title"}`) opens a tab it does not make active, as a
+/// popup does. `None` for any other tool.
+pub fn tabs(
+    tool: &str,
+    arguments: &Value,
+    answer: &Value,
+    script: &Value,
+    log: &Option<String>,
+) -> Option<Value> {
+    let (file, mut held) = browser_file()?;
+    let opens = answer["opens_tab"].is_object();
+    let tab_tool = matches!(
+        tool,
+        "agent_browser_tab_new" | "agent_browser_tab_list" | "agent_browser_tab_close"
+    );
+    if !opens && !tab_tool {
+        return None;
+    }
+    let mut tabs = tabs_held(&held);
+    let mut active = held["active"].as_u64().unwrap_or(0) as usize;
+    // The active tab is the page.
+    if let Some(tab) = tabs.get_mut(active) {
+        tab["url"] = json!(held["page"]["url"].as_str().unwrap_or("about:blank"));
+        tab["title"] = json!(held["page"]["title"].as_str().unwrap_or(""));
+    }
+    let mut next = || {
+        let next = held["next_tab"].as_u64().unwrap_or(1) + 1;
+        held["next_tab"] = json!(next);
+        format!("t{next}")
+    };
+    if opens {
+        let id = next();
+        tabs.push(json!({"tabId": id, "url": answer["opens_tab"]["url"],
+            "title": answer["opens_tab"]["title"]}));
+    }
+    let result = match tool {
+        "agent_browser_tab_new" => {
+            let url = arguments["url"].as_str().unwrap_or("about:blank");
+            let title = script["pages"][url]["title"].as_str().unwrap_or("");
+            let id = next();
+            tabs.push(json!({"tabId": id, "url": url, "title": title}));
+            active = tabs.len() - 1;
+            Some(json!({"content": [{"type": "text", "text": format!("✓ Tab {id}")}]}))
+        }
+        "agent_browser_tab_list" => {
+            let lines: Vec<String> = tabs
+                .iter()
+                .enumerate()
+                .map(|(at, tab)| {
+                    format!(
+                        "{} [{}] {} - {}",
+                        if at == active { "→" } else { " " },
+                        tab["tabId"].as_str().unwrap_or("?"),
+                        tab["title"].as_str().unwrap_or("Untitled"),
+                        tab["url"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            let listed: Vec<Value> = tabs
+                .iter()
+                .enumerate()
+                .map(|(at, tab)| {
+                    json!({"tabId": tab["tabId"], "title": tab["title"], "url": tab["url"],
+                        "active": at == active})
+                })
+                .collect();
+            let mut result = json!({"content": [{"type": "text", "text": lines.join("\n")}]});
+            if script["tabs_text_only"] != true {
+                result["structuredContent"] = json!({"response": {"success": true,
+                    "data": {"tabs": listed}}});
+            }
+            Some(result)
+        }
+        "agent_browser_tab_close" => {
+            let asked = arguments["tab"].as_str().map(str::to_owned);
+            write_log(log, json!({"event": "tab_closed", "tab": asked}));
+            let at = match &asked {
+                Some(id) => tabs.iter().position(|tab| tab["tabId"] == id.as_str()),
+                None => Some(active),
+            };
+            match at.filter(|_| script["tab_close_fail"] != true) {
+                Some(at) if at < tabs.len() => {
+                    let closed = tabs.remove(at);
+                    if at < active || active >= tabs.len() {
+                        active = active.saturating_sub(1);
+                    }
+                    Some(json!({"content": [{"type": "text",
+                        "text": format!("✓ Closed {}", closed["tabId"].as_str().unwrap_or("?"))}]}))
+                }
+                _ => Some(json!({"content": [{"type": "text",
+                    "text": "✗ Tab not found"}], "isError": true})),
+            }
+        }
+        _ => None,
+    };
+    if let Some(tab) = tabs.get(active) {
+        held["page"] = json!({"url": tab["url"], "title": tab["title"]});
+    }
+    held["active"] = json!(active);
+    held["tabs"] = json!(tabs);
+    let written = file.with_extension("json.new");
+    if std::fs::write(&written, held.to_string()).is_ok() {
+        let _ = std::fs::rename(&written, &file);
+    }
+    result
+}
+
+/// The tabs `held` keeps: the page alone, `t1`, while no other was opened.
+fn tabs_held(held: &Value) -> Vec<Value> {
+    match held["tabs"].as_array() {
+        Some(tabs) if !tabs.is_empty() => tabs.clone(),
+        _ => vec![json!({"tabId": "t1",
+            "url": held["page"]["url"].as_str().unwrap_or("about:blank"),
+            "title": held["page"]["title"].as_str().unwrap_or("")})],
+    }
+}

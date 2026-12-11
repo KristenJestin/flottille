@@ -374,6 +374,12 @@ fn main() {
                     let relaunched = agent_browser::browser(&log, &format!("call {tool}"));
                     agent_browser::held_socket(relaunched);
                 }
+                let played = played.or_else(|| match browser.is_none() {
+                    true => {
+                        agent_browser::tabs(&tool, &params["arguments"], &answer, &script, &log)
+                    }
+                    false => None,
+                });
                 let played =
                     played.or_else(|| match agent_browser::shot(&answer) {
                         Some(result) => Some(result),
