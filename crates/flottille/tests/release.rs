@@ -2507,6 +2507,11 @@ case "$1 ${2:-}" in
   # is the tag's, not its commit.
   "api repos/o/r/git/matching-refs/"*)
     git for-each-ref --format='%(objectname) %(refname)' "refs/${2#repos/o/r/git/matching-refs/}*" ;;
+  # The pull requests a commit belongs to, and one pull request, as the test gives them.
+  "api repos/o/r/commits/"*"/pulls") echo "${FAKE_GH_PULLS:-[]}" ;;
+  "api repos/o/r/pulls/"*)
+    [ -n "${FAKE_GH_PR:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    echo "$FAKE_GH_PR" ;;
   "api repos/o/r/commits/"*)
     git rev-parse --verify -q "${2#repos/o/r/commits/}^{commit}" || { echo "gh: No commit found (HTTP 422)" >&2; exit 1; } ;;
   # An annotated tag's object, no ref pointing at it yet.
@@ -3042,17 +3047,57 @@ fn run_step(repo: &Repo, workflow: &str, id: &str, env: &[(&str, &str)]) -> (Out
     (output, std::fs::read_to_string(&log).unwrap())
 }
 
-/// The backport workflow for the pull request #20, merged into dev by `squash`, so labelled.
+/// The pull request #20 of dev as GitHub says it: merged by `squash`, with `labels` (a JSON
+/// array of names).
+fn pull_request(squash: &str, labels: &str, merged: bool, base: &str) -> String {
+    let names: Vec<String> = serde_json::from_str(labels).unwrap();
+    serde_json::json!({
+        "number": 20,
+        "title": "fix(cli): a typo",
+        "merged": merged,
+        "merge_commit_sha": squash,
+        "base": { "ref": base },
+        "labels": names.iter().map(|name| serde_json::json!({ "name": name })).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+/// The backport workflow on the push of `squash` to dev, which squashes the pull request #20.
 fn backport(repo: &Repo, squash: &str, labels: &str) -> (Output, String) {
+    backport_with(repo, squash, labels, &[])
+}
+
+fn backport_with(
+    repo: &Repo,
+    squash: &str,
+    labels: &str,
+    more: &[(&str, &str)],
+) -> (Output, String) {
+    let pulls = serde_json::json!([{
+        "number": 20, "merge_commit_sha": squash, "base": { "ref": "dev" }
+    }])
+    .to_string();
+    let pr = pull_request(squash, labels, true, "dev");
+    let mut env = vec![
+        ("EVENT_SHA", squash),
+        ("INPUT_PR", ""),
+        ("FAKE_GH_PULLS", pulls.as_str()),
+        ("FAKE_GH_PR", pr.as_str()),
+    ];
+    env.extend_from_slice(more);
+    run_step(repo, ".github/workflows/backport.yml", "backport", &env)
+}
+
+/// The backport workflow started by hand for the pull request `number`, which GitHub says is `pr`.
+fn backport_by_hand(repo: &Repo, number: &str, pr: &str) -> (Output, String) {
     run_step(
         repo,
         ".github/workflows/backport.yml",
         "backport",
         &[
-            ("PR", "20"),
-            ("SQUASH", squash),
-            ("TITLE", "fix(cli): a typo"),
-            ("LABELS", labels),
+            ("EVENT_SHA", "0123456789abcdef0123456789abcdef01234567"),
+            ("INPUT_PR", number),
+            ("FAKE_GH_PR", pr),
         ],
     )
 }
@@ -3118,7 +3163,10 @@ fn a_pull_request_without_a_backport_label_brings_nothing() {
     );
 
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(calls, "");
+    // Read from the API, written nowhere.
+    assert!(!calls.contains("pr create"), "{calls}");
+    assert!(!calls.contains("git/refs"), "{calls}");
+    assert!(!calls.contains("workflow run"), "{calls}");
 }
 
 #[test]
@@ -3150,6 +3198,93 @@ fn a_backport_that_does_not_apply_says_so_on_the_pull_request_and_opens_nothing(
     assert!(!calls.contains("pr create"), "{calls}");
     assert!(!calls.contains("workflow run"), "{calls}");
     assert_eq!(repo.git(&["branch", "--list", "backport*"]), "");
+}
+
+#[test]
+fn a_push_to_dev_that_is_no_pull_request_s_squash_brings_nothing() {
+    let repo = a_line_of_0_3();
+    repo.git(&["checkout", "--quiet", "dev"]);
+    repo.commit("chore(repo): a direct commit");
+    let sha = repo.head();
+
+    // No pull request for the commit, or one whose squash is another commit.
+    for pulls in [
+        "[]".to_string(),
+        serde_json::json!([{
+            "number": 20, "merge_commit_sha": "0".repeat(40), "base": { "ref": "dev" }
+        }])
+        .to_string(),
+    ] {
+        let (output, calls) = run_step(
+            &repo,
+            ".github/workflows/backport.yml",
+            "backport",
+            &[
+                ("EVENT_SHA", &sha),
+                ("INPUT_PR", ""),
+                ("FAKE_GH_PULLS", &pulls),
+            ],
+        );
+
+        assert!(output.status.success(), "{output:?}");
+        assert!(!calls.contains("pr create"), "{calls}");
+        assert!(!calls.contains("pulls/20"), "{calls}");
+    }
+}
+
+#[test]
+fn a_label_added_after_the_merge_brings_the_pull_request_when_the_workflow_is_started_by_hand() {
+    let repo = a_line_of_0_3();
+    repo.git(&["checkout", "--quiet", "dev"]);
+    repo.commit("fix(cli): a typo (#20)");
+    let squash = repo.head();
+    let pr = pull_request(&squash, r#"["type:fix", "backport 0.3"]"#, true, "dev");
+
+    let (output, calls) = backport_by_hand(&repo, "20", &pr);
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        calls.contains(
+            "pr create --base stable/0.3 --head backport/20-0.3 --title fix(cli): a typo"
+        ),
+        "{calls}"
+    );
+    assert!(
+        calls.ends_with("workflow run ci.yml --ref backport/20-0.3\n"),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("/pulls\n") && !calls.contains("/pulls "),
+        "the pull request is the input's, not found from a commit: {calls}"
+    );
+}
+
+#[test]
+fn a_backport_started_by_hand_refuses_what_is_not_a_merged_pull_request_of_dev() {
+    let repo = a_line_of_0_3();
+    repo.git(&["checkout", "--quiet", "dev"]);
+    repo.commit("fix(cli): a typo (#20)");
+    let squash = repo.head();
+    let labels = r#"["backport 0.3"]"#;
+
+    for (number, pr) in [
+        ("20", pull_request(&squash, labels, false, "dev")),
+        ("20", pull_request(&squash, labels, true, "main")),
+        // Not a number: never reaches an API path.
+        ("20/../../x", pull_request(&squash, labels, true, "dev")),
+    ] {
+        let (output, calls) = backport_by_hand(&repo, number, &pr);
+
+        assert!(!output.status.success(), "{number}: {output:?}");
+        assert!(!calls.contains("pr create"), "{number}: {calls}");
+        assert!(!calls.contains("git/refs"), "{number}: {calls}");
+    }
+    let (_, calls) = backport_by_hand(
+        &repo,
+        "20/../../x",
+        &pull_request(&squash, labels, true, "dev"),
+    );
+    assert_eq!(calls, "", "a number that is not one reaches no API path");
 }
 
 /// dev, and next/0.5 started from it with a feature of its own. On dev.
@@ -3342,17 +3477,11 @@ fn a_backport_run_again_after_a_failure_finishes_it() {
         (repo, squash)
     };
     let failing = |repo: &Repo, squash: &str, fail: &str| {
-        run_step(
+        backport_with(
             repo,
-            ".github/workflows/backport.yml",
-            "backport",
-            &[
-                ("PR", "20"),
-                ("SQUASH", squash),
-                ("TITLE", "fix(cli): a typo"),
-                ("LABELS", r#"["backport 0.3"]"#),
-                ("FAKE_GH_FAIL", fail),
-            ],
+            squash,
+            r#"["backport 0.3"]"#,
+            &[("FAKE_GH_FAIL", fail)],
         )
     };
 
@@ -3420,15 +3549,20 @@ fn the_backport_and_forward_workflows_run_no_code_of_any_branch_with_the_least_r
             );
         }
     }
-    let backport = std::fs::read_to_string(tool(".github/workflows/backport.yml")).unwrap();
-    assert!(
-        backport.contains(
-            "  pull_request_target:\n    types: [closed, labeled]\n    branches: [dev]\n"
-        )
-    );
-    assert!(backport.contains("if: github.event.pull_request.merged == true"));
     let forward = std::fs::read_to_string(tool(".github/workflows/forward.yml")).unwrap();
     assert!(forward.contains("on:\n  push:\n    branches: [dev]\n"));
+}
+
+#[test]
+fn the_backport_workflow_has_no_pull_request_target_and_runs_on_dev_s_push_and_by_hand() {
+    let backport = std::fs::read_to_string(tool(".github/workflows/backport.yml")).unwrap();
+    // `pull_request_target` is blocked in a public repository unless a policy allows it: the
+    // workflow starts on dev's push, as forward does, or by hand for a label added after the merge.
+    assert!(!backport.contains("pull_request_target"));
+    assert!(backport.contains("\n  push:\n    branches: [dev]\n"));
+    assert!(backport.contains("\n  workflow_dispatch:\n    inputs:\n      pr:\n"));
+    // No job condition on a pull request's event: there is none.
+    assert!(!backport.contains("github.event.pull_request"));
 }
 
 /// `ci.yml`'s step that computes the version, run as on a run of main at `sha`, in a clone of

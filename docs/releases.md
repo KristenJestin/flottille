@@ -449,9 +449,14 @@ into `next/*`, below): the `pre-commit` hook refuses a commit on them.
 - **It receives only backports of fixes already merged into `dev`**: nothing reaches a line that
   is not in `dev`. Its versions and its release: "The version" and "Releasing" above. Its
   changelog lists the line's commits since its previous tag.
-- **A backport by label.** A pull request into `dev` labelled `backport X.Y`, once merged (or
-  labelled after its merge), is brought by `.github/workflows/backport.yml`: the cherry-pick of
-  its squash (`-x`: its message ends with where it was picked from) on `backport/<pr>-X.Y`, a
+- **A backport by label.** A pull request into `dev` labelled `backport X.Y`, once merged, is
+  brought by `.github/workflows/backport.yml`, started by the push of its squash to `dev` (as
+  `forward.yml` is), which finds the pull request of that commit and reads its labels; a label
+  added after the merge is brought by starting it by hand, `gh workflow run backport.yml -f
+  pr=<number>` (or its "Run workflow" button on the Actions page). It does not use
+  `pull_request_target`: GitHub blocks that trigger in a public repository unless an Actions
+  policy allows it, and every run ended in `startup_failure` since 2 December 2026. It makes the
+  cherry-pick of its squash (`-x`: its message ends with where it was picked from) on `backport/<pr>-X.Y`, a
   branch from `stable/X.Y`, and a pull request into the line, titled as the one it brings, merged
   by squash with the same CI. When the pick does not apply, a comment on the pull request merged
   says so, and nothing is opened. Run again after a failure, it finishes what was left: a branch
@@ -847,6 +852,6 @@ request shown merged, `ci.yml` started on `main` by it, the stable tag on the co
 the release marked latest. The first stable line proves the rest of it: its first push an rc,
 its first `Release` run the annotated tag made through the API and `ci.yml` started on the tag,
 `verified-on-dev` finding the line's run, the release marked latest above the latest; the first label
-`backport X.Y` the workflow on `pull_request_target`, the cherry-pick through the API, its pull
+`backport X.Y` the workflow on the squash's push, the cherry-pick through the API, its pull
 request and the `ci.yml` it starts taken as that pull request's check; the first `next/X.Y` the
 merges forward through the API and the `ci.yml` they start.

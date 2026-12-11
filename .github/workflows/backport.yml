@@ -5,17 +5,23 @@
 name: backport
 
 on:
-  # Run with the repository's token, from dev's workflow, whatever the pull request's branch says.
-  # A label added after the merge brings it too.
-  pull_request_target:
-    types: [closed, labeled]
+  # The push of the squash to dev finds its pull request and its labels, as forward.yml does for
+  # the next line. Not the pull-request-target trigger: GitHub blocks it in a public repository unless an
+  # Actions policy allows it, and every run ended in `startup_failure`.
+  push:
     branches: [dev]
+  # A label added after the merge: `gh workflow run backport.yml -f pr=<number>`.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The number of a merged pull request of dev, labelled `backport X.Y`
+        required: true
+        type: string
 
 permissions: {}
 
 jobs:
   backport:
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     permissions:
       # To make the backport branch.
@@ -26,21 +32,43 @@ jobs:
       # run of its own, a workflow_dispatch started with it does.
       actions: write
     concurrency:
-      group: backport-${{ github.event.pull_request.number }}
+      group: backport-${{ inputs.pr || github.sha }}
     # This job holds a token that writes the repository: no checkout, no git, no code of any
-    # branch. Only `gh`, through GitHub's API, and the pull request's number, squash, title and
-    # labels reach the script through its environment only.
+    # branch. Only `gh`, through GitHub's API; what the event gives (the pushed commit, the number
+    # typed by hand) reaches the script through its environment only, and the pull request's
+    # squash, title and labels are read from the API, never taken from the event.
     steps:
       - name: Open the backports its labels ask for
         id: backport
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          SQUASH: ${{ github.event.pull_request.merge_commit_sha }}
-          TITLE: ${{ github.event.pull_request.title }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_PR: ${{ inputs.pr }}
         run: |
+          if [ -n "$INPUT_PR" ]; then
+            if ! [[ $INPUT_PR =~ ^[1-9][0-9]{0,8}$ ]]; then
+              echo "::error::'$INPUT_PR' is not a pull request number."
+              exit 1
+            fi
+            PR=$INPUT_PR
+          else
+            # The pull request whose squash is the commit pushed; a direct commit has none.
+            PR=$(gh api "repos/$GH_REPO/commits/$EVENT_SHA/pulls" | jq -r --arg sha "$EVENT_SHA" \
+              '[.[] | select(.merge_commit_sha == $sha and .base.ref == "dev")][0].number // empty')
+            if [ -z "$PR" ]; then
+              echo "::notice::$EVENT_SHA is the squash of no pull request."
+              exit 0
+            fi
+          fi
+          pull=$(gh api "repos/$GH_REPO/pulls/$PR")
+          if ! jq -e '.merged == true and .base.ref == "dev"' <<< "$pull" > /dev/null; then
+            echo "::error::#$PR is not a merged pull request of dev."
+            exit 1
+          fi
+          SQUASH=$(jq -r '.merge_commit_sha // empty' <<< "$pull")
+          TITLE=$(jq -r '.title' <<< "$pull")
+          LABELS=$(jq -c '[.labels[].name]' <<< "$pull")
           if ! [[ $SQUASH =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::#$PR has no squash to bring."
             exit 1
