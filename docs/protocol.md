@@ -1195,7 +1195,8 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 - `connection.browser_frame {name, session?, tab?, after?, viewer?}` reads the live view of a browser of the
   connection (#1734, `docs/extensions.md`, "The live view"), of its tab `tab` (an `id` of its
   card's `tabs`, #1801; left out, the page last opened), whichever the agent acts in, which it
-  never selects: `{name, session, tab, seq, picture, width,
+  never selects; `refused` while another window views another tab of the same browser (this
+  view waits until it closes): `{name, session, tab, seq, picture, width,
   height, sharp, dialog}`, the newest frame once its `seq` is above `after` (the last the window
   has), waiting two seconds at most; with none newer, the same `seq` and `picture` `null`.
   `picture` is a JPEG in base64, `width` and `height` the page's size in CSS pixels, `sharp` the
@@ -1209,7 +1210,8 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   `refused` when the connection has no such browser open, its browser does not run, or it has no
   tab `tab` open.
 - `connection.browser_input {name, session?, tab?, input, viewer?}` plays the user's input in the page of the
-  live view (of its tab `tab`, as `connection.browser_frame` says it), once the browser's turn is free (behind the agent's call or a login that holds it),
+  live view (of its tab `tab`, as `connection.browser_frame` says it: the page the view holds,
+  played nowhere once it closed, and `refused` when the view shows another tab), once the browser's turn is free (behind the agent's call or a login that holds it),
   and answers once it is played. `input` is one of `{kind: "move" | "down" | "up", x, y, button?,
   count?}` (CSS pixels of the page; `left`, `right` or `middle`), `{kind: "wheel", x, y, dx, dy}`,
   `{kind: "press", key}` (a key as Playwright names it: `Enter`, `Control+a`), `{kind: "type",

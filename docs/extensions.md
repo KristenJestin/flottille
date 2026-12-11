@@ -2194,11 +2194,17 @@ of the browser's (it has none), and nothing of the window reaches the page.
   order, each with its own title, address, picture and `after <action> · time`, the one the agent
   acts in marked `current`; the card's own title, address and picture are the current tab's (what
   a machine of before reads). Playwright MCP numbers its tabs by their place, which moves when one
-  before closes, so the daemon gives each an id of its own, kept while it is open: with as many
-  tabs as at the last look each is the one at its place (one at another address navigated), with
-  fewer the ones that closed are those whose address no tab at their place has, with more the new
-  ones are past the end, where Playwright adds them. A tab's picture is refreshed after an action
-  in it (the agent's current tab); a tab that navigated drops the picture of its last page.
+  before closes, so each tab has an id of its own, kept while it is open: in the same look the
+  daemon's own `browser_run_code_unsafe` marks each page of the context once with an id, on
+  Playwright's page object itself, which lives as long as the page, and reads the marks in the
+  list's order. So a tab is the same page whatever closed and opened between two looks (a
+  sign-in's popup that closes itself, another that opens). Only when the marks cannot be read
+  are tabs matched by their places: with as many as at the last look each is the one at its
+  place, with fewer the closed ones are those whose address no tab at their place has, with more
+  the new ones are past the end, where Playwright adds them. A line of the list is never dropped
+  (a tab whose page crashed is listed `[crashed]` after its link, and stays a tab), so no tab
+  takes another's place. A tab's picture is refreshed after an action in it (the agent's current
+  tab); a tab that navigated drops the picture of its last page.
 - **The daemon looks itself**, after each of the agent's actions of the server, once the agent
   has its answer and under the same turn (no other call meets it), through the server it already
   drives: `browser_tabs` with `list` (every tab's address and title, the current one marked) and
@@ -2215,7 +2221,8 @@ of the browser's (it has none), and nothing of the window reaches the page.
   does not select) is pictured once, in the same look, by the daemon's own
   `browser_run_code_unsafe` on that page of the context (`page.context().pages()[<its place>]`,
   `screenshot` at the CSS pixels' scale): never by selecting it, so the agent's current tab, and
-  where its next action goes, stay as they were. A picture the same as the last is no change, the daemon compares them itself. The
+  where its next action goes, stay as they were. It is tried once per address: a picture that
+  failed or came blank is not tried again until the tab is at another address. A picture the same as the last is no change, the daemon compares them itself. The
   full-sized picture Playwright writes to the vault folder's `output/` for the look is removed once
   the small one is made. It makes the picture a JPEG 480 pixels wide at most (about 19 KB for a
   real page) and keeps it with the card; the title and the address are masked as every output of
@@ -2309,9 +2316,14 @@ it, as the agent does.
   pipes of the daemon's alone. It disconnects when nobody read the view for ten seconds, when the
   view closes, and with the browser; the browser stays the agent's.
 - **Frames only when the page changes.** It runs Playwright's `page.screencast` on the page the
-  view shows: the tab the window asked (`tab`, #1801), found by its place among the context's
-  pages, else the last one opened. Watching a tab and acting in it never select it: Playwright
-  MCP's current tab, where the agent's next action goes, stays the agent's. The screencast sends a JPEG when the page changes and nothing while
+  view shows: the tab the window asked (`tab`, #1801), found by its address (the one at its place
+  among the context's pages when several have it) and then held by the helper as a page object,
+  else the last one opened. The user's input in that view plays in the page held, never in one
+  found again by a place, which a tab closing meanwhile would shift; once that page closed, it
+  plays nowhere. The page's dialog and file chooser are those of the page held. Watching a tab
+  and acting in it never select it: Playwright MCP's current tab, where the agent's next action
+  goes, stays the agent's. A stream shows one tab: while a window views one tab, another window
+  asking another tab of the same browser waits until the first closes its view. The screencast sends a JPEG when the page changes and nothing while
   it does not (an idle page: none; a field's blinking caret: two a second). The daemon keeps the
   newest in memory, never in the store nor in an event, and sends **ten a second at most**, the
   newest of those that came: a property of the stream, the same for a window on this machine and
@@ -2326,7 +2338,8 @@ it, as the agent does.
 - **At the view's size.** The page's viewport follows the view's box (`setViewportSize`: the page
   is not loaded again, its `resize` handlers run). The agent then works at that size too, while
   the view is open: when the last window watching it closes (or its stream ends unread), the page
-  (each tab the view showed and resized) gets back the size it had before the first view, under
+  (each tab a view resized, the daemon keeping which, even those of a helper that was ended
+  since) gets back the size it had before the first view, under
   the browser's turn as any input of the view's. The daemon keeps that size per browser, so a helper that was ended, or a view opened
   while the last one's restore waits for the turn (it starts a stream of its own at once), never
   makes the view's size the page's own.
