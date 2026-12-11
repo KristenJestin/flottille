@@ -21,7 +21,6 @@ use super::{TicketsCall, jql_quoted, people};
 use crate::daemon::Daemon;
 use crate::forge::masked;
 use crate::mcp::Outcome;
-use crate::vault;
 
 /// What a call to the site may take, from the connection to the last byte.
 fn read_time() -> std::time::Duration {
@@ -74,6 +73,9 @@ pub(super) struct Site<'a> {
     site: &'a str,
     authorization: String,
     secrets: [String; 3],
+    /// Told what Jira answered to the key: its setting says when Jira refused it.
+    daemon: &'a Daemon,
+    feature: String,
 }
 
 impl Site<'_> {
@@ -112,7 +114,10 @@ impl Site<'_> {
                 read_time().as_secs()
             )),
             Ok(Err(why)) => Err(self.clean(&why)),
-            Ok(Ok(answered)) => Ok(answered),
+            Ok(Ok(answered)) => {
+                crate::feature_keys::heard(self.daemon, &self.feature, answered.0);
+                Ok(answered)
+            }
         }
     }
 
@@ -231,12 +236,18 @@ impl Site<'_> {
                 "{}; the change was not confirmed: check the work item before changing it again",
                 self.clean(&why)
             )),
-            Ok(Ok((status, text))) if status.is_success() => Ok(text),
-            Ok(Ok((status, text))) => Err(format!(
-                "Jira on {} answered {status}: {}; nothing was written",
-                self.site,
-                super::worklog::first_words(&text, |said| self.clean(said))
-            )),
+            Ok(Ok((status, text))) if status.is_success() => {
+                crate::feature_keys::heard(self.daemon, &self.feature, status);
+                Ok(text)
+            }
+            Ok(Ok((status, text))) => Err({
+                crate::feature_keys::heard(self.daemon, &self.feature, status);
+                format!(
+                    "Jira on {} answered {status}: {}; nothing was written",
+                    self.site,
+                    super::worklog::first_words(&text, |said| self.clean(said))
+                )
+            }),
         }
     }
 }
@@ -338,40 +349,33 @@ pub async fn worklogs(daemon: &Daemon, project: &Project, asked: &TicketsCall) -
     }
 }
 
-/// The calls to `site` as the project's vault entry signs them: the client, the entry's name and
-/// the moment it was last set, or the refusal (`none` when the project names no entry) that says
-/// how to set one. The secret is read for the worklog's use alone, as `log_time` reads it, and
-/// goes to the tracker's site and nowhere else.
+/// The calls to `site` as the project's tracker key signs them: the client, what the cards call
+/// the key and the moment it was last set, or the refusal (`none` when the project has no key)
+/// that says how to set one. The secret goes to the tracker's site and nowhere else.
 pub(super) async fn signed_in<'a>(
-    daemon: &Daemon,
+    daemon: &'a Daemon,
     project: &Project,
     site: &'a str,
     none: String,
 ) -> Result<(Site<'a>, String, u64), String> {
-    if !matches!(
-        &project.tracker,
-        Some(ProjectTracker::Jira {
-            worklog_token: Some(_),
-            ..
-        })
-    ) {
+    let feature = flottille_core::vault::tracker(&project.name);
+    if !matches!(&project.tracker, Some(ProjectTracker::Jira { .. }))
+        || !crate::feature_keys::has(daemon, &feature)
+    {
         return Err(none);
     }
     let (name, email, stamp) = entry_of(daemon, project)?;
-    let secret = vault::secret(
-        daemon,
-        &project.name,
-        &flottille_core::vault::worklog(&project.name),
-        &name,
-    )
-    .await
-    .map_err(|why| format!("refused: {why}"))?;
+    let (_, secret) = crate::feature_keys::secret(daemon, &feature)
+        .await
+        .map_err(|why| format!("refused: {why}"))?;
     let credentials = base64::engine::general_purpose::STANDARD.encode(format!("{email}:{secret}"));
     let authorization = format!("Basic {credentials}");
     let jira = Site {
         site,
         secrets: [secret, credentials, authorization.clone()],
         authorization,
+        daemon,
+        feature,
     };
     Ok((jira, name, stamp))
 }

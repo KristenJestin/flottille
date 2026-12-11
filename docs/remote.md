@@ -2125,8 +2125,8 @@ core reads what each notice is about and the app draws it.
 - The copy is marked `shared from pc` on that machine; it is a copy, not kept in sync: sharing again
   from the same machine replaces it, never an entry that machine set up itself. A machine with no
   keyring refuses it, saying so.
-- An entry bound to a use (`for`) keeps it; a `worklog:<project>` entry needs that project on the
-  other machine.
+- An entry bound to a use (`for`) keeps it. A feature's key (the tracker's) is no entry and is
+  never shared: it is set on each machine in its feature's settings.
 - **Built (#832)**: `vault.share {name, machine}` (`protocol.md`), `flottille vault share <name>
   --machine <m>`, and Settings, Vault, a row's **Share with…**. How it is checked, and what it
   leaves where, is `vault.md`, "Shared with another machine".
