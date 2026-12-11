@@ -3340,3 +3340,89 @@ fn the_window_draws_no_frame_at_rest_on_a_launched_session_with_its_composer(
         "(frames drawn, frames asked)"
     );
 }
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_session_whose_browser_has_two_tabs(
+    cx: &mut TestAppContext,
+) {
+    // The rail's browser, its line and a card per tab (#1801), each with its picture.
+    let fake_mcp =
+        std::path::Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-mcp");
+    let user = User::with_fake_agent().with_fake_playwright(&fake_mcp);
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    let tool = |name: &str| {
+        json!({"name": name, "description": format!("{name} of the browser."),
+            "inputSchema": {"type": "object", "properties": {
+                "url": {"type": "string"}, "action": {"type": "string"}}}})
+    };
+    let script = json!({
+        "server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
+        "instructions": "Navigate, then snapshot.",
+        "tools": [tool("browser_navigate"), tool("browser_tabs")],
+        "pages": {"https://shop.example.com/": {"title": "Delivery · Invented shop"},
+            "https://shop.example.com/help": {"title": "Help · Invented shop"}},
+    });
+    std::fs::write(user.path("browser-script.json"), script.to_string()).unwrap();
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    user.call(
+        "connection.add",
+        json!({"name": "browser", "about": "A browser for the tests.",
+            "command": ["playwright-mcp"]}),
+    )
+    .unwrap();
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_navigate": "passes",
+            "browser_tabs": "passes"}}),
+    )
+    .unwrap();
+    let opened = user.received_requests("session/new").len();
+    let id = idle_session(&user);
+    let (url, authorization) = server_of(&user, opened);
+    user.call("agent.mode", json!({"agent": id, "mode": "full"}))
+        .unwrap();
+    let mcp = Mcp::initialize(&url, &authorization);
+    for (action, arguments) in [
+        (
+            "browser_navigate",
+            json!({"url": "https://shop.example.com/"}),
+        ),
+        (
+            "browser_tabs",
+            json!({"action": "new", "url": "https://shop.example.com/help"}),
+        ),
+    ] {
+        let answer = mcp.call(
+            "conn_browser",
+            json!({"action": action, "arguments": arguments}),
+        );
+        assert!(!answer.error, "{action}: {}", answer.text);
+    }
+    eventually("the browser's two tabs are pictured", || {
+        user.call("connection.browsers", json!({"tree": id}))
+            .unwrap()["browsers"][0]["tabs"]
+            .as_array()
+            .is_some_and(|tabs| {
+                tabs.len() == 2 && tabs.iter().all(|tab| tab["picture"].is_string())
+            })
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the rail has the two tabs", |cx| {
+        cx.update(|window, _| window.try_find("browser-tab-browser/default#2").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
