@@ -865,13 +865,22 @@ pub(crate) async fn acli(args: &[&str]) -> Result<(bool, String, String), Gh> {
             "acli {} was killed",
             args.iter().take(3).copied().collect::<Vec<_>>().join(" ")
         ))),
-        Ok(Ok(output)) => Ok((
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )),
+        Ok(Ok(output)) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            if !output.status.success() {
+                crate::incidents::failed("acli", Some(&stderr));
+            }
+            Ok((
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr,
+            ))
+        }
         Ok(Err(error)) => Err(Gh::Failed(error.to_string())),
-        Err(_) => Err(Gh::Failed(forge::no_answer(ACLI_TIME))),
+        Err(_) => {
+            crate::incidents::failed("acli", None);
+            Err(Gh::Failed(forge::no_answer(ACLI_TIME)))
+        }
     }
 }
 

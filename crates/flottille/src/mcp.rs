@@ -3967,6 +3967,48 @@ async fn perform(
     call: Option<&str>,
     reads: &Reads,
 ) -> Outcome {
+    let line = (tool == "run")
+        .then(|| args["line"].as_str().map(str::to_owned))
+        .flatten();
+    let (outcome, failed) = crate::incidents::watching(perform_watched(
+        daemon, grant, tool, args, cancelled, approved, pinned, first, call, reads,
+    ))
+    .await;
+    // A call that failed as its outside service failing says what that service's status page
+    // says (`docs/tools.md`, "An outside service's incident"): a tool's, or a push the run of
+    // `git` made.
+    match outcome {
+        Outcome::Failed(text) if !failed.is_empty() => {
+            let said = crate::incidents::said(daemon, &failed).await;
+            Outcome::Failed(format!("{text}\n\n{}", said.join("\n")))
+        }
+        Outcome::Done(text) => match line
+            .as_deref()
+            .and_then(|line| crate::incidents::push_failed(line, &text))
+        {
+            Some(service) => {
+                let said = crate::incidents::said(daemon, &[service]).await;
+                Outcome::Done(format!("{text}\n\n{}", said.join("\n")))
+            }
+            None => Outcome::Done(text),
+        },
+        outcome => outcome,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn perform_watched(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    cancelled: CancellationToken,
+    approved: Option<gate::Class>,
+    pinned: &[String],
+    first: &[String],
+    call: Option<&str>,
+    reads: &Reads,
+) -> Outcome {
     if !matches!(tool, "web" | "tickets" | "forge") {
         return performed_once(
             daemon, grant, tool, args, cancelled, approved, pinned, first, call,

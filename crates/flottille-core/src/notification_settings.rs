@@ -26,6 +26,7 @@ pub const KINDS: &[&str] = &[
     "vault",
     "daemon",
     "routine",
+    "incident",
 ];
 
 /// The days, Monday first: the order of `Quiet::days`.
@@ -76,6 +77,7 @@ pub fn label(kind: &str) -> &'static str {
         "vault" => "Vault ask",
         "daemon" => "Daemon",
         "routine" => "Routine",
+        "incident" => "Incident",
         _ => "Other",
     }
 }

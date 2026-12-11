@@ -366,6 +366,8 @@ pub struct Daemon {
     pub notes: deliveries::Notes,
     /// The agents waiting on their provider (overloaded, rate-limited): not stuck.
     pub waiting_provider: Lock<HashSet<String>>,
+    /// What the outside services' status pages said, and the incidents open there.
+    pub incidents: crate::incidents::Incidents,
     /// Whether the last `provider.judge_changed` chose no judge, once read from the store: kept
     /// with each one said since (`providers::judge_changed`).
     pub judge_chose_none: Lock<Option<bool>>,
@@ -560,6 +562,7 @@ impl Daemon {
             services: crate::services::Live::default(),
             notes: deliveries::Notes::default(),
             waiting_provider: Lock::named("waiting_provider", HashSet::new()),
+            incidents: crate::incidents::Incidents::default(),
             judge_chose_none: Lock::named("judge_chose_none", None),
             compactions: crate::compaction::Live::default(),
             shared_connections: std::sync::Mutex::new(extensions::shared_connection_names(paths)),
@@ -938,6 +941,7 @@ async fn serve(
     ));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));
     tokio::spawn(crate::timings::sample(daemon.clone()));
+    crate::incidents::resume(&daemon);
     tokio::spawn(crate::notifications::run(
         daemon.clone(),
         daemon.stopping.subscribe(),
