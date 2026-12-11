@@ -5060,6 +5060,12 @@ impl Shell {
                 let section = self.settings.read(cx).vault().clone();
                 section.update(cx, |section, cx| section.listed(listed, cx));
             }
+            Outcome::FeatureKeySet { feature, refused } => {
+                self.settings.update(cx, |page, cx| {
+                    page.feature_key_answered(&feature, refused, cx)
+                });
+                self.actions.send(Command::FeatureKeys);
+            }
             Outcome::FeatureKeys { listed } => {
                 if let (Some(page), Ok(keys)) = (self.project_settings.clone(), &listed) {
                     page.update(cx, |page, cx| page.keys_listed(keys, cx));

@@ -1050,6 +1050,7 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_pag
         ("review", "review-checks"),
         ("specs", "specs-setting-mode-internal"),
         ("compaction", "compaction-switch"),
+        ("web", "web-key-field-label"),
     ] {
         cx.update(|window, cx| window.click(format!("features-{row}"), cx));
         until(&shell, cx, "the page is shown", |cx| {

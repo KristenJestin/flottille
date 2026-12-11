@@ -121,8 +121,10 @@ pub struct FeatureKeyRow {
     pub account: Option<String>,
     /// `set`, `missing` or `refused`.
     pub state: String,
-    /// The project whose Settings hold its setting, at its tracker.
+    /// The project whose Settings hold its setting, at its tracker; none for a setting of
+    /// Settings' own (the web search's, on the page `at` of Features).
     pub project: Option<String>,
+    pub at: Option<String>,
     /// The vault entry the upgrade moved into it, or made it from, until the window said so.
     pub moved_from: Option<String>,
     pub made_from: Option<String>,
@@ -139,6 +141,7 @@ impl FeatureKeyRow {
             account: text("account"),
             state: text("state").unwrap_or_default(),
             project: value["setting"]["project"].as_str().map(str::to_owned),
+            at: value["setting"]["at"].as_str().map(str::to_owned),
             moved_from: text("moved_from"),
             made_from: text("made_from"),
             left: value["left"]
@@ -154,6 +157,7 @@ impl FeatureKeyRow {
     pub fn state_said(&self) -> &'static str {
         match self.state.as_str() {
             "set" => "Set",
+            "refused" if self.feature == "web:brave" => "Refused by Brave",
             "refused" => "Refused by the service",
             _ => "Missing",
         }
@@ -1739,21 +1743,27 @@ impl VaultSection {
             .collect();
         let mut list = ListCard::new("vault-keys-list");
         for (feature, placement, key) in drawn {
-            let link = key.project.clone().map(|project| {
+            let link = (key.project.is_some() || key.at.is_some()).then(|| {
                 let shell = self.shell.clone();
+                let (project, at) = (key.project.clone(), key.at.clone().unwrap_or_default());
                 Button::quiet(
                     SharedString::from(format!("vault-key-open-{feature}")),
                     "Open its setting",
                 )
                 .on_click(move |_, window, cx| {
                     shell
-                        .update(cx, |shell, cx| {
-                            shell.open_project_settings_at(
-                                &project,
+                        .update(cx, |shell, cx| match &project {
+                            Some(project) => shell.open_project_settings_at(
+                                project,
                                 crate::project_settings::Reveal::Tracker,
                                 window,
                                 cx,
-                            )
+                            ),
+                            None => shell.open_settings_at(
+                                crate::settings::Reveal::Feature(at.clone()),
+                                window,
+                                cx,
+                            ),
                         })
                         .ok();
                 })

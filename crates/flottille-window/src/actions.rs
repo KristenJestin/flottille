@@ -514,6 +514,11 @@ pub enum Command {
     Vault,
     /// The keys of Flottille's features, their metadata and state (`key.list`).
     FeatureKeys,
+    /// A feature's key typed in its settings, with no account (`key.set`): the web search's.
+    SetFeatureKey {
+        feature: String,
+        secret: KeyTyped,
+    },
     /// The window said once that the upgrade made these keys (`key.told`).
     FeatureKeysTold(Vec<String>),
     /// An entry set or removed (`vault.set`, `vault.remove`).
@@ -923,6 +928,17 @@ impl std::fmt::Debug for TrackerKey {
     }
 }
 
+/// A key typed in a feature's settings, on its way to the daemon.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyTyped(pub String);
+
+/// What a debug line may say of it: never the key.
+impl std::fmt::Debug for KeyTyped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyTyped(..)")
+    }
+}
+
 /// A change to the vault, as the daemon takes it.
 #[derive(Clone, PartialEq)]
 pub enum VaultWrite {
@@ -1310,6 +1326,11 @@ pub enum Outcome {
     /// The keys of Flottille's features, or why they cannot be read.
     FeatureKeys {
         listed: Result<Vec<crate::vault::FeatureKeyRow>, String>,
+    },
+    /// A feature's key set from its settings, or why the daemon refused it.
+    FeatureKeySet {
+        feature: String,
+        refused: Option<String>,
     },
     /// The user's other machines that are online, by name, or why they cannot be read.
     ShareMachines {
@@ -3808,6 +3829,13 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
         Command::FeatureKeys => Outcome::FeatureKeys {
             listed: feature_keys(connect, bounds.quick),
         },
+        Command::SetFeatureKey { feature, secret } => {
+            let set = json!({"feature": feature, "secret": secret.0});
+            Outcome::FeatureKeySet {
+                refused: answer(ask_alone(connect, "key.set", set, bounds.quick)).err(),
+                feature,
+            }
+        }
         Command::FeatureKeysTold(features) => {
             for feature in features {
                 let _ = ask_alone(
