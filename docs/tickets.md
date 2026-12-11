@@ -334,6 +334,52 @@ date the rounds do not keep of a Jira work item (`acli` refuses `updated`): a li
 the tracker too. An agent's `jql` is put in parentheses after the tracker's projects, and refused
 when it could leave them (`docs/tools.md`, "The tickets").
 
+### A long description
+
+A description of thousands of characters (Jira's often are) is read and changed a part at a time
+(#1836), so that an agent neither pages through it to find one paragraph nor sends it all back to
+change one.
+
+- **Reading.** `show` gives the description as before when it fits in one answer. One longer than
+  the room an answer has (the user's limit of a tool result, `docs/tools.md`, "Long results"), or
+  cut at 20,000 characters, comes with its **outline** first: its headings, each with the size of
+  its section (`- Setup (240 characters)`, a sub-heading indented), and how to read a part.
+  **`section`** (a heading's text, whatever its case, with or without its `#`) gives that section
+  alone, its heading first and its sub-sections with it, whole: it is not cut at 20,000. A name no
+  heading has is refused, naming the headings; one two headings have is refused too.
+  **`find`** (some words, whatever their case) gives each passage that holds them with about 200
+  characters around it, the passages that meet joined, each under the heading it is in
+  (`["TOKEN rotates" is found 1 time in the description: … [in "Notes"] …]`), the first 20 and the
+  number of the others. The headings are the description's own, at its top level (not in a list,
+  a quote or a code block): Markdown's on GitHub, Jira's `heading` nodes as a read gives them.
+- **Editing.** `edit` takes, instead of the whole `body`, one of: **`append`** (Markdown added at
+  the end), **`replace`** and **`with`** (one passage, quoted exactly as `show` gives it, and its
+  new words, empty to take it out) or **`section`** and **`body`** (what is under that heading
+  replaced, the heading kept). Two of them at once, `replace` without `with`, `with` without
+  `replace` or `section` without `body` are refused before anything is asked; so is a passage
+  found more than once or not at all (`refused: the passage is found 2 times in the description:
+  quote more of it, …`), and a section no heading names.
+- **On the tracker's own document.** The description is read as the tracker holds it (GitHub's
+  body with `gh issue view --json body`; Jira's ADF with `acli jira workitem view <KEY> --json
+  --fields description`), never masked nor cut, and only the part changes: on GitHub, the text of
+  the body; on Jira, the blocks of the document. `append` adds the blocks of its Markdown at the
+  end; `section` replaces the blocks between its heading and the next heading of its level or
+  above; `replace` changes the one text node that holds the passage when its new words are plain
+  (its marks, the nodes beside it, a mention, an emoji, a card, the attributes of its paragraph
+  all kept), and otherwise writes again from their Markdown only the blocks the passage runs
+  across, refused when one of them holds what its Markdown does not give back (a mention, an
+  emoji, a link card, a media, an underline, a status): nothing is lost unseen. Every other block
+  is sent as Jira gave it, node for node. A description held as a string is edited as its text.
+  The document goes as a whole description does ("Jira's writes": `--description-file`, or Jira's
+  REST API when it holds a mention).
+- **Held as a whole edit is, its card showing the part alone**: `It changes only the section
+  "Setup" of the description of ABC-1, the rest kept as the tracker holds it`, then `Before:` and
+  `After:` (an `append`'s before is nothing), masked, in place of `Its body`. The part is read
+  again when the user allows it: a description changed meanwhile so that the part reads otherwise
+  is not written (`what it does changed since the user allowed it`), and the edit is made on the
+  description as it is then. A part an agent changed does not make the description the agent's
+  (`What is read`): the rest is still the people's.
+
 ### Subscribing to a ticket
 
 A session may be subscribed to its workspace's ticket without asking, when the user set its events

@@ -366,6 +366,15 @@ pub async fn prepared(
         if args["action"] == "reply" {
             says.retain(|said| !said.starts_with("Its body: "));
         }
+        // A part of a description is shown alone, as it is and as it becomes: a section's body is
+        // its "after".
+        let part = crate::tickets::description_says(daemon, &grant.place, &project, args)
+            .await
+            .map_err(Outcome::Refused)?;
+        if !part.is_empty() {
+            says.retain(|said| !said.starts_with("Its body: "));
+            says.extend(part);
+        }
         says.extend(
             crate::tickets::reply_says(daemon, &project, args)
                 .await

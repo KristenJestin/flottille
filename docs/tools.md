@@ -1457,7 +1457,7 @@ Jira: their account id, else their e-mail). The card shows the names as given.
 
 | Tool | |
 |---|---|
-| `tickets {action, ticket?, workspace?, query?, updated_within?, in_comments?, jql?, state?, label?, assignee?, detail?, fresh?, title?, body?, labels?, reason?, remove_labels?, exception?, assignees?, remove_assignees?, status?, other?, kind?, comment?, sprint?, parent?, board?, milestone?, remove_milestone?, due?, description?, project?, type?, fields?, events?, from?, to?, author?, minutes?}` | The tickets of the project's tracker, through the user's own `gh` or `acli`, run by the daemon; an agent has no tracker sign-in of its own. Every agent of a project that declares a tracker has it, in `main` as in a workspace, whether a ticket is linked or not. |
+| `tickets {action, ticket?, workspace?, query?, updated_within?, in_comments?, jql?, state?, label?, assignee?, detail?, fresh?, title?, body?, append?, replace?, with?, section?, find?, labels?, reason?, remove_labels?, exception?, assignees?, remove_assignees?, status?, other?, kind?, comment?, sprint?, parent?, board?, milestone?, remove_milestone?, due?, description?, project?, type?, fields?, events?, from?, to?, author?, minutes?}` | The tickets of the project's tracker, through the user's own `gh` or `acli`, run by the daemon; an agent has no tracker sign-in of its own. Every agent of a project that declares a tracker has it, in `main` as in a workspace, whether a ticket is linked or not. |
 
 - **`people {query?}`** (a read): who can be named as an assignee, each as `- Anne Example
   (anne@example.org)`: GitHub the tracker repository's assignable users and collaborators, as
@@ -1517,7 +1517,11 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   is asked of any tracker. A workspace with no ticket and no key is refused (`refused: workspace X
   is linked to no ticket: …`). An unreadable ticket (`gh` or `acli` missing or signed out, no such
   ticket) is an error saying why and what to do. What it read is stored over what the daemon's
-  rounds keep of the ticket.
+  rounds keep of the ticket. **A long description is read a part at a time** (#1836): one longer
+  than an answer holds, or cut, comes with its outline first (its headings, each with its section's
+  size); `section` (a heading's text) gives that section alone, whole, and `find` (some words) the
+  passages that hold them with a little context ([`tickets.md`](tickets.md), "A long
+  description").
 - **`subscribe {ticket?, workspace?, events, from?, minutes?}`**: each of `events`
   (`commented`, `status`, `assigned`, `closed`) of the ticket wakes the agent, as a
   `subscription` delivery, until the ticket is closed (on Jira, moved to a status of the category
@@ -1530,7 +1534,9 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   "Subscribing to a ticket"). Both are allowed in every mode, never held.
 - **The writes**, on every tracker: `create {title, body?, labels?}`, `comment {ticket?, body}`,
   `edit {ticket?, title?, body?, labels?, remove_labels?, assignees?, remove_assignees?}` (at least
-  one), `close {ticket?, reason?}`, `reopen {ticket?}` and `status {ticket?, status, project?}`, the
+  one; instead of the whole `body`, a part of the description: `append`, `replace` with `with`, or
+  `section` with `body`, made on the tracker's own document, [`tickets.md`](tickets.md), "A long
+  description"), `close {ticket?, reason?}`, `reopen {ticket?}` and `status {ticket?, status, project?}`, the
   ticket named as for `show`. On GitHub, `gh issue create`, `comment`, `edit` (`labels` and
   `assignees` add, as on `create`: `--add-label`, `--remove-label`, `--add-assignee`,
   `--remove-assignee`), `close` (`reason` is `completed` or `not planned`, `--reason`; left out,

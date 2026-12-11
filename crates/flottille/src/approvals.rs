@@ -536,6 +536,7 @@ async fn performed(
         || gate::creates_in_a_milestone(tool, &request.arguments)
         || gate::replies_to_a_comment(tool, &request.arguments)
         || gate::changes_a_worklog(tool, &request.arguments)
+        || gate::edits_a_description_part(tool, &request.arguments)
     {
         match actions::prepared(daemon, &grant, tool, &request.arguments).await {
             Err(
