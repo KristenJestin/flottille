@@ -55,7 +55,8 @@ class FlottilleApplication : Application() {
             object : ConnectivityManager.NetworkCallback() {
                 // A core not made yet dials nothing: it is not made for this.
                 override fun onAvailable(network: Network) {
-                    played?.networkChanged() ?: if (made.isInitialized()) real.networkChanged()
+                    val core = played ?: if (made.isInitialized()) real else null
+                    core?.networkChanged()
                 }
             },
         )
