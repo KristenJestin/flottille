@@ -6313,3 +6313,60 @@ fn an_agent_browser_that_does_not_answer_the_close_still_lets_the_session_end_an
         common::desktop::daemon_log(&user).contains("could not be closed")
     });
 }
+
+#[test]
+fn a_tab_of_a_chrome_started_again_is_not_taken_for_an_ended_session_s() {
+    let user = User::with_fake_agent()
+        .with_fake_agent_browser(&fake_mcp())
+        .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "200");
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    let (a, _mcp_a) = tabs_ready_on(&user, &agent_browser_tabbed());
+    // The user closes the window, and another session's login starts Chrome again: its first
+    // tab is `t1` again, which a's was.
+    window_closed_by_the_user(&user);
+    eventually("the browser ends", || browsers_of(&user, &a).is_empty());
+    let (_b, mcp_b) = other_session(&user);
+    done(mcp_b.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    assert!(browser_running(&user).is_some_and(|held| held["closed"] != true));
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        closed_tab_ids(&user).is_empty(),
+        "{:?}",
+        closed_tab_ids(&user)
+    );
+    assert!(
+        browser_running(&user).is_some(),
+        "the login's browser was closed"
+    );
+}
+
+#[test]
+fn an_agent_browser_whose_server_idled_still_closes_an_ended_session_s_tabs() {
+    let user = User::with_fake_agent()
+        .with_fake_agent_browser(&fake_mcp())
+        .with_env("FLOTTILLE_IDLE_RELEASE_MS", "300")
+        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    let (a, mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
+    help_tab(&mcp);
+    // a idles, its process released: its server stops, agent-browser's browser outlives it.
+    eventually("the idle server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually(
+        "its tabs closed through agent-browser's command line",
+        || {
+            let mut closed = closed_tab_ids(&user);
+            closed.sort();
+            closed == ["t1", "t2"]
+        },
+    );
+}

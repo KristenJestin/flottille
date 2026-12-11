@@ -10236,3 +10236,83 @@ fn a_server_that_does_not_answer_the_close_still_lets_the_session_end_and_is_log
         common::desktop::daemon_log(&user).contains("could not be closed")
     });
 }
+
+/// The connection `browser` as `tabs_ready` makes it, the agent's navigation answered after
+/// `sleep_ms`, and the agent's session: no page opened yet.
+fn slow_tabs_ready(user: &User, sleep_ms: u64) -> (String, Mcp) {
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["answers"]["browser_navigate"] = json!({"text": "navigated", "sleep_ms": sleep_ms});
+    browser(user, &script, json!({}));
+    let (id, mcp) = signed_up(user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_navigate": "passes",
+            "browser_tabs": "passes"}}),
+    )
+    .unwrap();
+    restart(user, "browser");
+    (id, mcp)
+}
+
+#[test]
+fn a_tab_another_session_works_in_stays_when_the_session_that_opened_it_ends() {
+    let user = user();
+    let (a, _mcp_a) = tabs_ready(&user);
+    // b works in a's tab, the browser's current one, as agents do.
+    let (b, mcp_b) = other_session(&user);
+    act_navigate(&mcp_b, "https://shop.example.com/basket");
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["url"] == "https://shop.example.com/basket"
+    });
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
+    assert_eq!(open_tabs(&user), ["https://shop.example.com/basket"]);
+    assert_eq!(connection(&user, "browser")["running"], true);
+
+    // b ends: nobody who used it is left, and it closes.
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert_eq!(tabs_closed(&user), [vec![1]]);
+}
+
+#[test]
+fn an_agent_ended_while_its_first_action_starts_the_browser_has_its_tab_closed() {
+    let user = user();
+    let (a, mcp) = slow_tabs_ready(&user, 2000);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // The agent ends meanwhile: what its call answers is not this test's.
+            let _ = mcp.call(
+                "conn_browser",
+                json!({"action": "browser_navigate",
+                    "arguments": {"url": "https://shop.example.com/products"}}),
+            );
+        });
+        eventually("the browser started", || last_browser(&user).is_some());
+        user.call("agent.stop", json!({"agent": a})).unwrap();
+    });
+    eventually("its tab closed", || tabs_closed(&user) == [vec![1]]);
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+}
+
+#[test]
+fn a_tab_keeps_its_session_across_the_browser_shown_again() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (a, _mcp) = tabs_ready(&user);
+    // The user shows it: the server and its browser start again, on the page it was on.
+    assert_eq!(show(&user, true).unwrap()["shown"], true);
+    assert_eq!(server_card(&user, &a)["shown"], true);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert_eq!(tabs_closed(&user).len(), 1);
+}

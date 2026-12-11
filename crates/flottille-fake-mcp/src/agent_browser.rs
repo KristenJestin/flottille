@@ -798,3 +798,47 @@ fn tabs_held(held: &Value) -> Vec<Value> {
             "title": held["page"]["title"].as_str().unwrap_or("")})],
     }
 }
+
+/// `agent-browser [--session <name>] tab close <id>` (#1846): the tab `id` of the browser of
+/// `AGENT_BROWSER_SOCKET_DIR` closed, logged `tab_closed` (`by`: `command`, and its `session`).
+pub fn tab_closed(args: &[String], log: &Option<String>) {
+    let after = |word: &str| {
+        args.iter()
+            .position(|arg| arg == word)
+            .and_then(|at| args.get(at + 1))
+            .cloned()
+    };
+    let id = after("close");
+    write_log(
+        log,
+        json!({"event": "tab_closed", "tab": id, "by": "command", "session": after("--session")}),
+    );
+    let Some((file, mut held)) = browser_file() else {
+        return;
+    };
+    let mut tabs = tabs_held(&held);
+    let active = held["active"].as_u64().unwrap_or(0) as usize;
+    let Some(at) = tabs
+        .iter()
+        .position(|tab| Some(tab["tabId"].as_str().unwrap_or_default()) == id.as_deref())
+    else {
+        eprintln!("✗ Tab not found");
+        std::process::exit(1);
+    };
+    tabs.remove(at);
+    let active = if at < active || active >= tabs.len() {
+        active.saturating_sub(1)
+    } else {
+        active
+    };
+    if let Some(tab) = tabs.get(active) {
+        held["page"] = json!({"url": tab["url"], "title": tab["title"]});
+    }
+    held["active"] = json!(active);
+    held["tabs"] = json!(tabs);
+    let written = file.with_extension("json.new");
+    if std::fs::write(&written, held.to_string()).is_ok() {
+        let _ = std::fs::rename(&written, &file);
+    }
+    println!("✓ Closed");
+}

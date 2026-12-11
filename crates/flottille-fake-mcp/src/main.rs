@@ -225,6 +225,13 @@ fn main() {
     if !serves && args.iter().any(|arg| arg == "open") {
         return agent_browser::open(&args, &script, &log);
     }
+    if !serves
+        && args
+            .windows(2)
+            .any(|pair| pair[0] == "tab" && pair[1] == "close")
+    {
+        return agent_browser::tab_closed(&args, &log);
+    }
     if !serves && args.iter().any(|arg| arg == "close") {
         return agent_browser::close(&args, &log);
     }
