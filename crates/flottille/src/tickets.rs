@@ -1181,7 +1181,12 @@ const WRITES: [&str; 16] = [
 
 /// Why a write of `tickets` cannot be done on the project's tracker, before anyone is asked: a
 /// ticket or a Jira project the tracker does not take, a status not named.
-pub fn unwritable(project: &Project, args: &Value) -> Option<String> {
+/// Whether the project's tracker has its key (`docs/vault.md`, "Feature keys").
+pub fn keyed(daemon: &Daemon, project: &Project) -> bool {
+    crate::feature_keys::has(daemon, &flottille_core::vault::tracker(&project.name))
+}
+
+pub fn unwritable(project: &Project, keyed: bool, args: &Value) -> Option<String> {
     let action = args["action"].as_str()?;
     if action != "sprints" && !args["board"].is_null() {
         return Some(format!(
@@ -1250,18 +1255,18 @@ pub fn unwritable(project: &Project, args: &Value) -> Option<String> {
     if let Some(why) = unplannable(project, tracker, action, args) {
         return Some(why);
     }
-    if let Some(why) = replies::unwritable(tracker, action, args) {
+    if let Some(why) = replies::unwritable(tracker, keyed, action, args) {
         return Some(why);
     }
     if action == "log_time" {
-        return worklog::unwritable(tracker, args);
+        return worklog::unwritable(tracker, keyed, args);
     }
     if matches!(action, "worklog_edit" | "worklog_delete") {
-        return worklog::unwritable_change(tracker, action, args);
+        return worklog::unwritable_change(tracker, keyed, action, args);
     }
     if action == "edit"
         && worklog::through_api(args)
-        && let Some(why) = worklog::unwritable_edit(tracker)
+        && let Some(why) = worklog::unwritable_edit(tracker, keyed)
     {
         return Some(why);
     }
@@ -1560,7 +1565,7 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
         Ok(project) => project,
         Err(failure) => return Outcome::Failed(failure.message),
     };
-    if let Some(refusal) = unwritable(&project, &args) {
+    if let Some(refusal) = unwritable(&project, keyed(daemon, &project), &args) {
         return Outcome::Refused(refusal);
     }
     // An assignee named by display name is found among the tracker's people (#795).
@@ -2759,7 +2764,7 @@ async fn written_for_user(
     project: &Project,
     args: Value,
 ) -> Result<String, String> {
-    if let Some(refusal) = unwritable(project, &args) {
+    if let Some(refusal) = unwritable(project, keyed(daemon, project), &args) {
         return Err(refusal);
     }
     let mut asked: TicketsCall = serde_json::from_value(args).map_err(|error| error.to_string())?;

@@ -1,10 +1,14 @@
 # The vault
 
-Agents sometimes need a secret the user holds: a tracker's API token to log time, the login of a
-test account, a deploy key. Pasted in a conversation, it would be stored and shown. The vault keeps
+Agents sometimes need a secret the user holds: the API token a connection signs in with, the
+login of a test account, a deploy key. Pasted in a conversation, it would be stored and shown. The vault keeps
 it instead, where the operating system keeps secrets. In Ask and Auto, agents **use it through
 Flottille's tools without seeing it**. In Full, a command an agent runs is the user's own and can
 read it (see below).
+
+**The vault holds what is lent** to agents and connections. The keys Flottille's own features use
+(the tracker's Jira API token) are not in it: each is set in its feature's settings, and the
+vault only shows them, read-only, at its bottom ("Feature keys", below).
 
 ## Where the secrets are
 
@@ -60,37 +64,35 @@ another origin), so that another service on another port of the same host is nev
 
 ## Bound to its uses
 
-An entry made for precise features is theirs alone. `for` names them, one or more: the same
-account often serves several (a tracker's API token logs a project's time **and** is what a
-connection to the tracker's REST API is given), and one entry serves them all. Each is:
+An entry made for precise uses is theirs alone. `for` names them, one or more: the same account
+often serves several connections, and one entry serves them all. Each is:
 
 | `for` | The use |
 |---|---|
-| `worklog:<project>` | The token the project's tracker logs time with (`docs/tickets.md`, "Logging time"), corrects and deletes worklogs with ("Correcting a worklog"), and reads worklogs and fields with, edits work items with (their fields, parent and fix version, `docs/tools.md`), posts a reply under a comment, and posts or changes a text that mentions someone, and looks the mentioned accounts up, with (`docs/tickets.md`, "Replies"), and searches the site's people with, for `people` (`docs/tickets.md`, "Mentions"). |
 | `connection:<name>` | What the server of a connection is given (`docs/extensions.md`, "Connections"), and the logins its adapter signs in with (the browser's `login`, "Adapters"). |
+
+A feature's own use is none of them: `for` naming `worklog:<project>` (what a version before
+#1808 bound the tracker's token to) is refused, saying that the tracker's key is set in the
+project's Settings, Tracker ("Feature keys", below).
 
 - **Only its uses read it.** A feature reads an entry bound to it (among others) or an unbound one
   it names. An entry bound elsewhere is refused by every other feature and every tool, in the
-  daemon where the secret is read, with a sentence naming all its uses (`the vault entry jira-time
-  is bound to the worklog of the project app and the connection jira_api and serves no other
-  use`), never its value. Every rule of a use below holds for each of an entry's. A connection naming
-  another use's entry is refused when it is declared, and its server does not start; the
-  worklog's `Jira API access with` does not offer it, and `tickets log_time` refuses it before any card.
-- **Made from a feature, bound to it from the start**: the entry set from a request's card (the
-  worklog's need), from a project's Settings, Tracker, "New entry in the vault", or from a feature's
-  own screen, which says `for`. An entry set from Settings, Vault (or `flottille vault set`)
-  without `for` is unbound; set again without `for`, an entry keeps its uses, and a feature's use
-  (`for` as one text) for an entry bound to others is refused, naming those it has. Settings,
-  Vault shows the uses of each entry on its row (`For the worklog of the project app and the
-  connection jira_api alone`).
+  daemon where the secret is read, with a sentence naming all its uses (`the vault entry jira-api
+  is bound to the connection jira_api and serves no other use`), never its value. Every rule of a
+  use below holds for each of an entry's. A connection naming another use's entry is refused when
+  it is declared, and its server does not start.
+- **Made for a use, bound to it from the start**: the entry set from a request's card, from a
+  connection's request, or lent from a feature's key ("Lend it to agents too", below), which says
+  `for`. An entry set from Settings, Vault (or `flottille vault set`) without `for` is unbound;
+  set again without `for`, an entry keeps its uses, and a use (`for` as one text) for an entry
+  bound to others is refused, naming those it has. Settings, Vault shows the uses of each entry on
+  its row (`For the connection jira_api alone`).
 - **The user changes them at any time**, without typing the secret again: the entry's dialog
   (Settings, Vault, and a project's Vault tab) lists its uses under **Uses**, each with
-  **Remove** (its row folds away), a select **Add a use** (each project's worklog, each
-  connection; the row unfolds) and **Remove all uses** (the entry is unbound again). Save sends
+  **Remove** (its row folds away), a select **Add a use** (each connection; the row unfolds) and **Remove all uses** (the entry is unbound again). Save sends
   them as a list (`vault.set {name, for: [..]}`, `[]` unbinds), which replaces them; the keyring
-  item is not touched. A use added widens who reads the secret: the dialog says it in one line. A
-  use that would show the entry to another project (a second project's worklog) is refused at
-  Save, naming it, and nothing is saved. `vault.list` gives each entry's `uses`, and `for` its
+  item is not touched. A use added widens who reads the secret: the dialog says it in one line.
+  `vault.list` gives each entry's `uses`, and `for` its
   first, for a client that knows one. They are kept one a line in the store's column, so an entry
   saved with one use reads as before: nothing to migrate.
 - **Seen from a project.** A project's Settings has a Vault tab: the entries that project sees (its
@@ -98,9 +100,7 @@ connection to the tracker's REST API is given), and one entry serves them all. E
   there opens the vault's own dialog over the tab with "Seen by agents of" set to the project, and
   a click on a row edits the entry in it (the dialog says when the entry is every project's); the
   tab is never left. The tab follows the vault live.
-- **A worklog's entry is its project's.** Bound to `worklog:<project>`, an entry is that project's
-  (its `project` is set to it when it names none; an entry of another project is refused), so no
-  other project's agent lists it, and the `vault` tool never tells an agent the use of an entry.
+- **The `vault` tool never tells an agent the use of an entry.**
 - **A connection's entry is any project's, unless its server is given it.** A use that reads the
   entry for the calling agent's project at the moment it reads the secret lets it be one
   project's: a browser connection's `login` (`docs/extensions.md`, "Adapters"), so its secret is
@@ -122,7 +122,7 @@ connection to the tracker's REST API is given), and one entry serves them all. E
   read (an `extensions.toml` that does not parse), whether it is named cannot be told: the removal
   is refused the same way, saying why, until the file is mended or the removal confirmed.
 - **Unbound entries behave as they always did**, and every entry that existed before uses were
-  added is unbound: no worklog token or connection of the user's stops working.
+  added is unbound: no connection of the user's stops working.
 
 The OAuth tokens a connection signs in for (`flottille connection login`, `docs/extensions.md`,
 "Signing in with OAuth") are one entry bound to it the same way, `<name>.oauth`, every project's:
@@ -166,12 +166,60 @@ most for a keyring that asks to be unlocked, then goes on), and a new secret is 
 it is set. A secret replaced or removed stays masked until the daemon restarts: another entry may
 hold the same value.
 
-## Choosing the entry for Jira API access
+## Feature keys
 
-A Jira project's Settings, Repositories tab, Tracker, names the entry (`docs/projects.md`, "Forges
-and tracker"): the select `Jira API access with` lists the entries the project sees by name and username,
-but those bound to another use, and its link opens the vault's new-entry dialog from there, the
-entry it makes bound to the project's worklog.
+Some secrets are no loan to an agent but a key Flottille's own feature uses: the Jira API token a
+project's tracker logs time, corrects and reads worklogs, reads fields, edits work items, posts
+replies and mentions, and searches people with (`docs/tickets.md`, "Logging time"). Each feature
+has **its key**, set in that feature's settings, never in the vault: the vault holds what is lent.
+
+- **Set where the feature is.** A Jira project's Settings, Repositories tab, Tracker: its dialog
+  has **Account** (the Jira account's e-mail, which Jira's API takes with the token) and **Key**,
+  a masked field (`Leave empty to keep the current key` once one is set), with its state said
+  under them: `Key: Set`, `Key: Missing`, or `Key: Refused by Jira` when Jira answered `401` to
+  it the last time the tracker used it (any call: a worklog, a read, a reply, an edit, the people
+  search; a success, or the key set again, clears it). Save writes the tracker, then the key
+  (`key.set {feature: "tracker:<project>", account, secret?}`): the field is emptied as the key is
+  sent. A feature added later (the web search's key) has its own field in its own settings, the
+  same `key.set` with its own `feature`.
+- **The vault's rules, whole.** A key is an item of the keyring of its own, labelled `Flottille:
+  key of <feature>` with the attributes `application = flottille` and `flottille-feature =
+  <feature>` (never `flottille-entry`, so no entry is taken for it); the store keeps its feature,
+  account, state and the moment it was set (`feature_keys`). It is write-only (no method, client,
+  tool, event, log or error returns it), 6 characters at least, masked from the moment it is set
+  and from the daemon's start, with its account's Basic form, and read only by the daemon, for its
+  feature's own call. **Agents never see it**: the `vault` tool lists the vault alone, and no
+  tool takes a key's name.
+- **Shown, read-only, at the vault's bottom**: Settings, Vault ends with **Feature keys**, folded
+  (its chevron turns as it unfolds), with the number of keys set; unfolded, a sentence says what
+  they are, and each key is a row with its feature (`The tracker of the project app`), its state
+  and its account, and **Open its setting**, which opens the project's Settings at its Tracker.
+  Nothing there shows, edits or removes a key. `key.list` lists every key that is set and every
+  feature that takes one and has none (`state: "missing"`).
+- **Lend it to agents too.** Under the key's field, **Lend it to agents too** unfolds the name of
+  a new vault entry and the connection it is for (`For`); Save then asks `key.lend {feature,
+  name, for}`: the daemon makes the entry from the key itself, its secret copied in the keyring
+  without any client seeing it, bound to the use picked, the account as its username. It is an
+  entry of the vault from then on, and a second secret: changing the key does not change the
+  entry, nor the entry the key, which the field says. A name the vault holds is refused, and so is
+  a feature's own use.
+- **The upgrade**, once for each project's tracker, at the first start of this version (and at
+  the next ones while a keyring refuses, locked): the entry the worklog read becomes the tracker's
+  key, the one the project's file names as `worklog_token` when the project sees it (an entry of
+  another project is never taken), else the first, by name, bound to `worklog:<project>`. Bound
+  to that worklog alone, its keyring item is kept as it is (its label and attributes rewritten,
+  its secret never read nor typed again) and it leaves the vault; bound to a connection too, or to
+  nothing, it stays in the vault and the key is made from it, a second keyring item the daemon
+  writes. Every entry bound to the worklog loses that use; one neither moved nor copied (a second
+  entry bound to the same worklog) **is never deleted**: it stays in the vault, bound to what else
+  it had. A start cut after the keyring's move and before the store finds the key's item at the
+  next start and writes its row. Once done for a project it is never done again: a key removed
+  afterwards is not made anew from the entry. The file's `worklog_token` is read for that alone,
+  and left out of it at its next write. The window says it once, in a toast (`The vault entry
+  jira-time is now the key of the tracker of the project app, in its settings.`, and the entries
+  left in the vault), then tells the daemon (`key.told`), which forgets it.
+- **A key goes with its project**: removing the project removes its tracker's key, its keyring
+  item first; a key of a project that is gone is never listed.
 
 ## What agents see
 
@@ -183,7 +231,7 @@ a secret. An entry of another project is not listed, and is no entry for a tool 
 ## Asking the user for an entry
 
 An agent often finds out it needs a secret when it reaches for it: a tool refuses because an entry
-is missing (the tracker's `worklog_token`, a browser `login`'s entry), or the task needs a sign-in
+is missing (a browser `login`'s entry), or the task needs a sign-in
 the vault does not hold. It may ask the user to add **any new entry**: the ask is a helper to add
 an entry to the vault, not a request with rules of its own.
 
@@ -192,8 +240,8 @@ an entry to the vault, not a request with rules of its own.
   same way; the card says the first's host), which the daemon reads as a
   connection's `login` does (a backslash is a `/`, a domain is said in ASCII) and refuses when it
   is no `https` address, or `http` on this machine; `username` the account; `for` the use it is
-  bound to, `worklog` (the agent's project's) or `connection:<name>` (a connection the user
-  declared), or none; `project` `this` (the agent's project's alone, the default) or `every`, the
+  bound to, `connection:<name>` (a connection the user declared), or none (`worklog`, a feature's
+  own use, is refused: the user sets the tracker's key in its settings); `project` `this` (the agent's project's alone, the default) or `every`, the
   entry a connection's server is given being every project's.
 - **An ask for a connection's server is every project's.** `connection` names the connection the
   entry is for: one the user declared, or one the asking agent's own request waiting for the
@@ -211,9 +259,9 @@ an entry to the vault, not a request with rules of its own.
   the vault already holds is refused, naming it: the agent uses it (when its project sees it) or
   asks under another name; an ask with `for` for an entry its project sees is the proposal of
   that use added to it (below), held for the user, never applied by itself; so is an ask with
-  `url` for such an entry, its URLs added to the entry's. An entry a feature of Flottille names and the project misses (today
-  the tracker's `worklog_token`, `docs/tickets.md`, "Logging time") keeps the feature's prefill:
-  its description and its use, the worklog.
+  `url` for such an entry, its URLs added to the entry's. A feature's key is never asked for: a
+  call refused for want of the tracker's key says the user sets it in the project's Settings,
+  Tracker.
 - **Offered with the refusal.** The call that needed the entry is refused as before, and the
   refusal says the entry may be asked for, with the call to make: `tickets log_time` with its
   name, a browser connection's `login` with its name and `for: "connection:<name>"`
@@ -235,8 +283,7 @@ an entry to the vault, not a request with rules of its own.
   host its secret goes to ("Goes to …", under the URL's field, bound or not, while the URL is the
   one asked) and **Remove the binding**: the user changes any field, types the secret and saves,
   with the checks of that form (a connection's entry refused for a URL login cannot read, in the
-  words of the ask's refusal, or plain `http` to another machine; the username required when the
-  feature that asked reads it, the worklog's), or closes it and nothing is stored. A save the
+  words of the ask's refusal, or plain `http` to another machine), or closes it and nothing is stored. A save the
   daemon refuses keeps every field as typed, **the secret included**, back in its masked field
   (held in the window's memory alone while the save runs, never stored, logged or shown), and the
   refusal folds away once a field changes. There is no second form.
@@ -265,8 +312,8 @@ differ.
   `name` is an entry the agent's project sees (another project's is no entry for it); each field
   given is its new value, an empty text clearing it: `url`, read as an ask reads it (refused when it
   is no `https` address, or `http` on this machine), `username`, `description`, `project` (`this`,
-  the agent's project alone, or `every`) and `for` (`worklog`, or `connection:<name>` for a
-  connection the user declared), one more use for the entry, which keeps those it has (the card
+  the agent's project alone, or `every`) and `for` (`connection:<name>` for a connection the user
+  declared), one more use for the entry, which keeps those it has (the card
   says them before → after; the tool never says them to the agent). A proposal that changes nothing is refused, and so is a second one
   for an entry while one waits.
 - **Never the secret.** The schema has no field for it and an argument it does not know is
@@ -305,9 +352,7 @@ daemon puts the secret where it goes itself (an HTTP header, a command's standar
 field), with `vault::secret`, which only a tool's own code calls and whose value never leaves that
 use. It never waits for the user: an item of a locked keyring is answered at once that the keyring
 is locked and the user must unlock it, and a keyring that does not answer within 3 seconds is
-answered the same. Its users: `tickets log_time` (`docs/tickets.md`, "Logging time"), with `worklog_edit` and `worklog_delete` ("Correcting a
-worklog"), `worklogs` and `fields` that read Jira's REST API with the same entry and `edit` with `fields`, `parent` or a milestone that
-writes through it (#1067), `web`'s calls of an API (`docs/tools.md`, "The web": `entry` names the entry, the daemon signs in with
+answered the same. Its users: `web`'s calls of an API (`docs/tools.md`, "The web": `entry` names the entry, the daemon signs in with
 HTTP Basic when it has a username, else as a bearer token, and only on the origin of its `url`
 (its scheme, host and port), `https` or `http` on this machine; an entry without a `url`, of another project or bound to
 another use is refused before anything is sent, and a missing one offers `vault ask`), and
@@ -361,10 +406,10 @@ row's **Share with…** (a dialog that lists the runners online), or `flottille 
   and is refused; it never overwrites it.
 - **Kept as any secret there.** The other machine checks the metadata first as its own Save
   would: the project is one of its own, the use (`for`) is one it knows and fits the entry, a
-  `connection:` entry's `url` is no plain `http` to another machine. A `worklog:<project>` entry
-  is refused until that project is there (`the vault entry jira is bound to the worklog of the
-  project app, which is not on this machine: add the project here first`), as is an entry of a
-  project it lacks. Then it masks the secret, writes it into its own keyring under the entry's
+  `connection:` entry's `url` is no plain `http` to another machine. An entry of a project it
+  lacks is refused (`the vault entry jira is the project app's, which is not on this machine: add
+  the project here first`), and so is a feature's own use (`worklog:<project>`), which is no
+  entry's. Then it masks the secret, writes it into its own keyring under the entry's
   name, and the metadata into its store, marked as shared from the machine it came from
   (`shared_from`, the row's `Shared from pc`); an agent there whose request for that entry was
   open is told, as when the user sets it. A store that refuses the write takes the secret back

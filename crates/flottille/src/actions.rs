@@ -350,7 +350,9 @@ pub async fn prepared(
     }
     if tool == "tickets" {
         let project = own(daemon, grant)?;
-        if let Some(why) = crate::tickets::unwritable(&project, args) {
+        if let Some(why) =
+            crate::tickets::unwritable(&project, crate::tickets::keyed(daemon, &project), args)
+        {
             return Err(Outcome::Refused(why));
         }
         // A link kind the site does not have, or a comment no agent posted, is refused before
@@ -550,7 +552,9 @@ pub async fn prepared(
             let call: ProjectCall = arguments(tool, args.clone())?;
             match call.action.as_str() {
                 "settings" => Ok(Vec::new()),
-                "set_settings" => settings_says(&project, &call),
+                "set_settings" => {
+                    settings_says(&project, crate::tickets::keyed(daemon, &project), &call)
+                }
                 "rules" | "about" => Ok(Vec::new()),
                 "set_rules" => rules_say(&project, &call),
                 "set_about" => {
@@ -1861,7 +1865,7 @@ async fn performed(
                     Ok(settings_text(&project, &settings))
                 }
                 "set_settings" => {
-                    settings_says(&project, &call)?;
+                    settings_says(&project, false, &call)?;
                     let tracker = match call.tracker {
                         Some(tracker) => tracker,
                         None => project.tracker.clone(),
@@ -2889,7 +2893,11 @@ fn whole_checkout(project: &Project, path: &str) -> bool {
 
 /// What a change of the settings does, in words, once each repository is the project's and each
 /// declaration can be used.
-fn settings_says(project: &Project, call: &ProjectCall) -> Result<Vec<String>, Outcome> {
+fn settings_says(
+    project: &Project,
+    keyed: bool,
+    call: &ProjectCall,
+) -> Result<Vec<String>, Outcome> {
     let mut says = Vec::new();
     for setting in call.repositories.iter().flatten() {
         if !project.repositories.iter().any(|r| r.path == setting.path) {
@@ -2934,10 +2942,9 @@ fn settings_says(project: &Project, call: &ProjectCall) -> Result<Vec<String>, O
                 .check()
                 .map_err(|error| Outcome::Refused(format!("refused: the tracker{error}")))?;
             says.push(format!("Set the tracker to {}", checked.said()));
-            if let Some((entry, site)) = newly_sent(project, &checked) {
+            if let Some(site) = newly_sent(project, &checked).filter(|_| keyed) {
                 says.push(format!(
-                    "Jira API access with it: the secret of the vault entry `{entry}` will be sent to \
-                     {site}"
+                    "Jira API access with it: the project's tracker key will be sent to {site}"
                 ));
             }
         }
@@ -2956,26 +2963,20 @@ fn settings_says(project: &Project, call: &ProjectCall) -> Result<Vec<String>, O
     Ok(says)
 }
 
-/// The worklog entry a tracker sends and where, when the project's tracker does not already
-/// send that entry there. The binding of a worklog entry is to the project's worklog, not to a
-/// host: the user approves where its secret goes.
-fn newly_sent<'a>(project: &Project, tracker: &'a ProjectTracker) -> Option<(&'a str, &'a str)> {
-    let ProjectTracker::Jira {
-        site,
-        worklog_token: Some(entry),
-        ..
-    } = tracker
-    else {
+/// The site a Jira tracker sends the project's tracker key to, when the project's tracker does
+/// not already send it there: the key is the tracker's, not a host's, and the user approves where
+/// it goes.
+fn newly_sent<'a>(project: &Project, tracker: &'a ProjectTracker) -> Option<&'a str> {
+    let ProjectTracker::Jira { site, .. } = tracker else {
         return None;
     };
-    let sent_already = matches!(&project.tracker, Some(ProjectTracker::Jira {
-        site: was, worklog_token: Some(had), ..
-    }) if was == site && had == entry);
-    (!sent_already).then_some((entry.as_str(), site.as_str()))
+    let sent_already =
+        matches!(&project.tracker, Some(ProjectTracker::Jira { site: was, .. }) if was == site);
+    (!sent_already).then_some(site.as_str())
 }
 
-/// Whether a change of the settings would send the worklog's token to another site, or name
-/// another entry for it: only the user allows it, in every mode, Full included, so that an agent
+/// Whether a change of the settings would send the tracker's key to another site: only the user
+/// allows it, in every mode, Full included, so that an agent
 /// never sends the user's token to a host it chose. A call that cannot be read is refused before.
 pub fn sends_a_worklog_token(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> bool {
     if family(tool, args) != Some("settings") {
@@ -2992,7 +2993,9 @@ pub fn sends_a_worklog_token(daemon: &Daemon, grant: &Grant, tool: &str, args: &
         return false;
     }
     // A project that cannot be read cannot say where the token goes already.
-    own(daemon, grant).map_or(true, |project| newly_sent(&project, &tracker).is_some())
+    own(daemon, grant).map_or(true, |project| {
+        newly_sent(&project, &tracker).is_some() && crate::tickets::keyed(daemon, &project)
+    })
 }
 
 /// Where a skill is: its path, or Flottille's data folder for a text.
@@ -3277,36 +3280,30 @@ mod tests {
         project.tracker = Some(ProjectTracker::Jira {
             site: "acme.atlassian.net".into(),
             projects: vec!["ABC".into()],
-            worklog_token: Some("jira-time".into()),
+            worklog_token: None,
         });
         let says = |tracker: Value| {
             let call = serde_json::from_value::<ProjectCall>(
                 json!({"action": "set_settings", "tracker": tracker}),
             )
             .unwrap();
-            settings_says(&project, &call).ok().unwrap().join("\n")
+            settings_says(&project, true, &call)
+                .ok()
+                .unwrap()
+                .join("\n")
         };
-        let goes = "the secret of the vault entry `jira-time` will be sent to";
+        let goes = "the project's tracker key will be sent to";
 
-        // Another host, the same entry: the user approves where the token goes.
+        // Another host: the user approves where the key goes.
         let moved = says(json!({"kind": "jira", "site": "elsewhere.atlassian.net",
-            "projects": ["ABC"], "worklog_token": "jira-time"}));
+            "projects": ["ABC"]}));
         assert!(
             moved.contains(&format!("{goes} elsewhere.atlassian.net")),
             "{moved}"
         );
-        // Another entry, the same host.
-        let swapped = says(json!({"kind": "jira", "site": "acme.atlassian.net",
-            "projects": ["ABC"], "worklog_token": "other-time"}));
-        assert!(
-            swapped.contains(
-                "the secret of the vault entry `other-time` will be sent to acme.atlassian.net"
-            ),
-            "{swapped}"
-        );
-        // The same host and entry, other projects: nothing new is sent anywhere.
+        // The same host, other projects: nothing new is sent anywhere.
         let same = says(json!({"kind": "jira", "site": "acme.atlassian.net",
-            "projects": ["ABC", "DEF"], "worklog_token": "jira-time"}));
+            "projects": ["ABC", "DEF"]}));
         assert!(!same.contains("will be sent to"), "{same}");
     }
 
@@ -3317,12 +3314,12 @@ mod tests {
 
         let only_a_path =
             call(json!({"action": "set_settings", "repositories": [{"path": "api"}]}));
-        assert!(settings_says(&project, &only_a_path).is_err());
+        assert!(settings_says(&project, false, &only_a_path).is_err());
 
         let lists = call(json!({"action": "set_settings", "repositories": [
             {"path": "api", "base": ["develop", "main"], "depends_on": []}]}));
         assert_eq!(
-            settings_says(&project, &lists).ok().unwrap(),
+            settings_says(&project, false, &lists).ok().unwrap(),
             [
                 "Set the base branches of api to develop, main",
                 "Make api depend on nothing"

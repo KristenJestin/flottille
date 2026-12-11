@@ -1773,6 +1773,12 @@ recreated.
   unfolds them; a message that arrives unfolds and fades in, what the page held when it opened is
   simply there. A picture sent in a message is read back (`agent.image`) and shown above its words,
   a placeholder fading into it.
+  **A message is Markdown** (#1794), the user's and the agent's, drawn from the text the daemon
+  sent (masked already, nothing else read): emphasis, code, lists, headings, quotes, links opened by
+  the system's handler, tables and code blocks that scroll sideways, a code block with **Copy**. A
+  block the window draws (a ` ```mermaid ` diagram, a ` ```chart `, a picture) is its source,
+  labelled with its kind. A message still arriving is drawn as it grows, a fence still open as code.
+  A long press copies the message's Markdown source (`Copied`).
   **It follows its end** (#1442): it opens on its last message and keeps it in sight as messages
   arrive and unfold, until the user drags it up; then nothing moves it, and **New messages** says
   what arrived below and brings them down. **A delivery is drawn as the window draws it**: the
@@ -2119,8 +2125,8 @@ core reads what each notice is about and the app draws it.
 - The copy is marked `shared from pc` on that machine; it is a copy, not kept in sync: sharing again
   from the same machine replaces it, never an entry that machine set up itself. A machine with no
   keyring refuses it, saying so.
-- An entry bound to a use (`for`) keeps it; a `worklog:<project>` entry needs that project on the
-  other machine.
+- An entry bound to a use (`for`) keeps it. A feature's key (the tracker's) is no entry and is
+  never shared: it is set on each machine in its feature's settings.
 - **Built (#832)**: `vault.share {name, machine}` (`protocol.md`), `flottille vault share <name>
   --machine <m>`, and Settings, Vault, a row's **Share with…**. How it is checked, and what it
   leaves where, is `vault.md`, "Shared with another machine".

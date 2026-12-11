@@ -110,9 +110,8 @@ fn on_jira_with_entry(user: &User) {
             "worklog_token": "jira-time"}),
     );
     user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": "an-api-token", "username": "dev@example.com",
-            "project": "app"}),
+        "key.set",
+        json!({"feature": "tracker:app", "secret": "an-api-token", "account": "dev@example.com"}),
     )
     .unwrap();
 }

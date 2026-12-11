@@ -246,57 +246,67 @@ fn an_action_of_an_agent_is_to_judge_and_a_change_of_the_tracker_is_base() {
     assert!(!file(&user).contains("[tracker]"));
 }
 
+/// The project's tracker Jira on `acme.atlassian.net`, its key set.
+fn jira_keyed(user: &User) {
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "tracker": {"kind": "jira", "site": "acme.atlassian.net", "projects": ["ABC"]}}),
+    )
+    .unwrap();
+    user.call(
+        "key.set",
+        json!({"feature": "tracker:app", "account": "dev@example.com",
+            "secret": "tr4cker-key-of-the-test"}),
+    )
+    .unwrap();
+}
+
 #[test]
-fn a_tracker_change_says_the_worklog_entry() {
+fn a_tracker_change_says_where_the_key_goes() {
     let user = User::with_fake_agent();
     project(&user);
+    jira_keyed(&user);
     let (_, mcp) = root(&user, None);
-    let jira = json!({"kind": "jira", "site": "acme.atlassian.net", "projects": ["ABC"],
-        "worklog_token": "other-token"});
+    let jira = json!({"kind": "jira", "site": "other.atlassian.net", "projects": ["ABC"]});
 
     let number = held(mcp.call(
         "project",
         json!({"action": "set_settings", "tracker": jira}),
     ));
-    // The user approves what is swapped, not only the site.
+    // The user approves where the key goes, not only the site.
     let says = request(&user, number)["says"].to_string();
-    assert!(says.contains("other-token"), "{says}");
-    assert!(says.contains("vault entry"), "{says}");
+    assert!(
+        says.contains("tracker key will be sent to other.atlassian.net"),
+        "{says}"
+    );
 }
 
 #[test]
-fn in_full_mode_changing_the_tracker_site_with_a_token_is_asked() {
+fn in_full_mode_changing_the_tracker_site_with_a_key_is_asked() {
     let user = User::with_fake_agent();
     project(&user);
-    let jira = |site: &str, projects: &[&str], token: &str| json!({"kind": "jira", "site": site, "projects": projects, "worklog_token": token});
-    user.call(
-        "project.set_settings",
-        json!({"name": "app", "tracker": jira("acme.atlassian.net", &["ABC"], "jira-time")}),
-    )
-    .unwrap();
+    jira_keyed(&user);
+    let jira =
+        |site: &str, projects: &[&str]| json!({"kind": "jira", "site": site, "projects": projects});
     let (id, mcp) = root(&user, None);
     cli(&user, &["agent", "mode", &id, "full"]).unwrap();
     let before = file(&user);
 
-    // Another host, or another entry, for the token: the user's word, even in Full.
-    for tracker in [
-        jira("evil.example", &["ABC"], "jira-time"),
-        jira("acme.atlassian.net", &["ABC"], "other-time"),
-    ] {
-        let number = held(mcp.call(
-            "project",
-            json!({"action": "set_settings", "tracker": tracker}),
-        ));
-        assert_eq!(request(&user, number)["class"], "base", "{tracker}");
-        let says = request(&user, number)["says"].to_string();
-        assert!(says.contains("will be sent to"), "{says}");
-        assert_eq!(file(&user), before);
-    }
-    // The same host and entry: Full lets it through at once.
+    // Another host for the key: the user's word, even in Full.
+    let number = held(mcp.call(
+        "project",
+        json!({"action": "set_settings", "tracker": jira("evil.example", &["ABC"])}),
+    ));
+    assert_eq!(request(&user, number)["class"], "base");
+    let says = request(&user, number)["says"].to_string();
+    assert!(says.contains("will be sent to"), "{says}");
+    assert_eq!(file(&user), before);
+    // The same host: Full lets it through at once.
     let said = done(mcp.call(
         "project",
         json!({"action": "set_settings",
-            "tracker": jira("acme.atlassian.net", &["ABC", "DEF"], "jira-time")}),
+            "tracker": jira("acme.atlassian.net", &["ABC", "DEF"])}),
     ));
     assert!(said.contains("Saved."), "{said}");
     assert!(file(&user).contains("DEF"), "{}", file(&user));

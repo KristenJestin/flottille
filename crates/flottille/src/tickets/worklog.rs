@@ -26,7 +26,6 @@ use crate::forge::masked;
 use crate::mcp::Outcome;
 use crate::place::Place;
 use crate::session_read::{form, shown_date};
-use crate::vault;
 
 /// What a call to the site may take, from the connection to the last byte.
 fn worklog_time() -> Duration {
@@ -109,16 +108,16 @@ fn given<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 
 /// Why a time cannot be logged on the project's tracker, before anyone is asked: GitHub has no
 /// time tracking, a Jira tracker names no entry for it, and a duration or a start is wrong.
-pub fn unwritable(tracker: &ProjectTracker, args: &Value) -> Option<String> {
-    let worklog_token = match tracker {
+pub fn unwritable(tracker: &ProjectTracker, keyed: bool, args: &Value) -> Option<String> {
+    match tracker {
         ProjectTracker::Github { .. } => {
             return Some(
                 "refused: tickets log_time is for Jira: GitHub issues have no time tracking".into(),
             );
         }
-        ProjectTracker::Jira { worklog_token, .. } => worklog_token,
-    };
-    if worklog_token.is_none() {
+        ProjectTracker::Jira { .. } => {}
+    }
+    if !keyed {
         return Some(no_entry());
     }
     // Named, never the workspace's read at execution: the card says the ticket the user allows.
@@ -147,16 +146,21 @@ pub fn unwritable(tracker: &ProjectTracker, args: &Value) -> Option<String> {
 /// Why a worklog cannot be changed or deleted, before anyone is asked: GitHub has no worklogs,
 /// a Jira tracker names no entry, the work item or the worklog is not named, and an edit changes
 /// nothing or gives a duration or a start that is wrong.
-pub fn unwritable_change(tracker: &ProjectTracker, action: &str, args: &Value) -> Option<String> {
-    let worklog_token = match tracker {
+pub fn unwritable_change(
+    tracker: &ProjectTracker,
+    keyed: bool,
+    action: &str,
+    args: &Value,
+) -> Option<String> {
+    match tracker {
         ProjectTracker::Github { .. } => {
             return Some(format!(
                 "refused: tickets {action} is for Jira: GitHub has no worklogs"
             ));
         }
-        ProjectTracker::Jira { worklog_token, .. } => worklog_token,
-    };
-    if worklog_token.is_none() {
+        ProjectTracker::Jira { .. } => {}
+    }
+    if !keyed {
         return Some(no_entry());
     }
     if given(args, "ticket").is_none() {
@@ -204,7 +208,7 @@ pub fn unwritable_change(tracker: &ProjectTracker, action: &str, args: &Value) -
 /// The worklog an edit or a delete is about, as Jira has it now, with the site's calls signed by
 /// the project's entry: refused when it is not the token's own account's.
 async fn found<'a>(
-    daemon: &Daemon,
+    daemon: &'a Daemon,
     project: &Project,
     site: &'a str,
     key: &Key,
@@ -261,14 +265,12 @@ pub async fn change_says(
     if action == "worklog_delete" {
         return Ok(vec![
             format!("It deletes the worklog {id} of {key}: {was}"),
-            format!("It goes through Jira's API with the vault entry {entry}"),
+            format!("It goes through Jira's API with {entry}"),
         ]);
     }
     let change = changes(args)?;
     Ok(vec![
-        format!(
-            "It changes the worklog {id} of {key}, through Jira's API with the vault entry {entry}"
-        ),
+        format!("It changes the worklog {id} of {key}, through Jira's API with {entry}"),
         format!("It is now: {was}"),
         format!(
             "It becomes: {}",
@@ -314,7 +316,8 @@ pub async fn change(daemon: &Daemon, project: &Project, asked: &TicketsCall, key
     };
     let args = json!({"action": asked.action, "ticket": asked.ticket, "worklog": asked.worklog,
         "duration": asked.duration, "started": asked.started, "comment": asked.comment});
-    if let Some(why) = unwritable_change(tracker, &asked.action, &args) {
+    let keyed = crate::feature_keys::has(daemon, &flottille_core::vault::tracker(&project.name));
+    if let Some(why) = unwritable_change(tracker, keyed, &asked.action, &args) {
         return Outcome::Refused(why + "; nothing was written");
     }
     let id = asked.worklog.as_deref().map(str::trim).unwrap_or_default();
@@ -377,14 +380,11 @@ pub(super) fn through_api(args: &Value) -> bool {
         || args["remove_milestone"] == true
 }
 
-/// Why such an edit cannot be done before anyone is asked: a Jira tracker names no entry for it.
+/// Why such an edit cannot be done before anyone is asked: a Jira tracker has no key for it.
 /// None is no leave to skip the other checks of the call.
-pub(super) fn unwritable_edit(tracker: &ProjectTracker) -> Option<String> {
+pub(super) fn unwritable_edit(tracker: &ProjectTracker, keyed: bool) -> Option<String> {
     match tracker {
-        ProjectTracker::Jira {
-            worklog_token: None,
-            ..
-        } => Some(edit_no_entry()),
+        ProjectTracker::Jira { .. } if !keyed => Some(edit_no_entry()),
         _ => None,
     }
 }
@@ -396,22 +396,19 @@ fn edit_no_entry() -> String {
     )
 }
 
-/// The refusal of a Jira tracker that names no Jira API vault entry (the one that serves worklogs,
-/// replies, mentions and the people search), and how to set one.
+/// The refusal of a Jira tracker that has no key (the one that serves worklogs, replies,
+/// mentions and the people search), and how to set one.
 pub(super) fn no_entry() -> String {
     no_entry_to("log time with", "logs time")
 }
 
-/// The same refusal for another use of the entry: `to` completes "no Jira API vault entry to …", `never`
+/// The same refusal for another use of the key: `to` completes "no tracker key to …", `never`
 /// is what Flottille never does with a sign-in it was not given.
 pub(super) fn no_entry_to(to: &str, never: &str) -> String {
     format!(
-        "refused: this project names no Jira API vault entry to {to}: the user chooses one \
-         in the project's Settings, Tracker, Jira API access (the window offers the way), or creates one \
-         (vault ask, or flottille vault set <name> --username <their Jira account e-mail>, the secret \
-         being a Jira API token) and writes its name in the project's file, [tracker] \
-         worklog_token = \"<name>\"; Flottille never {never} with a sign-in it was not \
-         given"
+        "refused: this project has no tracker key to {to}: the user sets it in the project's \
+         Settings, Tracker, Key (a Jira API token, with their Jira account's e-mail; the window \
+         offers the way); Flottille never {never} with a sign-in it was not given"
     )
 }
 
@@ -432,7 +429,7 @@ pub fn says(
         let key = given(args, "ticket").map_or_else(String::new, |key| format!(" of {key}"));
         return Ok(vec![format!(
             "It changes the work item's fields, parent or fix version{key} through Jira's API, \
-             with the vault entry {entry}"
+             with {entry}"
         )]);
     }
     if args["action"] != "log_time" {
@@ -461,57 +458,39 @@ pub fn says(
     )])
 }
 
-/// The vault entry the project's tracker names: its name, its account and the moment it was last
-/// set (read together, so that a secret read after it is not of a later entry). Seen by the
-/// project, or the refusal that says it is not.
+/// What the cards call the key the tracker's calls are signed with.
+pub(super) const TRACKER_KEY: &str = "the project's tracker key";
+
+/// The tracker's key of the project (`docs/vault.md`, "Feature keys"): what the cards call it,
+/// its account and the moment it was last set (read together, so that a secret read after it is
+/// not of a later key), or the refusal that says how to set it.
 pub(super) fn entry_of(
     daemon: &Daemon,
     project: &Project,
 ) -> Result<(String, String, u64), String> {
-    let Some(ProjectTracker::Jira {
-        worklog_token: Some(name),
-        ..
-    }) = &project.tracker
-    else {
-        return Err("this project names no Jira API vault entry to log time with".into());
-    };
-    let entries = daemon
-        .read(|store| store.vault_entries())
-        .map_err(|error| error.to_string())?;
-    let entry = entries
-        .iter()
-        .find(|entry| &entry.name == name && entry.seen_by(&project.name));
-    // An entry bound to another use is no entry for the worklog, whoever names it.
-    if let Some(entry) = entry {
-        entry
-            .usable_for(&flottille_core::vault::worklog(&project.name))
-            .map_err(|why| {
-                format!(
-                    "refused: {why}: the user chooses another entry in the project's Settings, \
-                     Tracker"
-                )
-            })?;
+    if !matches!(project.tracker, Some(ProjectTracker::Jira { .. })) {
+        return Err("this project's tracker is not Jira".into());
     }
-    let Some(entry) = entry else {
-        return Err(format!(
-            "refused: the project's worklog_token names the vault entry {name}, and the vault \
-             has none of that name for this project: the user creates it in Settings, Vault \
-             (or flottille vault set {name} --username <their Jira account e-mail>) or chooses \
-             another in the project's Settings, Tracker, or its file's [tracker]{}",
-            vault::offer(daemon, project, name)
-        ));
-    };
-    match entry
-        .username
+    let feature = flottille_core::vault::tracker(&project.name);
+    let key = daemon
+        .read(|store| store.feature_keys())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|key| key.feature == feature)
+        .ok_or_else(no_entry)?;
+    match key
+        .account
         .as_deref()
         .map(str::trim)
-        .filter(|u| !u.is_empty())
+        .filter(|a| !a.is_empty())
     {
-        Some(account) => Ok((name.clone(), account.to_owned(), entry.updated_at)),
-        None => Err(format!(
-            "refused: the vault entry {name} has no username, and Jira's API takes the account's \
-             e-mail with the token: the user sets it again in Settings, Vault (or with --username)"
-        )),
+        Some(account) => Ok((TRACKER_KEY.to_owned(), account.to_owned(), key.updated_at)),
+        None => Err(
+            "refused: the project's tracker key has no account, and Jira's API takes the \
+             account's e-mail with the token: the user sets it in the project's Settings, \
+             Tracker"
+                .into(),
+        ),
     }
 }
 
@@ -550,19 +529,13 @@ pub async fn log_time(
             flottille_core::store::now_ms().saturating_sub(seconds * 1000)
         }
     };
-    let (name, account) = match entry_of(daemon, project) {
-        Ok((name, account, _)) => (name, account),
+    let account = match entry_of(daemon, project) {
+        Ok((_, account, _)) => account,
         Err(why) => return Outcome::Refused(why + nothing),
     };
-    let secret = match vault::secret(
-        daemon,
-        &project.name,
-        &flottille_core::vault::worklog(&project.name),
-        &name,
-    )
-    .await
-    {
-        Ok(secret) => secret,
+    let feature = flottille_core::vault::tracker(&project.name);
+    let secret = match crate::feature_keys::secret(daemon, &feature).await {
+        Ok((_, secret)) => secret,
         Err(why) => return Outcome::Refused(format!("refused: {why}{nothing}")),
     };
     let mut body = json!({"timeSpent": duration, "started": jira_time(started)});
@@ -595,6 +568,10 @@ pub async fn log_time(
         Err(why) => return Outcome::Failed(why),
     };
     let answer = tokio::time::timeout(worklog_time(), post(&url, &authorization, &body)).await;
+    // The setting says beside the key whether Jira took it the last time.
+    if let Ok(Ok((status, _))) = &answer {
+        crate::feature_keys::heard(daemon, &feature, *status);
+    }
     // Whatever the site said, the token is not in it as far as anything of ours goes.
     let clean = |text: &str| {
         masked(

@@ -179,14 +179,14 @@ impl RepositoryForge {
 pub enum ProjectTracker {
     /// The issues of one repository of the project, by its path; its forge is declared GitHub.
     Github { repository: String },
-    /// Jira Cloud on `site` (`example.atlassian.net`), its tickets in these projects only.
-    /// `worklog_token` names the entry of the vault (`docs/vault.md`) whose secret and username
-    /// log time on a work item (`docs/tickets.md`, "Logging time"): the name only, never the
-    /// secret.
+    /// Jira Cloud on `site` (`example.atlassian.net`), its tickets in these projects only. Its
+    /// Jira API token is the tracker's key (`docs/vault.md`, "Feature keys"), never in the file.
+    /// `worklog_token`, the vault entry a version before #1808 named for it, is only read: the
+    /// upgrade makes the key from that entry, and the next write of the file leaves it out.
     Jira {
         site: String,
         projects: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing)]
         worklog_token: Option<String>,
     },
 }
@@ -245,20 +245,8 @@ impl ProjectTracker {
     pub fn said(&self) -> String {
         match self {
             ProjectTracker::Github { repository } => format!("GitHub issues of {repository}"),
-            // The entry too: it picks the credentials a worklog is sent with, and a card that left
-            // it out would let a change of it go through unseen.
-            ProjectTracker::Jira {
-                site,
-                projects,
-                worklog_token,
-            } => {
-                let said = format!("Jira on {site} ({})", projects.join(", "));
-                match worklog_token {
-                    Some(entry) => {
-                        format!("{said}, Jira API access with the vault entry `{entry}`")
-                    }
-                    None => said,
-                }
+            ProjectTracker::Jira { site, projects, .. } => {
+                format!("Jira on {site} ({})", projects.join(", "))
             }
         }
     }
@@ -591,20 +579,20 @@ mod tests {
     }
 
     #[test]
-    fn a_tracker_change_says_the_worklog_entry() {
-        let mut jira = ProjectTracker::Jira {
+    fn the_entry_a_former_version_named_is_read_and_never_written_again() {
+        let jira = ProjectTracker::Jira {
             site: "example.atlassian.net".into(),
             projects: vec!["ABC".into()],
-            worklog_token: None,
+            worklog_token: Some("jira-time".into()),
         };
+        // The key is the tracker's, in no file and no card.
         assert_eq!(jira.said(), "Jira on example.atlassian.net (ABC)");
-        if let ProjectTracker::Jira { worklog_token, .. } = &mut jira {
-            *worklog_token = Some("jira-time".into());
-        }
-        assert_eq!(
-            jira.said(),
-            "Jira on example.atlassian.net (ABC), Jira API access with the vault entry `jira-time`"
-        );
+        let written = serde_json::to_value(&jira).unwrap();
+        assert!(written.get("worklog_token").is_none(), "{written}");
+        let read: ProjectTracker = serde_json::from_value(serde_json::json!({"kind": "jira",
+            "site": "example.atlassian.net", "projects": ["ABC"], "worklog_token": "jira-time"}))
+        .unwrap();
+        assert_eq!(read, jira);
     }
 
     #[test]

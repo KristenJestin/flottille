@@ -1184,6 +1184,22 @@ const MIGRATIONS: &[&str] = &[
     -- scan of every agent for each one it reaches (#1744).
     CREATE INDEX agents_by_launcher ON agents (launched_by);
 ",
+    "
+    -- The keys of Flottille's own features (#1808, `docs/vault.md`, \"Feature keys\"): their
+    -- metadata only, their secrets the keyring's.
+    CREATE TABLE feature_keys (
+        feature    TEXT PRIMARY KEY,
+        account    TEXT,
+        updated_at INTEGER NOT NULL,
+        refused    INTEGER NOT NULL DEFAULT 0,
+        moved_from TEXT,
+        made_from  TEXT,
+        -- The entries the upgrade left in the vault, one a line, until the window said so.
+        left       TEXT
+    ) STRICT;
+    -- The features the upgrade is done for: a key removed afterwards is never made again.
+    CREATE TABLE features_upgraded (feature TEXT PRIMARY KEY) STRICT;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -2415,6 +2431,19 @@ impl Store {
         )?;
         let rows = statement.query_map(params![agent, name, limit as u64], event_row)?;
         rows.map(|row| row?).collect()
+    }
+
+    /// Whether a turn of the agent ended normally: one that did not end `interrupted`, `failed`
+    /// or `cancelled`.
+    pub fn has_finished_a_turn(&self, agent: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.turn_ended' \
+             AND coalesce(json_extract(e.data, '$.stop_reason'), '') \
+             NOT IN ('interrupted', 'failed', 'cancelled'))",
+            params![agent],
+            |row| row.get(0),
+        )?)
     }
 
     /// The last event named `name` of each of `agents` that has one: [`Store::last_agent_events`]
@@ -3836,6 +3865,88 @@ impl Store {
             &transaction,
             "agent.quota",
             json!({"agent": agent, "limited": false, "why": why}),
+        )?;
+        transaction.commit()?;
+        Ok((true, Some(event)))
+    }
+
+    /// The keys of Flottille's features, by feature.
+    pub fn feature_keys(&self) -> Result<Vec<crate::vault::FeatureKey>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT feature, account, updated_at, refused, moved_from, made_from, left \
+             FROM feature_keys ORDER BY feature",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(crate::vault::FeatureKey {
+                feature: row.get(0)?,
+                account: row.get(1)?,
+                updated_at: row.get(2)?,
+                refused: row.get::<_, i64>(3)? != 0,
+                moved_from: row.get(4)?,
+                made_from: row.get(5)?,
+                left: uses_read(row.get(6)?),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps `key`, in place of the one of its feature, with its `key.changed` event: the
+    /// feature, never a secret.
+    pub fn put_feature_key(&mut self, key: &crate::vault::FeatureKey) -> Result<((), Event)> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO feature_keys \
+             (feature, account, updated_at, refused, moved_from, made_from, left) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (feature) DO UPDATE SET \
+             account = ?2, updated_at = ?3, refused = ?4, moved_from = ?5, made_from = ?6, \
+             left = ?7",
+            params![
+                key.feature,
+                key.account,
+                key.updated_at,
+                i64::from(key.refused),
+                key.moved_from,
+                key.made_from,
+                uses_kept(&key.left)
+            ],
+        )?;
+        let event = append_event(&transaction, "key.changed", json!({"feature": key.feature}))?;
+        transaction.commit()?;
+        Ok(((), event))
+    }
+
+    /// The features the upgrade to feature keys is done for (#1808).
+    pub fn features_upgraded(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT feature FROM features_upgraded")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The upgrade is done for `feature`.
+    pub fn feature_upgraded(&mut self, feature: &str) -> Result<((), Option<Event>)> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO features_upgraded (feature) VALUES (?1)",
+            params![feature],
+        )?;
+        Ok(((), None))
+    }
+
+    /// Forgets the key of `feature`, with its `key.changed` event; `None` when there was none.
+    pub fn remove_feature_key(&mut self, feature: &str) -> Result<(bool, Option<Event>)> {
+        let transaction = self.connection.transaction()?;
+        let removed = transaction.execute(
+            "DELETE FROM feature_keys WHERE feature = ?1",
+            params![feature],
+        )?;
+        if removed == 0 {
+            return Ok((false, None));
+        }
+        let event = append_event(
+            &transaction,
+            "key.changed",
+            json!({"feature": feature, "removed": true}),
         )?;
         transaction.commit()?;
         Ok((true, Some(event)))
