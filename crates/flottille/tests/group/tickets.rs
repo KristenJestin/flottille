@@ -7,6 +7,8 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+#[path = "../outside_incidents.rs"]
+mod outside_incidents;
 #[path = "../project_command.rs"]
 mod project_command;
 #[path = "../projects.rs"]
