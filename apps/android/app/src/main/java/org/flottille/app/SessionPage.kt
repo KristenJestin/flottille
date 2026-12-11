@@ -763,7 +763,7 @@ private fun ConversationList(
 private fun MessageView(phone: Phone, key: SessionKey, entry: Entry, id: String) {
     val palette = LocalPalette.current
     if (entry.kind != "user") {
-        Label(entry.text, style = Type.Body.copy(lineHeight = 22.sp), modifier = Modifier.fillMaxWidth().testTag("entry:$id"))
+        Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"))
         return
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -777,7 +777,7 @@ private fun MessageView(phone: Phone, key: SessionKey, entry: Entry, id: String)
             ) {
                 // Each picture sent sits inside the bubble of its message, above its words.
                 entry.images.forEach { name -> PictureView(phone, key, name) }
-                if (entry.text.isNotEmpty()) Label(entry.text)
+                if (entry.text.isNotEmpty()) Markdown(entry.text)
             }
         }
     }
