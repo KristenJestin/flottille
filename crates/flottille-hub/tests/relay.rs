@@ -669,3 +669,37 @@ async fn a_phone_that_did_not_ask_for_notices_is_told_none() {
     let told = notices_within(&mut older, Duration::from_millis(500)).await;
     assert!(told.is_empty(), "{told:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_whose_session_opens_later_is_told_what_was_told_and_not_dismissed() {
+    let place = Place::new().await;
+    let other = Notice {
+        notification: 8,
+        ..request_notice()
+    };
+    let dismissed = Notice {
+        kind: NoticeKind::Dismissed,
+        ..request_notice()
+    };
+    // 7 told then dismissed, 8 told, before the phone's session is open.
+    for notice in [request_notice(), other.clone(), dismissed.clone()] {
+        place.pc_session.ask(Ask::Notify { notice }).await.unwrap();
+    }
+    let mut pixel = phone(&place, &device_key(4), "pixel", true).await;
+    let later = Notice {
+        notification: 9,
+        ..request_notice()
+    };
+    place
+        .pc_session
+        .ask(Ask::Notify {
+            notice: later.clone(),
+        })
+        .await
+        .unwrap();
+
+    // The dismissal in place of 7, then 8, then what came after: each once.
+    let told = notices_within(&mut pixel, Duration::from_secs(2)).await;
+    let from = place.pc_machine.public();
+    assert_eq!(told, [(from, other), (from, dismissed), (from, later)]);
+}

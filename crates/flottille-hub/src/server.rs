@@ -14,7 +14,10 @@
 //!
 //! What a runner's machine asks to tell the user's phones (`Ask::Notify`: a kind and ids) goes to
 //! every member's session that asked for the notices (`Ask::About`'s `notices`, which the app
-//! says), said to be from that machine (`docs/remote.md`, "Notifications"); nothing of it is kept.
+//! says), said to be from that machine (`docs/remote.md`, "Notifications"). The hub keeps the
+//! notices told, `NOTICES_KEPT` at most and `NOTICE_KEPT_FOR` each, a dismissal in place of what
+//! it dismisses, and sends them to each session as soon as it asks for the notices: a phone whose
+//! session ended learns what it missed when it comes back, and drops what it already handled.
 //!
 //! The values of all machines (`Ask::Share`, `docs/remote.md`, "Settings for all machines") are
 //! kept, the latest of each name, as the machines sealed them: the hub checks the sealing
@@ -46,15 +49,15 @@
 //! `ARRIVAL_WAIT` for the TLS handshake and the hub's, and `PAIR_IDLE` from its start a pairing's
 //! session. When the process runs out of file descriptors, it waits before it accepts again.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flottille_link::{
-    Ask, Facts, Hello, HubSession, KEEPALIVE, LinkPacket, MemberList, Notice, PresenceOf,
-    PublicKey, Role, ToDevice, arrive,
+    Ask, Facts, Hello, HubSession, KEEPALIVE, LinkPacket, MemberList, Notice, NoticeKind,
+    PresenceOf, PublicKey, Role, ToDevice, arrive,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -90,6 +93,10 @@ const LONGEST_ACCEPT_WAIT: Duration = Duration::from_secs(1);
 /// The notices that may wait for a session to send them on: past them, a slow phone misses the
 /// oldest.
 const NOTICES_WAITING: usize = 64;
+/// The notices kept for the sessions to come, and how long each, in seconds: a phone away for a
+/// night still learns what waits for the user.
+const NOTICES_KEPT: usize = 256;
+const NOTICE_KEPT_FOR: u64 = 24 * 60 * 60;
 
 /// How long a connection that came in may take for its TLS handshake and the hub's together: a
 /// device needs a few round trips, a stranger that says nothing holds its place no longer.
@@ -126,9 +133,11 @@ struct Shared<C: Clock> {
     waits: Waits,
     /// The sessions the links between devices go through.
     relay: Relay,
-    /// What the runners' machines tell the user's phones, each with the machine's key: every
-    /// session hears it, and a phone's sends it on.
-    notices: broadcast::Sender<(PublicKey, Notice)>,
+    /// What the runners' machines tell the user's phones, each numbered and with the machine's
+    /// key: every session hears it, and a phone's sends it on.
+    notices: broadcast::Sender<(u64, PublicKey, Notice)>,
+    /// The notices told, for the sessions that ask for them later.
+    kept: Mutex<Kept>,
     /// The URL a pair code holds unless its command gives one: `--public-url`, else the address
     /// the hub listens on; `None` when that one is no address another device dials (`0.0.0.0`, the
     /// loopback): a code that holds it would pair nothing, and says so when it is asked for.
@@ -200,6 +209,7 @@ pub fn serve_with<C: Clock + Send + 'static>(
         waits,
         relay,
         notices: broadcast::channel(NOTICES_WAITING).0,
+        kept: Mutex::default(),
         url: Mutex::new(url),
     });
     let (stop, stopping) = watch::channel(false);
@@ -480,6 +490,9 @@ async fn run<C: Clock + Send + 'static>(
     let mut notices = shared.notices.subscribe();
     // Whether this session asked for the notices (`Ask::About`).
     let mut takes_notices = false;
+    // The number of the first notice of the broadcast this session sends: those before were sent
+    // from the kept ones.
+    let mut notices_from = 0;
     // Whether this session asked for the values of all machines (`Ask::Shared`).
     let mut takes_shared = false;
     // Every session is told when this one closes, once it is no longer open to the links: this is
@@ -596,7 +609,8 @@ async fn run<C: Clock + Send + 'static>(
                     .err()
                     .map(|error| error.to_string());
                 // Said once a session; a phone of before never says it, and is sent none.
-                takes_notices |= asks_notices && refused.is_none();
+                let starts_notices = asks_notices && refused.is_none() && !takes_notices;
+                takes_notices |= starts_notices;
                 if asks_shared && refused.is_none() && !takes_shared {
                     takes_shared = true;
                     stale = true;
@@ -605,10 +619,24 @@ async fn run<C: Clock + Send + 'static>(
                 if session.send(&answer).await.is_err() {
                     return "it closed the connection".to_owned();
                 }
+                if starts_notices {
+                    // What was told before, then from the broadcast only what comes after it.
+                    let now = shared.hub.lock().unwrap().clock.now();
+                    let (kept, next) = shared.kept.lock().unwrap().all(now);
+                    notices_from = next;
+                    if member_of(&shared.hub.lock().unwrap(), &device, paired.as_ref()).is_some() {
+                        for (from, notice) in kept {
+                            if let Err(error) = session.send(&ToDevice::Notice { from, notice }).await {
+                                return error.to_string();
+                            }
+                        }
+                    }
+                }
             }
             told = notices.recv() => {
-                let Ok((from, notice)) = told else { continue };
+                let Ok((number, from, notice)) = told else { continue };
                 if !takes_notices
+                    || number < notices_from
                     || member_of(&shared.hub.lock().unwrap(), &device, paired.as_ref()).is_none()
                 {
                     continue;
@@ -632,6 +660,45 @@ async fn run<C: Clock + Send + 'static>(
                 return "the hub stops".to_owned();
             }
         }
+    }
+}
+
+/// The notices told, the oldest first, for the sessions that ask for them later.
+#[derive(Default)]
+struct Kept {
+    /// The number the next notice takes.
+    next: u64,
+    /// Each with its number, when it was told (the hub's clock, in seconds) and its machine.
+    notices: VecDeque<(u64, u64, PublicKey, Notice)>,
+}
+
+impl Kept {
+    /// `notice` of the machine `from`, told at `now`: its number. A dismissal takes the place of
+    /// what it dismisses, so that a phone that never had it is never told it.
+    fn keep(&mut self, now: u64, from: PublicKey, notice: Notice) -> u64 {
+        if notice.kind == NoticeKind::Dismissed {
+            self.notices
+                .retain(|(_, _, by, kept)| (*by, kept.notification) != (from, notice.notification));
+        }
+        let number = self.next;
+        self.next += 1;
+        self.notices.push_back((number, now, from, notice));
+        if self.notices.len() > NOTICES_KEPT {
+            self.notices.pop_front();
+        }
+        number
+    }
+
+    /// The notices still kept at `now`, in order, and the number of the next.
+    fn all(&mut self, now: u64) -> (Vec<(PublicKey, Notice)>, u64) {
+        self.notices
+            .retain(|(_, at, _, _)| now.saturating_sub(*at) < NOTICE_KEPT_FOR);
+        let all = self
+            .notices
+            .iter()
+            .map(|(_, _, from, notice)| (*from, notice.clone()))
+            .collect();
+        (all, self.next)
     }
 }
 
@@ -751,10 +818,15 @@ fn handle<C: Clock>(
                 .members()
                 .and_then(|members| members.by_machine(device))
                 .is_some_and(|member| member.role == Role::Runner);
+            let now = hub.clock.now();
             drop(hub);
             return match runner {
                 true => {
-                    let _ = shared.notices.send((*device, notice));
+                    // Kept and sent under one lock: a session that takes the kept ones misses
+                    // none and is sent none twice.
+                    let mut kept = shared.kept.lock().unwrap();
+                    let number = kept.keep(now, *device, notice.clone());
+                    let _ = shared.notices.send((number, *device, notice));
                     Ok(())
                 }
                 false => Err(HubError(
@@ -920,4 +992,42 @@ fn devices<C: Clock>(hub: &Hub<C>) -> Value {
 /// Until `stopping` says so; nothing held of it, so that a `select!` holding it stays `Send`.
 async fn stopped(stopping: &mut tokio::sync::watch::Receiver<bool>) {
     let _ = stopping.wait_for(|stop| *stop).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(kind: NoticeKind, notification: u64) -> Notice {
+        Notice {
+            kind,
+            notification,
+            session: None,
+        }
+    }
+
+    fn runner() -> PublicKey {
+        flottille_link::DeviceKey::make().unwrap().public()
+    }
+
+    #[test]
+    fn the_notices_kept_are_the_newest_256() {
+        let (mut kept, runner) = (Kept::default(), runner());
+        for notification in 0..300 {
+            kept.keep(1_000, runner, told(NoticeKind::Report, notification));
+        }
+        let (all, next) = kept.all(1_000);
+        assert_eq!(next, 300);
+        let numbers: Vec<u64> = all.iter().map(|(_, notice)| notice.notification).collect();
+        assert_eq!(numbers, (44..300).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_notice_is_kept_a_day() {
+        let (mut kept, runner) = (Kept::default(), runner());
+        kept.keep(1_000, runner, told(NoticeKind::Request, 1));
+        kept.keep(2_000, runner, told(NoticeKind::Request, 2));
+        let (all, _) = kept.all(1_000 + NOTICE_KEPT_FOR);
+        assert_eq!(all, [(runner, told(NoticeKind::Request, 2))]);
+    }
 }

@@ -3841,3 +3841,212 @@ async fn a_hub_that_drops_the_phone_at_once_is_dialled_with_growing_waits() {
     drop(phone);
     place.served.stop().await;
 }
+
+/// The rows `numbers` of the runner's notification centre, each a request that waits for the user:
+/// what the phone reads back of a notice.
+fn requests_in_the_centre(runner: &Runner, numbers: &[u64]) {
+    let rows: Vec<Value> = numbers
+        .iter()
+        .map(|number| {
+            json!({"id": number, "at": 1, "kind": "request", "session": "a1", "project": "app",
+                "workspace": null, "title": format!("Request #{number} waits for you"),
+                "excerpt": "Run make", "read_at": null, "resolved": false, "needs_you": true,
+                "request": number})
+        })
+        .collect();
+    runner.answer(
+        "notifications.list",
+        json!({"notifications": rows, "unread": {"needs_you": numbers.len(), "new": 0}}),
+    );
+}
+
+/// The numbers of the notices the view holds.
+fn noticed(view: &ViewState) -> Vec<u64> {
+    view.notices
+        .iter()
+        .map(|notice| notice.notification)
+        .collect()
+}
+
+/// The road cut, then mended once the runner told `notices` meanwhile: the phone back, its runner
+/// linked again.
+async fn away_while(place: &Place, road: &Road, phone: &Core, notices: &[Value]) {
+    road.cut();
+    until(phone, "reconnecting said", reconnecting).await;
+    for notice in notices {
+        place.runner.notify(notice.clone()).await;
+    }
+    road.mend();
+    phone.network_changed();
+    until(phone, "the hub reached again", |view| {
+        view.hub.is_empty()
+            && !view.reconnecting
+            && view
+                .machines
+                .iter()
+                .any(|machine| machine.name == "server" && machine.online)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_made_while_the_phone_was_disconnected_is_notified_once_it_reconnects() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    requests_in_the_centre(&place.runner, &[12]);
+    away_while(
+        &place,
+        &road,
+        &phone,
+        &[json!({"kind": "request", "notification": 12, "session": "a1"})],
+    )
+    .await;
+    let view = until(&phone, "the missed notice in the view", |view| {
+        noticed(view) == [12]
+    })
+    .await;
+    assert_eq!(view.notices[0].title, "Request #12 waits for you");
+    assert_eq!(view.notices[0].request, 12);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_answered_at_the_desk_meanwhile_is_not_notified() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    requests_in_the_centre(&place.runner, &[12, 13]);
+    // 12 is told, then answered at the desk, while the phone is away; 13 still waits.
+    away_while(
+        &place,
+        &road,
+        &phone,
+        &[
+            json!({"kind": "request", "notification": 12, "session": "a1"}),
+            json!({"kind": "dismissed", "notification": 12, "session": "a1"}),
+            json!({"kind": "request", "notification": 13, "session": "a1"}),
+        ],
+    )
+    .await;
+    until(&phone, "13 in the view", |view| noticed(view).contains(&13)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(noticed(&phone.view()), [13]);
+    // Never read back: the phone did not handle it at all.
+    let read: Vec<Value> = place
+        .runner
+        .taken("notifications.list")
+        .iter()
+        .map(|took| serde_json::from_str(took.0["signed"]["params"].as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(read, [json!({"after": 12, "limit": 1})]);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_is_never_shown_twice_after_several_reconnects() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    requests_in_the_centre(&place.runner, &[12, 13, 14, 15]);
+    place
+        .runner
+        .notify(json!({"kind": "request", "notification": 12, "session": "a1"}))
+        .await;
+    until(&phone, "12 in the view", |view| noticed(view) == [12]).await;
+    // 13 is told while the phone is away; then the session ends twice more.
+    away_while(
+        &place,
+        &road,
+        &phone,
+        &[json!({"kind": "request", "notification": 13, "session": "a1"})],
+    )
+    .await;
+    until(&phone, "13 in the view", |view| noticed(view) == [12, 13]).await;
+    away_while(&place, &road, &phone, &[]).await;
+    away_while(&place, &road, &phone, &[]).await;
+    place
+        .runner
+        .notify(json!({"kind": "request", "notification": 14, "session": "a1"}))
+        .await;
+    until(&phone, "14 in the view", |view| {
+        noticed(view) == [12, 13, 14]
+    })
+    .await;
+    // Each read back once: none handled again.
+    assert_eq!(place.runner.taken("notifications.list").len(), 3);
+
+    // The app is gone and starts again: what it handled before is not shown again.
+    phone.disconnect();
+    drop(phone);
+    let phone = place.phone();
+    connected(&phone, Arc::new(Taken::default()), &place.runner).await;
+    place
+        .runner
+        .notify(json!({"kind": "request", "notification": 15, "session": "a1"}))
+        .await;
+    until(&phone, "15 in the view", |view| noticed(view).contains(&15)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(noticed(&phone.view()), [15]);
+    assert_eq!(place.runner.taken("notifications.list").len(), 4);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_answered_at_the_desk_whose_dismissal_was_lost_is_not_shown_once_back() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    // 12 was answered at the desk, and its dismissal never reached the hub (the runner's session
+    // to it was down, or the runner started again): only its row says so. 13 still waits.
+    place.runner.answer(
+        "notifications.list",
+        json!({"notifications": [
+            {"id": 12, "at": 1, "kind": "request", "session": "a1", "project": "app",
+                "workspace": null, "title": "Request #12 waits for you", "excerpt": "Run make",
+                "read_at": 2, "resolved": true, "needs_you": true, "request": 12},
+            {"id": 13, "at": 1, "kind": "request", "session": "a1", "project": "app",
+                "workspace": null, "title": "Request #13 waits for you", "excerpt": "Run make",
+                "read_at": null, "resolved": false, "needs_you": true, "request": 13},
+        ], "unread": {"needs_you": 1, "new": 0}}),
+    );
+    away_while(
+        &place,
+        &road,
+        &phone,
+        &[
+            json!({"kind": "request", "notification": 12, "session": "a1"}),
+            json!({"kind": "request", "notification": 13, "session": "a1"}),
+        ],
+    )
+    .await;
+    until(&phone, "13 in the view", |view| noticed(view).contains(&13)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(noticed(&phone.view()), [13]);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_whose_row_could_not_be_read_is_read_again_when_the_hub_sends_it_again() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    requests_in_the_centre(&place.runner, &[12]);
+    place
+        .runner
+        .refuse("notifications.list", "the store is busy");
+    place
+        .runner
+        .notify(json!({"kind": "request", "notification": 12, "session": "a1"}))
+        .await;
+    until(&phone, "12 in the view, unread", |view| {
+        noticed(view) == [12]
+    })
+    .await;
+    // The runner reads its centre again; the session to the hub ends and comes back.
+    place
+        .runner
+        .refusals
+        .lock()
+        .unwrap()
+        .remove("notifications.list");
+    away_while(&place, &road, &phone, &[]).await;
+    let view = until(&phone, "12 read back", |view| {
+        view.notices
+            .iter()
+            .any(|notice| notice.title == "Request #12 waits for you")
+    })
+    .await;
+    assert_eq!(noticed(&view), [12]);
+    place.served.stop().await;
+}

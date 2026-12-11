@@ -30,6 +30,7 @@ pub mod findings;
 pub mod glyphs;
 pub mod group_name;
 pub mod hidden_projects;
+pub mod highlight;
 pub mod history;
 pub mod inline_pictures;
 pub mod instance;
