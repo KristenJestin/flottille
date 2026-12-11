@@ -2271,6 +2271,40 @@ pub(super) fn page_of(text: &str) -> (Option<String>, Option<String>) {
     (url, title)
 }
 
+/// The tabs `browser_tabs` with `list` says (#1801), in its order: one line each, `- 0: (current)
+/// [title](address)`, the current one marked. A server that says only the page (`- Page URL:`)
+/// has that one tab.
+pub(super) fn tabs_of(text: &str) -> Vec<super::views::Listed> {
+    let listed: Vec<super::views::Listed> = text
+        .lines()
+        .filter_map(|line| {
+            let (number, rest) = line.trim().strip_prefix("- ")?.split_once(": ")?;
+            number.parse::<usize>().ok()?;
+            let (current, rest) = match rest.strip_prefix("(current) ") {
+                Some(rest) => (true, rest),
+                None => (false, rest),
+            };
+            let (title, url) = rest.strip_prefix('[')?.rsplit_once("](")?;
+            Some(super::views::Listed {
+                url: url.strip_suffix(')')?.to_owned(),
+                title: title.to_owned(),
+                current,
+            })
+        })
+        .collect();
+    if !listed.is_empty() {
+        return listed;
+    }
+    match page_of(text) {
+        (Some(url), title) => vec![super::views::Listed {
+            url,
+            title: title.unwrap_or_default(),
+            current: true,
+        }],
+        _ => Vec::new(),
+    }
+}
+
 /// What an answer of the server's gives as its result: the text of its `### Result` section,
 /// without the fence around it, read as JSON when it is (a string that holds JSON read again).
 pub(super) fn result_of(text: &str) -> Option<Value> {
@@ -3463,6 +3497,35 @@ mod tests {
                 Some("Shop".into())
             )
         );
+    }
+
+    #[test]
+    fn every_tab_is_read_from_the_list_the_current_one_marked() {
+        let tabs = "### Result\n- 0: [Other](https://a.test/)\n- 1: (current) [Shop [new]](https://shop.example.test/b)\n";
+        let listed = tabs_of(tabs);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            (
+                listed[0].url.as_str(),
+                listed[0].title.as_str(),
+                listed[0].current
+            ),
+            ("https://a.test/", "Other", false)
+        );
+        assert_eq!(
+            (
+                listed[1].url.as_str(),
+                listed[1].title.as_str(),
+                listed[1].current
+            ),
+            ("https://shop.example.test/b", "Shop [new]", true)
+        );
+        // A server that says the page alone has that one tab.
+        let page =
+            tabs_of("### Page\n- Page URL: https://shop.example.test/a\n- Page Title: Shop\n");
+        assert_eq!(page.len(), 1);
+        assert!(page[0].current);
+        assert!(tabs_of("### Result\nNo open tabs.").is_empty());
     }
 
     #[test]

@@ -50,11 +50,113 @@ pub struct Card {
     /// Its larger view is live (#1734): a browser of Playwright MCP's. Agent-browser's shows its
     /// pictures.
     pub live: bool,
+    /// Its tabs, in the browser's order (#1801): each page the agent has open, the one it acts
+    /// in marked `current`. The card's own title, address and picture are the current tab's.
+    /// None for agent-browser's, whose view is one page.
+    pub tabs: Vec<Tab>,
+    /// The id the next tab opened takes.
+    next_tab: u64,
     /// Its opening was said (`connection.browser` with `listed`).
     announced: bool,
 }
 
+/// A tab of a browser, as the window shows it: its own card under its browser's line.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tab {
+    /// Its id, the daemon's own, kept while the tab is open: Playwright MCP numbers its tabs by
+    /// their place, which moves when one before closes.
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    /// The agent acts in it now.
+    pub current: bool,
+    pub picture: Option<String>,
+    pub size: Option<(u32, u32)>,
+    pub changed_at: Option<u64>,
+    pub why: Option<String>,
+}
+
+impl Tab {
+    fn json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "title": self.title,
+            "url": self.url,
+            "current": self.current,
+            "picture": self.picture,
+            "width": self.size.map(|(width, _)| width),
+            "height": self.size.map(|(_, height)| height),
+            "changed_at": self.changed_at,
+            "why": self.why,
+        })
+    }
+}
+
+/// A tab as the server lists it: its address, its title, and whether it is the current one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub url: String,
+    pub title: String,
+    pub current: bool,
+}
+
+/// The tabs `listed` given the ids of `before`, the card's tabs at the last look: a tab keeps its
+/// id, its picture and when it changed. Playwright adds a tab at the end of its list and takes a
+/// closed one out of it: with as many tabs as before each is the one at its place (one that moved
+/// to another address navigated); with fewer, those before whose address none listed at their
+/// place has are the ones that closed; with more, the new ones are those past the end.
+pub fn matched(before: &[Tab], listed: Vec<Listed>, next: &mut u64) -> Vec<Tab> {
+    let mut closed = before.len().saturating_sub(listed.len());
+    let mut kept = before.iter().peekable();
+    listed
+        .into_iter()
+        .map(|tab| {
+            while closed > 0
+                && let Some(old) = kept.peek()
+                && old.url != tab.url
+            {
+                kept.next();
+                closed -= 1;
+            }
+            let mut matched = match kept.next() {
+                Some(old) => old.clone(),
+                None => {
+                    *next += 1;
+                    Tab {
+                        id: *next,
+                        ..Tab::default()
+                    }
+                }
+            };
+            // Another address is another page: its picture is no longer that tab's.
+            if matched.url != tab.url {
+                matched.picture = None;
+                matched.size = None;
+            }
+            matched.url = tab.url;
+            matched.title = tab.title;
+            matched.current = tab.current;
+            matched
+        })
+        .collect()
+}
+
 impl Card {
+    /// Its tabs as `listed` says them now, each keeping its id.
+    pub fn listed(&mut self, listed: Vec<Listed>) {
+        self.tabs = matched(&self.tabs, listed, &mut self.next_tab);
+    }
+
+    /// The tab the agent acts in.
+    pub fn current_tab(&mut self) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.current)
+    }
+
+    /// The place of the tab `id` among the browser's pages.
+    pub fn tab_index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
     pub fn json(&self, name: &str) -> Value {
         json!({
             "name": name,
@@ -69,6 +171,7 @@ impl Card {
             "why": self.why,
             "lost": self.lost,
             "live": self.live,
+            "tabs": self.tabs.iter().map(Tab::json).collect::<Vec<_>>(),
             "agents": self.agents,
             "roots": self.roots,
         })
@@ -290,6 +393,54 @@ mod tests {
             .unwrap();
         assert!(!blank(&bytes.into_inner()));
         assert!(!blank(b"not a picture"));
+    }
+
+    fn listed(tabs: &[(&str, bool)]) -> Vec<Listed> {
+        tabs.iter()
+            .map(|(url, current)| Listed {
+                url: (*url).to_owned(),
+                title: String::new(),
+                current: *current,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tab_keeps_its_id_while_others_open_and_close() {
+        let mut next = 0;
+        let one = matched(&[], listed(&[("a", true)]), &mut next);
+        let two = matched(&one, listed(&[("a", false), ("b", true)]), &mut next);
+        assert_eq!(two[0].id, one[0].id);
+        assert_ne!(two[1].id, one[0].id);
+        let three = matched(
+            &two,
+            listed(&[("a", false), ("b", false), ("c", true)]),
+            &mut next,
+        );
+        // The first closed: the others keep theirs.
+        let left = matched(&three, listed(&[("b", false), ("c", true)]), &mut next);
+        assert_eq!(
+            left.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            vec![three[1].id, three[2].id]
+        );
+        // The one in the middle closed.
+        let left = matched(&three, listed(&[("a", false), ("c", true)]), &mut next);
+        assert_eq!(
+            left.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            vec![three[0].id, three[2].id]
+        );
+    }
+
+    #[test]
+    fn a_tab_that_navigates_keeps_its_id_and_loses_its_picture() {
+        let mut next = 0;
+        let mut one = matched(&[], listed(&[("a", true)]), &mut next);
+        one[0].picture = Some("picture".into());
+        let moved = matched(&one, listed(&[("b", true)]), &mut next);
+        assert_eq!(moved[0].id, one[0].id);
+        assert_eq!(moved[0].picture, None);
+        let same = matched(&one, listed(&[("a", true)]), &mut next);
+        assert_eq!(same[0].picture.as_deref(), Some("picture"));
     }
 
     #[test]
