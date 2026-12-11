@@ -2284,11 +2284,21 @@ pub(super) fn tabs_of(text: &str) -> Vec<super::views::Listed> {
                 Some(rest) => (true, rest),
                 None => (false, rest),
             };
-            let (title, url) = rest.strip_prefix('[')?.rsplit_once("](")?;
+            // A tab whose page crashed says so after its link: it is a tab all the same.
+            let rest = rest.trim_end();
+            let rest = rest.strip_suffix(" [crashed]").unwrap_or(rest);
+            // A line of the list is never dropped, whatever it says: the tabs after it would
+            // take the places of others.
+            let (title, url) = rest
+                .strip_prefix('[')
+                .and_then(|rest| rest.rsplit_once("]("))
+                .and_then(|(title, url)| Some((title, url.strip_suffix(')')?)))
+                .unwrap_or(("", rest));
             Some(super::views::Listed {
-                url: url.strip_suffix(')')?.to_owned(),
+                url: url.to_owned(),
                 title: title.to_owned(),
                 current,
+                id: None,
             })
         })
         .collect();
@@ -2300,6 +2310,7 @@ pub(super) fn tabs_of(text: &str) -> Vec<super::views::Listed> {
             url,
             title: title.unwrap_or_default(),
             current: true,
+            id: None,
         }],
         _ => Vec::new(),
     }
@@ -3526,6 +3537,20 @@ mod tests {
         assert_eq!(page.len(), 1);
         assert!(page[0].current);
         assert!(tabs_of("### Result\nNo open tabs.").is_empty());
+    }
+
+    #[test]
+    fn a_crashed_tab_keeps_its_place_in_the_list() {
+        let tabs = "### Result\n- 0: [Shop](https://a.test/) [crashed]\n- 1: (current) [Help](https://a.test/help)\n- 2: something else\n";
+        let listed = tabs_of(tabs);
+        assert_eq!(listed.len(), 3);
+        assert_eq!(
+            (listed[0].url.as_str(), listed[0].title.as_str()),
+            ("https://a.test/", "Shop")
+        );
+        assert!(listed[1].current);
+        assert_eq!(listed[1].url, "https://a.test/help");
+        assert_eq!(listed[2].url, "something else");
     }
 
     #[test]

@@ -2744,6 +2744,14 @@ const SETTLED: &str = "async (page) => { \
         setTimeout(look, 50); setTimeout(done, 2000); \
     })).catch(() => {}); \
     return 'settled'; }";
+/// What the daemon runs in the server to tell its tabs apart (its own call, never the agent's):
+/// each page of the context marked once with an id of its own on Playwright's page object, which
+/// lives as long as the page, then the ids in the order `browser_tabs` lists them (#1801).
+const MARKED: &str = "async (page) => { const context = page.context(); \
+    context.__flottilleTabs = context.__flottilleTabs || 0; \
+    return JSON.stringify(context.pages().map((each) => { \
+        if (!each.__flottilleTab) { each.__flottilleTab = ++context.__flottilleTabs; } \
+        return each.__flottilleTab; })); }";
 /// The longest the wait for the page to settle may hold the browser's turn.
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 /// How long the daemon waits before it looks again at a page that was still blank.
@@ -2916,7 +2924,7 @@ async fn refreshed(
         Some(place) => crate::mcp::masked(&text, place),
         None => flottille_core::secrets::mask(&text, &std::env::vars_os().collect()),
     };
-    let listed: Vec<super::views::Listed> = said
+    let mut listed: Vec<super::views::Listed> = said
         .as_deref()
         .map(super::adapters::tabs_of)
         .unwrap_or_default()
@@ -2925,16 +2933,35 @@ async fn refreshed(
             url: mask(tab.url),
             title: mask(tab.title),
             current: tab.current,
+            id: None,
         })
         .collect();
+    // Each page marked with an id of the daemon's own, on the server's page object itself, in
+    // the list's order: a tab is the same page whatever closed or opened between two looks.
+    if live && !listed.is_empty() {
+        let marks = own_call(running, "browser_run_code_unsafe", json!({"code": MARKED}))
+            .await
+            .as_ref()
+            .and_then(said_by)
+            .and_then(|said| super::adapters::result_of(&said))
+            .and_then(|marks| serde_json::from_value::<Vec<u64>>(marks).ok());
+        if let Some(marks) = marks.filter(|marks| marks.len() == listed.len()) {
+            for (tab, id) in listed.iter_mut().zip(marks) {
+                tab.id = Some(id);
+            }
+        }
+    }
     let mut shots = Vec::new();
+    // The background tabs whose picture was tried at their address, taken or not.
+    let mut tried = Vec::new();
     if live && !listed.is_empty() {
         let mut card = views.card(name, session).unwrap_or_default();
         card.listed(listed.clone());
         for (index, tab) in card.tabs.iter().enumerate() {
-            if tab.current || tab.picture.is_some() {
+            if tab.current || tab.picture.is_some() || tab.tried.as_ref() == Some(&tab.url) {
                 continue;
             }
+            tried.push(index);
             let code = format!(
                 "async (page) => {{ const tab = page.context().pages()[{index}]; \
                  if (!tab) {{ return null; }} \
@@ -3019,6 +3046,11 @@ async fn refreshed(
                 card.listed(listed);
             }
             // Under the turn: the tabs are those the pictures were taken of, in that order.
+            for index in tried {
+                if let Some(tab) = card.tabs.get_mut(index) {
+                    tab.tried = Some(tab.url.clone());
+                }
+            }
             for (index, (picture, size)) in shots {
                 if let Some(tab) = card.tabs.get_mut(index)
                     && tab.picture.is_none()
