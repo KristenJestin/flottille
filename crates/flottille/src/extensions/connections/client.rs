@@ -1936,6 +1936,16 @@ pub async fn call(
         }
         _ => None,
     };
+    // An action on the tabs themselves (a new one, a switch, a close, the list) does not act in
+    // the tab that was current: what it opens is its own, the rest is not.
+    let on_tabs = match agent_browser {
+        true => action.starts_with("agent_browser_tab_"),
+        false => action == "browser_tabs",
+    };
+    let opened = opened.map(|before| Before {
+        current: before.current.filter(|_| !on_tabs),
+        ..before
+    });
     // A cut that ended no call (an event stream that went on after it) is not this call's.
     running.cut.take();
     let answered = tokio::time::timeout(

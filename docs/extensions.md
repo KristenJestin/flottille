@@ -1148,8 +1148,10 @@ when unsure it records more of them, never fewer: too many only delay a close, t
 a tab another agent or the user still uses. An agent acted in each tab opened while its action
 ran (by the action, a popup it caused, or the user or the browser meanwhile: the daemon cannot
 tell them apart) and in the tab its action went to, the one current before it (agents of
-Playwright MCP navigate the current tab, so a tab another agent opened becomes theirs too; a tab
-the browser falls back to once the agent's closes is not the agent's). Under the action's turn
+Playwright MCP navigate the current tab, so a tab another agent opened becomes theirs too). An
+action on the tabs themselves (a new one, a switch, a close, their list: `browser_tabs`,
+agent-browser's `tab_*`) goes to no tab that was there: what it opens is its own, and a tab the
+browser falls back to once it closes the agent's is not the agent's. Under the action's turn
 the daemon reads which tabs are open before it, and which one is current, and again in the look
 after it. A tab no agent acted in (the user's, in a shown browser, or one the browser opened
 alone between actions) is no one's, as is a popup that opens after the action's look, until an
