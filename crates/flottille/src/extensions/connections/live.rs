@@ -103,6 +103,8 @@ struct Stream {
     started_at: Mutex<Option<Value>>,
     /// The windows that read it, by the id each gives, and when each last did.
     viewers: Mutex<HashMap<String, Instant>>,
+    /// The tab it streams, by its id (#1801): `None` for the page the agent last opened.
+    tab: Mutex<Option<u64>>,
     /// Asks its task to end the helper's process at once (its own `Child`, never a pid that may
     /// be another's), and is told once it is ended.
     kill: mpsc::UnboundedSender<oneshot::Sender<()>>,
@@ -176,14 +178,37 @@ impl Streams {
     }
 }
 
-/// `connection.browser_frame {name, session?, after?}`: the newest frame of the browser, once it
-/// is newer than `after` (the `seq` of the last one the window has), waiting [`WAIT`] at most;
+/// The place among the browser's pages of its tab `tab` (#1801), as its card lists them: what
+/// the helper finds the page by. `None` for no tab asked.
+fn tab_place(
+    daemon: &Daemon,
+    name: &str,
+    session: &str,
+    tab: Option<u64>,
+) -> Result<Option<usize>, String> {
+    let Some(tab) = tab else {
+        return Ok(None);
+    };
+    daemon
+        .extensions
+        .connections
+        .views
+        .card(name, session)
+        .and_then(|card| card.tab_index(tab))
+        .map(Some)
+        .ok_or_else(|| format!("no tab {tab} of the browser of {name} is open"))
+}
+
+/// `connection.browser_frame {name, session?, tab?, after?}`: the newest frame of the browser, once
+/// it is newer than `after` (the `seq` of the last one the window has), waiting [`WAIT`] at most;
 /// with none newer, the same `seq` and no picture. The first read starts the stream; a stream
-/// nobody read for a while ends.
+/// nobody read for a while ends. `tab` streams that tab of the browser (#1801), whichever the
+/// agent acts in: the helper watches its page and never selects it.
 pub async fn frame(
     daemon: &Arc<Daemon>,
     name: &str,
     session: &str,
+    tab: Option<u64>,
     after: Option<u64>,
     viewer: &str,
 ) -> Result<Value, String> {
@@ -191,6 +216,7 @@ pub async fn frame(
     if views.card(name, session).is_none() {
         return Err(format!("no browser of {name} is open"));
     }
+    let place = tab_place(daemon, name, session, tab)?;
     // Agent-browser's browser shows its pictures: the live view is Playwright MCP's.
     if super::client::drives_agent_browser(daemon, name) {
         return Err(format!(
@@ -201,6 +227,21 @@ pub async fn frame(
     let key = super::adapters::browser_key(name, session);
     let stream = streamed(daemon, name, session, &key)?;
     *stream.read_at.lock().unwrap() = Instant::now();
+    // Another tab asked: the helper streams its page from now on, and the frame of the one before
+    // is no longer the view's.
+    if let Some(place) = place {
+        let before = stream.tab.lock().unwrap().replace(tab.unwrap_or_default());
+        if before != tab {
+            stream.seen.send_modify(|seen| seen.frame = None);
+            played_in_time(
+                daemon,
+                &key,
+                &stream,
+                json!({"verb": "watch", "index": place}),
+            )
+            .await?;
+        }
+    }
     stream
         .viewers
         .lock()
@@ -226,6 +267,7 @@ pub async fn frame(
     Ok(json!({
         "name": name,
         "session": session,
+        "tab": tab,
         "seq": seen.seq,
         "picture": frame.as_ref().map(|frame| &*frame.picture),
         "width": frame.as_ref().map(|frame| frame.width),
@@ -245,10 +287,17 @@ pub async fn input(
     daemon: &Arc<Daemon>,
     name: &str,
     session: &str,
+    tab: Option<u64>,
     input: &Value,
     viewer: &str,
 ) -> Result<Value, String> {
-    let verb = verb(input)?;
+    let mut verb = verb(input)?;
+    // The page of the tab the view shows (#1801), by its place among the browser's pages.
+    if verb["verb"] != "end"
+        && let Some(place) = tab_place(daemon, name, session, tab)?
+    {
+        verb["index"] = json!(place);
+    }
     let key = super::adapters::browser_key(name, session);
     let lives = &daemon.extensions.connections.lives;
     let answered = json!({"name": name, "session": session});
@@ -336,7 +385,14 @@ fn typed_in_parts(verb: Value) -> Vec<Value> {
     let chars: Vec<char> = text.chars().collect();
     chars
         .chunks(TYPED)
-        .map(|part| json!({"verb": "type", "text": part.iter().collect::<String>()}))
+        .map(|part| {
+            let mut typed = json!({"verb": "type", "text": part.iter().collect::<String>()});
+            // Each part in the page of the tab the view shows.
+            if !verb["index"].is_null() {
+                typed["index"] = verb["index"].clone();
+            }
+            typed
+        })
         .collect()
 }
 
@@ -543,6 +599,7 @@ fn streamed(
         read_at: Mutex::new(Instant::now()),
         started_at: Mutex::new(None),
         viewers: Mutex::new(HashMap::new()),
+        tab: Mutex::new(None),
         kill,
         task: task.abort_handle(),
     });

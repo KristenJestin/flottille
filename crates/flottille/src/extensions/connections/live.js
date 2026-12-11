@@ -12,7 +12,10 @@
 // `unsupported` when the user's Playwright has no screencast. Its verbs carry coordinates, keys
 // and text, never code: there is no verb that runs a script, and nothing read from stdin is ever
 // evaluated. `ready` says the page's size as the helper found it; `restore` sets the size the
-// daemon gives, the page's own from before the first view (which the daemon keeps).
+// daemon gives, the page's own from before the first view (which the daemon keeps), to each page
+// the view resized. `watch` streams the page at `index` among the browser's pages (a tab, #1801),
+// and a verb's `index` plays it in that page: neither selects a tab of Playwright MCP's, whose
+// current tab stays the agent's.
 'use strict';
 
 const { createRequire } = require('module');
@@ -50,6 +53,10 @@ async function main() {
   const context = browser.contexts()[0];
   if (!context) throw new Error('the browser has no context');
   let page = null;
+  // The page a `watch` asked, while it is open; else the view follows the last one opened.
+  let watched = null;
+  // The pages the view resized, which `restore` gives back their size.
+  const resized = new Set();
   let dialog = null;
   let streaming = null;
   // The verb being played, whose `done` a dialog it opens says at once.
@@ -87,6 +94,7 @@ async function main() {
     });
     next.on('filechooser', () => say({ filechooser: true }));
     next.on('close', () => {
+      if (watched === next) watched = null;
       if (streaming === next) {
         streaming = null;
         current();
@@ -102,10 +110,10 @@ async function main() {
     });
   }
 
-  // The page the agent acts in: the last one opened that is still open.
+  // The page the view shows: the one watched, else the last one opened that is still open.
   function current() {
     const pages = context.pages().filter((p) => !p.isClosed());
-    page = pages[pages.length - 1] || null;
+    page = watched && !watched.isClosed() ? watched : pages[pages.length - 1] || null;
     stream(page).catch((error) => say({ error: String(error && error.message) }));
   }
   context.on('page', () => current());
@@ -160,7 +168,35 @@ async function main() {
     closed(open);
   }
 
+  // The page at `index` among the browser's pages, else the one the view shows.
+  function target(asked) {
+    if (typeof asked.index !== 'number') return page;
+    return context.pages()[asked.index] || null;
+  }
+
   async function verb(asked) {
+    if (asked.verb === 'watch') {
+      watched = target(asked);
+      current();
+      return;
+    }
+    if (asked.verb === 'restore') {
+      // No view watches any more: each page it resized gets back its own size, which the daemon
+      // gives (under the browser's turn).
+      const size = asked.size;
+      const pages = [...resized].filter((p) => !p.isClosed());
+      resized.clear();
+      if (!size || typeof size !== 'object') return;
+      const shown = target({});
+      for (const each of pages.length ? pages : shown ? [shown] : []) {
+        await each.setViewportSize({
+          width: Math.round(number(size.width)),
+          height: Math.round(number(size.height)),
+        });
+      }
+      return;
+    }
+    const page = target(asked);
     if (!page || page.isClosed()) return;
     const x = number(asked.x);
     const y = number(asked.y);
@@ -182,17 +218,8 @@ async function main() {
         return page.keyboard.type(String(asked.text));
       case 'insert':
         return page.keyboard.insertText(String(asked.text));
-      case 'restore':
-        // No view watches any more: the page gets back its own size, which the daemon gives
-        // (under the browser's turn).
-        if (asked.size && typeof asked.size === 'object') {
-          return page.setViewportSize({
-            width: Math.round(number(asked.size.width)),
-            height: Math.round(number(asked.size.height)),
-          });
-        }
-        return;
       case 'resize':
+        resized.add(page);
         return page.setViewportSize({ width: Math.round(number(asked.width)), height: Math.round(number(asked.height)) });
       case 'still': {
         // The page settled: one picture at the device's scale, sharp.
