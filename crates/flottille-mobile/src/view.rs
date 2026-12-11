@@ -25,6 +25,9 @@ pub struct ViewState {
     /// The hub's state: empty while the session is open, else what happened (`the hub is
     /// unreachable since 22:14`).
     pub hub: String,
+    /// Whether the phone dials its hub again: `hub` says why the last session or dial failed. A hub
+    /// that refused the phone is not dialled again: `hub` says the refusal alone.
+    pub reconnecting: bool,
     pub machines: Vec<MachineView>,
     /// The members of the user's list, in the order they were added: this device among them.
     pub members: Vec<MemberView>,
@@ -327,6 +330,7 @@ pub(crate) struct View {
     role: String,
     name: String,
     hub: String,
+    reconnecting: bool,
     /// The runners, in the list's order, with whether each is linked.
     machines: Vec<MachineView>,
     members: Vec<MemberView>,
@@ -563,8 +567,16 @@ impl View {
         self.say("this phone was removed from the user's hub: pair it again".to_owned());
     }
 
+    /// The hub's session is open (`hub` empty), or will not be dialled again, for `hub`.
     pub(crate) fn hub(&mut self, hub: &str) {
         hub.clone_into(&mut self.hub);
+        self.reconnecting = false;
+    }
+
+    /// The hub's session ended, or could not be made, for `why`: the phone dials it again.
+    pub(crate) fn reconnecting(&mut self, why: &str) {
+        why.clone_into(&mut self.hub);
+        self.reconnecting = true;
     }
 
     /// A tunnel the phone holds.
@@ -1214,6 +1226,7 @@ impl View {
             role: self.role.clone(),
             name: self.name.clone(),
             hub: self.hub.clone(),
+            reconnecting: self.reconnecting,
             machines: self.machines.clone(),
             members: self.members.clone(),
             projects,
