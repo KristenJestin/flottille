@@ -80,6 +80,11 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
     implementation("com.google.zxing:core:3.5.3")
+    // Markdown (#1794): CommonMark's parser with GitHub's tables and strikethrough, pure Java, about
+    // 260 KB; the app draws its blocks with its own tokens (it has no Material to theme a renderer with).
+    implementation("org.commonmark:commonmark:0.33.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.33.0")
+    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.33.0")
 
     testImplementation(compose)
     testImplementation("androidx.compose.ui:ui-test-junit4")
