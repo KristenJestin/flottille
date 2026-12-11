@@ -53,7 +53,7 @@
 //! | `{"mcp": {"tool": "fs_list", "arguments": {}, "id": "a"}}` | the same, announced first by an `assistant` message with the `tool_use` and handed to the server as `claudecode/toolUseId` (the id made of the process number and `a`); `"unseen": true` leaves the announcement out |
 //! | `{"permission": {"tool": "Bash", "input": {}}}` | a `can_use_tool` control request, the answer recorded |
 //! | `{"compaction": true}` | a `compacting` status, then a `compact_boundary` |
-//! | `{"retry": true}` | an `api_retry` message: the provider is overloaded |
+//! | `{"retry": true}` | an `api_retry` message: the provider is overloaded (`{"retry": "rate_limit"}`: that error instead) |
 //! | `{"limit": "five_hour"}` | a `rate_limit_event` rejected for that limit, then the synthetic message Claude Code writes, with its `error`; the result is an error with its text |
 //! | `{"garbage": true}` | a line on its output that is not UTF-8 |
 //! | `{"context": 45000}` | the input tokens the following messages count, so the context in use: 100 by default |
@@ -474,7 +474,7 @@ impl Fake {
                 self.send(
                     json!({"type": "system", "subtype": "api_retry", "session_id": self.session,
                     "attempt": 1, "max_retries": 10, "retry_delay_ms": 500, "error_status": 529,
-                    "error": "overloaded"}),
+                    "error": step["retry"].as_str().unwrap_or("overloaded")}),
                 );
             } else if let Some(kind) = step["limit"].as_str() {
                 self.send(

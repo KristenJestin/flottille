@@ -600,6 +600,16 @@ not keep it. `machine` (its name), `launch`, `kind` (the delivery's kind, or the
 `unkept` (why this machine did not keep it: as many messages wait for that machine as may, or the
 delivery is too long; `null` otherwise). The inbox lists it, of kind `dropped`.
 
+### `incident.opened`, `incident.resolved`
+
+An outside service's status page listed an incident the daemon did not know open, or no longer
+lists one it did (`docs/tools.md`, "An outside service's incident"). `service` (the daemon's key:
+`jira`, `bitbucket`, `github`, `anthropic`, `openai`), `name` (whose it is: `Atlassian`) and
+`incident`: its `id`, `name`, `status` (Statuspage's word: `investigating`, `identified`,
+`monitoring`), `started_at` (ms, or `null`), `excerpt` (`<name> · <status> since 09:57`) and
+`link`, its page. The notification centre makes a row of kind `incident` of the first and resolves
+it with the second. A page that does not answer changes nothing.
+
 ### `tunnel.opened`, `tunnel.closed`
 
 A tunnel to a run's port of another machine opened, or ended (`docs/remote.md`, "Tunnels"). Said by

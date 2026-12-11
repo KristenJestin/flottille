@@ -6,6 +6,7 @@
 pub mod claude_drops;
 pub mod desktop;
 pub mod mcp;
+pub mod status_pages;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

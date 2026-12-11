@@ -6757,6 +6757,7 @@ fn exception_row(agent: &str, row: &rusqlite::Row) -> rusqlite::Result<Exception
 
 fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
     let kind: String = row.get(2)?;
+    let source: String = row.get(10)?;
     Ok(Notification {
         id: row.get(0)?,
         at: row.get(1)?,
@@ -6769,10 +6770,12 @@ fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
         excerpt: row.get(7)?,
         read_at: row.get(8)?,
         resolved: row.get::<_, i64>(9)? != 0,
-        request: row
-            .get::<_, String>(10)?
+        request: source
             .strip_prefix("request:")
             .and_then(|number| number.parse().ok()),
+        link: source
+            .strip_prefix(notification::INCIDENT)
+            .map(str::to_owned),
     })
 }
 
