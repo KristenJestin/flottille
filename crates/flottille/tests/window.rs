@@ -3219,7 +3219,7 @@ fn ended_children_leave_the_panel(cx: &mut TestAppContext) {
         assert!(window.try_find(format!("rail-ended-{lead}")).is_none());
     });
     assert_eq!(
-        page.read_with(cx, |p, cx| p.rail().read(cx).rows()),
+        page.read_with(cx, |p, cx| p.rail().read(cx).rows(cx)),
         [
             RailRow::Agent(lead.clone()),
             RailRow::Agent(running.clone())

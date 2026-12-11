@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Told when the network changes: the hub, dialled again, is dialled at once. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Open in browser keeps a tunnel with a foreground service, which says so in a notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

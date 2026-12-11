@@ -72,6 +72,9 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** How many holds of the connection are on (`keepConnected`). */
     var holds = 0
 
+    /** How many times Android said the network changed. */
+    var networkChanges = 0
+
     private fun refuse(method: String) {
         refusals[method]?.let { throw PhoneException(it, gone = method in gone) }
     }
@@ -165,6 +168,10 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     }
 
     override fun isLocal(url: String): Boolean = Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
+
+    override fun networkChanged() {
+        networkChanges += 1
+    }
 
     override fun keepConnected(): AutoCloseable {
         holds += 1

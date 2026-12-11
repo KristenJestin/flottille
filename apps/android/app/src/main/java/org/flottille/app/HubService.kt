@@ -30,14 +30,17 @@ import org.flottille.core.PhoneView
  * Keeps the phone's connection to its hub while it is paired (`docs/remote.md`, "Notifications"):
  * no push service, the hub tells the phone over that connection when an agent needs the user. A
  * foreground service, whose permanent notification Android requires: silent, which the user may
- * hide, saying "Flottille is connected" or, when the hub cannot be reached, "Not connected to your
- * hub" (the core dials it again, with a backoff). What the runners tell is drawn by [Notices].
+ * hide, saying "Flottille is connected"; while the core dials the hub again (its session ended, or
+ * it cannot be reached: after a wait that grows while it fails, at once when the network changed),
+ * "Reconnecting to your hub…" with the last reason; once the hub refused the phone, "Not connected
+ * to your hub" with the refusal, which is not dialled again. What the runners tell is drawn by
+ * [Notices].
  */
 class HubService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var hold: AutoCloseable? = null
     private var watching: Job? = null
-    private var said: String? = null
+    private var said: Pair<String, Boolean>? = null
 
     private val app get() = application as FlottilleApplication
     private val phone: Phone get() = app.phone
@@ -49,7 +52,7 @@ class HubService : Service() {
         ServiceCompat.startForeground(
             this,
             CONNECTED_ID,
-            connected(phone.view.hub),
+            connected(phone.view.hub, phone.view.reconnecting),
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
         )
         if (hold == null) hold = phone.keepConnected()
@@ -66,14 +69,14 @@ class HubService : Service() {
                 return@collect
             }
             app.notices.show(view)
-            if (view.hub != said) {
-                getSystemService(NotificationManager::class.java).notify(CONNECTED_ID, connected(view.hub))
+            if (view.hub to view.reconnecting != said) {
+                getSystemService(NotificationManager::class.java).notify(CONNECTED_ID, connected(view.hub, view.reconnecting))
             }
         }
     }
 
-    private fun connected(hub: String): Notification {
-        said = hub
+    private fun connected(hub: String, reconnecting: Boolean): Notification {
+        said = hub to reconnecting
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -82,7 +85,13 @@ class HubService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_CONNECTED)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle(if (hub.isEmpty()) "Flottille is connected" else "Not connected to your hub")
+            .setContentTitle(
+                when {
+                    hub.isEmpty() -> "Flottille is connected"
+                    reconnecting -> "Reconnecting to your hub…"
+                    else -> "Not connected to your hub"
+                },
+            )
             .apply { if (hub.isNotEmpty()) setContentText(hub) }
             .setContentIntent(open)
             .setOngoing(true)
