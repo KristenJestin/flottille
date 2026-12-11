@@ -6610,6 +6610,9 @@ impl Row {
                             markdown.arriving = arriving;
                             cx.notify();
                         }
+                        // A block whose fence closes while the piece arrives is coloured: its
+                        // highlighter reads the text.
+                        markdown.text = arriving.then(|| Arc::from(piece));
                         if !markdown.draws && crate::drawn_blocks::may_draw(piece) {
                             markdown.draws = true;
                             cx.notify();
@@ -6637,6 +6640,8 @@ impl Row {
                         chips,
                         scope,
                         arriving,
+                        text: arriving.then(|| Arc::from(piece)),
+                        highlighter: None,
                         page,
                         draws: crate::drawn_blocks::may_draw(piece),
                         bytes: piece.len(),
@@ -7015,6 +7020,8 @@ impl MarkdownText {
                     chips: false,
                     scope,
                     arriving: false,
+                    text: None,
+                    highlighter: None,
                     page: None,
                     draws: false,
                     bytes: piece.len(),
@@ -7067,6 +7074,10 @@ pub struct MarkdownPiece {
     scope: TextSelectionScopeId,
     /// It is the end of a reply still arriving: a block it draws whose fence is open waits.
     arriving: bool,
+    /// Its text while it arrives: a block of code whose fence is still open stays plain.
+    text: Option<Arc<str>>,
+    /// What colours its blocks of code, and what it was made for (`crate::highlight`).
+    highlighter: Option<(crate::highlight::Made, crate::highlight::Highlighter)>,
     /// The page of the conversation it is in, whose picture viewer opens a block it draws larger.
     /// A text outside a conversation (a pull request's description, a comment) draws no block.
     page: Option<WeakEntity<SessionPage>>,
@@ -7087,15 +7098,40 @@ impl MarkdownPiece {
     pub fn draws_pictures(&self) -> bool {
         self.pictures.is_some()
     }
+
+    /// Its highlighter, made again only when the colours, the highlights made or its text while
+    /// it arrives change: the view reads a block's colours again only from a new one.
+    fn highlighter(
+        &mut self,
+        ink: gpui_kit::Hsla,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::highlight::Highlighter {
+        let syntax = gpui_design_system::syntax(cx);
+        let made = crate::highlight::made(syntax, ink, self.text.clone(), cx);
+        if made.fading() {
+            window.request_animation_frame();
+        }
+        if let Some((kept, highlighter)) = &self.highlighter
+            && *kept == made
+        {
+            return highlighter.clone();
+        }
+        let highlighter = crate::highlight::highlighter(cx.entity_id(), &made, cx);
+        self.highlighter = Some((made, highlighter.clone()));
+        highlighter
+    }
 }
 
 impl Render for MarkdownPiece {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         let scope = self.scope;
         // The scope is set where the view paints: a piece drawn again alone paints without its
         // row around it.
         let p = palette(cx);
+        let ink = if self.muted { p.mute } else { p.text };
+        let highlighter = self.highlighter(ink, window, cx);
         let mut style = markdown_style(&p, self.muted);
         if self.chips {
             style = style.with_inline_code(gpui_kit::HighlightStyle {
@@ -7110,7 +7146,9 @@ impl Render for MarkdownPiece {
                 TextSelection::activate_scope(scope, window, cx)
             })
             .child({
-                let mut view = TextView::new(&self.state).style(style);
+                let mut view = TextView::new(&self.state)
+                    .style(style)
+                    .shared_code_block_highlighter(highlighter);
                 // Each plugin behind its own gate: a piece of the conversation holding a mermaid
                 // fence draws it, a piece of a reply writing a picture shows it. A piece given
                 // neither is never parsed again for them.

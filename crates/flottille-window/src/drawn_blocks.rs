@@ -92,7 +92,7 @@ impl DrawnBlocks {
 
 /// Whether a fence, as written in `source`, ends with a run of its opening's mark at least as
 /// long.
-fn closed(source: &str) -> bool {
+pub(crate) fn closed(source: &str) -> bool {
     let unquoted = |line: &str| line.trim().trim_start_matches(['>', ' ']).trim().to_owned();
     let mut lines = source.lines();
     let opening = lines.next().map(unquoted).unwrap_or_default();

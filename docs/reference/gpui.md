@@ -413,6 +413,15 @@ The components that hold them:
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button.
+- A reply's fenced code block whose info string names a known language is coloured (#1806,
+  `highlight.rs`) through the text view's `code_block_highlighter`, in the kit's `Syntax` inks.
+  The view asks for a block's colours where it draws it, on the main thread, and reuses them
+  while the highlighter is the same `Arc`: each `MarkdownPiece` keeps one, made again only when
+  the inks, the count of highlights made or its text while it arrives change. A block not
+  highlighted yet is plain and is highlighted once on a background task, kept by language and
+  text; the pieces that showed it are then notified, and its colours fade in from the block's ink
+  over `HOVER`. A block past `MOST` bytes, of another language, or whose fence is still open in a
+  reply still arriving stays plain.
 - A reply's ` ```mermaid ` fence (any case) is drawn as a diagram (#1731), in the conversation
   only. gpui-base parses a full replacement of 4 KiB or less on the main thread, plugins
   included, so the `MarkdownPlugin` (`drawn_blocks.rs`) only notes the block: its source, and
