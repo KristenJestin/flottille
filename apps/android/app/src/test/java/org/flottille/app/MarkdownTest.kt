@@ -38,12 +38,16 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * A message rendered as Markdown (#1794), with invented messages: one test for each scenario of the
  * issue, named after it. The session page's own (the page renders it, a long press copies it) are
  * in `SessionPageTest`.
  */
+// Native graphics: text is measured as on a phone (the legacy shadows give each glyph one pixel), so
+// that a long line is wider than the screen.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-night-xhdpi", application = android.app.Application::class)
 class MarkdownTest {

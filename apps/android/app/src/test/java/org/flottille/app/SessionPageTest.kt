@@ -810,8 +810,8 @@ class SessionPageTest {
         // The user's own message is Markdown too.
         assertTrue("the user's bold", spans("How is it going?").any { it.item.fontWeight == FontWeight.Bold })
         // The lists have their marks, the nested one inside its item.
-        rule.onNode(hasText("•") and hasAnyAncestor(hasTestTag("entry:2"))).assertExists()
-        rule.onNode(hasText("1.") and hasAnyAncestor(hasTestTag("entry:2"))).assertExists()
+        rule.onAllNodes(hasText("•") and hasAnyAncestor(hasTestTag("entry:2"))).assertCountEquals(2)
+        rule.onAllNodes(hasText("1.") and hasAnyAncestor(hasTestTag("entry:2"))).assertCountEquals(1)
         // The heading is larger than the text.
         val heading = rule.onNodeWithText("Next steps").fetchSemanticsNode()
         val body = rule.onNodeWithText("Nothing else.").fetchSemanticsNode()
