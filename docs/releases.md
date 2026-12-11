@@ -228,6 +228,12 @@ about five minutes, not twenty.
 `Swatinem/rust-cache`, and Gradle's downloads saved by a push only), which its own would evict from
 the repository's 10 GB while serving it alone.
 
+Every job that installs system packages does it through `tools/apt-install.sh`, never `apt-get`
+itself: GitHub's runners sometimes hand an `apt-get update` an incomplete index (`E: Unable to
+locate package`), so the script retries the update and the install as one pair, three times with a
+wait, and fails with apt's output when the last try does (#1812). `apt_install` refuses a workflow
+that calls `apt-get`.
+
 Every job that compiles links with **mold** (`rui314/setup-mold@v1`, which makes it the default
 `ld`: no flag changes, so the caches stay valid).
 
