@@ -1963,14 +1963,9 @@ fn a_vault_entry_tied_to_one_project_is_refused_for_a_connection() {
 }
 
 #[test]
-fn an_entry_bound_to_the_worklog_is_refused_to_a_connection() {
+fn an_entry_bound_to_one_connection_is_refused_to_another() {
     let user = user();
     project(&user, "app");
-    user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "for": "worklog:app"}),
-    )
-    .unwrap();
     user.call(
         "vault.set",
         json!({"name": "almanac-token", "secret": "s3cret-of-almanac-alone",
@@ -1978,19 +1973,6 @@ fn an_entry_bound_to_the_worklog_is_refused_to_a_connection() {
     )
     .unwrap();
     turn_on(&user);
-    write_script(&user, "almanac", &almanac());
-    let refused = user
-        .call(
-            "connection.add",
-            json!({"name": "almanac", "about": "Notes.",
-            "command": command_of(&user, "almanac"),
-            "env": {"TOKEN": {"vault": "jira-time"}}}),
-        )
-        .unwrap_err();
-    // Bound to a worklog, the entry is its project's alone: the sentence says so, never its value.
-    assert!(refused.1.contains("the project app's alone"), "{refused:?}");
-    assert!(!refused.1.contains(SECRET), "{refused:?}");
-
     // An entry bound to one connection is refused to another, and given to its own.
     write_script(&user, "jotter", &almanac());
     let refused = user
@@ -6418,7 +6400,7 @@ fn a_login_entry_of_another_use_is_refused() {
     let (_, mcp) = signed_up(&user);
     user.call(
         "vault.set",
-        json!({"name": "jira-time", "secret": "s3cret-of-the-worklog", "for": "worklog:app"}),
+        json!({"name": "notes-key", "secret": "s3cret-of-the-notes", "for": "connection:notes"}),
     )
     .unwrap();
     user.call(
@@ -6427,7 +6409,7 @@ fn a_login_entry_of_another_use_is_refused() {
     )
     .unwrap();
     for (entry, says) in [
-        ("jira-time", "the worklog of the project app"),
+        ("notes-key", "the connection notes"),
         ("loose", "bound to no use"),
         ("missing", "no entry missing"),
     ] {

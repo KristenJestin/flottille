@@ -1001,7 +1001,7 @@ The vault's entries (their secrets are never shown):
 
 Adds the entry, or replaces it whole, with `--description <line>`, `--url <url>`, `--username
 <login>`, `--project <project>` (left out, every project's agents see it) and `--for <use>`
-(`worklog:<project>` or `connection:<name>`: the one use that reads it, `docs/vault.md`, "Bound
+(`connection:<name>`: the one use that reads it, `docs/vault.md`, "Bound
 to one use"; left out, an entry set again keeps its use). The secret is read
 from the standard input, less its last line end, or typed at a prompt that does not echo it when
 the standard input is a terminal: never an argument, which the shell's history and the process

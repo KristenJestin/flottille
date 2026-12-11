@@ -170,8 +170,8 @@ fn jira_with(user: &User, entry: Option<&str>) {
 /// The entry `jira-time` of the project, with its secret and its account.
 fn entry(user: &User) {
     user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "username": ACCOUNT, "project": "app"}),
+        "key.set",
+        json!({"feature": "tracker:app", "secret": SECRET, "account": ACCOUNT}),
     )
     .unwrap();
 }
@@ -392,7 +392,6 @@ fn edit_with_fields_without_a_tracker_entry_is_refused_before_anything_runs() {
     let jira = Jira::accepting();
     let user = user(&jira);
     jira_with(&user, None);
-    entry(&user);
     let mcp = root_in(&user);
     let asks = [
         json!({"action": "edit", "ticket": "ABC-1", "fields": {"priority": {"name": "High"}}}),
@@ -404,26 +403,12 @@ fn edit_with_fields_without_a_tracker_entry_is_refused_before_anything_runs() {
     for ask in &asks {
         let said = refused_at_once(&user, &mcp, ask.clone());
         // It says how to set one, never that Jira refused.
-        for how in ["worklog_token", "[tracker]", "vault", "Settings"] {
+        for how in ["Settings, Tracker", "key"] {
             assert!(said.contains(how), "{how} is not said: {said}");
         }
         assert!(!said.contains("Jira refused"), "{said}");
     }
 
-    // An entry named and not in the vault is refused too, and the agent may ask the user for it.
-    user.call(
-        "project.set_settings",
-        json!({"name": "app",
-            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
-            "tracker": {"kind": "jira", "site": SITE, "projects": ["ABC"],
-                "worklog_token": "nowhere"}}),
-    )
-    .unwrap();
-    for ask in &asks {
-        let said = refused_at_once(&user, &mcp, ask.clone());
-        assert!(said.contains("nowhere"), "{said}");
-        assert!(said.contains("\"ask\""), "{said}");
-    }
     assert!(jira.received().is_empty());
     assert!(
         acli_calls(&user)

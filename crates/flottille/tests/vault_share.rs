@@ -418,7 +418,7 @@ fn the_secret_is_in_no_event_log_or_store_on_either_side() {
         .call(
             "vault.set",
             json!({"name": "jira", "secret": SECOND, "username": "robin@example.test",
-                "for": "worklog:app"}),
+                "project": "app"}),
         )
         .unwrap();
 
@@ -463,22 +463,22 @@ fn the_secret_is_in_no_event_log_or_store_on_either_side() {
 }
 
 #[test]
-fn a_worklog_entry_needs_its_project_on_the_other_machine() {
+fn a_project_s_entry_needs_its_project_on_the_other_machine() {
     let (_hub, pc, server) = pc_and_server(User::new());
     project(&pc.user, "app");
     pc.user
         .call(
             "vault.set",
             json!({"name": "jira", "secret": SECRET, "username": "robin@example.test",
-                "for": "worklog:app"}),
+                "project": "app"}),
         )
         .unwrap();
 
     let refused = failed(&share(&pc, "jira", "server"));
     assert!(
         refused.contains(
-            "server refused: the vault entry jira is bound to the worklog of the project app, \
-             which is not on this machine: add the project here first"
+            "server refused: the vault entry jira is the project app's, which is not on this \
+             machine: add the project here first"
         ),
         "{refused}"
     );
@@ -487,7 +487,6 @@ fn a_worklog_entry_needs_its_project_on_the_other_machine() {
     project(&server.user, "app");
     json_of(share(&pc, "jira", "server"));
     let copy = entry(&server, "jira").unwrap();
-    assert_eq!(copy["for"], "worklog:app", "{copy}");
     assert_eq!(copy["project"], "app", "{copy}");
 }
 

@@ -1184,6 +1184,18 @@ const MIGRATIONS: &[&str] = &[
     -- scan of every agent for each one it reaches (#1744).
     CREATE INDEX agents_by_launcher ON agents (launched_by);
 ",
+    "
+    -- The keys of Flottille's own features (#1808, `docs/vault.md`, \"Feature keys\"): their
+    -- metadata only, their secrets the keyring's.
+    CREATE TABLE feature_keys (
+        feature    TEXT PRIMARY KEY,
+        account    TEXT,
+        updated_at INTEGER NOT NULL,
+        refused    INTEGER NOT NULL DEFAULT 0,
+        moved_from TEXT,
+        made_from  TEXT
+    ) STRICT;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -3836,6 +3848,67 @@ impl Store {
             &transaction,
             "agent.quota",
             json!({"agent": agent, "limited": false, "why": why}),
+        )?;
+        transaction.commit()?;
+        Ok((true, Some(event)))
+    }
+
+    /// The keys of Flottille's features, by feature.
+    pub fn feature_keys(&self) -> Result<Vec<crate::vault::FeatureKey>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT feature, account, updated_at, refused, moved_from, made_from \
+             FROM feature_keys ORDER BY feature",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(crate::vault::FeatureKey {
+                feature: row.get(0)?,
+                account: row.get(1)?,
+                updated_at: row.get(2)?,
+                refused: row.get::<_, i64>(3)? != 0,
+                moved_from: row.get(4)?,
+                made_from: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps `key`, in place of the one of its feature, with its `key.changed` event: the
+    /// feature, never a secret.
+    pub fn put_feature_key(&mut self, key: &crate::vault::FeatureKey) -> Result<((), Event)> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO feature_keys \
+             (feature, account, updated_at, refused, moved_from, made_from) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (feature) DO UPDATE SET \
+             account = ?2, updated_at = ?3, refused = ?4, moved_from = ?5, made_from = ?6",
+            params![
+                key.feature,
+                key.account,
+                key.updated_at,
+                i64::from(key.refused),
+                key.moved_from,
+                key.made_from
+            ],
+        )?;
+        let event = append_event(&transaction, "key.changed", json!({"feature": key.feature}))?;
+        transaction.commit()?;
+        Ok(((), event))
+    }
+
+    /// Forgets the key of `feature`, with its `key.changed` event; `None` when there was none.
+    pub fn remove_feature_key(&mut self, feature: &str) -> Result<(bool, Option<Event>)> {
+        let transaction = self.connection.transaction()?;
+        let removed = transaction.execute(
+            "DELETE FROM feature_keys WHERE feature = ?1",
+            params![feature],
+        )?;
+        if removed == 0 {
+            return Ok((false, None));
+        }
+        let event = append_event(
+            &transaction,
+            "key.changed",
+            json!({"feature": feature, "removed": true}),
         )?;
         transaction.commit()?;
         Ok((true, Some(event)))

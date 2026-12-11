@@ -123,7 +123,7 @@ fn fixture(user: &User, entry: bool) {
     project(user, tracker, entry);
 }
 
-/// The project over `tracker`; the vault's entry `jira-time` is set when `entry`.
+/// The project over `tracker`; the tracker's key is set when `entry`.
 fn project(user: &User, tracker: Value, entry: bool) {
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -136,14 +136,6 @@ fn project(user: &User, tracker: Value, entry: bool) {
     );
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    if entry {
-        user.call(
-            "vault.set",
-            json!({"name": "jira-time", "secret": SECRET, "username": "casey@example.org",
-                "project": "app"}),
-        )
-        .unwrap();
-    }
     user.call(
         "project.set_settings",
         json!({"name": "app",
@@ -151,6 +143,14 @@ fn project(user: &User, tracker: Value, entry: bool) {
             "tracker": tracker}),
     )
     .unwrap();
+    // The tracker's key, once the tracker is Jira: a key is a feature's.
+    if entry {
+        user.call(
+            "key.set",
+            json!({"feature": "tracker:app", "secret": SECRET, "account": "casey@example.org"}),
+        )
+        .unwrap();
+    }
 }
 
 fn root_in(user: &User) -> Mcp {

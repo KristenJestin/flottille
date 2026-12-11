@@ -1287,11 +1287,10 @@ without saying so): every project's, its `url` the connection's origin unless on
 login's entry is asked with `for`, never through `connection`. The daemon reads `url` as a
 connection's `login` does and refuses one that is no `https` address (or `http` on this machine),
 plain `http` to another machine included. The user sees a card that opens Settings, Vault's form
-of a new entry prefilled with it, the host the daemon read (in ASCII) on a line of its own; an
-entry a feature names (`worklog_token`) is prefilled by the feature. A refusal that met a
-missing entry offers it (`tickets log_time`: `… or ask the user for it, who types only the
-secret: vault {action: "ask", name: "jira-time", why: "<what you need it for>"} …`; a browser
-connection's `login`, with its `url` and `for: "connection:<name>"`). It answers at once; the
+of a new entry prefilled with it, the host the daemon read (in ASCII) on a line of its own. A
+feature's key (the tracker's) is never asked for: it is set in its settings (`docs/vault.md`,
+"Feature keys"). A refusal that met a missing entry offers it (a browser connection's `login`,
+with its `url` and `for: "connection:<name>"`). It answers at once; the
 user's save or dismissal comes later as a `vault` delivery that never holds the secret. A name
 the vault already holds is refused, naming it (`use it`, or `ask under another name` when the
 project does not see it); a second ask for a name while one is open joins it when it is of the
@@ -1565,7 +1564,7 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   account is the user's (Jira `myself` with the project's entry, GitHub `gh api user`); a mention
   reads as a name with its account id beside it.
 - **Logging time**: `log_time {ticket, duration, started?, body?}` posts a worklog on a Jira work
-  item, with the vault entry the project's `[tracker] worklog_token` names; a write like `comment`,
+  item, with the project's tracker key (`docs/vault.md`, "Feature keys"); a write like `comment`,
   its card saying the ticket, the duration and the start; refused on GitHub. `time_spent` (a read)
   says how long the session's agents worked, the sum of their turns, to propose as the duration
   (`docs/tickets.md`, "Logging time"). **`worklogs {from, to?, ticket?, author?}`** (a read, never
@@ -1579,7 +1578,7 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   the id `worklogs` gives, **only one of the token's own account** (another author's, one not on
   that work item and a missing one are refused before anything is asked); writes held like
   `log_time`, the card saying the worklog as it is and what it becomes (compared again when the
-  user allows it), with the same vault entry, refused on GitHub; **`worklog_delete`** is held for
+  user allows it), with the same tracker key, refused on GitHub; **`worklog_delete`** is held for
   the user in every mode, Full included, and never judged (`docs/tickets.md`, "Correcting a
   worklog").
 - **Links and comments**: `link_types` (a read, never held) lists the kinds of link the tracker has;
@@ -1617,7 +1616,7 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   with Jira's REST API** (`/rest/api/3/issue/createmeta/<project>/issuetypes`, then
   `…/<type id>`, 200 fields a page), because `acli` lists no field of a type (`jira field` only
   creates and deletes one, `workitem view` prints one work item's fields, `project view` the
-  types' names): with **the vault entry `[tracker] worklog_token` names**, by the client
+  types' names): with **the project's tracker key**, by the client
   `log_time` and `worklogs` use, toward the tracker's site alone, a read never held. A project
   with no entry, one it does not see, or one without a username is refused with `log_time`'s
   sentence, how to set one (the window's Settings first; `vault ask` when the entry is named and

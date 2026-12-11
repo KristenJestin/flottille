@@ -39,8 +39,8 @@ pub enum VaultAction {
         /// The only project whose agents see it; every project's when left out
         #[arg(long)]
         project: Option<String>,
-        /// The one use that may read it: worklog:<project> or connection:<name>; any feature
-        /// that names it when left out (an entry set again keeps its use)
+        /// The one use that may read it: connection:<name>; any feature that names it when left
+        /// out (an entry set again keeps its use)
         #[arg(long = "for", value_name = "USE")]
         bound: Option<String>,
         #[arg(long)]

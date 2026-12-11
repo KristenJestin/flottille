@@ -1751,7 +1751,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   time the window takes the focus back while the tab is shown, in silence (only a line that changes
   moves). Under them, its **Tracker** ("Where the project's tickets come from."): **Tickets from**,
   `Nowhere`, `GitHub issues` or `Jira`, its fields, the state of `gh` or `acli` said as a
-  repository's forge says it, and Jira API access with (`projects.md`). **Workspaces** holds its
+  repository's forge says it, and the tracker's key, Account and Key with its state and "Lend it
+  to agents too" (`projects.md`, `vault.md`, "Feature keys"). **Workspaces** holds its
   **Folder**, with no sentence: **Where**, `As in Settings` (its line the folder it gives, relative
   to `~`) or `A folder for this project`, whose field unfolds under it; its **Branches** ("How new
   workspaces name their branch."): **Prefix** (its line `New workspaces get feat/<name>.`) and
@@ -1844,7 +1845,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   icon, its state as a tag (`On`, `Off`, `2 on`) and one line saying what it is for; a click opens
   its page in place of the list, under the path `Features / Review` (`docs/extensions.md`, "In
   the window").
-  **Vault** holds the entries (`vault.md`).
+  **Vault** holds the entries, then **Feature keys**, folded: the keys Flottille's features use,
+  read-only, each with a link to its setting (`vault.md`, "Feature keys").
   **General** holds first **About you** ("What every agent is told about you, before the rules, and
   what an agent writes for another one follows. Each field is optional."): the page says **Name**,
   **How to refer to you** and **Anything every agent should know**, each labelled, its value or

@@ -483,7 +483,7 @@ ticket itself.
     **refused before anything is asked or run**, saying it needs the entry and how to set one (or
     to ask the user for it, `vault ask`); it never falls back to a separate comment.
   - **The card** says the comment answered (its id, its author and its first 500 characters), the
-    answer, that it goes through Jira's API with the vault entry's name, and who is notified when
+    answer, that it goes through Jira's API with the project's tracker key, and who is notified when
     the answer mentions someone. The comment named is the one the answer goes under: for a reply
     to a reply, the first comment of the thread, read as the post reads it. The card is rebuilt when the user allows the call, and a comment
     edited since is not answered: it is refused as what the call does having changed. A comment
@@ -607,7 +607,7 @@ refused it, and the new work item went to the project's default assignee.
   `types` points to it. A creation `acli` refuses with a message holding `required` answers
   `acli`'s own words (the field's name, the values it allows, when Jira says them), `nothing was
   created`, the fields the type requires and `fields` does not set by name and id when the
-  project's vault entry lets them be read, and how to fill each in `fields`; it is not tried
+  project's tracker key lets them be read, and how to fill each in `fields`; it is not tried
   again. An edit's call is made by the daemon with the project's tracker entry, the one `log_time`,
   `worklogs` and `fields` use (the same client; the secret goes to the tracker's site alone and is
   in no answer, "Logging time"): without one set, `edit` with `fields` is **refused before
@@ -617,7 +617,7 @@ refused it, and the new work item went to the project's default assignee.
   `acli` then refused says what was set (its fields, its parent, its fix version). A call Jira
   may have applied (a time-out, a connection that broke after the request) says the change is not
   confirmed and to check the work item, never `nothing was written`. The card says each field and
-  its value, and that the change is written through Jira's API with the vault entry's name. Refused
+  its value, and that the change is written through Jira's API with the project's tracker key. Refused
   before anything is asked: `fields` on GitHub, on an action other than `create` and `edit`, with
   `fixVersions` beside `milestone` or `remove_milestone`, or on a `create` without `type`; the
   other refusals of an edit (`assignees`, `reason` on Jira; `assignee` on GitHub) are not skipped
@@ -724,8 +724,8 @@ type holds.
   (<https://developer.atlassian.com/cloud/acli/reference/commands/jira-workitem-view/>) takes
   `--fields` (`*all`, `*navigable`, any field) and prints one work item's. So `acli` cannot list the
   fields of a type, and the listing is read from Jira's REST API; `show` is `acli`'s.
-- **`fields` reads the create metadata** with the vault entry the project's `[tracker]
-  worklog_token` names, through the client `log_time` and `worklogs` use ("Logging time", "Reading
+- **`fields` reads the create metadata** with the tracker's key (`docs/vault.md`, "Feature
+  keys"), through the client `log_time` and `worklogs` use ("Logging time", "Reading
   worklogs"): `GET /rest/api/3/issue/createmeta/<project>/issuetypes` (`issueTypes[]`: `id`,
   `name`, `subtask`; custom types come with the built-in ones), then, for the type asked,
   `GET …/issuetypes/<id>` (`fields[]`: `fieldId`, `name`, `required`, `schema.type` and
@@ -1074,19 +1074,24 @@ tickets {action: "log_time", ticket: "ABC-123", duration: "2h 30m", started: "20
   duration before the moment the worklog is logged (the card says so, since the user may take a
   while to allow it). **`body`**, optional, is the worklog's comment, Markdown converted to ADF as
   every Jira text is. **`ticket` is required**: the workspace's ticket is never taken for it, so that the card names the work item the user allows.
-- **The token is a vault entry the project names** (`docs/vault.md`): `worklog_token = "<entry>"`
-  in `[tracker]` (`kind = "jira"` only; the key keeps its name, but the entry is the project's
-  **Jira API access**: it serves worklogs, replies, mentions, an `edit` with `fields`, and the
-  site search of `people`, and the window and the refusals say "Jira API"), the entry's secret being a Jira API token and its
-  username the account's e-mail; the request is `Basic` over `username:secret`. The daemon reads
-  the secret with `vault::secret` for this one request. No entry named, an entry the project does
-  not see, or one with no username is refused before anyone is asked, with a sentence that says
-  how to set one up: the window's way first (the project's Settings, Tracker, `Jira API access with`), the
-  file's second. **The window offers that way**: the refusal's `agent.tool_served` carries
-  `setup: "time_logging"` (`docs/events.md`), and the conversation shows a line and a `Set up
-  Jira API access` button that opens the project's Settings at Tracker. The token is in no card, result, log, event nor the store: what Jira
-  answers is masked of it, and so is every error.
-- **A change of the tracker says its entry**: the card of `project set_settings` reads `Set the tracker to Jira on <site> (ABC), Jira API access with the vault entry `<name>``, so that the user sees which credentials a worklog would use. The entry is bound to the project's worklog, not to a host: when the site or the entry changes, the card says where the secret goes too (`Jira API access with it: the secret of the vault entry `<name>` will be sent to <site>`). Such a change, an agent's `set_settings` that sends the token to another site or names another entry for it, is held for the user in every mode, **Full included**, and never reaches the judge: answered at once, the result coming later as a delivery, so that an agent cannot send the user's token to a host it chose. A change that keeps the site and the entry passes in Full as before; the window, the command line and an edit of the project's file are the user's own.
+- **The token is the tracker's key** (`docs/vault.md`, "Feature keys"), set in the project's
+  Settings, Tracker (**Account**, the Jira account's e-mail, and **Key**, a Jira API token), never
+  a vault entry: it is the project's **Jira API access**, serving worklogs, replies, mentions, an
+  `edit` with `fields`, and the site search of `people`; the request is `Basic` over
+  `account:key`, the daemon reading the key itself for this one request. A project with no key, or
+  a key with no account, is refused before anyone is asked, with a sentence that says how to set
+  it: the project's Settings, Tracker, Key. **The window offers that way**: the refusal's
+  `agent.tool_served` carries `setup: "time_logging"` (`docs/events.md`), and the conversation
+  shows a line and a `Set up Jira API access` button that opens the project's Settings at
+  Tracker. The key is in no card, result, log, event nor the store: what Jira answers is masked of
+  it, and so is every error. A `401` from Jira marks the key refused, which its setting says.
+- **A change of the tracker says where the key goes**: when an agent's `project set_settings`
+  sets a Jira site the project's tracker is not on, the card says `Jira API access with it: the
+  project's tracker key will be sent to <site>`, and such a change, when the project has a key, is
+  held for the user in every mode, **Full included**, and never reaches the judge: answered at
+  once, the result coming later as a delivery, so that an agent cannot send the user's key to a
+  host it chose. A change that keeps the site passes in Full as before; the window, the command
+  line and an edit of the project's file are the user's own.
 - **GitHub is refused with a sentence** (`GitHub issues have no time tracking`), and so are a
   duration or a start that is wrong, before anyone is asked.
 - **It is a ticket write**, judged like `comment`: held in Ask, allowed in Full, and the card says
@@ -1110,7 +1115,7 @@ written against.
 
 `log_time` only adds time. A wrong duration, a wrong day, a comment to change or a worklog logged
 on the wrong work item is corrected with the id `worklogs` gives, through Jira's REST API as
-`log_time` posts, with the same vault entry (`worklog_token`), the daemon using the secret itself
+`log_time` posts, with the same tracker key, the daemon using the secret itself
 toward the tracker's site and no other:
 
 ```
@@ -1188,8 +1193,8 @@ status and its comments with who wrote them and whom they mention, and the links
   (`show` reads one ticket with its comments). A search is a read, held by no gate, and not kept
   across a write.
 - **Who the user is.** `tickets {"action": "me"}` says which account is the user's, from the
-  connection: on Jira `GET /rest/api/3/myself` with the project's vault entry (the one of
-  `worklog_token`, as `worklogs` reads it, asked once and kept; the secret is in no answer; no
+  connection: on Jira `GET /rest/api/3/myself` with the project's tracker key (as `worklogs`
+  reads it, asked once and kept; the secret is in no answer; no
   entry is refused with how to set one), on GitHub `gh api user`. A prompt can then say "my
   comments": those whose `author account` is that account, and whose mentions carry it. A read,
   never held.
@@ -1204,8 +1209,8 @@ status and its comments with who wrote them and whom they mention, and the links
 
 `tickets worklogs {from, to?, ticket?, author?}` answers "what does Jira say about last Friday?":
 the worklogs of a day (`from`) or of a range (`from` to `to`, both days as `YYYY-MM-DD`), with their
-durations. It is a read, **never held** (like `show`), through Jira's REST API with the vault entry
-of `log_time` (`worklog_token`): the daemon uses the secret itself, toward the site the tracker
+durations. It is a read, **never held** (like `show`), through Jira's REST API with the tracker key
+of `log_time`: the daemon uses the secret itself, toward the site the tracker
 names and no other, and the agent sees the entry's name only. The secret is in no result, event,
 log nor error, and every ticket text in the answer is masked as `search` and `show` results are.
 No entry named, one the project does not see, or one with no username is refused with the same

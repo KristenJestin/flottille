@@ -16,14 +16,9 @@ use flottille_core::store::Store;
 use serde_json::{Value, json};
 
 const SECRET: &str = "w0rklog-t0ken-asked-for";
-const ACCOUNT: &str = "dev@example.com";
-const TRACKER: fn(&str) -> Value = |entry| {
-    json!({"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"],
-        "worklog_token": entry})
-};
-
-/// A project `app` over a throwaway repository whose Jira tracker names the entry `entry`, which
-/// the vault does not hold.
+/// A project `app` over a throwaway repository with a Jira tracker, and an entry of its own the
+/// vault holds (`seen`), so that its agents have the `vault` tool; `entry`, the name the tests ask
+/// for, is not in the vault.
 fn project(user: &User, entry: &str) {
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -36,15 +31,17 @@ fn project(user: &User, entry: &str) {
     );
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    tracker(user, entry);
-}
-
-fn tracker(user: &User, entry: &str) {
     user.call(
         "project.set_settings",
         json!({"name": "app",
             "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
-            "tracker": TRACKER(entry)}),
+            "tracker": {"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]}}),
+    )
+    .unwrap();
+    assert_ne!(entry, "seen");
+    user.call(
+        "vault.set",
+        json!({"name": "seen", "secret": "s33n-by-the-project", "project": "app"}),
     )
     .unwrap();
 }
@@ -100,86 +97,27 @@ fn told(user: &User, number: u64, agent: &str) -> String {
 }
 
 #[test]
-fn a_refusal_for_a_missing_entry_says_it_can_be_asked_for() {
+fn a_missing_tracker_key_is_never_asked_for_in_the_vault() {
     let user = User::with_fake_agent().with_fake_acli();
     project(&user, "jira-time");
     let (mcp, _) = root_in(&user);
 
-    // The agent has the tool though the project sees no entry: one is needed.
-    assert!(mcp.names().iter().any(|name| name == "vault"), "not listed");
+    // The tracker's key is set in its settings: the refusal says so, and offers no ask.
     let said = mcp.call(
         "tickets",
         json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
     );
     assert!(said.error, "{}", said.text);
-    for how in [
-        "jira-time",
-        "vault {action: \"ask\", name: \"jira-time\", why",
-    ] {
-        assert!(said.text.contains(how), "{how} is not said: {}", said.text);
-    }
-}
-
-#[test]
-fn a_missing_worklog_entry_can_be_asked_for_and_the_user_sets_it() {
-    let user = User::with_fake_agent().with_fake_acli();
-    project(&user, "jira-time");
-    let (mcp, agent) = root_in(&user);
-
-    let answer = ask(&mcp, "jira-time", "to log the two hours spent on ABC-1");
-    assert!(!answer.error, "{}", answer.text);
-    // At once: nothing waits for the user.
-    assert!(answer.text.contains("jira-time"), "{}", answer.text);
-
-    let open = asks(&user);
-    assert_eq!(open.len(), 1, "{open:?}");
-    let request = &open[0];
-    assert_eq!(request["name"], "jira-time");
-    assert_eq!(request["project"], "app");
-    assert_eq!(request["agent"], agent.as_str());
-    assert_eq!(request["why"], "to log the two hours spent on ABC-1");
-    // The feature that names it prefills what it is for and its use.
-    assert!(
-        request["description"]
-            .as_str()
-            .is_some_and(|d| d.contains("Jira")),
-        "prefilled by Flottille: {request}"
+    assert!(said.text.contains("Settings, Tracker"), "{}", said.text);
+    assert!(!said.text.contains("action: \"ask\""), "{}", said.text);
+    // Nor is the worklog a use an entry is asked for.
+    let asked = mcp.call(
+        "vault",
+        json!({"action": "ask", "name": "jira-time", "why": "to log time", "for": "worklog"}),
     );
-    assert_eq!(request["for"], "worklog:app", "{request}");
-    assert_eq!(request["takes_username"], true, "{request}");
-    let inbox = user.call("inbox.list", json!({})).unwrap();
-    let entry = inbox["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["kind"] == "vault")
-        .unwrap_or_else(|| panic!("no inbox entry: {inbox}"))
-        .clone();
-    assert!(entry["text"].as_str().unwrap().contains("jira-time"));
-
-    // The user saves Settings, Vault's form the card opened, prefilled.
-    let number = request["ask"].as_u64().unwrap();
-    user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "username": ACCOUNT, "project": "app",
-            "description": request["description"], "for": request["for"]}),
-    )
-    .unwrap();
-
-    let set = entry_of(&user, "jira-time");
-    assert_eq!(set["project"], "app");
-    assert_eq!(set["username"], ACCOUNT);
-    assert_eq!(set["for"], "worklog:app");
-    assert!(asks(&user).is_empty(), "answered, not open");
-
-    let body = told(&user, number, &agent);
-    assert!(
-        body.contains("the user set the vault entry `jira-time`"),
-        "{body}"
-    );
-    // Nothing the agent receives, or the daemon keeps (its store, its logs), holds the secret.
-    assert!(!body.contains(SECRET), "{body}");
-    nothing_holds(&user, SECRET);
+    assert!(asked.error, "{}", asked.text);
+    assert!(asked.text.contains("Settings, Tracker"), "{}", asked.text);
+    assert!(asks(&user).is_empty());
 }
 
 /// No file of the daemon's (its store, its logs) holds `secret`.
@@ -418,23 +356,11 @@ fn entry_of(user: &User, name: &str) -> Value {
 }
 
 #[test]
-fn an_entry_made_from_a_feature_is_bound_to_it() {
+fn an_entry_made_for_a_use_is_bound_to_it() {
     let user = User::with_fake_agent().with_fake_acli();
     project(&user, "jira-time");
-    let (mcp, _) = root_in(&user);
-    assert!(!ask(&mcp, "jira-time", "to log time").error);
-    let prefilled = asks(&user)[0]["for"].clone();
 
-    // The form the worklog's request opens makes the entry the worklog's.
-    user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "username": ACCOUNT, "project": "app",
-            "for": prefilled}),
-    )
-    .unwrap();
-    assert_eq!(entry_of(&user, "jira-time")["for"], "worklog:app");
-
-    // So does a set from a feature's own screen, which says what it is for.
+    // A set from a feature's own screen says what it is for.
     user.call(
         "vault.set",
         json!({"name": "almanac-token", "secret": "s3cret-of-almanac", "for": "connection:almanac"}),
@@ -449,23 +375,22 @@ fn an_entry_made_from_a_feature_is_bound_to_it() {
     // use is refused, naming the one it has.
     user.call(
         "vault.set",
-        json!({"name": "jira-time", "secret": "an0ther-w0rklog-t0ken", "username": ACCOUNT,
-            "project": "app"}),
+        json!({"name": "almanac-token", "secret": "an0ther-alm4nac-t0ken"}),
     )
     .unwrap();
-    assert_eq!(entry_of(&user, "jira-time")["for"], "worklog:app");
+    assert_eq!(
+        entry_of(&user, "almanac-token")["for"],
+        "connection:almanac"
+    );
     let (_, refused) = user
         .call(
             "vault.set",
-            json!({"name": "jira-time", "secret": "an0ther-w0rklog-t0ken",
-                "for": "connection:almanac"}),
+            json!({"name": "almanac-token", "secret": "an0ther-alm4nac-t0ken",
+                "for": "connection:notes"}),
         )
         .unwrap_err();
-    assert!(
-        refused.contains("the worklog of the project app"),
-        "{refused}"
-    );
-    assert!(!refused.contains("an0ther-w0rklog-t0ken"), "{refused}");
+    assert!(refused.contains("the connection almanac"), "{refused}");
+    assert!(!refused.contains("an0ther-alm4nac-t0ken"), "{refused}");
 }
 
 /// The connection `name` declared on the fake MCP server, never reviewed: it exists, and gives
@@ -785,32 +710,6 @@ fn an_ask_of_another_project_does_not_join() {
         store(&user).delivery(&theirs).unwrap().is_none(),
         "the other project's agent is told of an entry it cannot see"
     );
-}
-
-#[test]
-fn a_worklog_entry_asked_is_refused_at_save_without_its_username() {
-    let user = User::with_fake_agent().with_fake_acli();
-    project(&user, "jira-time");
-    let (mcp, _) = root_in(&user);
-    assert!(!ask(&mcp, "jira-time", "to log time").error);
-
-    let (_, refused) = user
-        .call(
-            "vault.set",
-            json!({"name": "jira-time", "secret": SECRET, "project": "app",
-                "for": "worklog:app"}),
-        )
-        .unwrap_err();
-    assert!(refused.contains("username"), "{refused}");
-    assert!(!refused.contains(SECRET), "{refused}");
-    assert_eq!(asks(&user).len(), 1, "still open");
-    user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "username": ACCOUNT, "project": "app",
-            "for": "worklog:app"}),
-    )
-    .unwrap();
-    assert!(asks(&user).is_empty());
 }
 
 #[test]

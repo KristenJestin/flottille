@@ -21,7 +21,6 @@ use super::{TicketsCall, jql_quoted, people};
 use crate::daemon::Daemon;
 use crate::forge::masked;
 use crate::mcp::Outcome;
-use crate::vault;
 
 /// What a call to the site may take, from the connection to the last byte.
 fn read_time() -> std::time::Duration {
@@ -338,34 +337,25 @@ pub async fn worklogs(daemon: &Daemon, project: &Project, asked: &TicketsCall) -
     }
 }
 
-/// The calls to `site` as the project's vault entry signs them: the client, the entry's name and
-/// the moment it was last set, or the refusal (`none` when the project names no entry) that says
-/// how to set one. The secret is read for the worklog's use alone, as `log_time` reads it, and
-/// goes to the tracker's site and nowhere else.
+/// The calls to `site` as the project's tracker key signs them: the client, what the cards call
+/// the key and the moment it was last set, or the refusal (`none` when the project has no key)
+/// that says how to set one. The secret goes to the tracker's site and nowhere else.
 pub(super) async fn signed_in<'a>(
     daemon: &Daemon,
     project: &Project,
     site: &'a str,
     none: String,
 ) -> Result<(Site<'a>, String, u64), String> {
-    if !matches!(
-        &project.tracker,
-        Some(ProjectTracker::Jira {
-            worklog_token: Some(_),
-            ..
-        })
-    ) {
+    let feature = flottille_core::vault::tracker(&project.name);
+    if !matches!(&project.tracker, Some(ProjectTracker::Jira { .. }))
+        || !crate::feature_keys::has(daemon, &feature)
+    {
         return Err(none);
     }
     let (name, email, stamp) = entry_of(daemon, project)?;
-    let secret = vault::secret(
-        daemon,
-        &project.name,
-        &flottille_core::vault::worklog(&project.name),
-        &name,
-    )
-    .await
-    .map_err(|why| format!("refused: {why}"))?;
+    let (_, secret) = crate::feature_keys::secret(daemon, &feature)
+        .await
+        .map_err(|why| format!("refused: {why}"))?;
     let credentials = base64::engine::general_purpose::STANDARD.encode(format!("{email}:{secret}"));
     let authorization = format!("Basic {credentials}");
     let jira = Site {

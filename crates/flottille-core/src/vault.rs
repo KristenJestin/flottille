@@ -62,6 +62,79 @@ pub fn entry_for(project: &str, path: &str) -> String {
         .collect()
 }
 
+/// A key of one of Flottille's own features (`docs/vault.md`, "Feature keys"): set in that
+/// feature's settings, kept in the keyring as an item of its own, never a vault entry, never lent
+/// to an agent. The store keeps its metadata; the secret is the keyring's alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeatureKey {
+    /// The feature it is the key of: [`tracker`] of a project, and any other feature's id.
+    pub feature: String,
+    /// The account that goes with it (the Jira account's e-mail), when the feature signs in with
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    pub updated_at: u64,
+    /// The feature's service refused it the last time it was used; set again, it is not.
+    #[serde(default)]
+    pub refused: bool,
+    /// The vault entry the upgrade moved into it (#1808), until the window said so once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
+    /// The vault entry the upgrade copied it from, which stays lent, until the window said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_from: Option<String>,
+}
+
+/// The feature of the tracker of `project`: its key is the Jira API token its worklogs, replies,
+/// mentions, fields and edits are signed with.
+pub fn tracker(project: &str) -> String {
+    format!("tracker:{project}")
+}
+
+/// A feature as a sentence names it, or `None` when Flottille has no such feature.
+pub fn feature_said(feature: &str) -> Option<String> {
+    match feature.split_once(':')? {
+        ("tracker", project) if crate::project::valid_name(project) => {
+            Some(format!("The tracker of the project {project}"))
+        }
+        _ => None,
+    }
+}
+
+/// Where the setting of a feature's key is, for the link that opens it: a project's Settings, at
+/// one of its parts.
+pub fn feature_setting(feature: &str) -> Option<Value> {
+    match feature.split_once(':')? {
+        ("tracker", project) if crate::project::valid_name(project) => {
+            Some(json!({"project": project, "at": "tracker"}))
+        }
+        _ => None,
+    }
+}
+
+/// What the daemon says of an entry asked for a feature's use (`worklog:<project>`): a feature's
+/// key is set in its settings, not in the vault.
+pub fn feature_use_refused(bound: &str) -> Option<String> {
+    let project = bound.strip_prefix("worklog:")?;
+    Some(format!(
+        "the vault holds what is lent to agents and connections, and {bound} is a feature's own: \
+         the tracker's key of the project {project} is set in the project's Settings, Tracker, \
+         Key"
+    ))
+}
+
+impl FeatureKey {
+    /// As every client shows it: its metadata and its state, never its secret.
+    pub fn to_json(&self) -> Value {
+        json!({"feature": self.feature, "said": feature_said(&self.feature),
+            "setting": feature_setting(&self.feature), "account": self.account,
+            "state": if self.refused { "refused" } else { "set" },
+            "updated_at": self.updated_at, "moved_from": self.moved_from,
+            "made_from": self.made_from})
+    }
+}
+
 /// What the daemon says when the server of a connection asks to be signed in (a `401`), and the
 /// part of what it says when the authorization server refused to refresh its tokens: the window
 /// knows a sign-in is what is missing by them, and offers its button instead of a command.
