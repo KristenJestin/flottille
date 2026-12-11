@@ -1164,9 +1164,9 @@ after ten minutes: agent-browser's, whose every tab was the agent's, is closed w
 server's own with the server, as a close does, one of its own sessions by `agent_browser_close`
 with that session). A tab no one owns is never closed by an end: it is left to the rule above. A
 close the server does not answer is logged in the daemon's log and never holds nor fails the
-end. Another machine's session that uses this machine's browser is a session here (its
-stand-in), its tabs its own, closed when its machine says it ended (`docs/remote.md`, `deliver`
-`ended`). A server that
+end. An agent of another machine reaches a browser here only as an agent of this machine (a
+child or a session it launched here, `docs/remote.md`), whose tabs are its own and close as it
+ends here, with its launcher's tree. A server that
 fails to start answers `the call failed: the connection could not start: <what happened to it>`,
 and is tried again at the next call, never in the background. What happened is how its process
 ended (`the server exited with 2`, `the server was killed by signal 9`, `the server closed its

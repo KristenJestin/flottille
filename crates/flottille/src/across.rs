@@ -45,11 +45,6 @@ const FOLLOWING: &str = "following";
 /// delivered to the pilot.
 const USER_WROTE: &str = "user-wrote";
 
-/// The kind of the word that an agent of this machine ended or failed, told each runner (#1846):
-/// its stand-in there, which no end reaches, closes what it opened there as an agent of that
-/// machine does when it ends (its browser tabs).
-const STAND_IN_ENDED: &str = "ended";
-
 /// The longest body of a delivery or text of a call another machine sends, in characters.
 const LONGEST: usize = 64_000;
 
@@ -736,12 +731,7 @@ pub(crate) fn tell_plain_turn_end(
 /// of the user's, where a call of `agent` may have left its stand-in waiting, is told
 /// (`to_stand_ins`).
 pub(crate) fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
-    to_stand_ins(
-        daemon,
-        agent,
-        USER_WROTE,
-        &format!("the user wrote to agent {agent}."),
-    );
+    to_stand_ins(daemon, agent);
     let Some(launch) = launch_here(daemon, agent)
         .filter(|launch| launch.kind == "led" && launch.asked["following"] != "ended")
     else {
@@ -770,21 +760,19 @@ pub(crate) fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
     );
 }
 
-/// `kind` happened to `agent`, an agent of this machine, told each other runner, whose stand-in
-/// of it does there what this machine does for its own: the user wrote to it (`USER_WROTE`, the
-/// stand-in forgets what it waited on, an outside service's incident, #1786, as
-/// `incidents::user_wrote`), or it ended (`STAND_IN_ENDED`, the stand-in's browser tabs close,
-/// #1846). Which machines hold one is not known here: every runner is told, one message of each
-/// kind at most waiting for each, and one with no stand-in of it does nothing.
-fn to_stand_ins(daemon: &Arc<Daemon>, agent: &str, kind: &str, body: &str) {
+/// The user wrote to `agent`, an agent of this machine: each other runner forgets what the
+/// stand-in there waited on for it (an outside service's incident, #1786), as this machine forgets
+/// its own (`incidents::user_wrote`). Which machines hold one is not known here: every runner is
+/// told, one message at most waiting for each, and one with no stand-in of it does nothing.
+fn to_stand_ins(daemon: &Arc<Daemon>, agent: &str) {
     if is_stand_in(agent) {
         return;
     }
     let Ok(remote) = crate::link::remote_of(daemon) else {
         return;
     };
-    let body = body.to_owned();
-    let prefix = format!("{kind}-{agent}-");
+    let body = format!("the user wrote to agent {agent}.");
+    let prefix = format!("{USER_WROTE}-{agent}-");
     for (key, name) in remote.runners() {
         let id = format!(
             "{prefix}{}",
@@ -794,7 +782,7 @@ fn to_stand_ins(daemon: &Arc<Daemon>, agent: &str, kind: &str, body: &str) {
             id: id.clone(),
             launch: STOOD_IN.to_owned(),
             agent: agent.to_owned(),
-            kind: kind.to_owned(),
+            kind: USER_WROTE.to_owned(),
             body: body.clone(),
             urgency: approval::BETWEEN_TURNS.to_owned(),
             ended: false,
@@ -817,15 +805,14 @@ fn to_stand_ins(daemon: &Arc<Daemon>, agent: &str, kind: &str, body: &str) {
     }
 }
 
-/// Whether `outgoing` is a user's write or an end told to the stand-ins of another machine
+/// Whether `outgoing` is a user's write told to the stand-ins of another machine
 /// (`to_stand_ins`): dropped, it says nothing to the user, as a machine that cannot take it holds
-/// no wait nor tab of the agent.
+/// no wait of the agent.
 fn told_stand_ins(outgoing: &Outgoing) -> bool {
     outgoing.launch == STOOD_IN
         && matches!(
             serde_json::from_value::<MachineMessage>(outgoing.message.clone()),
-            Ok(MachineMessage::Deliver(deliver))
-                if [USER_WROTE, STAND_IN_ENDED].contains(&deliver.kind.as_str())
+            Ok(MachineMessage::Deliver(deliver)) if deliver.kind == USER_WROTE
         )
 }
 
@@ -1563,14 +1550,6 @@ fn delivered(
         }
         return Ok(json!({}));
     }
-    // The sender's agent ended there: what its stand-in here opened closes, as an agent of this
-    // machine's does as it ends (`to_stand_ins`).
-    if deliver.launch == STOOD_IN && deliver.kind == STAND_IN_ENDED {
-        if agent_word(&deliver.agent) {
-            crate::extensions::agent_ended(daemon, &format!("{}@{machine}", deliver.agent));
-        }
-        return Ok(json!({}));
-    }
     if deliver.launch == STOOD_IN {
         return delivered_stood_in(daemon, remote.role_of(from), &machine, &deliver);
     }
@@ -2105,19 +2084,11 @@ fn started_elsewhere_by(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> 
 /// The agent `agent` of this machine ended for good, or `failed`: each child it started on another
 /// machine stops there, as its children here do, and, unless it failed (it can be resumed), each
 /// session it leads there ends with it, the stop kept until that machine takes it
-/// (`docs/tools.md`, "Sessions an agent starts"); and each runner is told, so that what its
-/// stand-in there opened closes (#1846).
+/// (`docs/tools.md`, "Sessions an agent starts").
 pub(crate) fn ended(daemon: &Arc<Daemon>, agent: &str, failed: bool) {
     for (launch, name) in started_elsewhere_by(daemon, agent) {
         stop_started(daemon, &launch, &name, failed);
     }
-    // What its stand-ins opened on the other machines closes there (#1846).
-    to_stand_ins(
-        daemon,
-        agent,
-        STAND_IN_ENDED,
-        &format!("agent {agent} ended."),
-    );
 }
 
 /// The launch `launch` of this machine on another, its agent named now: when its caller ended
