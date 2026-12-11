@@ -1143,29 +1143,39 @@ Calls to one connection run one at a time, in order: a browser or a desktop has 
 has 120 seconds, then it is cancelled and answers `the call failed: …`. The server starts at the
 first call, stays while a session of any project runs and for ten minutes after, and its whole
 process group is stopped then, with the daemon, and when the connection is turned off. **A
-session's browser tabs close with it** (#1846): the tabs an agent's action of a browser opens (a
-navigation that starts the browser, a new tab, a popup it caused) are that agent's. Under the
-action's turn the daemon reads which tabs are open before it and again after it: a tab there
-after it and not before is the agent's, one already open (the user's, in a shown browser, or one
-the browser opened alone) is no one's. Playwright MCP's tabs are told apart by the daemon's marks
-on its page objects (below, "A card per tab"). agent-browser's by its own ids, read with the
-daemon's own `agent_browser_tab_list` in the session of agent-browser's the action went to
-(its server's, or one an agent opened with `session`), and only while that session's Chrome runs:
-each tab's CDP target id when the answer gives them, else its `t<N>` id (agent-browser 0.27.1 and
-later, never given again in a session), from the structured answer or its lines; a version whose
-tabs have no id, named by their place alone, has its tabs owned by no one. When the agent ends or
-fails (`agent.ended`, `agent.failed`, each of a tree that stops, deepest first, so a child's tabs
-close with the child and in any case with its tree), each of its tabs still open is closed, in
-every browser of every connection, by the daemon's own call under the browser's turn (after the
-call that runs): `browser_run_code_unsafe` closing the pages it marked for Playwright's,
-`agent_browser_tab_close` with each id for agent-browser's, and the look after it takes them
-out of the card. A browser left with no tab open stops at once, its server with it, rather than
-after ten minutes: agent-browser's, whose every tab was the agent's, is closed whole (its
-server's own with the server, as a close does, one of its own sessions by `agent_browser_close`
-with that session). A tab no one owns is never closed by an end: it is left to the rule above. A
-close the server does not answer is logged in the daemon's log and never holds nor fails the
-end. An agent of another machine reaches a browser here only as an agent of this machine (a
-child or a session it launched here, `docs/remote.md`), whose tabs are its own and close as it
+session's browser tabs close with it** (#1846). Each tab records the agents that acted in it:
+the tabs an agent's action of a browser opens (a navigation that starts the browser, a new tab, a
+popup it caused) and the tab that was current as it acted (agents of Playwright MCP navigate the
+current tab, so a tab another agent opened becomes theirs too). Under the action's turn the daemon
+reads which tabs are open before it and again in the look after it: a tab there after it and not
+before is one it opened. One already open that no agent acted in (the user's, in a shown
+browser, or one the browser opened alone) is no one's, as is what the look cannot see: a popup
+that opens after the action's look, or a tab the user opens in a shown browser while an action
+runs, until an agent acts in it. Playwright MCP's tabs are told apart by the daemon's marks on its
+page objects (below, "A card per tab"), which a browser started anew gives again from 1, so the
+tabs of one that ended are forgotten. agent-browser's by its own ids, read with the daemon's own
+`agent_browser_tab_list` in the session of agent-browser's the action went to (its server's, or
+one an agent opened with `session`), and only while that session's Chrome runs: each tab's CDP
+target id when the answer gives them, else its `t<N>` id (agent-browser 0.27.1 and later, never
+given again by one Chrome), from the structured answer or its lines; the tabs of a Chrome seen
+ended (by the window's watch, or before an action) are forgotten, the next one giving its ids
+again, and a version whose tabs have no id, named by their place alone, has its tabs owned by no
+one. A browser started again on its page (a switch between shown and headless, by the user or an
+agent, or a login) carries its tabs' agents to the tab it reopens at the same address; a login
+acts in that page and opens nothing of its own. When an agent ends or fails (`agent.ended`,
+`agent.failed`, each of a tree that stops, deepest first), it leaves each tab it acted in, in
+every browser of every connection, and a tab whose last agent it was is closed, by the daemon's
+own call under the browser's turn, after the call that runs (one whose agent ended as it ran
+records its tabs, then closes them): `browser_run_code_unsafe` closing the pages it marked for
+Playwright's, `agent_browser_tab_close` with each id for agent-browser's, or agent-browser's
+command line (`tab close <id>`, with `--session`) when its server idled and its browser outlived
+it. The look after it takes them out of the card. A browser left with no tab open stops at once,
+its server with it, rather than after ten minutes: agent-browser's, whose every tab was closed so,
+is closed whole (its server's own with the server, as a close does, one of its own sessions by
+`agent_browser_close` with that session). A tab no one owns is never closed by an end: it is left
+to the rule above. A close the server does not answer is logged in the daemon's log and never
+holds nor fails the end. An agent of another machine reaches a browser here only as an agent of
+this machine (a child or a session it launched here, `docs/remote.md`), whose tabs close as it
 ends here, with its launcher's tree. A server that
 fails to start answers `the call failed: the connection could not start: <what happened to it>`,
 and is tried again at the next call, never in the background. What happened is how its process

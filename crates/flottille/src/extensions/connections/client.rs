@@ -4,7 +4,7 @@
 //! declares no capability: a request for sampling, elicitation or roots is answered with an
 //! error, and the server is offered nothing but its tools.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitStatus, Stdio};
@@ -103,9 +103,11 @@ struct Server {
     owners: Mutex<Owners>,
 }
 
-/// The tabs of a browser and the agent that opened each: by the daemon's marks on its pages for
-/// Playwright's (`MARKED`), by agent-browser's own tab ids for agent-browser's (`t1`, or a
-/// tab's CDP target id when it gives them). A tab opened by no agent's action is no one's.
+/// The tabs of a browser and the agents that acted in each (#1846): by the daemon's marks on its
+/// pages for Playwright's (`MARKED`), by agent-browser's own tab ids for agent-browser's (`t1`,
+/// or a tab's CDP target id when it gives them). An agent acted in a tab it opened and in the
+/// one that was current as it acted; a tab no agent acted in is no one's. A tab closes when the
+/// last of its agents ends.
 #[derive(Default)]
 struct Owners {
     /// The start of the server whose browser they are in, for Playwright's, whose browser ends
@@ -114,9 +116,42 @@ struct Owners {
     start: Option<u64>,
     /// The connection and its browser's session, whose card a close changes.
     of: Option<(String, String)>,
-    /// The agent of each tab, by its place and its id: the place is agent-browser's session the
-    /// tab is in (`default`, or one an agent opened with `--session`), empty for Playwright's.
-    tabs: BTreeMap<(String, String), String>,
+    /// Each tab, by its place and its id: the place is agent-browser's session the tab is in
+    /// (`default`, or one an agent opened with `--session`), empty for Playwright's.
+    tabs: BTreeMap<(String, String), Owned>,
+    /// The tabs of a browser started again on its page (a switch between shown and headless, a
+    /// login), by their place and address, in order: the tab it reopens at an address takes
+    /// the agents of the one that was there, at the next look.
+    carried: Vec<(String, String, BTreeSet<String>)>,
+}
+
+/// A tab's address at the last look, and the agents that acted in it.
+#[derive(Default)]
+struct Owned {
+    url: String,
+    agents: BTreeSet<String>,
+}
+
+/// A tab as a look lists it: its id, its address, and whether it is the one actions go to.
+pub(super) struct Seen {
+    pub(super) id: String,
+    pub(super) url: String,
+    pub(super) current: bool,
+}
+
+impl Owners {
+    /// The browser is started again on its pages: each tab's agents go to the tab reopened at
+    /// its address.
+    fn carry(&mut self) {
+        for ((place, _), owned) in std::mem::take(&mut self.tabs) {
+            self.carried.push((place, owned.url, owned.agents));
+        }
+    }
+
+    /// The Chrome of `place` is gone: its ids are given again by the next one.
+    fn forget(&mut self, place: &str) {
+        self.tabs.retain(|(at, _), _| at != place);
+    }
 }
 
 /// The folders and the display a browser's server was started with: its live view's helper is
@@ -1677,6 +1712,8 @@ pub async fn call(
         false => Vec::new(),
     };
     if switched {
+        // Its tabs' agents go to the tabs it reopens.
+        server.owners.lock().unwrap().carry();
         if let Some(running) = turn.as_ref() {
             match agent_browser {
                 true => {
@@ -1865,7 +1902,9 @@ pub async fn call(
         .map(str::to_owned);
     let opened = match (adapter.is_some(), agent_browser) {
         (true, true) if action != super::agent_browser::CLOSE => {
-            agent_browser::tabs_now(daemon, name, running, place.as_deref(), true).await
+            agent_browser::tabs_now(daemon, name, running, place.as_deref(), true)
+                .await
+                .map(|tabs| tabs.into_iter().map(|tab| tab.id).collect())
         }
         (true, false) if action != super::adapters::CLOSE && started => Some(Vec::new()),
         (true, false) if action != super::adapters::CLOSE => {
@@ -1999,15 +2038,21 @@ pub async fn call(
             }
             let why = format!("after {}", action.trim_start_matches("agent_browser_"));
             let (daemon, name, grant) = (daemon.clone(), name.to_owned(), grant.clone());
+            let closes = action == super::agent_browser::CLOSE;
             tokio::spawn(async move {
                 if let Some(running) = turn.as_ref() {
-                    if let Some(opened) = &opened {
-                        let tabs = (place.as_deref(), opened.as_slice());
-                        agent_browser::tabs_owned(&daemon, &name, running, &grant, tabs).await;
+                    if !closes {
+                        let acted = Some((&grant, opened.as_deref()));
+                        agent_browser::tabs_owned(&daemon, &name, running, place.as_deref(), acted)
+                            .await;
                     }
                     agent_browser::refreshed(&daemon, &name, running, Some(&grant), &why).await;
                 }
                 drop(turn);
+                // Ended as its action ran: what it opened closes now, behind the turn.
+                if ended_agent(&daemon, &grant.agent) {
+                    close_tabs_of(&daemon, &grant.agent);
+                }
                 agent_browser::watching(&daemon, &name, &server);
             });
         }
@@ -2060,6 +2105,10 @@ pub async fn call(
                     refreshed(&daemon, &name, &session, running, by, &why).await;
                 }
                 drop(turn);
+                // Ended as its action ran: what it opened closes now, behind the turn.
+                if ended_agent(&daemon, &grant.agent) {
+                    close_tabs_of(&daemon, &grant.agent);
+                }
                 watching(&daemon, &name, &session, &server);
             });
         }
@@ -2166,6 +2215,8 @@ pub(super) async fn login(
         Some(running) => saved_state(daemon, &key, running).await,
         None => Saved::default(),
     };
+    // Its tabs' agents go to the page it reopens.
+    server.owners.lock().unwrap().carry();
     if let Some(running) = turn.take() {
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
@@ -2238,8 +2289,9 @@ pub(super) async fn login(
             if let Some(url) = after.url.as_deref().and_then(super::adapters::web_address) {
                 own_call(running, super::adapters::OPEN, json!({"url": url})).await;
             }
-            // A browser started afresh: each of its tabs is the login's.
-            let by = Some((grant, Some(&[][..])));
+            // The page it reopened is the one it was on, whose agents it keeps; the login acted
+            // in it, and opened nothing of its own.
+            let by = Some((grant, None));
             refreshed(daemon, name, session, running, by, "after login").await;
             result
         }
@@ -2557,6 +2609,8 @@ pub async fn show(
         return Err(format!("the connection {name} has no browser open"));
     };
     let saved = saved_state(daemon, &key, running).await;
+    // Its tabs' agents go to the page it reopens.
+    server.owners.lock().unwrap().carry();
     if let Some(running) = turn.take() {
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
@@ -2996,13 +3050,21 @@ async fn refreshed(
             .and_then(|said| super::adapters::result_of(&said))
             .and_then(|marks| serde_json::from_value::<Vec<u64>>(marks).ok());
         if let Some(marks) = marks.filter(|marks| marks.len() == listed.len()) {
-            let ids: Vec<String> = marks.iter().map(u64::to_string).collect();
+            let seen: Vec<Seen> = marks
+                .iter()
+                .zip(&listed)
+                .map(|(id, tab)| Seen {
+                    id: id.to_string(),
+                    url: tab.url.clone(),
+                    current: tab.current,
+                })
+                .collect();
             owned(
                 daemon,
                 (name, session),
                 (Some(running.start), ""),
-                &ids,
-                by.zip(opened),
+                &seen,
+                by.map(|grant| (grant, opened)),
             );
             for (tab, id) in listed.iter_mut().zip(marks) {
                 tab.id = Some(id);
@@ -3142,10 +3204,12 @@ async fn refreshed(
 }
 
 /// The marks of the tabs of the browser `key` now (`MARKED`), before an agent's action: none
-/// when no browser runs, which the action starts, so that each tab it opens is the agent's. `None`
-/// when they could not be read: what the action opens is then no one's.
+/// when no browser runs, which the action starts, so that each tab it opens is the agent's (the
+/// tabs of a browser that ended are forgotten: the next one marks its own from 1). `None` when
+/// they could not be read: what the action opens is then no one's.
 async fn marks_before(daemon: &Daemon, key: &str, running: &Running) -> Option<Vec<String>> {
     if browser_state(daemon, key, running.leader).await != super::adapters::Session::Open {
+        server_of(daemon, key).owners.lock().unwrap().forget("");
         return Some(Vec::new());
     }
     own_call(running, "browser_run_code_unsafe", json!({"code": MARKED}))
@@ -3157,36 +3221,70 @@ async fn marks_before(daemon: &Daemon, key: &str, running: &Running) -> Option<V
         .map(|marks| marks.iter().map(u64::to_string).collect())
 }
 
-/// The owners of the tabs of the browser `(name, session)`, its server of start `start` (`None`
-/// for agent-browser's), as a look read the `ids` of those open at `place`: a tab no longer open
-/// is no one's, and each tab not among `opened` (those open before the action of `grant`'s agent)
-/// is that agent's.
+/// The tabs of the browser `(name, session)`, its server of start `start` (`None` for
+/// agent-browser's), as a look `seen` those open at `place`: a tab no longer open is forgotten,
+/// one reopened at the address of a tab carried takes its agents, and when the look follows the
+/// action of `grant`'s agent (`acted`) that agent acted in the tab current as it acted and in
+/// each tab not among those open before it (`opened`, `None` when they are not known).
 fn owned(
     daemon: &Daemon,
     (name, session): (&str, &str),
     (start, place): (Option<u64>, &str),
-    ids: &[String],
-    opened: Option<(&Grant, &[String])>,
+    seen: &[Seen],
+    acted: Option<(&Grant, Option<&[String]>)>,
 ) {
     let server = server_of(daemon, &super::adapters::browser_key(name, session));
     let mut owners = server.owners.lock().unwrap();
     if owners.start != start {
-        *owners = Owners {
-            start,
-            ..Owners::default()
-        };
+        owners.tabs.clear();
+        owners.start = start;
     }
     owners.of = Some((name.to_owned(), session.to_owned()));
     owners
         .tabs
-        .retain(|(at, id), _| at != place || ids.contains(id));
-    if let Some((grant, opened)) = opened {
-        for id in ids.iter().filter(|id| !opened.contains(id)) {
-            owners
-                .tabs
-                .insert((place.to_owned(), id.clone()), grant.agent.clone());
+        .retain(|(at, id), _| at != place || seen.iter().any(|tab| &tab.id == id));
+    // Taken at this look alone: a tab reopened later at the same address is another.
+    let mut carried: Vec<(String, BTreeSet<String>)> = Vec::new();
+    owners.carried.retain(|(at, url, agents)| {
+        let here = at == place;
+        if here {
+            carried.push((url.clone(), agents.clone()));
+        }
+        !here
+    });
+    for tab in seen {
+        let owned = owners
+            .tabs
+            .entry((place.to_owned(), tab.id.clone()))
+            .or_insert_with(|| {
+                let agents = carried
+                    .iter()
+                    .position(|(url, _)| *url == tab.url)
+                    .map(|at| carried.remove(at).1)
+                    .unwrap_or_default();
+                Owned {
+                    url: tab.url.clone(),
+                    agents,
+                }
+            });
+        owned.url.clone_from(&tab.url);
+        if let Some((grant, opened)) = acted {
+            let opened_now = opened.is_some_and(|opened| !opened.contains(&tab.id));
+            if opened_now || tab.current {
+                owned.agents.insert(grant.agent.clone());
+            }
         }
     }
+    owners.tabs.retain(|_, owned| !owned.agents.is_empty());
+}
+
+/// Whether the agent `agent` has ended or failed.
+fn ended_agent(daemon: &Daemon, agent: &str) -> bool {
+    daemon
+        .read(|store| store.agent(agent))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| agent.state.is_final())
 }
 
 /// What the daemon runs in the server to close the tabs marked `ids` (its own call, never the
@@ -3201,9 +3299,10 @@ fn closing(ids: &[u64]) -> String {
     )
 }
 
-/// The agent `agent` ended or failed (#1846): each tab it opened, in every browser of every
-/// connection, is closed, after the call that runs there; a browser left with no tab open stops
-/// at once. Never awaited: a server that does not answer never holds the end.
+/// The agent `agent` ended or failed (#1846): each tab it acted in, in every browser of every
+/// connection, is closed once no other agent that acted in it is left, after the call that
+/// runs there; a browser left with no tab open stops at once. Never awaited: a server that does
+/// not answer never holds the end.
 pub fn close_tabs_of(daemon: &Arc<Daemon>, agent: &str) {
     let servers: Vec<Arc<Server>> = daemon
         .extensions
@@ -3213,13 +3312,15 @@ pub fn close_tabs_of(daemon: &Arc<Daemon>, agent: &str) {
         .unwrap()
         .values()
         .filter(|server| {
-            server
-                .owners
-                .lock()
-                .unwrap()
+            let owners = server.owners.lock().unwrap();
+            owners
                 .tabs
                 .values()
-                .any(|owner| owner == agent)
+                .any(|owned| owned.agents.contains(agent))
+                || owners
+                    .carried
+                    .iter()
+                    .any(|(_, _, agents)| agents.contains(agent))
         })
         .cloned()
         .collect();
@@ -3243,27 +3344,42 @@ pub(super) enum Left {
 /// `close_tabs_of` in the browser of `server`, under its turn.
 async fn tabs_closed(daemon: &Arc<Daemon>, server: &Arc<Server>, agent: &str) {
     let mut turn = server.turn.lock().await;
+    // The tabs whose last agent it was.
     let (mine, of, start) = {
         let mut owners = server.owners.lock().unwrap();
-        let mine: Vec<(String, String)> = owners
-            .tabs
-            .iter()
-            .filter(|(_, owner)| *owner == agent)
-            .map(|(tab, _)| tab.clone())
-            .collect();
-        owners.tabs.retain(|_, owner| owner != agent);
+        for (_, _, agents) in &mut owners.carried {
+            agents.remove(agent);
+        }
+        let mut mine = Vec::new();
+        for (tab, owned) in &mut owners.tabs {
+            if owned.agents.remove(agent) && owned.agents.is_empty() {
+                mine.push(tab.clone());
+            }
+        }
+        owners.tabs.retain(|_, owned| !owned.agents.is_empty());
         (mine, owners.of.clone(), owners.start)
     };
     let Some((name, session)) = of.filter(|_| !mine.is_empty()) else {
         return;
     };
     // Playwright's browser is another since (started again, closed): the tabs went with the one
-    // before. agent-browser's outlives its server, its ids with it.
-    let Some(running) = turn
-        .as_ref()
-        .filter(|running| start.is_none_or(|start| running.start == start))
-    else {
-        return;
+    // before. agent-browser's outlives its server, its ids with it: with no server, they are
+    // closed through agent-browser's command line.
+    let running = match turn.as_ref() {
+        Some(running) if start.is_none_or(|start| running.start == start) => running,
+        None if start.is_none() => {
+            let browser = server.browser.lock().unwrap().clone();
+            if let Some(browser) = browser
+                && !super::agent_browser::tabs_closed_by_command(daemon, &browser, &mine).await
+            {
+                eprintln!(
+                    "flottille daemon: connection {name}: the tabs of agent {agent} could not be \
+                     closed: agent-browser's command line failed"
+                );
+            }
+            return;
+        }
+        _ => return,
     };
     let left = match start {
         Some(_) => {

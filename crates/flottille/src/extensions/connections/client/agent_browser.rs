@@ -105,6 +105,8 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
         Some(running) => Some(saved_state(daemon, name, running).await),
         None => None,
     };
+    // Its tabs' agents go to the page it reopens (#1846).
+    server.owners.lock().unwrap().carry();
     if let Some(running) = turn.take() {
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
@@ -154,6 +156,7 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
         true => "after you showed it",
         false => "after you hid it",
     };
+    tabs_owned(daemon, name, running, None, None).await;
     refreshed(daemon, name, running, None, why).await;
     let not_shown = running.headless.clone().filter(|_| shown);
     let said = match (headed, &not_shown) {
@@ -340,17 +343,18 @@ pub(super) async fn refreshed(
     }
 }
 
-/// The ids of the tabs open in agent-browser's session `place` (the server's own for `None`)
-/// (#1846), through the daemon's own `agent_browser_tab_list`: asked only while that session's
-/// Chrome runs (a command would start one), none when it does not and `before` an action, which
-/// then starts it. `None` when they cannot be read (`connections::agent_browser::tab_ids`).
+/// The tabs open in agent-browser's session `place` (the server's own for `None`) (#1846),
+/// through the daemon's own `agent_browser_tab_list`: asked only while that session's Chrome
+/// runs (a command would start one). None when it does not and `before` an action, which then
+/// starts it: the tabs of the Chrome that ended are forgotten, the next one giving its ids again.
+/// `None` when they cannot be read (`connections::agent_browser::tabs_listed`).
 pub(super) async fn tabs_now(
     daemon: &Daemon,
     name: &str,
     running: &Running,
     place: Option<&str>,
     before: bool,
-) -> Option<Vec<String>> {
+) -> Option<Vec<super::Seen>> {
     let session = place.unwrap_or(SERVER_SESSION);
     let vault = vault_of(daemon, name).ok()?;
     let open = connections::agent_browser::session_states(vault.path())
@@ -358,27 +362,38 @@ pub(super) async fn tabs_now(
         .iter()
         .any(|(named, state)| named == session && *state == Session::Open);
     if !open {
+        if before {
+            server_of(daemon, name)
+                .owners
+                .lock()
+                .unwrap()
+                .forget(session);
+        }
         return before.then(Vec::new);
     }
     let mut arguments = json!({});
     if let Some(place) = place {
         arguments["session"] = json!(place);
     }
-    own_call(running, "agent_browser_tab_list", arguments)
+    let listed = own_call(running, "agent_browser_tab_list", arguments)
         .await
-        .filter(|result| result["isError"] != true)
-        .as_ref()
-        .and_then(connections::agent_browser::tab_ids)
+        .filter(|result| result["isError"] != true)?;
+    let tabs = connections::agent_browser::tabs_listed(&listed)?;
+    Some(
+        tabs.into_iter()
+            .map(|(id, url, current)| super::Seen { id, url, current })
+            .collect(),
+    )
 }
 
-/// The tabs of agent-browser's session `place` that `grant`'s agent opened by its action, those
-/// not among `opened` (open before it), recorded as its own.
+/// The tabs of agent-browser's session `place` as a look sees them now, recorded
+/// (`super::owned`): after the action of `acted`'s agent, the tabs it acted in are its own.
 pub(super) async fn tabs_owned(
     daemon: &Daemon,
     name: &str,
     running: &Running,
-    grant: &Grant,
-    (place, opened): (Option<&str>, &[String]),
+    place: Option<&str>,
+    acted: Option<(&Grant, Option<&[String]>)>,
 ) {
     let Some(now) = tabs_now(daemon, name, running, place, false).await else {
         return;
@@ -388,7 +403,7 @@ pub(super) async fn tabs_owned(
         (name, connections::adapters::FIRST_SESSION),
         (None, place.unwrap_or(SERVER_SESSION)),
         &now,
-        Some((grant, opened)),
+        acted,
     );
 }
 
@@ -417,6 +432,7 @@ pub(super) async fn tabs_closed(
         let Some(listed) = tabs_now(daemon, name, running, named, false).await else {
             continue;
         };
+        let listed: Vec<String> = listed.into_iter().map(|tab| tab.id).collect();
         let left = match (listed.iter().all(|id| ids.contains(&id)), named) {
             (true, None) => Left::None,
             (true, Some(session)) => {
@@ -609,6 +625,8 @@ async fn watch(daemon: Weak<Daemon>, name: String, server: Arc<Server>) {
         }
         for card in views.keep_sessions(&name, &kept) {
             misses.remove(&card.session);
+            // Its Chrome ended: the next one gives its tab ids again (#1846).
+            server.owners.lock().unwrap().forget(&card.session);
             connections::views::changed(&daemon, &name, &card, false);
         }
         match (views.card(&name, SERVER_SESSION), state_of(SERVER_SESSION)) {
@@ -618,6 +636,8 @@ async fn watch(daemon: Weak<Daemon>, name: String, server: Arc<Server>) {
                 server_misses += 1;
                 if server_misses >= ENDED_AFTER {
                     (seen, server_misses) = (false, 0);
+                    // Its Chrome ended: the next one gives its tab ids again (#1846).
+                    server.owners.lock().unwrap().forget(SERVER_SESSION);
                     ended(&daemon, &name, SERVER_SESSION, &server, &mut turn, card).await;
                 }
             }

@@ -1026,17 +1026,70 @@ async fn closed_in(
     network: Option<&Network>,
     all: bool,
 ) {
+    let mut args = vec!["close".to_owned()];
+    if all {
+        args.push("--all".to_owned());
+    }
+    ran_in(daemon, program, folder, vault, network, &args).await;
+}
+
+/// The tabs `tabs` (each by agent-browser's session and its id) of the browser `browser`
+/// closed through agent-browser's command line (`[--session <name>] tab close <id>`), its server
+/// stopped since (#1846): whether each command ended well.
+pub(super) async fn tabs_closed_by_command(
+    daemon: &Daemon,
+    browser: &super::adapters::Browser,
+    tabs: &[(String, String)],
+) -> bool {
+    let super::adapters::Browser::AgentBrowser(browser) = browser else {
+        return false;
+    };
+    // In the browser's network, as every command of agent-browser's (`close`).
+    let network = match network::present(browser.vault.path(), crate::landlock::abi()) {
+        Ok(Some(network)) => Some(network),
+        Ok(None) => network::made(browser.vault.path()).await.ok(),
+        Err(_) => None,
+    };
+    let mut closed = true;
+    for (session, id) in tabs {
+        let mut args = Vec::new();
+        if session != super::adapters::FIRST_SESSION {
+            args.extend(["--session".to_owned(), session.clone()]);
+        }
+        args.extend(["tab".to_owned(), "close".to_owned(), id.clone()]);
+        closed &= ran_in(
+            daemon,
+            &browser.program,
+            &browser.folder,
+            &browser.vault,
+            network.as_ref(),
+            &args,
+        )
+        .await;
+    }
+    closed
+}
+
+/// agent-browser's command line `program` run with `args` in `folder`, beside the browser of the
+/// vault folder `vault` and in its network: whether it ended well, within `CLOSE_LIMIT`.
+async fn ran_in(
+    daemon: &Daemon,
+    program: &[String],
+    folder: &Path,
+    vault: &crate::display::Folder,
+    network: Option<&Network>,
+    args: &[String],
+) -> bool {
     let Ok(mut env) = crate::runs::beside(daemon) else {
-        return;
+        return false;
     };
     if display(&mut env, None, vault).is_err() {
-        return;
+        return false;
     }
     let mut command = tokio::process::Command::new(&program[0]);
     command
         .args(&program[1..])
-        .arg("close")
-        .args(all.then_some("--all"))
+        .args(args)
         .env_clear()
         .envs(&env)
         .current_dir(folder)
@@ -1055,19 +1108,21 @@ async fn closed_in(
         Ok(child) => child,
         Err(error) => {
             eprintln!(
-                "flottille daemon: cannot close the browser of {}: {error}",
+                "flottille daemon: cannot run agent-browser for the browser of {}: {error}",
                 folder.display()
             );
-            return;
+            return false;
         }
     };
     let leader = child.id();
-    if tokio::time::timeout(CLOSE_LIMIT, child.wait())
-        .await
-        .is_err()
-        && let Some(leader) = leader
-    {
-        crate::children::end_session(leader).await;
+    match tokio::time::timeout(CLOSE_LIMIT, child.wait()).await {
+        Ok(status) => status.is_ok_and(|status| status.success()),
+        Err(_) => {
+            if let Some(leader) = leader {
+                crate::children::end_session(leader).await;
+            }
+            false
+        }
     }
 }
 
@@ -1967,13 +2022,13 @@ pub fn provide(socket: &Path) -> std::process::ExitCode {
     }
 }
 
-/// The ids of the tabs `agent_browser_tab_list` answered (#1846), in its order: each tab's CDP
-/// target id when its structured answer gives them all (stable across agent-browser's daemon
-/// restarts), else its `t<N>` id (0.27.1 and later, never given again in a session), read from
-/// the structured answer or from its lines (`→ [t1] <title> - <url>`). `None` when no tab has
-/// one (a version that names its tabs by their place alone, whose places move): its tabs are
-/// no one's.
-pub(super) fn tab_ids(result: &Value) -> Option<Vec<String>> {
+/// The tabs `agent_browser_tab_list` answered (#1846), in its order, each its id, its address
+/// and whether it is the active one: the id is each tab's CDP target id when its structured
+/// answer gives them all (stable across agent-browser's daemon restarts), else its `t<N>` id
+/// (0.27.1 and later, never given again in a session), read from the structured answer or from
+/// its lines (`→ [t1] <title> - <url>`, the active one marked). `None` when no tab has one (a
+/// version that names its tabs by their place alone, whose places move): its tabs are no one's.
+pub(super) fn tabs_listed(result: &Value) -> Option<Vec<(String, String, bool)>> {
     if let Some(tabs) = result
         .pointer("/structuredContent/response/data/tabs")
         .and_then(Value::as_array)
@@ -1989,7 +2044,15 @@ pub(super) fn tab_ids(result: &Value) -> Option<Vec<String>> {
                 .collect()
         };
         if let Some(ids) = field("targetId").or_else(|| field("tabId")) {
-            return Some(ids);
+            return Some(
+                ids.into_iter()
+                    .zip(tabs)
+                    .map(|(id, tab)| {
+                        let url = tab["url"].as_str().unwrap_or_default().to_owned();
+                        (id, url, tab["active"] == true)
+                    })
+                    .collect(),
+            );
         }
     }
     let text = result["content"]
@@ -1998,17 +2061,27 @@ pub(super) fn tab_ids(result: &Value) -> Option<Vec<String>> {
         .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let ids: Vec<String> = text
+    let tabs: Vec<(String, String, bool)> = text
         .lines()
         .filter_map(|line| {
-            let line = line.trim_start().trim_start_matches('→').trim_start();
-            let id = line.strip_prefix('[')?.split_once(']')?.0;
+            let trimmed = line.trim_start();
+            let active = trimmed.starts_with('→');
+            let line = trimmed.trim_start_matches('→').trim_start();
+            let (id, rest) = line.strip_prefix('[')?.split_once(']')?;
             let number = id.strip_prefix('t')?;
-            (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-                .then(|| id.to_owned())
+            if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let rest = rest.trim_end();
+            let rest = rest
+                .strip_suffix(" (live)")
+                .or_else(|| rest.strip_suffix(" (frozen)"))
+                .unwrap_or(rest);
+            let url = rest.rsplit_once(" - ").map_or("", |(_, url)| url);
+            Some((id.to_owned(), url.to_owned(), active))
         })
         .collect();
-    (!ids.is_empty()).then_some(ids)
+    (!tabs.is_empty()).then_some(tabs)
 }
 
 #[cfg(test)]
@@ -2352,32 +2425,43 @@ mod tests {
     #[test]
     fn the_tabs_ids_are_read_from_the_structured_answer_the_target_ids_first() {
         let tabs = json!({"structuredContent": {"response": {"data": {"tabs": [
-            {"tabId": "t1", "targetId": "A1B2", "url": "https://a.test/"},
+            {"tabId": "t1", "targetId": "A1B2", "url": "https://a.test/", "active": true},
             {"tabId": "t3", "targetId": "C3D4", "url": "https://b.test/"}]}}},
             "content": [{"type": "text", "text": "→ [t1] A - https://a.test/"}]});
         assert_eq!(
-            tab_ids(&tabs),
-            Some(vec!["A1B2".to_owned(), "C3D4".to_owned()])
+            tabs_listed(&tabs),
+            Some(vec![
+                ("A1B2".to_owned(), "https://a.test/".to_owned(), true),
+                ("C3D4".to_owned(), "https://b.test/".to_owned(), false)
+            ])
         );
         let no_targets = json!({"structuredContent": {"response": {"data": {"tabs": [
             {"tabId": "t1"}, {"tabId": "t4"}]}}}});
-        assert_eq!(
-            tab_ids(&no_targets),
-            Some(vec!["t1".to_owned(), "t4".to_owned()])
-        );
+        let ids: Vec<String> = tabs_listed(&no_targets)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(ids, ["t1", "t4"]);
     }
 
     #[test]
     fn the_tabs_ids_are_read_from_its_lines_without_a_structured_answer() {
         let text =
-            "→ [t1] Shop [new] - https://a.test/\n  [t7] docs Help - https://a.test/help (live)";
+            "  [t1] Shop - Basket - https://a.test/\n→ [t7] docs Help - https://a.test/help (live)";
         let tabs = json!({"content": [{"type": "text", "text": text}]});
-        assert_eq!(tab_ids(&tabs), Some(vec!["t1".to_owned(), "t7".to_owned()]));
+        assert_eq!(
+            tabs_listed(&tabs),
+            Some(vec![
+                ("t1".to_owned(), "https://a.test/".to_owned(), false),
+                ("t7".to_owned(), "https://a.test/help".to_owned(), true)
+            ])
+        );
     }
 
     #[test]
     fn tabs_named_by_their_place_alone_have_no_ids() {
         let tabs = json!({"content": [{"type": "text", "text": "→ [0] Shop - https://a.test/\n  [1] Help - https://a.test/help"}]});
-        assert_eq!(tab_ids(&tabs), None);
+        assert_eq!(tabs_listed(&tabs), None);
     }
 }
