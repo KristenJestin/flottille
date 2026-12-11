@@ -8478,7 +8478,8 @@ impl Shell {
     }
 
     /// Opens what a bell item is about: its session, which marks its notifications read; one
-    /// that is no session's is marked read by itself.
+    /// that is no session's is marked read by itself, an incident's page opening with the
+    /// system's handler.
     pub fn choose(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((machine, item)) = self
             .bell_items()
@@ -8488,6 +8489,11 @@ impl Shell {
         else {
             return;
         };
+        // An outside service's incident opens its page with the system's handler; the row is
+        // read below, as any row of no session.
+        if let Some(link) = &item.link {
+            self.open_link(link);
+        }
         // Another machine's: its session opens on that machine's page, which reads it there.
         if let Some(machine) = machine {
             match item.session {
@@ -9148,6 +9154,10 @@ fn label_of(item: &BellItem) -> String {
         "question" => "Question answered".to_owned(),
         "vault" => "Vault entry answered".to_owned(),
         "paused" => "The session wakes again".to_owned(),
+        "incident" => match item.label.strip_suffix(" reports an incident") {
+            Some(service) => format!("{service}'s incident is resolved"),
+            None => "Incident resolved".to_owned(),
+        },
         _ => item.label.clone(),
     }
 }
@@ -9159,7 +9169,7 @@ fn glyph_of(kind: &str) -> gpui_design_system::Icon {
         "ticket" => glyphs::TICKET,
         "pull_request" => glyphs::PULL_REQUEST,
         // A failure is told, never confused with a request that waits.
-        "failure" | "unchecked" | "put_back" | "dropped" => Icon::Warning,
+        "failure" | "unchecked" | "put_back" | "dropped" | "incident" => Icon::Warning,
         _ => Icon::Text,
     }
 }

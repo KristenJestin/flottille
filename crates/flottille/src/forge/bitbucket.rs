@@ -143,6 +143,10 @@ impl Contexts {
             .filter(on_host)
             .find(|context| context.active)
             .or_else(|| all.iter().find(on_host));
+        // A failure through it is Atlassian's to say only on Cloud (`incidents`).
+        if let Some(context) = found {
+            crate::incidents::bitbucket_context(&context.name, host);
+        }
         found.map(|context| context.name.clone()).ok_or_else(|| {
             format!(
                 "bkt has no context for {host}: sign in with `bkt auth login https://{host}`, \

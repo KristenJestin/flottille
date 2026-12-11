@@ -2643,6 +2643,14 @@ impl acp::Events for Recorder {
                 waiting.remove(&self.agent);
             }
         }
+        // The provider's API failing: its vendor's status page says whether it has an incident.
+        if matches!(name, "agent.provider_wait" | "agent.provider_error") {
+            crate::incidents::provider_failed(
+                &self.daemon,
+                self.provider.name,
+                data["message"].as_str().unwrap_or_default(),
+            );
+        }
         if let Some(&streamed) = STREAMED.iter().find(|&&streamed| streamed == name) {
             let ended = self
                 .speech

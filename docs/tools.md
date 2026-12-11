@@ -2787,6 +2787,51 @@ agent writes Markdown, and the daemon checks it.
 - A picture block the agent's CLI sends over ACP stays out, dropped as before: the agent shows a
   picture by writing its path.
 
+## An outside service's incident
+
+When a call that reaches an outside service fails as that service failing (its time limit, a 5xx,
+a connection refused or reset), the daemon reads the service's public status page, and says what
+it finds to the agent and to the user (#1785). Nothing is read while calls succeed, nor for a
+failure that is the service's answer (a refusal, an item not found, a sign-in gone).
+
+| What fails | Its page |
+|---|---|
+| `acli` (the tracker, the wiki) | Atlassian's Jira, `jira-software.status.atlassian.com` |
+| `bkt` on Bitbucket Cloud (a context on `bitbucket.org`; a Data Center server is the user's own and reads no page) | Atlassian's Bitbucket, `bitbucket.status.atlassian.com` |
+| `gh`, and a `run` of `git push` to GitHub | GitHub's, `www.githubstatus.com` |
+| Claude's API, overloaded, failing or out of reach (never a sign-in gone or a rate limit) | Anthropic's, `status.claude.com` |
+| Codex's API, the same | OpenAI's, `status.openai.com` |
+
+Every page answers Statuspage's `/api/v2/incidents.json` (not all serve `incidents/unresolved.json`):
+one reader reads it, and an incident is open while its status is not `resolved` nor `postmortem`.
+The request is all that is sent (no sign-in, no cookie, nothing of the user's), within limits
+tighter than the `web` tool's reads (10 s, 2 MiB); these fixed addresses are the daemon's own, not an agent's, so
+the `web` tool's rules on addresses do not apply. A read is kept 5 minutes: five failures in a row
+make one request.
+
+- **The agent is told**, after the failed tool's result, on a line of its own. The incidents'
+  words are the page's, quoted, at most three named. An incident on a component of what the call
+  reaches (GitHub's Git Operations or API Requests; Jira for `acli`; Bitbucket's API or Git; the
+  providers' API) is the cause: `[flottille:status] Atlassian reports an incident on what this
+  call reaches: "Degraded performance in EU region", investigating since 09:57 (on "Jira
+  Software"); not this machine nor its connection. Do not call this again until it is resolved;
+  the user is told. Its page: <link>`. Any other is one that may be the cause (`GitHub reports an
+  incident that may be the cause: "…"`), with no word against calling again. Or none is declared
+  (`Atlassian declares no incident: the cause may be here, or there without an announcement.`), or
+  the page did not answer, which is never said as an incident. The agent's instructions say not to
+  retry a tool whose service has an incident. A `run` of `git push` is read from git's own failure
+  lines alone (`fatal: unable to access '…github.com…': The requested URL returned error: 5xx`, a
+  connection to GitHub timed out or refused): what a hook or the remote printed is not.
+- **The user is told**: an incident a page lists opens (`incident.opened`, `docs/events.md`) and
+  is a notification of kind `incident` (`Atlassian reports an incident`, its name and since when),
+  whose click opens the incident's page with the system's handler. While an incident is open, and
+  only then, the daemon reads that page again every 5 minutes; once the page no longer lists it,
+  it is resolved (`incident.resolved`) and so is its notification, which leaves the desktop. A
+  daemon that restarts follows again the incidents its centre still shows open.
+
+Machines are one: each machine checks for the calls it runs, and a session shown from another
+machine shows the same result.
+
 ## The gate
 
 Every call goes through `gate::decide` once (`docs/design.md` §7), in the order of

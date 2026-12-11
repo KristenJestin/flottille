@@ -933,6 +933,8 @@ pub struct BellItem {
     pub resolved: bool,
     /// It waits for the user's answer, rather than tells them of something.
     pub needs_you: bool,
+    /// An outside service's incident: its page, which a click opens with the system's handler.
+    pub link: Option<String>,
 }
 
 impl BellItem {
@@ -949,6 +951,7 @@ impl BellItem {
             read: !row["read_at"].is_null(),
             resolved: row["resolved"] == true,
             needs_you: row["needs_you"] == true,
+            link: row["link"].as_str().map(str::to_owned),
         })
     }
 
