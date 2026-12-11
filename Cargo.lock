@@ -2368,6 +2368,8 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.22.1",
+ "brotli",
+ "brotli-decompressor",
  "bytes",
  "clap",
  "dom_smoothie",

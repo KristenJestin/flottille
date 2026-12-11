@@ -180,8 +180,13 @@ has **its key**, set in that feature's settings, never in the vault: the vault h
   it the last time the tracker used it (any call: a worklog, a read, a reply, an edit, the people
   search; a success, or the key set again, clears it). Save writes the tracker, then the key
   (`key.set {feature: "tracker:<project>", account, secret?}`): the field is emptied as the key is
-  sent. A feature added later (the web search's key) has its own field in its own settings, the
-  same `key.set` with its own `feature`.
+  sent. The web search's key (`web:brave`, a Brave Search API key, `docs/tools.md`, "The web")
+  is set in Settings, Features, **Web**: **Brave Search key**, a masked field with no account,
+  its state under it (`Key: Set`, `Key: Missing`, `Key: Refused by Brave` when Brave answered
+  `401` or `422` to it), and **Save**, which sends it (`key.set {feature: "web:brave", secret}`),
+  empties the field and says it in a toast. The Web row's tag says which provider a search asks
+  first: `Brave Search` with a key, `DuckDuckGo` without. A feature added later has its own field
+  in its own settings, the same `key.set` with its own `feature`.
 - **The vault's rules, whole.** A key is an item of the keyring of its own, labelled `Flottille:
   key of <feature>` with the attributes `application = flottille` and `flottille-feature =
   <feature>` (never `flottille-entry`, so no entry is taken for it); the store keeps its feature,
@@ -192,8 +197,9 @@ has **its key**, set in that feature's settings, never in the vault: the vault h
   tool takes a key's name.
 - **Shown, read-only, at the vault's bottom**: Settings, Vault ends with **Feature keys**, folded
   (its chevron turns as it unfolds), with the number of keys set; unfolded, a sentence says what
-  they are, and each key is a row with its feature (`The tracker of the project app`), its state
-  and its account, and **Open its setting**, which opens the project's Settings at its Tracker.
+  they are, and each key is a row with its feature (`The tracker of the project app`, `The web
+  search`), its state and its account, and **Open its setting**, which opens the project's
+  Settings at its Tracker, or Settings, Features, Web for the web search's.
   Nothing there shows, edits or removes a key. `key.list` lists every key that is set and every
   feature that takes one and has none (`state: "missing"`).
 - **Lend it to agents too.** Under the key's field, **Lend it to agents too** unfolds the name of

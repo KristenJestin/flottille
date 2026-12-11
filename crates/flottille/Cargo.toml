@@ -12,8 +12,11 @@ autotests = false
 agent-client-protocol = { version = "3.5.0", features = ["unstable_end_turn_token_usage"] }
 base64 = "0.22.1"
 bytes = "1.12.1"
+# A page a site sends compressed, as it does to a browser (`web`): brotli and gzip/deflate.
+brotli-decompressor = "6.2.0"
 clap = { version = "4.6.7", features = ["derive"] }
 dom_smoothie = "0.19.0"
+flate2 = "1.1.10"
 flottille-client = { version = "0.1.0", path = "../flottille-client" }
 flottille-core = { version = "0.1.0", path = "../flottille-core" }
 flottille-link = { version = "0.1.0", path = "../flottille-link" }
@@ -83,7 +86,8 @@ zeroize = "1.9.1"
 [dev-dependencies]
 # The hub the remote scenarios serve in the test, on loopback.
 flottille-hub = { version = "0.1.0", path = "../flottille-hub" }
-flate2 = "1.1.10"
+# A page the test's site sends compressed with brotli, as a site does to a browser.
+brotli = "9.1.1"
 # To make real pictures, and read the size of the one that was stored.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # The window's scenarios run on GPUI's test platform, in front of a real daemon.

@@ -105,3 +105,5 @@ mod vault_uses;
 mod web;
 #[path = "../web_entries.rs"]
 mod web_entries;
+#[path = "../web_search.rs"]
+mod web_search;

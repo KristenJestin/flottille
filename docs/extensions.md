@@ -479,7 +479,8 @@ There is no "Extensions" tab, and the word never shows.
 - **Long tool results** (#308, core): a section of Settings' Agents tab, since it is about what
   every agent is given, whatever runs it; it moves to the savings of Usage when Usage comes (#547).
 
-Features, in order: Specs, Review, Compaction, Automatic subscriptions, then Connections. The order is a number each
+Features, in order: Specs, Review, Compaction, Automatic subscriptions, Connections, then Web (the
+web tool's page, drawn by the window as Compaction's is: its search's key). The order is a number each
 declaration gives; the core's tabs and sections have their own places, and none is moved by a
 declaration.
 

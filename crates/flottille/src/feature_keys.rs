@@ -1,5 +1,6 @@
 //! The keys of Flottille's own features (`docs/vault.md`, "Feature keys"): the tracker's Jira API
-//! token, set in the tracker's settings. Each is an item of the keyring of its own, never a vault
+//! token, set in the tracker's settings, and the web search's Brave Search API key, set in the web
+//! tool's. Each is an item of the keyring of its own, never a vault
 //! entry: agents never see it, the `vault` tool never lists it, and the vault shows it read-only.
 //! Its secret follows the vault's rules: write-only, masked from the moment it is set, never in an
 //! answer, an event, a log or an error.
@@ -154,18 +155,22 @@ pub async fn forget_project(daemon: &Daemon, project: &str) {
     }
 }
 
-/// The features that take a key now: the tracker of each project whose tracker is Jira.
+/// The features that take a key now: the web search, and the tracker of each project whose
+/// tracker is Jira.
 fn features(daemon: &Daemon) -> Vec<String> {
+    let mut features = vec![crate::web::BRAVE_KEY.to_owned()];
     let projects = daemon.projects.lock().unwrap();
     let Ok(loaded) = projects.registry().load_all() else {
-        return Vec::new();
+        return features;
     };
-    loaded
-        .projects
-        .iter()
-        .filter(|project| matches!(project.tracker, Some(ProjectTracker::Jira { .. })))
-        .map(|project| uses::tracker(&project.name))
-        .collect()
+    features.extend(
+        loaded
+            .projects
+            .iter()
+            .filter(|project| matches!(project.tracker, Some(ProjectTracker::Jira { .. })))
+            .map(|project| uses::tracker(&project.name)),
+    );
+    features
 }
 
 /// The key of `feature` the store keeps, if any.
@@ -192,8 +197,8 @@ async fn set(daemon: &Daemon, params: Value) -> Result<Value, Failure> {
     let feature = asked.feature.trim().to_owned();
     if !features(daemon).contains(&feature) {
         return Err(Failure::refused(format!(
-            "no feature of Flottille takes a key as {feature}: a project's tracker is \
-             tracker:<project>, and its tracker is Jira"
+            "no feature of Flottille takes a key as {feature}: the web search's is web:brave, \
+             a project's tracker is tracker:<project>, and its tracker is Jira"
         )));
     }
     if let Some(secret) = &asked.secret

@@ -46,6 +46,11 @@ pub fn subscribed_on_create(daemon: &Daemon, project: &str) -> Vec<String> {
     automatic::events(daemon, project, automatic::CREATED_PULL)
 }
 
+/// A browser connection of the user's, named by `web` when a site refuses its reads.
+pub fn browser_connection(daemon: &Daemon) -> Option<String> {
+    connections::browser(daemon)
+}
+
 /// How many browsers are open for the session of the root `root` (#1691).
 pub fn browsers_of(daemon: &Daemon, root: &str) -> usize {
     daemon.extensions.connections.views.count_of(root)
