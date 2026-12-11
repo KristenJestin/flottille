@@ -396,7 +396,18 @@ pub(super) async fn tabs_owned(
     place: Option<&str>,
     acted: Option<(&Grant, Option<&super::Before>)>,
 ) {
+    let session = place.unwrap_or(SERVER_SESSION);
     let Some(now) = tabs_now(daemon, name, running, place, false).await else {
+        // The look failed: what the agent acted in is kept for it all the same.
+        if let Some((grant, before)) = acted {
+            let server = server_of(daemon, name);
+            let mut owners = server.owners.lock().unwrap();
+            owners.of = Some((
+                name.to_owned(),
+                connections::adapters::FIRST_SESSION.to_owned(),
+            ));
+            owners.look_failed(session, &grant.agent, before);
+        }
         return;
     };
     super::owned(
@@ -421,6 +432,17 @@ pub(super) async fn tabs_closed(
     others: bool,
 ) -> Option<super::Left> {
     use super::Left;
+    // A session of agent-browser's own whose Chrome runs, whoever acted in it (an agent whose
+    // look failed, the user): it shares the server's network, which stays.
+    let others = others
+        || match vault_of(daemon, name) {
+            Ok(vault) => connections::agent_browser::session_states(vault.path())
+                .await
+                .iter()
+                .any(|(session, state)| session != SERVER_SESSION && *state == Session::Open),
+            // Not known: as if one ran.
+            Err(_) => true,
+        };
     let places: std::collections::BTreeSet<&str> =
         mine.iter().map(|(place, _)| place.as_str()).collect();
     let mut server = Some(Left::Some);

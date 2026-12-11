@@ -123,6 +123,9 @@ struct Owners {
     /// login), by their place and address: each tab the next look finds there takes the agents
     /// of them all, whichever address it reopened at (more agents only delay a close).
     carried: Vec<(String, String, BTreeSet<String>)>,
+    /// The agents whose action's look failed, by place: the next look that succeeds there gives
+    /// them every tab it sees (more agents only delay a close).
+    pending: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A tab's address at the last look, and the agents that acted in it.
@@ -165,6 +168,23 @@ impl Owners {
     /// The Chrome of `place` is gone: its ids are given again by the next one.
     fn forget(&mut self, place: &str) {
         self.tabs.retain(|(at, _), _| at != place);
+        self.carried.retain(|(_, _, agents)| !agents.is_empty());
+    }
+
+    /// The look after the action of `agent` at `place` failed: it acted in the tab that was
+    /// current before it, when known, and in every tab the next look there sees.
+    fn look_failed(&mut self, place: &str, agent: &str, before: Option<&Before>) {
+        if let Some(current) = before.and_then(|before| before.current.as_ref()) {
+            self.tabs
+                .entry((place.to_owned(), current.clone()))
+                .or_default()
+                .agents
+                .insert(agent.to_owned());
+        }
+        self.pending
+            .entry(place.to_owned())
+            .or_default()
+            .insert(agent.to_owned());
     }
 }
 
@@ -3084,6 +3104,7 @@ async fn refreshed(
         .collect();
     // Each page marked with an id of the daemon's own, on the server's page object itself, in
     // the list's order: a tab is the same page whatever closed or opened between two looks.
+    let mut recorded = false;
     if live && !listed.is_empty() {
         let marks = own_call(running, "browser_run_code_unsafe", json!({"code": MARKED}))
             .await
@@ -3108,10 +3129,23 @@ async fn refreshed(
                 &seen,
                 by.map(|grant| (grant, opened)),
             );
+            recorded = true;
             for (tab, id) in listed.iter_mut().zip(marks) {
                 tab.id = Some(id);
             }
         }
+    }
+    // The look after an agent's action failed: what it acted in is kept for it all the same
+    // (#1846), the tab it went to now, every tab of the next look then.
+    if !recorded && let Some(grant) = by {
+        let server = server_of(daemon, &key);
+        let mut owners = server.owners.lock().unwrap();
+        if owners.start != Some(running.start) {
+            owners.tabs.clear();
+            owners.start = Some(running.start);
+        }
+        owners.of = Some((name.to_owned(), session.to_owned()));
+        owners.look_failed("", &grant.agent, opened);
     }
     let mut shots = Vec::new();
     // The background tabs whose picture was tried at their address, taken or not.
@@ -3302,6 +3336,7 @@ fn owned(
         }
         !here
     });
+    let pending = owners.pending.remove(place).unwrap_or_default();
     for tab in seen {
         let owned = owners
             .tabs
@@ -3311,6 +3346,7 @@ fn owned(
                 agents: carried.clone(),
             });
         owned.url.clone_from(&tab.url);
+        owned.agents.extend(pending.iter().cloned());
         if let Some((grant, before)) = acted {
             let acted_in = match before {
                 Some(before) => {
@@ -3369,6 +3405,7 @@ pub fn close_tabs_of(daemon: &Arc<Daemon>, agent: &str) {
                     .carried
                     .iter()
                     .any(|(_, _, agents)| agents.contains(agent))
+                || owners.pending.values().any(|agents| agents.contains(agent))
         })
         .cloned()
         .collect();
@@ -3396,6 +3433,10 @@ async fn tabs_closed(daemon: &Arc<Daemon>, server: &Arc<Server>, agent: &str) {
     let (mine, of, start, others) = {
         let mut owners = server.owners.lock().unwrap();
         for (_, _, agents) in &mut owners.carried {
+            agents.remove(agent);
+        }
+        owners.carried.retain(|(_, _, agents)| !agents.is_empty());
+        for agents in owners.pending.values_mut() {
             agents.remove(agent);
         }
         let mut mine = Vec::new();

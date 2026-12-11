@@ -1044,22 +1044,27 @@ pub(super) async fn tabs_closed_by_command(
     let super::adapters::Browser::AgentBrowser(browser) = browser else {
         return false;
     };
+    // Only in a Chrome that runs: a command would start one that ended, whose tabs went with it.
+    let running = session_states(browser.vault.path()).await;
+    let tabs: Vec<&(String, String)> = tabs
+        .iter()
+        .filter(|(session, _)| {
+            running
+                .iter()
+                .any(|(named, state)| named == session && *state == network::Session::Open)
+        })
+        .collect();
+    if tabs.is_empty() {
+        return true;
+    }
     // In the browser's network, as every command of agent-browser's (`close`).
     let network = match network::present(browser.vault.path(), crate::landlock::abi()) {
         Ok(Some(network)) => Some(network),
         Ok(None) => network::made(browser.vault.path()).await.ok(),
         Err(_) => None,
     };
-    // Only in a Chrome that runs: a command would start one that ended, whose tabs went with it.
-    let running = session_states(browser.vault.path()).await;
     let mut closed = true;
     for (session, id) in tabs {
-        let open = running
-            .iter()
-            .any(|(named, state)| named == session && *state == network::Session::Open);
-        if !open {
-            continue;
-        }
         let mut args = Vec::new();
         if session != super::adapters::FIRST_SESSION {
             args.extend(["--session".to_owned(), session.clone()]);
