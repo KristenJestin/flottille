@@ -420,6 +420,8 @@ serves one user.
   it.
 - **The sessions open**, by key, and for each the packets of links waiting for it (128 at most from
   each member's device).
+- **The notices the runners told the phones** ("Notifications"), a kind and ids each: the newest
+  256, a day each, in memory only.
 
 **What it carries**: the links' packets between members ("The transport", "Through the hub"),
 encrypted end to end by the devices, which it forwards and never opens; it keeps no message and no
@@ -1945,12 +1947,19 @@ never told, and with no session to the hub nothing is told and nothing is kept f
   row's number on the runner>, "session": <the root agent's id>}`; `session` is left out when the
   row has none. An id is 1 to 64 letters, digits, `-` or `_`, and a notice with any other field is
   refused, on both sides: no title, excerpt, path or command can ride in it. The hub takes it from a
-  runner's machine only (`only a runner's machine tells the phones`, otherwise) and keeps nothing of
-  it.
+  runner's machine only (`only a runner's machine tells the phones`, otherwise) and keeps it, in
+  memory, for the sessions to come (#1817): the newest 256, each a day at most, a `dismissed` taking
+  the place of the notice it dismisses (the same machine and `notification`).
 - **What the phone listens to** (#828): on its session to the hub, `{"notice": {"from": <the
   runner's machine key>, "notice": N}}`, `Pushed::Notice { from, notice }` in the core. The hub
   sends it to every open session of a member that asked for the notices (`{"kind": "about",
-  "device": "phone", "system", "notices": true}`), and to no other. The phone finds the runner among the members by its machine key, links to it, reads
+  "device": "phone", "system", "notices": true}`), and to no other. A session that asks for them
+  is first sent the notices kept, in the order they were told, then each new one: a phone whose
+  session ended (a network that changed, the app in the background) learns once back what was told
+  meanwhile, and a notice answered at the desk meanwhile only as its `dismissed`. The hub counts
+  nothing as delivered, since a session that died on the phone's side may still look open on the
+  hub's for 80 seconds: every session is sent all that is kept, and the phone drops what it
+  already handled. The phone finds the runner among the members by its machine key, links to it, reads
   the row (`notifications.list`) or the session's request (`approval.list`) and draws its
   notification; on `dismissed` for the same `from` and `notification` it removes it.
 - **The setting**: `[remote] notify = "away" | "always"` in `daemon.toml`, `remote.settings` and
@@ -1963,7 +1972,9 @@ core reads what each notice is about and the app draws it.
 - **The core**: a notice of a runner of the list (found by its machine key; any other is dropped)
   waits for the link to that runner, 20 seconds at most (the phone it woke may still be linking),
   and reads its row back (`notifications.list {"after": n - 1, "limit": 1}`): the title and the
-  excerpt are the runner's own words. The view state gains `notices` (what was told and is not
+  excerpt are the runner's own words. Each notice is handled once: the core keeps the runner's
+  machine key and the number of the last 512 it handled (`noticed.json`, in its folder, so across a
+  start of the app too) and drops one the hub sends again. The view state gains `notices` (what was told and is not
   dismissed, the newest 32) and `dismissed` (the notices dismissed since the core started, the
   newest 32). A request's notice carries `request`, the request its row names (`notifications.list`,
   `request`), fixed when the notice is read: what Allow and Deny answer, and nothing else, however

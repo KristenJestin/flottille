@@ -10,7 +10,7 @@
 //! that a new link misses nothing and repeats nothing. The events go to the view state in
 //! batches: what arrives together is drawn together.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,6 +34,11 @@ use crate::{MobileError, link};
 const HUB_FILE: &str = "hub.json";
 /// The number of the last event handed over of each runner, by its machine key.
 const SEEN_FILE: &str = "seen.json";
+/// The notices handled, each its runner's machine key and its number: the hub sends what it keeps
+/// at each session (`flottille-hub`'s `server.rs`), and the phone handles each once.
+const NOTICED_FILE: &str = "noticed.json";
+/// The most notices remembered as handled: more than the hub keeps.
+const NOTICED_KEPT: usize = 512;
 /// How long a batch waits for more events after its first.
 const BATCH_WAIT: Duration = Duration::from_millis(30);
 /// The most events in one batch.
@@ -138,6 +143,9 @@ pub(crate) struct State {
     /// The number of the last event handed over to the app of each runner, by its machine key
     /// (`machine_id`): a name may be another runner's tomorrow.
     seen: BTreeMap<String, u64>,
+    /// The notices handled, the oldest first, each its runner's machine key (`machine_id`) and its
+    /// number: one sent again is dropped.
+    noticed: VecDeque<(String, u64)>,
 }
 
 impl Core {
@@ -233,6 +241,7 @@ impl Core {
             ),
         };
         let seen = read_json(&folder.join(SEEN_FILE))?.unwrap_or_default();
+        let noticed = read_json(&folder.join(NOTICED_FILE))?.unwrap_or_default();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("flottille-core")
@@ -261,6 +270,7 @@ impl Core {
                 connection: None,
                 dialling: None,
                 seen,
+                noticed,
             }),
             ids: AtomicU64::new(1),
             connections: AtomicU64::new(1),
@@ -1293,6 +1303,19 @@ impl Inner {
                 return;
             }
         };
+        // Handled once: the hub sends again what it keeps at each new session.
+        {
+            let mut state = self.state();
+            let handled = (machine_id(&from), number);
+            if state.noticed.contains(&handled) {
+                return;
+            }
+            state.noticed.push_back(handled);
+            if state.noticed.len() > NOTICED_KEPT {
+                state.noticed.pop_front();
+            }
+            let _ = write_json(&self.folder.join(NOTICED_FILE), &state.noticed);
+        }
         let asked = json!({"after": number.saturating_sub(1), "limit": 1});
         let row = match self
             .linked_call(&machine, "notifications.list", asked)
