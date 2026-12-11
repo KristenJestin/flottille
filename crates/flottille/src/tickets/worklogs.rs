@@ -73,6 +73,9 @@ pub(super) struct Site<'a> {
     site: &'a str,
     authorization: String,
     secrets: [String; 3],
+    /// Told what Jira answered to the key: its setting says when Jira refused it.
+    daemon: &'a Daemon,
+    feature: String,
 }
 
 impl Site<'_> {
@@ -111,7 +114,10 @@ impl Site<'_> {
                 read_time().as_secs()
             )),
             Ok(Err(why)) => Err(self.clean(&why)),
-            Ok(Ok(answered)) => Ok(answered),
+            Ok(Ok(answered)) => {
+                crate::feature_keys::heard(self.daemon, &self.feature, answered.0);
+                Ok(answered)
+            }
         }
     }
 
@@ -230,12 +236,18 @@ impl Site<'_> {
                 "{}; the change was not confirmed: check the work item before changing it again",
                 self.clean(&why)
             )),
-            Ok(Ok((status, text))) if status.is_success() => Ok(text),
-            Ok(Ok((status, text))) => Err(format!(
-                "Jira on {} answered {status}: {}; nothing was written",
-                self.site,
-                super::worklog::first_words(&text, |said| self.clean(said))
-            )),
+            Ok(Ok((status, text))) if status.is_success() => {
+                crate::feature_keys::heard(self.daemon, &self.feature, status);
+                Ok(text)
+            }
+            Ok(Ok((status, text))) => Err({
+                crate::feature_keys::heard(self.daemon, &self.feature, status);
+                format!(
+                    "Jira on {} answered {status}: {}; nothing was written",
+                    self.site,
+                    super::worklog::first_words(&text, |said| self.clean(said))
+                )
+            }),
         }
     }
 }
@@ -341,7 +353,7 @@ pub async fn worklogs(daemon: &Daemon, project: &Project, asked: &TicketsCall) -
 /// the key and the moment it was last set, or the refusal (`none` when the project has no key)
 /// that says how to set one. The secret goes to the tracker's site and nowhere else.
 pub(super) async fn signed_in<'a>(
-    daemon: &Daemon,
+    daemon: &'a Daemon,
     project: &Project,
     site: &'a str,
     none: String,
@@ -362,6 +374,8 @@ pub(super) async fn signed_in<'a>(
         site,
         secrets: [secret, credentials, authorization.clone()],
         authorization,
+        daemon,
+        feature,
     };
     Ok((jira, name, stamp))
 }

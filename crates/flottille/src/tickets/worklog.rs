@@ -208,7 +208,7 @@ pub fn unwritable_change(
 /// The worklog an edit or a delete is about, as Jira has it now, with the site's calls signed by
 /// the project's entry: refused when it is not the token's own account's.
 async fn found<'a>(
-    daemon: &Daemon,
+    daemon: &'a Daemon,
     project: &Project,
     site: &'a str,
     key: &Key,
@@ -570,8 +570,7 @@ pub async fn log_time(
     let answer = tokio::time::timeout(worklog_time(), post(&url, &authorization, &body)).await;
     // The setting says beside the key whether Jira took it the last time.
     if let Ok(Ok((status, _))) = &answer {
-        let refused = *status == http::StatusCode::UNAUTHORIZED;
-        crate::feature_keys::answered(daemon, &feature, refused);
+        crate::feature_keys::heard(daemon, &feature, *status);
     }
     // Whatever the site said, the token is not in it as far as anything of ours goes.
     let clean = |text: &str| {

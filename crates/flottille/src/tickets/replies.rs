@@ -461,7 +461,7 @@ pub(super) async fn threaded(
 /// set the entry. `to` completes "no Jira API vault entry to …", `never` is what Flottille never does with
 /// a sign-in it was not given.
 pub(super) async fn signed_in<'a>(
-    daemon: &Daemon,
+    daemon: &'a Daemon,
     project: &Project,
     site: &'a str,
     (to, never): (&str, &str),

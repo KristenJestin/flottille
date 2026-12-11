@@ -1962,6 +1962,53 @@ fn a_vault_entry_tied_to_one_project_is_refused_for_a_connection() {
     assert!(refused.1.contains("the project app's alone"), "{refused:?}");
 }
 
+/// #1808: "Lend it to agents too" makes an entry whose secret is the tracker's key itself, which
+/// a connection's server is then given.
+#[test]
+fn a_tracker_key_lent_to_a_connection_is_the_secret_its_server_is_given() {
+    const KEY: &str = "tr4cker-key-lent-to-almanac";
+    let user = user();
+    project(&user, "app");
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "tracker": {"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]}}),
+    )
+    .unwrap();
+    user.call(
+        "key.set",
+        json!({"feature": "tracker:app", "account": "dev@example.com", "secret": KEY}),
+    )
+    .unwrap();
+    user.call(
+        "key.lend",
+        json!({"feature": "tracker:app", "name": "almanac-token", "for": "connection:almanac"}),
+    )
+    .unwrap();
+    turn_on(&user);
+    let mut script = almanac();
+    script["answers"]["search"] = json!({"env": "TOKEN"});
+    declare(
+        &user,
+        "almanac",
+        &script,
+        json!({"env": {"TOKEN": {"vault": "almanac-token"}}}),
+    );
+    user.call("connection.review", json!({"name": "almanac"}))
+        .unwrap();
+    user.call(
+        "connection.accept",
+        json!({"name": "almanac", "actions": {"search": "passes"}}),
+    )
+    .unwrap();
+    let (_, mcp) = session(&user, "app");
+    done(mcp.call(
+        "conn_almanac",
+        json!({"action": "search", "arguments": {"query": "a"}}),
+    ));
+    assert_eq!(logged(&user, "almanac", "call")[0]["answered"], KEY);
+}
+
 #[test]
 fn an_entry_bound_to_one_connection_is_refused_to_another() {
     let user = user();

@@ -1678,12 +1678,14 @@ The keys of Flottille's features (`docs/vault.md`, "Feature keys"), each by its 
 (`tracker:<project>`), never a vault entry and never returned:
 
 - `key.list` answers `{"keys": [{"feature", "said", "setting", "account", "state", "updated_at",
-  "moved_from", "made_from"}]}`, by feature: each key set, and each feature that takes one and has
+  "moved_from", "made_from", "left"}]}`, by feature: each key set (but one of a project that is
+  gone), and each feature that takes one and has
   none (`state: "missing"`, with `feature`, `said` and `setting` alone). `said` names the feature
   (`The tracker of the project app`), `setting` where it is set (`{"project": "app", "at":
   "tracker"}`), `state` `set`, `refused` (its service answered `401` to it the last time) or
   `missing`, `moved_from` and `made_from` the vault entry the upgrade moved into it or made it
-  from, until `key.told`.
+  from, and `left` the entries it left in the vault, until `key.told`. A project's removal removes
+  its tracker's key.
 - `key.set {feature, account?, secret?}` keeps the secret in the keyring (an item of its own,
   `flottille-feature = <feature>`) and the rest in the store, and answers the key as listed. Left
   out, `secret` keeps the key the keyring holds. `refused` for a feature Flottille has no such
@@ -1696,7 +1698,7 @@ The keys of Flottille's features (`docs/vault.md`, "Feature keys"), each by its 
   the daemon, bound to `for`, the key's account as its username, and answers the entry as
   `vault.set` does; `refused` for a name the vault holds or a feature's own use, and for what
   `vault.set` refuses.
-- `key.told {feature}` forgets `moved_from` and `made_from`: the window said them once.
+- `key.told {feature}` forgets `moved_from`, `made_from` and `left`: the window said them once.
 
 Each write emits `key.changed`.
 

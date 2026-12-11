@@ -1084,7 +1084,8 @@ tickets {action: "log_time", ticket: "ABC-123", duration: "2h 30m", started: "20
   `agent.tool_served` carries `setup: "time_logging"` (`docs/events.md`), and the conversation
   shows a line and a `Set up Jira API access` button that opens the project's Settings at
   Tracker. The key is in no card, result, log, event nor the store: what Jira answers is masked of
-  it, and so is every error. A `401` from Jira marks the key refused, which its setting says.
+  it, and so is every error. A `401` from Jira to any call made with the key marks it refused,
+  which its setting says, and a success clears it.
 - **A change of the tracker says where the key goes**: when an agent's `project set_settings`
   sets a Jira site the project's tracker is not on, the card says `Jira API access with it: the
   project's tracker key will be sent to <site>`, and such a change, when the project has a key, is

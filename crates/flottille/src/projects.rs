@@ -369,6 +369,10 @@ pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<V
     }
     let removed = remove_marked(&daemon, &name, discard.as_deref(), filed).await;
     daemon.removing_projects.lock().unwrap().remove(&name);
+    // Its tracker's key goes with it (`docs/vault.md`, "Feature keys").
+    if removed.is_ok() {
+        crate::feature_keys::forget_project(&daemon, &name).await;
+    }
     removed
 }
 

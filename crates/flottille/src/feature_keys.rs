@@ -50,7 +50,17 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
     let params = if params.is_null() { json!({}) } else { params };
     match method {
         "key.list" => {
-            let kept = daemon.read(|store| store.feature_keys())?;
+            // A key of a project that is gone is no key of any feature: never listed.
+            let projects = project_names(&daemon);
+            let kept: Vec<FeatureKey> = daemon
+                .read(|store| store.feature_keys())?
+                .into_iter()
+                .filter(|key| {
+                    feature_setting(&key.feature)
+                        .and_then(|setting| setting["project"].as_str().map(str::to_owned))
+                        .is_none_or(|project| projects.contains(&project))
+                })
+                .collect();
             let mut keys: Vec<Value> = kept.iter().map(FeatureKey::to_json).collect();
             for feature in features(&daemon) {
                 if !kept.iter().any(|key| key.feature == feature) {
@@ -106,6 +116,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             };
             key.moved_from = None;
             key.made_from = None;
+            key.left.clear();
             daemon.write(|store| store.put_feature_key(&key))?;
             Ok(key.to_json())
         }
@@ -113,6 +124,33 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             "unknown-method",
             format!("unknown method `{method}`"),
         )),
+    }
+}
+
+/// The names of the projects this machine has.
+fn project_names(daemon: &Daemon) -> Vec<String> {
+    let projects = daemon.projects.lock().unwrap();
+    projects
+        .registry()
+        .load_all()
+        .map(|loaded| loaded.projects.into_iter().map(|p| p.name).collect())
+        .unwrap_or_default()
+}
+
+/// The key of the tracker of the project `project` goes with it: its keyring item first, then its
+/// row. A keyring that refuses leaves both, said in the log; the list never shows it.
+pub async fn forget_project(daemon: &Daemon, project: &str) {
+    let feature = uses::tracker(project);
+    let _writing = writing(&feature).await;
+    if !has(daemon, &feature) {
+        return;
+    }
+    if let Err(why) = daemon.vault.delete_item(Item::Feature(&feature)).await {
+        eprintln!("flottille daemon: the key of {feature} stays in the keyring: {why}");
+        return;
+    }
+    if let Err(error) = daemon.write(|store| store.remove_feature_key(&feature)) {
+        eprintln!("flottille daemon: the key of {feature}: {error}");
     }
 }
 
@@ -208,7 +246,8 @@ async fn set(daemon: &Daemon, params: Value) -> Result<Value, Failure> {
             && account_was == existing.as_ref().and_then(|key| key.account.clone())
             && existing.as_ref().is_some_and(|key| key.refused),
         moved_from: existing.as_ref().and_then(|key| key.moved_from.clone()),
-        made_from: existing.and_then(|key| key.made_from),
+        made_from: existing.as_ref().and_then(|key| key.made_from.clone()),
+        left: existing.map(|key| key.left).unwrap_or_default(),
     };
     daemon.write(|store| store.put_feature_key(&key))?;
     Ok(key.to_json())
@@ -287,7 +326,7 @@ pub async fn secret(daemon: &Daemon, feature: &str) -> Result<(Option<String>, S
 
 /// Says whether the service of `feature` refused its key the last time it was used: the setting
 /// shows it beside the key. Written only when it changes.
-pub fn answered(daemon: &Daemon, feature: &str, refused: bool) {
+fn answered(daemon: &Daemon, feature: &str, refused: bool) {
     let Ok(Some(mut key)) = kept(daemon, feature) else {
         return;
     };
@@ -296,6 +335,16 @@ pub fn answered(daemon: &Daemon, feature: &str, refused: bool) {
         if let Err(failure) = daemon.write(|store| store.put_feature_key(&key)) {
             eprintln!("flottille daemon: the key of {feature}: {}", failure);
         }
+    }
+}
+
+/// What the service of `feature` answered to its key: `401` marks it refused, a success clears
+/// that; any other answer says nothing of the key.
+pub fn heard(daemon: &Daemon, feature: &str, status: http::StatusCode) {
+    if status == http::StatusCode::UNAUTHORIZED {
+        answered(daemon, feature, true);
+    } else if status.is_success() {
+        answered(daemon, feature, false);
     }
 }
 
@@ -313,132 +362,162 @@ pub async fn load(daemon: &Daemon) {
     }
 }
 
-/// The upgrade to feature keys (#1808), at each start until nothing is left of it: an entry of a
-/// worklog's alone becomes the tracker's key, its keyring item moved as it is (no secret read);
-/// an entry the worklog shares with a connection, or an unbound one a tracker names, stays in the
-/// vault and the key is made from it, a second keyring item the daemon writes. A keyring that
-/// refuses (locked) leaves it for the next start.
+/// The upgrade to feature keys (#1808), once for each project's tracker: the entry the project's
+/// file names as `worklog_token` (seen by the project), or else the first bound to its worklog,
+/// becomes the tracker's key. Bound to that worklog alone, its keyring item is moved as it is (no
+/// secret read); bound to more, or to nothing, the daemon copies it into a second item and the
+/// entry stays. Every entry bound to the worklog loses that use; one neither moved nor copied stays
+/// in the vault, never deleted, named in the key's `left` for the window to say once. A keyring
+/// that refuses (locked) leaves the project for the next start; once done, it is never done again,
+/// so a key removed afterwards is not made anew.
 pub async fn upgrade(daemon: &Daemon) {
-    let Ok(entries) = daemon.read(|store| store.vault_entries()) else {
+    let (Ok(entries), Ok(done)) = (
+        daemon.read(|store| store.vault_entries()),
+        daemon.read(|store| store.features_upgraded()),
+    ) else {
         return;
     };
-    let named: Vec<(String, String)> = {
+    let projects = {
         let projects = daemon.projects.lock().unwrap();
         projects
             .registry()
             .load_all()
             .map(|loaded| loaded.projects)
             .unwrap_or_default()
-            .into_iter()
-            .filter_map(|project| match project.tracker {
-                Some(ProjectTracker::Jira {
-                    worklog_token: Some(entry),
-                    ..
-                }) => Some((uses::tracker(&project.name), entry)),
-                _ => None,
-            })
-            .collect()
     };
-    for entry in entries {
-        let worklogs: Vec<String> = entry
-            .bound
-            .iter()
-            .filter_map(|bound| bound.strip_prefix("worklog:"))
-            .map(uses::tracker)
-            .chain(
-                named
-                    .iter()
-                    .filter(|(_, name)| entry.bound.is_empty() && name == &entry.name)
-                    .map(|(feature, _)| feature.clone()),
-            )
-            .collect();
-        if worklogs.is_empty() {
+    for project in projects {
+        let feature = uses::tracker(&project.name);
+        let worklog = uses::worklog(&project.name);
+        let named = match &project.tracker {
+            Some(ProjectTracker::Jira { worklog_token, .. }) => worklog_token.clone(),
+            _ => None,
+        };
+        let bound = entries.iter().any(|entry| entry.bound.contains(&worklog));
+        if done.contains(&feature) || (!bound && named.is_none()) {
             continue;
         }
-        if let Err(why) = upgraded(daemon, &entry, &worklogs).await {
-            eprintln!(
-                "flottille daemon: the vault entry {} stays as it is until the next start: {why}",
-                entry.name
-            );
+        match upgraded(daemon, &project.name, named.as_deref(), &entries).await {
+            Ok(()) => {
+                if let Err(error) = daemon.write(|store| store.feature_upgraded(&feature)) {
+                    eprintln!("flottille daemon: the upgrade of {feature}: {error}");
+                }
+            }
+            Err(why) => eprintln!(
+                "flottille daemon: the tracker of the project {} is upgraded at the next start: \
+                 {why}",
+                project.name
+            ),
         }
     }
 }
 
 async fn upgraded(
     daemon: &Daemon,
-    entry: &flottille_core::vault::Entry,
-    features: &[String],
+    project: &str,
+    named: Option<&str>,
+    entries: &[flottille_core::vault::Entry],
 ) -> Result<(), String> {
-    let _writing = writing(&entry.name).await;
-    let lent: Vec<String> = entry
-        .bound
-        .iter()
-        .filter(|bound| !bound.starts_with("worklog:"))
-        .cloned()
-        .collect();
-    let keys = daemon
-        .read(|store| store.feature_keys())
-        .map_err(|error| error.to_string())?;
-    let missing: Vec<&String> = features
-        .iter()
-        .filter(|feature| !keys.iter().any(|key| &key.feature == *feature))
-        .collect();
-    let key = |feature: &str, moved: bool| FeatureKey {
-        feature: feature.to_owned(),
-        account: entry.username.clone(),
-        updated_at: now_ms(),
-        refused: false,
-        moved_from: moved.then(|| entry.name.clone()),
-        made_from: (!moved).then(|| entry.name.clone()),
+    let feature = uses::tracker(project);
+    let worklog = uses::worklog(project);
+    let _writing = writing(&feature).await;
+    let fits = |entry: &&flottille_core::vault::Entry| {
+        entry.seen_by(project) && (entry.bound.is_empty() || entry.bound.contains(&worklog))
     };
-    // Bound to one worklog and nothing else: the item itself becomes the key.
-    if let ([feature], true, false) = (missing.as_slice(), lent.is_empty(), entry.bound.is_empty())
-    {
-        if !daemon
-            .vault
-            .move_item(Item::Entry(&entry.name), Item::Feature(feature))
-            .await?
-        {
-            return Err("the keyring holds no secret for it".into());
-        }
-        daemon
-            .write(|store| store.put_feature_key(&key(feature, true)))
-            .map_err(|error| error.to_string())?;
-        daemon
-            .write(|store| store.remove_vault_entry(&entry.name))
-            .map_err(|error| error.to_string())?;
-        return Ok(());
-    }
-    if !missing.is_empty() {
-        let secret = daemon
-            .vault
-            .read_item(Item::Entry(&entry.name))
-            .await?
-            .ok_or("the keyring holds no secret for it")?;
-        for feature in &missing {
+    // The one the worklog read: the file's, when the project sees it; else the first bound.
+    let chosen = named
+        .and_then(|name| entries.iter().filter(fits).find(|entry| entry.name == name))
+        .or_else(|| {
+            entries
+                .iter()
+                .filter(fits)
+                .find(|entry| entry.bound.contains(&worklog))
+        });
+    let keyed = kept(daemon, &feature)
+        .map_err(|failure| failure.message)?
+        .is_some();
+    let (mut moved, mut made) = (None, None);
+    if let (Some(chosen), false) = (chosen, keyed) {
+        if chosen.bound == [worklog.clone()] {
+            let found = daemon
+                .vault
+                .move_item(Item::Entry(&chosen.name), Item::Feature(&feature))
+                .await?;
+            // Moved by a start cut before it wrote the key's row: the item is the key already.
+            if !found
+                && daemon
+                    .vault
+                    .read_item(Item::Feature(&feature))
+                    .await?
+                    .is_none()
+            {
+                return Err(format!(
+                    "the keyring holds no secret for the vault entry {}",
+                    chosen.name
+                ));
+            }
+            moved = Some(chosen.name.clone());
+        } else {
+            let secret = daemon
+                .vault
+                .read_item(Item::Entry(&chosen.name))
+                .await?
+                .ok_or_else(|| {
+                    format!(
+                        "the keyring holds no secret for the vault entry {}",
+                        chosen.name
+                    )
+                })?;
             daemon
                 .vault
-                .store_item(Item::Feature(feature), &secret)
+                .store_item(Item::Feature(&feature), &secret)
                 .await?;
-            daemon
-                .write(|store| store.put_feature_key(&key(feature, false)))
-                .map_err(|error| error.to_string())?;
+            made = Some(chosen.name.clone());
         }
     }
-    // What is left of the entry is what it lends; one that lent nothing else goes.
-    if entry.bound.is_empty() {
-        return Ok(());
-    }
-    if lent.is_empty() {
-        daemon.vault.delete_item(Item::Entry(&entry.name)).await?;
-        daemon
-            .write(|store| store.remove_vault_entry(&entry.name))
-            .map_err(|error| error.to_string())?;
-    } else {
+    let mut left = Vec::new();
+    for entry in entries
+        .iter()
+        .filter(|entry| entry.bound.contains(&worklog))
+    {
+        if moved.as_ref() == Some(&entry.name) {
+            continue;
+        }
         let mut kept = entry.clone();
-        kept.bound = lent;
+        kept.bound.retain(|bound| bound != &worklog);
         daemon
             .write(|store| store.put_vault_entry(&kept))
+            .map_err(|error| error.to_string())?;
+        if made.as_ref() != Some(&entry.name) {
+            left.push(entry.name.clone());
+        }
+    }
+    if let Some(chosen) = chosen.filter(|_| moved.is_some() || made.is_some()) {
+        let key = FeatureKey {
+            feature: feature.clone(),
+            account: chosen.username.clone(),
+            updated_at: now_ms(),
+            refused: false,
+            moved_from: moved.clone(),
+            made_from: made,
+            left,
+        };
+        daemon
+            .write(|store| store.put_feature_key(&key))
+            .map_err(|error| error.to_string())?;
+    } else if let (Some(mut key), false) = (
+        kept(daemon, &feature).map_err(|failure| failure.message)?,
+        left.is_empty(),
+    ) {
+        key.left = left;
+        daemon
+            .write(|store| store.put_feature_key(&key))
+            .map_err(|error| error.to_string())?;
+    }
+    // The moved entry's item is the key's now: its row goes last, so that a start cut before
+    // finds it again.
+    if let Some(name) = moved {
+        daemon
+            .write(|store| store.remove_vault_entry(&name))
             .map_err(|error| error.to_string())?;
     }
     Ok(())

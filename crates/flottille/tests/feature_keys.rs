@@ -25,10 +25,12 @@ const ACCOUNT: &str = "dev@example.com";
 const BASE: &str = "FLOTTILLE_TEST_JIRA_BASE";
 const TRACKER: &str = "tracker:app";
 
-/// A Jira that accepts every worklog and keeps the authorization of each request.
+/// A Jira that accepts every worklog and keeps the authorization of each request; it answers
+/// `401` to everything while `refusing` is set.
 struct Jira {
     base: String,
     authorizations: Arc<Mutex<Vec<String>>>,
+    refusing: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Jira {
@@ -37,6 +39,8 @@ impl Jira {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let authorizations = Arc::new(Mutex::new(Vec::new()));
         let kept = authorizations.clone();
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refuses = refusing.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -71,10 +75,24 @@ impl Jira {
                     rest.extend_from_slice(&chunk[..read]);
                 }
                 kept.lock().unwrap().push(header("authorization"));
-                let said = json!({"id": "10042"}).to_string();
+                let (status, said) = if refuses.load(std::sync::atomic::Ordering::SeqCst) {
+                    (
+                        "401 Unauthorized",
+                        json!({"errorMessages": ["Unauthorized"]}),
+                    )
+                } else if head.contains("/rest/api/3/myself") {
+                    (
+                        "200 OK",
+                        json!({"accountId": "5b10a2844c20165700ede21a",
+                        "displayName": "Dev Example", "emailAddress": ACCOUNT}),
+                    )
+                } else {
+                    ("201 Created", json!({"id": "10042"}))
+                };
+                let said = said.to_string();
                 let _ = stream.write_all(
                     format!(
-                        "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n{said}",
                         said.len()
                     )
@@ -85,7 +103,13 @@ impl Jira {
         Jira {
             base,
             authorizations,
+            refusing,
         }
+    }
+
+    fn refuse(&self, refusing: bool) {
+        self.refusing
+            .store(refusing, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn authorizations(&self) -> Vec<String> {
@@ -192,36 +216,60 @@ fn entries(user: &User) -> Vec<Value> {
 /// the keyring, and the project's file naming it as `worklog_token`. Written while the daemon is
 /// stopped; the next call starts it again, which upgrades.
 fn before_the_upgrade(user: &User, name: &str, uses: &[&str]) {
+    left_by_a_former_version(user, Some(name), &[(name, uses, "app", SECRET)], &[]);
+}
+
+/// What a version before #1808 left, the daemon stopped: the file of `app` naming `named` as its
+/// `worklog_token`, each entry `(name, uses, project, secret)` in the store and its secret in the
+/// keyring, and the keyring items `items` (`(item, secret)`) besides.
+fn left_by_a_former_version(
+    user: &User,
+    named: Option<&str>,
+    entries: &[(&str, &[&str], &str, &str)],
+    items: &[(&str, &str)],
+) {
     user.run(&["daemon", "stop"]);
-    let file = user.path("config/flottille/projects/app.toml");
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("[tracker]"), "{text}");
-    std::fs::write(
-        &file,
-        text.replace(
-            "[tracker]\n",
-            &format!("[tracker]\nworklog_token = \"{name}\"\n"),
-        ),
-    )
-    .unwrap();
+    if let Some(named) = named {
+        let file = user.path("config/flottille/projects/app.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[tracker]"), "{text}");
+        std::fs::write(
+            &file,
+            text.replace(
+                "[tracker]\n",
+                &format!("[tracker]\nworklog_token = \"{named}\"\n"),
+            ),
+        )
+        .unwrap();
+    }
     let mut kept = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
-    kept.put_vault_entry(&Entry {
-        name: name.into(),
-        description: None,
-        urls: Vec::new(),
-        username: Some(ACCOUNT.into()),
-        project: Some("app".into()),
-        updated_at: now_ms(),
-        bound: uses.iter().map(|u| u.to_string()).collect(),
-        shared_from: None,
-    })
-    .unwrap();
+    let mut keyring = String::from("backend = \"memory\"\n[kept]\n");
+    for (name, uses, project, secret) in entries {
+        kept.put_vault_entry(&Entry {
+            name: (*name).into(),
+            description: None,
+            urls: Vec::new(),
+            username: Some(ACCOUNT.into()),
+            project: Some((*project).into()),
+            updated_at: now_ms(),
+            bound: uses.iter().map(|u| u.to_string()).collect(),
+            shared_from: None,
+        })
+        .unwrap();
+        keyring.push_str(&format!("\"{name}\" = \"{secret}\"\n"));
+    }
+    for (item, secret) in items {
+        keyring.push_str(&format!("\"{item}\" = \"{secret}\"\n"));
+    }
     drop(kept);
-    std::fs::write(
-        user.path("config/flottille/keyring.toml"),
-        format!("backend = \"memory\"\n[kept]\n{name} = \"{SECRET}\"\n"),
+    std::fs::write(user.path("config/flottille/keyring.toml"), keyring).unwrap();
+}
+
+fn basic_of(secret: &str) -> String {
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{ACCOUNT}:{secret}"))
     )
-    .unwrap();
 }
 
 /// The files under `dir` whose bytes hold `needle`.
@@ -449,4 +497,156 @@ fn a_feature_s_key_never_appears_in_an_answer_a_log_an_event_or_the_vault_tool_s
             );
         }
     }
+}
+
+#[test]
+fn the_upgrade_keeps_the_entry_the_file_names_when_several_are_bound_to_the_worklog() {
+    let jira = Jira::accepting();
+    let user = user(&jira);
+    project(&user);
+    let other = "an0ther-t0ken-not-named";
+    left_by_a_former_version(
+        &user,
+        Some("jira-b"),
+        &[
+            ("jira-a", &["worklog:app"], "app", other),
+            ("jira-b", &["worklog:app"], "app", SECRET),
+        ],
+        &[],
+    );
+
+    // The key is the token the file named, never the other.
+    let mcp = root_in(&user);
+    logged(&user, &mcp);
+    assert_eq!(jira.authorizations(), [basic()]);
+    // The other is neither moved nor copied: it stays in the vault, its use of a feature taken
+    // away, and the once-said line names it.
+    let kept = entries(&user);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["name"], "jira-a");
+    assert_eq!(kept[0]["uses"], json!([]), "{kept:?}");
+    let listed = keys(&user);
+    assert_eq!(listed[0]["moved_from"], "jira-b", "{listed:?}");
+    assert_eq!(listed[0]["left"], json!(["jira-a"]), "{listed:?}");
+    assert!(!jira.authorizations().contains(&basic_of(other)));
+}
+
+#[test]
+fn a_key_moved_before_its_row_was_written_works_at_the_next_start() {
+    let jira = Jira::accepting();
+    let user = user(&jira);
+    project(&user);
+    // A start cut between the keyring's move and the store: the item is the key's already, the
+    // entry still in the store.
+    left_by_a_former_version(&user, Some("jira-time"), &[], &[("tracker:app", SECRET)]);
+    let mut kept = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    kept.put_vault_entry(&Entry {
+        name: "jira-time".into(),
+        description: None,
+        urls: Vec::new(),
+        username: Some(ACCOUNT.into()),
+        project: Some("app".into()),
+        updated_at: now_ms(),
+        bound: vec!["worklog:app".into()],
+        shared_from: None,
+    })
+    .unwrap();
+    drop(kept);
+
+    let listed = keys(&user);
+    assert_eq!(listed[0]["state"], "set", "{listed:?}");
+    assert!(entries(&user).is_empty(), "{:?}", entries(&user));
+    let mcp = root_in(&user);
+    logged(&user, &mcp);
+    assert_eq!(jira.authorizations(), [basic()]);
+}
+
+#[test]
+fn a_removed_key_is_not_made_again_from_the_entry_the_file_names() {
+    let jira = Jira::accepting();
+    let user = user(&jira);
+    project(&user);
+    // An unbound entry the file names: the key is copied from it, the entry stays.
+    left_by_a_former_version(
+        &user,
+        Some("jira-time"),
+        &[("jira-time", &[], "app", SECRET)],
+        &[],
+    );
+    assert_eq!(keys(&user)[0]["made_from"], "jira-time");
+    user.call("key.remove", json!({"feature": TRACKER}))
+        .unwrap();
+
+    user.run(&["daemon", "stop"]);
+    assert_eq!(keys(&user)[0]["state"], "missing", "{:?}", keys(&user));
+    assert_eq!(entries(&user)[0]["name"], "jira-time");
+}
+
+#[test]
+fn an_entry_of_another_project_is_not_copied_into_the_key() {
+    let jira = Jira::accepting();
+    let user = user(&jira);
+    project(&user);
+    let folder = user.path("work/web");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "web\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "web"}))
+        .unwrap();
+    // The file of app names an entry only web sees.
+    left_by_a_former_version(
+        &user,
+        Some("web-time"),
+        &[("web-time", &[], "web", SECRET)],
+        &[],
+    );
+
+    let listed = keys(&user);
+    assert_eq!(listed[0]["state"], "missing", "{listed:?}");
+    assert_eq!(entries(&user)[0]["name"], "web-time");
+}
+
+#[test]
+fn a_key_goes_with_its_project() {
+    let jira = Jira::accepting();
+    let user = user(&jira);
+    project(&user);
+    tracker_key(&user);
+
+    user.call("project.remove", json!({"name": "app"})).unwrap();
+    assert_eq!(keys(&user), Vec::<Value>::new());
+    // Added again, the project has no key: its item went with it.
+    user.call(
+        "project.add",
+        json!({"folder": user.path("work/app"), "name": "app"}),
+    )
+    .unwrap();
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "tracker": {"kind": "jira", "site": SITE, "projects": ["ABC"]}}),
+    )
+    .unwrap();
+    assert_eq!(keys(&user)[0]["state"], "missing", "{:?}", keys(&user));
+}
+
+#[test]
+fn a_401_on_any_tracker_call_marks_the_key_refused_and_a_success_clears_it() {
+    let jira = Jira::accepting();
+    let user = user(&jira);
+    project(&user);
+    tracker_key(&user);
+    let mcp = root_in(&user);
+
+    // A read, not a worklog: Jira refuses the key.
+    jira.refuse(true);
+    let refused = mcp.call("tickets", json!({"action": "me"}));
+    assert!(refused.error, "{}", refused.text);
+    assert_eq!(keys(&user)[0]["state"], "refused");
+
+    jira.refuse(false);
+    let read = mcp.call("tickets", json!({"action": "me"}));
+    assert!(!read.error, "{}", read.text);
+    assert_eq!(keys(&user)[0]["state"], "set");
 }

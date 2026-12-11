@@ -177,7 +177,8 @@ has **its key**, set in that feature's settings, never in the vault: the vault h
   has **Account** (the Jira account's e-mail, which Jira's API takes with the token) and **Key**,
   a masked field (`Leave empty to keep the current key` once one is set), with its state said
   under them: `Key: Set`, `Key: Missing`, or `Key: Refused by Jira` when Jira answered `401` to
-  it the last time it was used (set again, it is not). Save writes the tracker, then the key
+  it the last time the tracker used it (any call: a worklog, a read, a reply, an edit, the people
+  search; a success, or the key set again, clears it). Save writes the tracker, then the key
   (`key.set {feature: "tracker:<project>", account, secret?}`): the field is emptied as the key is
   sent. A feature added later (the web search's key) has its own field in its own settings, the
   same `key.set` with its own `feature`.
@@ -202,16 +203,23 @@ has **its key**, set in that feature's settings, never in the vault: the vault h
   entry of the vault from then on, and a second secret: changing the key does not change the
   entry, nor the entry the key, which the field says. A name the vault holds is refused, and so is
   a feature's own use.
-- **The upgrade.** At the first start of this version, and at each start until nothing is left of
-  it: an entry bound only to `worklog:<project>` becomes that project's tracker key, its keyring
-  item kept as it is (its label and attributes rewritten, its secret never read nor typed again),
-  and leaves the vault; an entry bound to a worklog and a connection stays in the vault, bound to
-  the connection alone, and the key is made from it, a second keyring item the daemon writes; so
-  is the key of a tracker whose file names, as `worklog_token`, an unbound entry, which stays as it
-  is. The file's `worklog_token` is read for that alone, and left out of it at its next write. A
-  keyring that refuses (locked) leaves it for the next start. The window says it once, in a toast
-  (`The vault entry jira-time is now the key of the tracker of the project app, in its
-  settings.`), then tells the daemon (`key.told`), which forgets it.
+- **The upgrade**, once for each project's tracker, at the first start of this version (and at
+  the next ones while a keyring refuses, locked): the entry the worklog read becomes the tracker's
+  key, the one the project's file names as `worklog_token` when the project sees it (an entry of
+  another project is never taken), else the first, by name, bound to `worklog:<project>`. Bound
+  to that worklog alone, its keyring item is kept as it is (its label and attributes rewritten,
+  its secret never read nor typed again) and it leaves the vault; bound to a connection too, or to
+  nothing, it stays in the vault and the key is made from it, a second keyring item the daemon
+  writes. Every entry bound to the worklog loses that use; one neither moved nor copied (a second
+  entry bound to the same worklog) **is never deleted**: it stays in the vault, bound to what else
+  it had. A start cut after the keyring's move and before the store finds the key's item at the
+  next start and writes its row. Once done for a project it is never done again: a key removed
+  afterwards is not made anew from the entry. The file's `worklog_token` is read for that alone,
+  and left out of it at its next write. The window says it once, in a toast (`The vault entry
+  jira-time is now the key of the tracker of the project app, in its settings.`, and the entries
+  left in the vault), then tells the daemon (`key.told`), which forgets it.
+- **A key goes with its project**: removing the project removes its tracker's key, its keyring
+  item first; a key of a project that is gone is never listed.
 
 ## What agents see
 

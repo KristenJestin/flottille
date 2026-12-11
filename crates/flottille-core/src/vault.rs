@@ -84,6 +84,10 @@ pub struct FeatureKey {
     /// The vault entry the upgrade copied it from, which stays lent, until the window said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_from: Option<String>,
+    /// The vault entries the upgrade found bound to the feature and neither moved nor copied: left
+    /// in the vault, their feature's use taken away, until the window said so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
 /// The feature of the tracker of `project`: its key is the Jira API token its worklogs, replies,
@@ -131,7 +135,7 @@ impl FeatureKey {
             "setting": feature_setting(&self.feature), "account": self.account,
             "state": if self.refused { "refused" } else { "set" },
             "updated_at": self.updated_at, "moved_from": self.moved_from,
-            "made_from": self.made_from})
+            "made_from": self.made_from, "left": self.left})
     }
 }
 
