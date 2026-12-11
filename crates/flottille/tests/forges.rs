@@ -3539,3 +3539,125 @@ fn the_developer_log_says_how_many_reads_a_forge_call_ran_and_how_long() {
     assert_eq!(again["ran"], 0, "{again}");
     assert_eq!(again["cached"], true, "{again}");
 }
+
+// An outside service's incident (#1785, `docs/tools.md`): a forge call that fails as GitHub or
+// Bitbucket Cloud failing reads that service's status page, on a server of this machine.
+
+/// `user`, its daemon reading the status pages on `pages`.
+fn reading_status(user: User, pages: &common::status_pages::StatusPages) -> User {
+    user.with_env(common::status_pages::BASE, &pages.base)
+}
+
+fn github_page(component: &str) -> common::status_pages::StatusPages {
+    use common::status_pages::{Page, StatusPages, incident_on};
+    let pages = StatusPages::start(Page::Incidents(json!([])));
+    pages.set_of(
+        "github",
+        Page::Incidents(json!([incident_on(
+            "gh1",
+            "Pull requests are degraded",
+            component
+        )])),
+    );
+    pages
+}
+
+#[test]
+fn a_gh_call_that_fails_with_a_5xx_reads_github_s_page() {
+    let pages = github_page("API Requests");
+    let user = reading_status(User::with_fake_agent().with_fake_gh(), &pages);
+    fixture(&user);
+    user.gh_script(
+        json!({"pulls": {}, "view_fail": {"acme/web": {"14": "HTTP 502: Bad Gateway"}}}),
+    );
+    let (_, mcp) = agent_in(&user, Some("login"));
+
+    let answer = mcp.call(
+        "forge",
+        json!({"action": "show", "repository": "web", "number": 14}),
+    );
+
+    assert!(
+        answer.text.contains(
+            "GitHub reports an incident on what this call reaches: \"Pull requests are \
+             degraded\""
+        ),
+        "{}",
+        answer.text
+    );
+    assert_eq!(pages.reads_of("github"), 1);
+}
+
+#[test]
+fn a_gh_call_cut_at_its_time_limit_reads_github_s_page() {
+    let pages = github_page("API Requests");
+    let user = reading_status(
+        User::with_fake_agent()
+            .with_fake_gh()
+            .with_env("FLOTTILLE_FORGE_TIMEOUT_MS", "300"),
+        &pages,
+    );
+    fixture(&user);
+    user.gh_script(json!({"pulls": {}, "view_delay_ms": 3000}));
+    let (_, mcp) = agent_in(&user, Some("login"));
+
+    let answer = mcp.call(
+        "forge",
+        json!({"action": "show", "repository": "web", "number": 14}),
+    );
+
+    assert!(
+        answer.text.contains("GitHub reports an incident"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(pages.reads_of("github"), 1);
+}
+
+/// The Bitbucket fixture, every call on `failing` failing as its server failing.
+fn bitbucket_failing(user: &User, failing: &str) {
+    bitbucket_fixture(user);
+    bitbucket_pull_requests(user);
+    let mut script: Value =
+        serde_json::from_str(&std::fs::read_to_string(user.path("bkt/script.json")).unwrap())
+            .unwrap();
+    script["fail"] = json!({failing: "Error: 503 Service Unavailable"});
+    user.bkt_script(script);
+}
+
+#[test]
+fn a_failing_bitbucket_cloud_call_reads_atlassian_s_bitbucket_page() {
+    let pages =
+        common::status_pages::StatusPages::start(common::status_pages::Page::Incidents(json!([])));
+    let user = reading_status(User::with_fake_agent().with_fake_bkt(), &pages);
+    bitbucket_failing(&user, "acme/api");
+    let (_, mcp) = agent_in(&user, Some("login"));
+
+    let answer = mcp.call("forge", json!({"action": "show"}));
+
+    assert!(
+        answer.text.contains("Atlassian declares no incident"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(pages.reads_of("bitbucket"), 1);
+}
+
+#[test]
+fn a_failing_bitbucket_data_center_call_reads_no_atlassian_page() {
+    let pages =
+        common::status_pages::StatusPages::start(common::status_pages::Page::Incidents(json!([])));
+    let user = reading_status(User::with_fake_agent().with_fake_bkt(), &pages);
+    bitbucket_failing(&user, "APP/web");
+    let (_, mcp) = agent_in(&user, Some("login"));
+
+    let answer = mcp.call("forge", json!({"action": "show"}));
+
+    assert!(
+        !answer.text.contains("[flottille:status]"),
+        "{}",
+        answer.text
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(pages.reads_of("bitbucket"), 0);
+}

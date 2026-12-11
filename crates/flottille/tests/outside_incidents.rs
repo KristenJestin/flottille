@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use common::mcp::{Mcp, server_of};
-use common::status_pages::{KEEP, Page, StatusPages, incident, jira_project};
+use common::status_pages::{
+    KEEP, Page, StatusPages, incident, incident_on, jira_project, resolved,
+};
 use serde_json::{Value, json};
 
 fn user(pages: &StatusPages) -> User {
@@ -67,7 +69,8 @@ fn a_failed_call_to_a_service_with_an_open_incident_carries_the_incident() {
     );
     assert!(
         answer.text.contains(
-            "Atlassian reports an incident: Degraded performance in EU region, investigating since "
+            "Atlassian reports an incident on what this call reaches: \"Degraded performance in \
+             EU region\", investigating since "
         ),
         "{}",
         answer.text
@@ -130,7 +133,9 @@ fn five_failures_within_5_minutes_read_the_status_page_once() {
     for _ in 0..5 {
         let answer = show(&mcp, "ABC-9");
         assert!(
-            answer.text.contains("Atlassian reports an incident: Down"),
+            answer
+                .text
+                .contains("Atlassian reports an incident on what this call reaches: \"Down\""),
             "{}",
             answer.text
         );
@@ -172,7 +177,11 @@ fn the_user_is_notified_of_an_incident_and_the_notification_leaves_when_it_is_re
     assert_eq!(row["resolved"], false);
     assert_eq!(row["session"], Value::Null);
 
-    pages.set(Page::Incidents(json!([])));
+    // Over: `incidents.json` still lists it, resolved.
+    pages.set(Page::Incidents(json!([resolved(
+        "inc1",
+        "Degraded performance in EU region"
+    )])));
 
     eventually("the incident resolved", || {
         incidents_notified(&user)[0]["resolved"] == true
@@ -198,7 +207,7 @@ fn the_page_is_read_again_every_5_minutes_while_an_incident_is_open_never_otherw
     eventually("the page read again", || pages.reads() >= 4);
 
     // Resolved: no read after the one that saw it end.
-    pages.set(Page::Incidents(json!([])));
+    pages.set(Page::Incidents(json!([resolved("inc2", "Down")])));
     eventually("the incident resolved", || {
         incidents_notified(&user)
             .iter()
@@ -234,4 +243,136 @@ fn a_status_page_that_does_not_answer_is_not_an_incident() {
     );
     std::thread::sleep(Duration::from_millis(300));
     assert!(incidents_notified(&user).is_empty());
+}
+
+#[test]
+fn an_incident_the_page_lists_as_resolved_is_not_open() {
+    let pages = StatusPages::start(Page::Incidents(json!([resolved("old1", "Yesterday's")])));
+    let user = user(&pages);
+    jira_project(&user);
+    let mcp = root_in(&user);
+
+    let answer = show(&mcp, "ABC-9");
+
+    assert!(
+        answer.text.contains("Atlassian declares no incident"),
+        "{}",
+        answer.text
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(incidents_notified(&user).is_empty());
+}
+
+#[test]
+fn an_incident_on_another_component_is_said_as_one_that_may_be_the_cause() {
+    let pages = StatusPages::start(Page::Incidents(json!([incident_on(
+        "inc1",
+        "Marketplace apps load slowly",
+        "Marketplace"
+    )])));
+    let user = user(&pages);
+    jira_project(&user);
+    let mcp = root_in(&user);
+
+    let answer = show(&mcp, "ABC-9");
+
+    assert!(
+        answer.text.contains(
+            "Atlassian reports an incident that may be the cause: \"Marketplace apps load \
+             slowly\", investigating since "
+        ),
+        "{}",
+        answer.text
+    );
+    assert!(
+        !answer.text.contains("Do not call this again"),
+        "{}",
+        answer.text
+    );
+}
+
+#[test]
+fn the_incidents_open_before_a_restart_are_followed_and_resolved_after_it() {
+    let pages = StatusPages::start(Page::Incidents(json!([incident("inc1", "Down")])));
+    let user = user(&pages).with_env(KEEP, "300");
+    jira_project(&user);
+    let mcp = root_in(&user);
+    show(&mcp, "ABC-9");
+    eventually("the incident's notification", || {
+        !incidents_notified(&user).is_empty()
+    });
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    pages.set(Page::Incidents(json!([resolved("inc1", "Down")])));
+    let before = pages.reads();
+    // The next request starts another daemon; no call fails there.
+    user.status();
+
+    eventually("the incident resolved after the restart", || {
+        incidents_notified(&user)[0]["resolved"] == true
+    });
+    assert!(pages.reads() > before);
+}
+
+/// A user whose agent is the fake Claude, its provider's page on `pages`.
+fn claude_user(pages: &StatusPages) -> User {
+    User::with_fake_claude().with_env(common::status_pages::BASE, &pages.base)
+}
+
+fn claude_project(user: &User) {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+}
+
+/// Runs a turn of the fake Claude saying `message` until it ends.
+fn turn(user: &User, message: &str) {
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": message}))
+        .unwrap();
+    let agent = answer["agent"]["id"].as_str().unwrap().to_owned();
+    let after = answer["after"].as_u64().unwrap();
+    user.watch(&["--after", &after.to_string()])
+        .until(|e| e["data"]["agent"] == agent.as_str() && e["name"] == "agent.turn_ended");
+}
+
+#[test]
+fn a_provider_overloaded_has_its_vendor_s_page_read_and_its_incident_told() {
+    let pages = StatusPages::start(Page::Incidents(json!([])));
+    pages.set_of(
+        "anthropic",
+        Page::Incidents(json!([incident_on("cl1", "Elevated errors", "Claude API")])),
+    );
+    let user = claude_user(&pages);
+    user.claude_script(
+        json!({"turns": [{"when": "busy", "do": [{"retry": true}, {"say": "Done"}]}]}),
+    );
+    claude_project(&user);
+
+    turn(&user, "busy day");
+
+    eventually("the provider's incident told", || {
+        incidents_notified(&user)
+            .iter()
+            .any(|row| row["title"] == "Anthropic reports an incident")
+    });
+    assert_eq!(pages.reads_of("anthropic"), 1);
+}
+
+#[test]
+fn a_provider_s_rate_limit_reads_no_page() {
+    let pages = StatusPages::start(Page::Incidents(json!([])));
+    let user = claude_user(&pages);
+    user.claude_script(json!({"turns": [{"when": "busy", "do": [
+        {"retry": "rate_limit"}, {"say": "Done"}]}]}));
+    claude_project(&user);
+
+    turn(&user, "busy day");
+
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(pages.reads_of("anthropic"), 0);
 }
