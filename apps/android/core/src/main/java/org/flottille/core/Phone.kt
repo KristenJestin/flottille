@@ -194,6 +194,8 @@ data class PhoneView(
     val name: String = "",
     /** Empty while the hub's session is open, else why it is not. */
     val hub: String = "",
+    /** Whether the core dials the hub again: [hub] says why the last session or dial failed. */
+    val reconnecting: Boolean = false,
     val machines: List<Machine> = emptyList(),
     val projects: List<Project> = emptyList(),
     val members: List<Member> = emptyList(),
@@ -290,4 +292,7 @@ interface Phone {
      * then in the background and its screens no longer collect [views].
      */
     fun keepConnected(): AutoCloseable
+
+    /** Android says the network changed: a hub the core dials again is dialled at once. */
+    fun networkChanged()
 }

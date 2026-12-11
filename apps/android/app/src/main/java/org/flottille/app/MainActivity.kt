@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -29,7 +31,8 @@ import org.flottille.core.RealPhone
 
 /** Holds the phone's core for the life of the process: one core, whichever activity is on screen. */
 class FlottilleApplication : Application() {
-    private val real: Phone by lazy { RealPhone(FlottilleCore(this)) }
+    private val made = lazy<Phone> { RealPhone(FlottilleCore(this)) }
+    private val real: Phone by made
     private var played: Phone? = null
 
     /** What the runners told, drawn once each for the life of the process; a test starts its own. */
@@ -47,6 +50,16 @@ class FlottilleApplication : Application() {
         notices = Notices(this)
         // A panic of the core is written where the next start can read it.
         FlottilleCore.keepPanics(FlottilleCore.folder(this))
+        // A hub the core dials again is dialled at once on a new network, not at the end of its wait.
+        getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
+            object : ConnectivityManager.NetworkCallback() {
+                // A core not made yet dials nothing: it is not made for this.
+                override fun onAvailable(network: Network) {
+                    val core = played ?: if (made.isInitialized()) real else null
+                    core?.networkChanged()
+                }
+            },
+        )
     }
 }
 

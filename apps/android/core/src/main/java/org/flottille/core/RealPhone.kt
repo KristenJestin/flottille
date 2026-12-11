@@ -4,7 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flow
@@ -29,29 +28,22 @@ class RealPhone(
         connected().shareIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
 
     /**
-     * Connected while collected. A hub that cannot be reached is said in the view and dialled again
-     * after a wait that grows (the connection is the core's; the screens never loop). A phone that
-     * joined no hub has nothing to connect to: its view, once.
+     * Connected while collected. A hub that cannot be reached, or whose session ends, is said in
+     * the view and dialled again by the core, after a wait that grows; one that refuses the phone is
+     * said and not dialled again until the next collection. A phone that joined no hub has nothing
+     * to connect to: its view, once.
      */
     override fun views(): Flow<PhoneView> = shared
 
     private fun connected(): Flow<PhoneView> = flow {
         emit(view)
         if (!view.joined) return@flow
-        var wait = FIRST_WAIT
-        while (true) {
-            try {
-                core.batches().collect {
-                    wait = FIRST_WAIT
-                    emit(it.view.toPhoneView())
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (refused: MobileException) {
-                emit(view.copy(hub = refused.sentence()))
-            }
-            delay(wait)
-            wait = (wait * 2).coerceAtMost(LONGEST_WAIT)
+        try {
+            core.batches().collect { emit(it.view.toPhoneView()) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (refused: MobileException) {
+            emit(view.copy(hub = refused.sentence(), reconnecting = false))
         }
     }
 
@@ -116,6 +108,8 @@ class RealPhone(
         return AutoCloseable { job.cancel() }
     }
 
+    override fun networkChanged() = core.networkChanged()
+
     /** The core's refusal, as the sentence the screens say. */
     private suspend fun <T> guarded(work: suspend () -> T): T =
         try {
@@ -123,11 +117,6 @@ class RealPhone(
         } catch (refused: MobileException) {
             throw PhoneException(refused.sentence(), gone = refused is MobileException.Gone)
         }
-
-    private companion object {
-        const val FIRST_WAIT = 1_000L
-        const val LONGEST_WAIT = 30_000L
-    }
 }
 
 private fun MobileException.sentence(): String =
@@ -140,6 +129,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
         role = role,
         name = name,
         hub = hub,
+        reconnecting = reconnecting,
         machines = machines.map {
             Machine(
                 name = it.name,

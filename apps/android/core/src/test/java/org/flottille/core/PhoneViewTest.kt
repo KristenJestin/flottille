@@ -47,6 +47,7 @@ class PhoneViewTest {
         role = role,
         name = "pixel",
         hub = "",
+        reconnecting = false,
         machines = machines,
         members = listOf(
             MemberView(name = "pixel", role = role, icon = "phone", colour = "blue", you = true, addedBy = "the hub"),
