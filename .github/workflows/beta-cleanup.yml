@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   prune:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Two at once would delete the same release twice.
     concurrency:
       group: beta-cleanup

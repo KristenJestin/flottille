@@ -11,7 +11,7 @@ permissions:
 jobs:
   forget:
     if: github.event.ref_type == 'branch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # The group of the branch's `publish` (ci.yml): one still running finishes first, and finds
     # the branch gone or publishes what this then deletes.
     concurrency:

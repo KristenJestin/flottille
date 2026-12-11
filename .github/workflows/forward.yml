@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   forward:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       # To merge into next/X.Y, or to make the forward branch.
       contents: write

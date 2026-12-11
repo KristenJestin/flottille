@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   shape:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       # The script of the base, never the pull request's own: this job holds a token that writes.
       - uses: actions/checkout@v4

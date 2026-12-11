@@ -28,6 +28,16 @@ impl FakeApt {
                 .unwrap();
         };
         write("sudo", "#!/bin/sh\nexec \"$@\"\n");
+        // What apt knows of its sources after an update: the Ubuntu archive of a 24.04 runner,
+        // unless a test writes `policy` (the `apt-cache policy` of an image without it).
+        write(
+            "apt-cache",
+            r#"#!/bin/sh
+if [ -f "$(dirname "$0")/policy" ]; then cat "$(dirname "$0")/policy"; else
+  echo " 500 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 Packages"
+fi
+"#,
+        );
         write(
             "apt-get",
             r#"#!/bin/sh
@@ -137,12 +147,22 @@ fn the_last_failure_is_the_script_failing_with_apt_output() {
     );
 }
 
+/// The workflow files of the repository. `try.yml` is the one `gh-slot.sh` injects into its
+/// snapshot (a raw `apt-get`, `ubuntu-latest`): it is in no commit, so no test reads it.
+fn workflow_files() -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(repo(".github/workflows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().is_some_and(|name| name != "try.yml"))
+        .collect();
+    files.sort();
+    files
+}
+
 #[test]
 fn every_workflow_installs_packages_through_the_script() {
-    let workflows = repo(".github/workflows");
     let mut installs = 0;
-    for entry in std::fs::read_dir(&workflows).unwrap() {
-        let path = entry.unwrap().path();
+    for path in workflow_files() {
         let text = std::fs::read_to_string(&path).unwrap();
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
@@ -162,4 +182,45 @@ fn every_workflow_installs_packages_through_the_script() {
     }
     // The window's libraries in the jobs that build it, and the cross compilers.
     assert!(installs >= 2, "{installs}");
+}
+
+#[test]
+fn no_workflow_job_runs_on_ubuntu_latest() {
+    let mut jobs = 0;
+    for path in workflow_files() {
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.starts_with('#') || !line.starts_with("runs-on:") {
+                continue;
+            }
+            jobs += 1;
+            // `latest` moves under a job, a runner at a time: a job names the image it runs on.
+            assert!(
+                !line.contains("-latest"),
+                "{}:{} runs on a moving image: {line}",
+                path.display(),
+                n + 1
+            );
+        }
+    }
+    assert!(jobs > 0);
+}
+
+#[test]
+fn a_runner_without_the_ubuntu_archive_is_said_not_retried() {
+    let apt = FakeApt::new();
+    // The sources of an `ubuntu-26.04` runner: the update succeeds, on a vendor's repository only.
+    std::fs::write(
+        apt.dir.path().join("policy"),
+        " 500 https://packages.example.test/ubuntu/26.04/prod resolute/main amd64 Packages\n",
+    )
+    .unwrap();
+    let output = apt.run(0, false);
+    assert!(!output.status.success(), "{output:?}");
+    let calls = apt.calls();
+    assert_eq!(count(&calls, "update"), 1, "{calls:?}");
+    assert_eq!(count(&calls, "install"), 0, "{calls:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no Ubuntu archive"), "{stderr}");
 }

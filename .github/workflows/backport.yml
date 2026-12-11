@@ -16,7 +16,7 @@ permissions: {}
 jobs:
   backport:
     if: github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       # To make the backport branch.
       contents: write
