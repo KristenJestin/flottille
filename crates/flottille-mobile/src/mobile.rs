@@ -132,6 +132,9 @@ pub(crate) struct State {
     pub(crate) tunnels: HashMap<String, crate::tunnel::Held>,
     /// The connection: what `disconnect` ends.
     connection: Option<Connection>,
+    /// The number of the connection whose first dial runs: a `connect` that finds another number
+    /// here once it is dialled (`disconnect`, or a `connect` since) makes nothing.
+    dialling: Option<u64>,
     /// The number of the last event handed over to the app of each runner, by its machine key
     /// (`machine_id`): a name may be another runner's tomorrow.
     seen: BTreeMap<String, u64>,
@@ -256,6 +259,7 @@ impl Core {
                 view,
                 tunnels: HashMap::new(),
                 connection: None,
+                dialling: None,
                 seen,
             }),
             ids: AtomicU64::new(1),
@@ -311,7 +315,7 @@ impl Core {
 
     /// Ends the control session and every link: the app went to the background.
     pub fn disconnect(&self) {
-        let ended = self.inner.state().connection.take();
+        let ended = self.inner.state().end();
         drop(ended);
     }
 
@@ -369,7 +373,7 @@ impl Core {
                 // links end here and the view says it. The hub's file and the device key go too:
                 // started again, the phone is not joined and never dials with a revoked key.
                 let mut state = inner.state();
-                let ended = state.connection.take();
+                let ended = state.end();
                 let forgotten = match std::fs::remove_file(inner.folder.join(HUB_FILE)) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                     _ => inner.sealed.forget_kept(),
@@ -664,6 +668,14 @@ impl Drop for Core {
     }
 }
 
+impl State {
+    /// Ends the connection, and the one whose first dial runs: what to drop out of the lock.
+    fn end(&mut self) -> Option<Connection> {
+        self.dialling = None;
+        self.connection.take()
+    }
+}
+
 impl Inner {
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
@@ -690,7 +702,7 @@ impl Inner {
     ) -> Result<(), MobileError> {
         write_json(&self.folder.join(HUB_FILE), &device)?;
         let mut state = self.state();
-        let ended = state.connection.take();
+        let ended = state.end();
         state.view = View::default();
         if let Ok(members) = device.members() {
             state.view.members(&members, &key.public());
@@ -1059,17 +1071,29 @@ impl Inner {
 }
 
 async fn connect(inner: Arc<Inner>, listener: Arc<dyn Listener>) -> Result<(), MobileError> {
-    let ended = inner.state().connection.take();
+    let id = inner.connections.fetch_add(1, Ordering::Relaxed);
+    let ended = {
+        let mut state = inner.state();
+        let ended = state.end();
+        state.dialling = Some(id);
+        ended
+    };
     drop(ended);
     let first = dial(&inner).await;
-    if let Err(Failed::Refused(why)) = &first {
-        return Err(MobileError::new(why.clone()));
-    }
     let (notes, received) = tokio::sync::mpsc::unbounded_channel();
-    let id = inner.connections.fetch_add(1, Ordering::Relaxed);
     {
-        // Spawned under the lock: neither runs before the connection is the current one.
         let mut state = inner.state();
+        // Ended while it dialled (the app left, or connected again): nothing of it stays.
+        if state.dialling != Some(id) {
+            return Err(MobileError::new(
+                "this connection to the hub ended before the hub answered",
+            ));
+        }
+        state.dialling = None;
+        if let Err(Failed::Refused(why)) = &first {
+            return Err(MobileError::new(why.clone()));
+        }
+        // Spawned under the lock: neither runs before the connection is the current one.
         let pump = tokio::spawn(pump(inner.clone(), id, received, listener));
         let hub = tokio::spawn(keep_hub(inner.clone(), id, first));
         state.connection = Some(Connection {
@@ -1157,11 +1181,17 @@ async fn keep_hub(
     loop {
         let why = match dialled {
             Ok((session, asker, endpoint)) => {
-                wait = FIRST_WAIT;
                 if !inner.hub_up(id, asker, endpoint) {
                     return;
                 }
-                control(&inner, session).await
+                let since = tokio::time::Instant::now();
+                let why = control(&inner, session).await;
+                // A hub that drops the phone as soon as it is in is no hub reached: the wait goes
+                // on growing, and starts again only after a session that lasted.
+                if since.elapsed() >= LONGEST_WAIT {
+                    wait = FIRST_WAIT;
+                }
+                why
             }
             Err(Failed::Refused(why)) => {
                 inner.hub_down(id, &why, false);

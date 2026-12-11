@@ -3531,6 +3531,11 @@ struct Road {
     /// When each dial came, in order.
     dials: Arc<Mutex<Vec<tokio::time::Instant>>>,
     cuts: tokio::sync::broadcast::Sender<()>,
+    /// How many of the next dials it takes and never answers: a hub that hangs.
+    hangs: Arc<AtomicUsize>,
+    /// How long a connection it carries lasts, when it ends them: a hub that drops the phone at
+    /// once.
+    lifetime: Arc<Mutex<Option<Duration>>>,
 }
 
 impl Road {
@@ -3541,8 +3546,11 @@ impl Road {
             up: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             dials: Arc::default(),
             cuts: tokio::sync::broadcast::channel(4).0,
+            hangs: Arc::default(),
+            lifetime: Arc::default(),
         };
         let (up, dials, cuts) = (road.up.clone(), road.dials.clone(), road.cuts.clone());
+        let (hangs, lifetime) = (road.hangs.clone(), road.lifetime.clone());
         tokio::spawn(async move {
             while let Ok((mut phone, _)) = listener.accept().await {
                 dials.lock().unwrap().push(tokio::time::Instant::now());
@@ -3550,13 +3558,26 @@ impl Road {
                     continue;
                 }
                 let mut cut = cuts.subscribe();
+                let hang = hangs
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok();
+                let lasts = lifetime.lock().unwrap().unwrap_or(Duration::MAX);
                 tokio::spawn(async move {
+                    if hang {
+                        // Held open, never a word.
+                        let _ = cut.recv().await;
+                        drop(phone);
+                        return;
+                    }
                     let Ok(mut hub) = tokio::net::TcpStream::connect(hub).await else {
                         return;
                     };
                     tokio::select! {
                         _ = tokio::io::copy_bidirectional(&mut phone, &mut hub) => {}
                         _ = cut.recv() => {}
+                        _ = tokio::time::sleep(lasts) => {}
                     }
                 });
             }
@@ -3571,6 +3592,16 @@ impl Road {
 
     fn mend(&self) {
         self.up.store(true, Ordering::SeqCst);
+    }
+
+    /// The next `count` dials are taken and never answered.
+    fn hang(&self, count: usize) {
+        self.hangs.store(count, Ordering::SeqCst);
+    }
+
+    /// From now on each connection it carries ends after `lasts`.
+    fn lasting(&self, lasts: Duration) {
+        *self.lifetime.lock().unwrap() = Some(lasts);
     }
 
     fn dials(&self) -> Vec<tokio::time::Instant> {
@@ -3723,5 +3754,90 @@ async fn the_app_in_the_background_dials_nothing() {
     phone.network_changed();
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(road.dials().len(), dials, "dialled in the background");
+    place.served.stop().await;
+}
+
+/// A hub and its runner `server`, and a phone that joined it over a road, not connected yet.
+async fn joined_by_road() -> (Place, Road, Arc<Core>) {
+    let place = Place::new().await;
+    let road = Road::to(place.served.address()).await;
+    let phone = place.phone();
+    place
+        .joined_by(&phone, place.pair_code_at(road.address))
+        .await;
+    (place, road, phone)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_ended_while_its_first_dial_hangs_dials_nothing_afterwards() {
+    let (place, road, phone) = joined_by_road().await;
+    road.hang(1);
+    let before = road.dials().len();
+    let connecting = tokio::spawn({
+        let phone = phone.clone();
+        async move { phone.connect(Arc::new(Taken::default())).await }
+    });
+    road.dialled(before + 1).await;
+    // The app goes to the background while the hub does not answer.
+    phone.disconnect();
+    let ended = tokio::time::timeout(Duration::from_secs(20), connecting)
+        .await
+        .expect("the first dial gives up within 20 s")
+        .unwrap();
+    assert!(ended.is_err(), "a connection ended is not made");
+    let dials = road.dials().len();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(road.dials().len(), dials, "dialled after the app left");
+    let view = phone.view();
+    assert!(!view.reconnecting, "{view:#?}");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_connects_in_a_row_the_second_stays_live() {
+    let (place, road, phone) = joined_by_road().await;
+    road.hang(1);
+    let before = road.dials().len();
+    let first = Arc::new(Taken::default());
+    let connecting = tokio::spawn({
+        let (phone, first) = (phone.clone(), first.clone());
+        async move { phone.connect(first).await }
+    });
+    road.dialled(before + 1).await;
+    // The app comes back before the first dial gave up: the second connection is the one.
+    let second = Arc::new(Taken::default());
+    connected(&phone, second.clone(), &place.runner).await;
+    let ended = tokio::time::timeout(Duration::from_secs(20), connecting)
+        .await
+        .expect("the first dial gives up within 20 s")
+        .unwrap();
+    assert!(ended.is_err(), "the connection replaced is not made");
+    say(&place.runner, "after");
+    second
+        .until("the event on the second connection", |texts| {
+            texts == ["after"]
+        })
+        .await;
+    assert!(first.texts().is_empty(), "{:?}", first.texts());
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_that_drops_the_phone_at_once_is_dialled_with_growing_waits() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    // Each session is made, then ends half a second later.
+    road.lasting(Duration::from_millis(500));
+    road.cut();
+    road.mend();
+    let before = road.dials().len();
+    road.dialled(before + 5).await;
+    let dials = road.dials()[before..].to_vec();
+    let gaps: Vec<Duration> = dials.windows(2).map(|two| two[1] - two[0]).collect();
+    assert!(
+        gaps.windows(2).all(|two| two[1] > two[0]),
+        "the wait grows: {gaps:?}"
+    );
+    assert!(gaps[3] >= Duration::from_millis(2000), "{gaps:?}");
+    drop(phone);
     place.served.stop().await;
 }
