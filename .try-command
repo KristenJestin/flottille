@@ -1,0 +1,1 @@
+cargo test -p flottille --test group_window_shell window_project_settings::a_project_s_settings_are_read 
