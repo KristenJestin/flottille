@@ -1,16 +1,21 @@
 package org.flottille.app
 
+import android.content.Intent
 import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.core.Conversation
@@ -29,6 +34,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** What the system is asked for a run's page, kept. */
@@ -78,9 +84,9 @@ class TunnelPageTest {
         return phone
     }
 
-    private fun start(phone: FakePhone) {
+    private fun start(phone: FakePhone, tunnels: TunnelHost = host) {
         rule.setContent {
-            FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, tunnels = host)
+            FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, tunnels = tunnels)
         }
         rule.onNodeWithTag("tab:sessions").performClick()
         rule.onNodeWithTag("session:server:a1").performClick()
@@ -264,5 +270,57 @@ class TunnelPageTest {
         rule.waitForIdle()
         assertEquals(listOf("t1"), phone.closedTunnels)
         rule.onNodeWithTag("tunnel:r1").assertDoesNotExist()
+    }
+
+    /** Taps the link that reads [word] in the message text that reads [text]. */
+    private fun tapLink(text: String, word: String) {
+        val node = rule.onNodeWithText(text)
+        val out = mutableListOf<TextLayoutResult>()
+        node.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!.invoke(out)
+        val box = out.first().getBoundingBox(text.indexOf(word))
+        node.performTouchInput { click(box.center) }
+        rule.waitForIdle()
+    }
+
+    /** The page with the system's own host: what it hands the user's browser is a started activity. */
+    private fun startWithTheSystem(vararg messages: String): FakePhone {
+        val phone = phone(runs = emptyList(), entries = messages.mapIndexed { i, text -> Entry(i + 1L, "agent", text) })
+        start(phone, SystemTunnelHost(rule.activity))
+        return phone
+    }
+
+    @Test
+    fun a_markdown_link_of_another_scheme_starts_no_activity() {
+        val phone = startWithTheSystem(
+            "Read [the notes](file:///sdcard/notes.txt) here.",
+            "Scan <intent://scan/#Intent;scheme=zxing;end> there.",
+            "Or [call](tel:1) them.",
+        )
+        tapLink("Read the notes here.", "notes")
+        tapLink("Scan intent://scan/#Intent;scheme=zxing;end there.", "intent")
+        tapLink("Or call them.", "call")
+        assertNull(shadowOf(rule.activity).nextStartedActivity)
+        assertTrue(phone.opened.isEmpty())
+    }
+
+    @Test
+    fun a_markdown_link_to_the_machine_opens_through_its_tunnel() {
+        val phone = phone(runs = emptyList(), entries = listOf(Entry(1, "agent", "It runs on [the app](http://localhost:5173/login).")))
+        start(phone)
+        tapLink("It runs on the app.", "app")
+        // As a link card's Open: the core opens the address through a tunnel, read in the app.
+        assertEquals(listOf(Triple("server", null, "http://localhost:5173/login")), phone.opened)
+        rule.onNodeWithTag("browser-page").assertIsDisplayed()
+        assertTrue(host.browsed.isEmpty())
+    }
+
+    @Test
+    fun a_markdown_link_of_the_web_opens_in_the_browser() {
+        val phone = startWithTheSystem("Read [the guide](https://example.org/guide) first.")
+        tapLink("Read the guide first.", "guide")
+        val started = shadowOf(rule.activity).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, started?.action)
+        assertEquals("https://example.org/guide", started?.dataString)
+        assertTrue(phone.opened.isEmpty())
     }
 }
