@@ -2794,6 +2794,24 @@ pub fn exists(daemon: &Daemon, name: &str) -> std::result::Result<bool, String> 
         .any(|declaration| declaration.name == name))
 }
 
+/// The first connection, by name, whose pinned server is a browser (Playwright's or
+/// agent-browser's adapter applies to it): what `web` names when a site refuses its reads.
+pub fn browser(daemon: &Daemon) -> Option<String> {
+    let mut names: Vec<String> = declarations(&daemon.paths)
+        .ok()?
+        .into_iter()
+        .map(|declaration| declaration.name)
+        .collect();
+    names.sort();
+    names.into_iter().find(|name| {
+        row(daemon, name)
+            .pin
+            .as_ref()
+            .and_then(adapters::applying)
+            .is_some()
+    })
+}
+
 /// Whether the connection `name` has a login of its own: Flottille's adapter applies to its
 /// server as pinned, and that adapter's actions hold one.
 pub fn logs_in(daemon: &Daemon, name: &str) -> bool {

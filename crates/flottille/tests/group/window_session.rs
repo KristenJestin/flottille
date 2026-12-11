@@ -23,6 +23,8 @@ mod window_browser;
 mod window_cards;
 #[path = "../window_charts.rs"]
 mod window_charts;
+#[path = "../window_code_colours.rs"]
+mod window_code_colours;
 #[path = "../window_commit_checks.rs"]
 mod window_commit_checks;
 #[path = "../window_conversation.rs"]

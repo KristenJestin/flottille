@@ -139,6 +139,8 @@ mod window_vault;
 mod window_vault_ask;
 #[path = "../window_vault_share.rs"]
 mod window_vault_share;
+#[path = "../window_web_key.rs"]
+mod window_web_key;
 #[path = "../window_whats_new.rs"]
 mod window_whats_new;
 #[path = "../window_words_whole.rs"]

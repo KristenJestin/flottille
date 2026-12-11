@@ -1848,8 +1848,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   which always ask before anything destructive."): its editor, Reset to default and Save once it
   changed; a link to the guidance opens this tab with the guidance in view.
   **Features** is the list of the parts of Flottille the user turns on or off (`Subpage`, rule
-  13): Specs, Review, Compaction, then Connections and later the handbook, one row each with its
-  icon, its state as a tag (`On`, `Off`, `2 on`) and one line saying what it is for; a click opens
+  13): Specs, Review, Compaction, then Connections, Web (the web tool: its search's Brave Search
+  key, `vault.md`, "Feature keys") and later the handbook, one row each with its icon, its state
+  as a tag (`On`, `Off`, `2 on`, the web's provider asked first) and one line saying what it is
+  for; a click opens
   its page in place of the list, under the path `Features / Review` (`docs/extensions.md`, "In
   the window").
   **Vault** holds the entries, then **Feature keys**, folded: the keys Flottille's features use,
@@ -1928,7 +1930,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   and `values`) drawn the same way as a chart, in a card headed with its title and `chart · bar`
   or `chart · line`, with Chart | Table, a legend, a tooltip on hover, and copy, which copies the
   table (a bar chart takes one series, a line chart up to six; streaming and a block that cannot
-  be drawn behave as for a diagram, #1732), a
+  be drawn behave as for a diagram, #1732), a fenced block of code whose info string names Rust,
+  TypeScript, TSX, JavaScript, Python, Go, JSON, Bash, TOML, YAML, CSS, HTML or diff (or a usual
+  alias: `rs`, `ts`, `js`, `py`, `sh`, `shell`, `yml`) coloured in the kit's syntax inks, highlighted
+  once off the UI thread and fading in, another language, none, a block over 32 KiB or one whose
+  fence is still open while the reply arrives staying plain, copy and a selection reading the plain
+  text (#1806), a
   message another session sent with `session_send` marked with its sender ("from <session>") and
   folded to its first line until a click unfolds it (the card keeps one width while it folds and
   unfolds), and
