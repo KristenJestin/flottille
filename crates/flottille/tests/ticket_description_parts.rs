@@ -616,3 +616,213 @@ fn a_partial_edit_takes_one_way_at_a_time() {
         assert!(refused.contains(said), "{args}: {refused}");
     }
 }
+
+/// A Jira project whose work item ABC-1 holds `description`.
+fn on_jira_with(user: &User, description: Value) -> Mcp {
+    fixture(
+        user,
+        json!({"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]}),
+    );
+    user.acli_script(json!({"items": {"ABC-1": work_item(description)}}));
+    root_in(user)
+}
+
+fn doc(content: Value) -> Value {
+    json!({"type": "doc", "version": 1, "content": content})
+}
+
+fn cell(kind: &str, attrs: Value, content: Value) -> Value {
+    json!({"type": kind, "attrs": attrs, "content": content})
+}
+
+#[test]
+fn a_table_with_merged_cells_or_a_list_in_a_cell_is_not_written_again_from_its_words() {
+    let user = user();
+    let mcp = on_jira_with(
+        &user,
+        doc(json!([{"type": "table",
+        "attrs": {"isNumberColumnEnabled": false, "layout": "default", "localId": "t-1"},
+        "content": [
+            {"type": "tableRow", "content": [
+                cell("tableHeader", json!({}), json!([paragraph(json!([text("Name")]))])),
+                cell("tableHeader", json!({}), json!([paragraph(json!([text("Notes")]))]))
+            ]},
+            {"type": "tableRow", "content": [
+                cell("tableCell", json!({"colspan": 2}),
+                    json!([paragraph(json!([text("Alpha merged")]))]))
+            ]},
+            {"type": "tableRow", "content": [
+                cell("tableCell", json!({}), json!([paragraph(json!([text("Beta")]))])),
+                cell("tableCell", json!({}), json!([{"type": "bulletList", "content": [
+                    {"type": "listItem", "content": [paragraph(json!([text("one item")]))]}
+                ]}]))
+            ]}
+        ]}])),
+    );
+
+    for passage in ["Alpha merged", "one item"] {
+        let refused = refused_at_once(
+            &user,
+            &mcp,
+            json!({"action": "edit", "ticket": "ABC-1", "replace": passage,
+                "with": "**changed**"}),
+        );
+        assert!(refused.contains("writing it again would lose"), "{refused}");
+    }
+    assert!(descriptions_sent(&user).is_empty());
+}
+
+#[test]
+fn a_passage_quoted_from_a_code_block_changes_the_code_block_not_the_same_words_elsewhere() {
+    let user = user();
+    let original = doc(json!([
+        paragraph(json!([text("clear the *cache*")])),
+        {"type": "codeBlock", "content": [text("clear the *cache*")]}
+    ]));
+    let mcp = on_jira_with(&user, original.clone());
+
+    // The paragraph reads `clear the \*cache\*`: the words quoted as they are are the code's.
+    written(
+        &user,
+        &mcp,
+        json!({"action": "edit", "ticket": "ABC-1", "replace": "clear the *cache*",
+            "with": "clear the store"}),
+    );
+
+    let sent = content(&descriptions_sent(&user)[0]);
+    assert_eq!(
+        sent[0], original["content"][0],
+        "the paragraph is untouched"
+    );
+    assert_eq!(sent[1]["type"], "codeBlock");
+    assert_eq!(sent[1]["content"][0]["text"], "clear the store");
+}
+
+#[test]
+fn a_section_holding_what_a_read_does_not_show_is_not_replaced() {
+    let panel = json!({"type": "panel", "attrs": {"panelType": "info"},
+        "content": [paragraph(json!([text("Mind the gap.")]))]});
+    let emoji = paragraph(json!([text("Done "),
+        {"type": "emoji", "attrs": {"shortName": ":tada:", "text": "🎉"}}]));
+    let inner = json!({"type": "panel", "attrs": {"panelType": "note"},
+        "content": [heading(2, "Inner"), paragraph(json!([text("Inside.")]))]});
+    for (held, said) in [(panel, "panel"), (emoji, "emoji"), (inner, "does not end")] {
+        let user = user();
+        let mcp = on_jira_with(
+            &user,
+            doc(json!([
+                heading(2, "Setup"),
+                held,
+                heading(2, "Notes"),
+                paragraph(json!([text("Kept.")]))
+            ])),
+        );
+        let refused = refused_at_once(
+            &user,
+            &mcp,
+            json!({"action": "edit", "ticket": "ABC-1", "section": "Setup", "body": "New."}),
+        );
+        assert!(refused.contains(said), "{said}: {refused}");
+        assert!(descriptions_sent(&user).is_empty());
+    }
+}
+
+/// The long document with the paragraph `at` (a single text) saying `words`.
+fn long_document_with(at: usize, words: &str) -> Value {
+    let mut changed = long_document();
+    changed["content"][at] = paragraph(json!([text(words)]));
+    changed
+}
+
+#[test]
+fn a_part_changed_before_the_user_allows_it_is_not_written() {
+    let user = user();
+    let mcp = on_jira(&user);
+    let number = held(&mcp.call(
+        "tickets",
+        json!({"action": "edit", "ticket": "ABC-1", "section": "Setup", "body": "New."}),
+    ));
+
+    // Someone changes the section on the site meanwhile.
+    user.acli_script(json!({"items": {"ABC-1": work_item(
+        long_document_with(3, "Install the tools last."))}}));
+    let answer = allow(&user, number);
+
+    assert!(!answer.contains("has now done it"), "{answer}");
+    assert!(
+        answer.contains("changed since the user allowed it"),
+        "{answer}"
+    );
+    assert!(descriptions_sent(&user).is_empty(), "nothing was sent");
+}
+
+#[test]
+fn the_rest_changed_before_the_user_allows_it_is_kept_in_what_is_sent() {
+    let user = user();
+    let mcp = on_jira(&user);
+    let number = held(&mcp.call(
+        "tickets",
+        json!({"action": "edit", "ticket": "ABC-1", "section": "Setup", "body": "New."}),
+    ));
+
+    // Someone changes another section on the site meanwhile.
+    let changed = long_document_with(9, "The token rotates every week.");
+    user.acli_script(json!({"items": {"ABC-1": work_item(changed.clone())}}));
+    let answer = allow(&user, number);
+
+    assert!(answer.contains("has now done it"), "{answer}");
+    let sent = content(&descriptions_sent(&user)[0]);
+    let before = content(&changed);
+    // Setup's two blocks are one now: Notes' paragraph is a block earlier.
+    assert_eq!(sent[8], before[9], "the other edit is kept");
+    assert_eq!(sent[3], paragraph(json!([text("New.")])));
+}
+
+#[test]
+fn a_partial_edit_records_nothing_as_the_agent_s() {
+    let posts = |user: &User, source: &str, repository: &str, key: &str| {
+        store(user)
+            .posts("app", source, repository, key)
+            .unwrap()
+            .len()
+    };
+    let user = user();
+    let mcp = on_jira(&user);
+    written(
+        &user,
+        &mcp,
+        json!({"action": "edit", "ticket": "ABC-1", "append": "More."}),
+    );
+    assert_eq!(posts(&user, "jira", "", "ABC-1"), 0);
+    // A whole description is the agent's, as before.
+    written(
+        &user,
+        &mcp,
+        json!({"action": "edit", "ticket": "ABC-1", "body": "All of it."}),
+    );
+    assert_eq!(posts(&user, "jira", "", "ABC-1"), 1);
+
+    let user = self::user();
+    let mcp = on_github(&user);
+    written(
+        &user,
+        &mcp,
+        json!({"action": "edit", "ticket": "#7", "section": "Setup", "body": "New."}),
+    );
+    assert_eq!(posts(&user, "github", ".", "7"), 0);
+}
+
+#[test]
+fn a_jira_description_held_as_plain_text_is_not_edited_a_part_at_a_time() {
+    let user = user();
+    let mcp = on_jira_with(&user, json!("Plain words.\n\nMore plain words."));
+
+    let refused = refused_at_once(
+        &user,
+        &mcp,
+        json!({"action": "edit", "ticket": "ABC-1", "append": "Added."}),
+    );
+
+    assert!(refused.contains("plain text"), "{refused}");
+    assert!(refused.contains("body"), "{refused}");
+}

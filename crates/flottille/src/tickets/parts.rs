@@ -139,8 +139,14 @@ impl Document {
             Document::Markdown(text) => {
                 edited_text(text, part).map(|(text, change)| (Document::Markdown(text), change))
             }
-            Document::Adf(Value::String(text)) => edited_text(text, part)
-                .map(|(text, change)| (Document::Adf(crate::adf::from_markdown(&text)), change)),
+            // Writing it back would make a document of the whole text: no part of it would stay
+            // as the site holds it.
+            Document::Adf(Value::String(_)) => Err(
+                "refused: this description is held by Jira as plain text, not as its document, so \
+                 a part of it cannot be changed without writing it all again: edit it whole with \
+                 body; nothing was written"
+                    .into(),
+            ),
             Document::Adf(document) => edited_adf(document, part),
         }
     }
@@ -523,6 +529,26 @@ fn edited_adf(document: &Value, part: &Part) -> Result<(Document, Change), Strin
                 .zip(&listed[index + 1..])
                 .find(|(_, next)| next.level <= level)
                 .map_or(content.len(), |(at, _)| *at);
+            // What the agent read of the section is what goes: a heading the document holds
+            // deeper (in a panel) ends it in a read and not here.
+            let whole = joined(&texts).0;
+            let read = section(&whole, heading).map_err(|why| format!("refused: {why}"))?;
+            if read != joined(&texts[ats[index]..end]).0.trim() {
+                return Err(format!(
+                    "refused: the section \"{}\" does not end in Jira's document where it ends \
+                     as it reads (a heading inside another block): replace passages of it, or ask \
+                     the user; nothing was written",
+                    masked(heading.trim())
+                ));
+            }
+            if let Some(kind) = content[start..end].iter().find_map(unshown) {
+                return Err(format!(
+                    "refused: the section \"{}\" holds what a read does not show as it is ({kind}), \
+                     which replacing it would delete unseen: replace passages of it, or ask the \
+                     user; nothing was written",
+                    masked(heading.trim())
+                ));
+            }
             let before = joined(&texts[start..end]).0;
             content.splice(start..end, converted(body));
             let change = Change {
@@ -538,11 +564,16 @@ fn edited_adf(document: &Value, part: &Part) -> Result<(Document, Change), Strin
                 before: passage.clone(),
                 after: with.clone(),
             };
-            // Within one text, with plain words: that text alone changes.
-            if let Some(edited) = within_one_text(&content, passage, with) {
-                return Ok((Document::Adf(document_of(edited)), change));
-            }
             let end = at + passage.len();
+            // Within one text of the block the passage was found in, with plain words: that text
+            // alone changes.
+            if let Some(block) = (0..content.len())
+                .find(|i| spans[*i].is_some_and(|(from, to)| from <= at && end <= to))
+                && let Some(edited) = within_one_text(&content[block], passage, with)
+            {
+                content[block] = edited;
+                return Ok((Document::Adf(document_of(content)), change));
+            }
             let touched: Vec<usize> = (0..content.len())
                 .filter(|i| spans[*i].is_some_and(|(from, to)| from < end && to > at))
                 .collect();
@@ -553,7 +584,7 @@ fn edited_adf(document: &Value, part: &Part) -> Result<(Document, Change), Strin
                         .into(),
                 );
             };
-            if let Some(kind) = content[first..=last].iter().find_map(unkept) {
+            if let Some(kind) = content[first..=last].iter().find_map(rebuilt_loses) {
                 return Err(format!(
                     "refused: the passage runs across a part of the description that its words \
                      alone do not hold ({kind}), which writing it again would lose: replace a \
@@ -575,9 +606,17 @@ fn edited_adf(document: &Value, part: &Part) -> Result<(Document, Change), Strin
     }
 }
 
-/// The blocks with `passage` replaced in the one text node that holds it, when only one holds
-/// it, once, and `with` is words with no Markdown in them: none otherwise.
-fn within_one_text(content: &[Value], passage: &str, with: &str) -> Option<Vec<Value>> {
+/// `block` with `passage` replaced in the one text node of it that holds it, when only one holds
+/// it, once, the passage reads as its text does (no character a read escapes) and `with` is words
+/// with no Markdown in them: none otherwise.
+fn within_one_text(block: &Value, passage: &str, with: &str) -> Option<Value> {
+    // What a read writes with a backslash, or as a line of its own: the words quoted would not
+    // be the text's.
+    if passage.contains([
+        '\\', '*', '`', '[', ']', '<', '~', '_', '#', '>', '-', '+', '=', '|', '\n',
+    ]) {
+        return None;
+    }
     let plain = with.is_empty()
         || crate::adf::from_markdown(with)
             == json!({"type": "doc", "version": 1, "content": [
@@ -586,12 +625,12 @@ fn within_one_text(content: &[Value], passage: &str, with: &str) -> Option<Vec<V
         return None;
     }
     let mut holding = 0;
-    count_in(content, passage, &mut holding);
+    count_in(std::slice::from_ref(block), passage, &mut holding);
     if holding != 1 {
         return None;
     }
-    let mut edited = content.to_vec();
-    replace_in(&mut edited, passage, with).then_some(edited)
+    let mut edited = [block.clone()];
+    replace_in(&mut edited, passage, with).then(|| edited[0].clone())
 }
 
 fn count_in(nodes: &[Value], passage: &str, holding: &mut usize) {
@@ -602,7 +641,7 @@ fn count_in(nodes: &[Value], passage: &str, holding: &mut usize) {
                 .unwrap_or_default()
                 .matches(passage)
                 .count();
-        } else if node["type"] != "codeBlock" {
+        } else {
             count_in(&blocks(node), passage, holding);
         }
     }
@@ -621,8 +660,7 @@ fn replace_in(nodes: &mut [Value], passage: &str, with: &str) -> bool {
                 node["text"] = edited.into();
                 return true;
             }
-        } else if node["type"] != "codeBlock"
-            && let Some(children) = node.get_mut("content").and_then(Value::as_array_mut)
+        } else if let Some(children) = node.get_mut("content").and_then(Value::as_array_mut)
             && replace_in(children, passage, with)
         {
             return true;
@@ -631,9 +669,9 @@ fn replace_in(nodes: &mut [Value], passage: &str, with: &str) -> bool {
     false
 }
 
-/// The nodes and marks a block's Markdown gives back as they were; the first other kind in
-/// `node`, which writing it again from its words would lose.
-fn unkept(node: &Value) -> Option<String> {
+/// The first kind of node or mark in `node` that a read does not show as it is (a panel, a
+/// media, an emoji, an underline…): none when its Markdown says all of its kinds.
+fn unshown(node: &Value) -> Option<String> {
     const NODES: [&str; 14] = [
         "paragraph",
         "heading",
@@ -668,7 +706,104 @@ fn unkept(node: &Value) -> Option<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .find_map(unkept)
+        .find_map(unshown)
+}
+
+/// What writing `node` again from its Markdown would lose, the first found: a kind a read does
+/// not show (`unshown`), an attribute its Markdown does not give back (an id, a merged cell, a
+/// cell's width or colour, a table's layout, a link's other attributes), a table whose first row
+/// is not its header alone, or a cell holding more than one paragraph.
+fn rebuilt_loses(node: &Value) -> Option<String> {
+    if let Some(kind) = unshown(node) {
+        return Some(kind);
+    }
+    lost_in(node)
+}
+
+fn lost_in(node: &Value) -> Option<String> {
+    let kind = node["type"].as_str().unwrap_or_default();
+    // Each attribute a block's Markdown writes, and the value it writes when it has one.
+    let kept: &[(&str, Option<Value>)] = match kind {
+        "heading" => &[("level", None)],
+        "codeBlock" => &[("language", None)],
+        "orderedList" => &[("order", None)],
+        "table" => &[
+            ("isNumberColumnEnabled", Some(Value::Bool(false))),
+            ("layout", Some(json!("default"))),
+        ],
+        "tableHeader" | "tableCell" => &[("colspan", Some(json!(1))), ("rowspan", Some(json!(1)))],
+        _ => &[],
+    };
+    for (key, value) in node["attrs"].as_object().into_iter().flatten() {
+        let held = kept.iter().find(|(name, _)| name == key);
+        match held {
+            Some((_, None)) => {}
+            Some((_, Some(default))) if default == value => {}
+            _ => return Some(format!("the {key} of a {kind}")),
+        }
+    }
+    for mark in node["marks"].as_array().into_iter().flatten() {
+        let name = mark["type"].as_str().unwrap_or_default();
+        let allowed: &[&str] = if name == "link" {
+            &["href", "title"]
+        } else {
+            &[]
+        };
+        if let Some(key) = mark["attrs"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, _)| key.as_str())
+            .find(|key| !allowed.contains(key))
+        {
+            return Some(format!("the {key} of a {name} mark"));
+        }
+    }
+    let children = node["content"].as_array().map_or(&[][..], Vec::as_slice);
+    match kind {
+        "table" => {
+            let row_kinds = |row: &Value| -> Vec<String> {
+                row["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|cell| cell["type"].as_str().unwrap_or_default().to_owned())
+                    .collect()
+            };
+            let width = children.first().map_or(0, |row| row_kinds(row).len());
+            for (at, row) in children.iter().enumerate() {
+                let kinds = row_kinds(row);
+                let wanted = if at == 0 { "tableHeader" } else { "tableCell" };
+                if kinds.iter().any(|kind| kind != wanted) {
+                    return Some("a table whose first row is not its header alone".into());
+                }
+                if kinds.len() != width {
+                    return Some("a table whose rows are not all as wide".into());
+                }
+            }
+        }
+        "tableHeader" | "tableCell" => {
+            let one_paragraph = match children {
+                [] => true,
+                [only] => only["type"] == "paragraph",
+                _ => false,
+            };
+            if !one_paragraph {
+                return Some(format!(
+                    "a {kind} holding more than one paragraph, or a list"
+                ));
+            }
+            if children
+                .iter()
+                .flat_map(|p| p["content"].as_array().into_iter().flatten())
+                .any(|inline| inline["type"] == "hardBreak")
+            {
+                return Some(format!("a line break in a {kind}"));
+            }
+        }
+        _ => {}
+    }
+    children.iter().find_map(lost_in)
 }
 
 #[cfg(test)]
@@ -778,17 +913,166 @@ mod tests {
     }
 
     #[test]
-    fn a_description_held_as_a_string_is_edited_as_its_text() {
-        let part = Part::Append("More.".into());
-        let (edited, change) = Document::Adf(json!("First.")).edited(&part).unwrap();
+    fn a_description_held_as_a_string_is_not_edited_a_part_at_a_time() {
+        let refused = Document::Adf(json!("First."))
+            .edited(&Part::Append("More.".into()))
+            .unwrap_err();
+        assert!(refused.contains("plain text"), "{refused}");
+    }
+
+    /// Why `block` is not written again from its words, as `replace` across it would.
+    fn rebuilt(block: Value) -> Option<String> {
+        rebuilt_loses(&block)
+    }
+
+    fn table(rows: Value) -> Value {
+        json!({"type": "table", "content": rows})
+    }
+
+    fn row(cells: Value) -> Value {
+        json!({"type": "tableRow", "content": cells})
+    }
+
+    fn cell(kind: &str, attrs: Value, content: Value) -> Value {
+        json!({"type": kind, "attrs": attrs, "content": content})
+    }
+
+    #[test]
+    fn what_a_block_s_markdown_does_not_give_back_keeps_it_from_being_written_again() {
+        let words = |t: &str| json!([paragraph(json!([text(t)]))]);
+        let header = row(json!([cell("tableHeader", json!({}), words("A"))]));
+        // What its Markdown gives back as it was.
+        assert_eq!(rebuilt(paragraph(json!([text("plain")]))), None);
         assert_eq!(
-            edited,
-            Document::Adf(doc(json!([
-                paragraph(json!([text("First.")])),
-                paragraph(json!([text("More.")]))
-            ])))
+            rebuilt(table(json!([
+                header.clone(),
+                row(json!([cell(
+                    "tableCell",
+                    json!({"colspan": 1, "rowspan": 1}),
+                    words("b")
+                )]))
+            ]))),
+            None
         );
-        assert_eq!(change.after, "More.");
+        assert_eq!(
+            rebuilt(paragraph(json!([{"type": "text", "text": "x", "marks": [
+                {"type": "link", "attrs": {"href": "https://example.com", "title": "t"}}]}]))),
+            None
+        );
+        // What it would lose.
+        for (block, said) in [
+            (
+                json!({"type": "paragraph", "attrs": {"localId": "p-1"}, "content": [text("x")]}),
+                "localId",
+            ),
+            (
+                paragraph(json!([{"type": "text", "text": "x", "marks": [
+                    {"type": "link", "attrs": {"href": "https://example.com", "id": "l-1"}}]}])),
+                "the id of a link mark",
+            ),
+            (
+                table(json!([
+                    header.clone(),
+                    row(json!([cell(
+                        "tableCell",
+                        json!({"colspan": 2}),
+                        words("b")
+                    )]))
+                ])),
+                "colspan",
+            ),
+            (
+                table(json!([
+                    header.clone(),
+                    row(json!([cell(
+                        "tableCell",
+                        json!({"rowspan": 2}),
+                        words("b")
+                    )]))
+                ])),
+                "rowspan",
+            ),
+            (
+                table(json!([
+                    header.clone(),
+                    row(json!([cell(
+                        "tableCell",
+                        json!({"colwidth": [120]}),
+                        words("b")
+                    )]))
+                ])),
+                "colwidth",
+            ),
+            (
+                table(json!([
+                    header.clone(),
+                    row(json!([cell(
+                        "tableCell",
+                        json!({"background": "#ffeeee"}),
+                        words("b")
+                    )]))
+                ])),
+                "background",
+            ),
+            (
+                json!({"type": "table", "attrs": {"layout": "wide"}, "content": [header.clone()]}),
+                "layout",
+            ),
+            (
+                table(json!([row(json!([cell(
+                    "tableCell",
+                    json!({}),
+                    words("no header")
+                )]))])),
+                "first row",
+            ),
+            (
+                table(json!([
+                    header.clone(),
+                    row(json!([cell(
+                        "tableCell",
+                        json!({}),
+                        json!([
+                            paragraph(json!([text("one")])),
+                            paragraph(json!([text("two")]))
+                        ])
+                    )]))
+                ])),
+                "more than one paragraph",
+            ),
+            (
+                table(json!([
+                    header,
+                    row(json!([cell(
+                        "tableCell",
+                        json!({}),
+                        json!([
+                    {"type": "bulletList", "content": [{"type": "listItem",
+                        "content": [paragraph(json!([text("item")]))]}]}])
+                    )]))
+                ])),
+                "a list",
+            ),
+        ] {
+            let lost = rebuilt(block.clone()).unwrap_or_else(|| panic!("kept: {block}"));
+            assert!(lost.contains(said), "{said}: {lost}");
+        }
+    }
+
+    #[test]
+    fn a_heading_inside_a_panel_ends_a_section_as_it_reads_and_the_section_is_refused() {
+        let document = doc(json!([
+            heading(2, "Setup"),
+            paragraph(json!([text("one")])),
+            {"type": "panel", "content": [heading(2, "Inner"), paragraph(json!([text("two")]))]},
+            heading(2, "Notes")
+        ]));
+        let part = Part::Section {
+            heading: "Setup".into(),
+            body: "new".into(),
+        };
+        let refused = Document::Adf(document).edited(&part).unwrap_err();
+        assert!(refused.contains("does not end"), "{refused}");
     }
 
     #[test]
