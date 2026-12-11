@@ -14,11 +14,30 @@ use serde_json::{Value, json};
 
 /// A user whose root titles its session in the turn of "rework the site".
 fn user() -> User {
-    let user = User::with_fake_agent();
+    scripted(User::with_fake_agent())
+}
+
+/// The same, on the clock the test moves: a wake comes when it says so.
+fn user_with_clock() -> User {
+    scripted(User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1"))
+}
+
+fn scripted(user: User) -> User {
     user.fake_script(json!({"turns": [
         {"when": "rework the site", "do": [
             {"mcp": {"tool": "session_title", "arguments": {"title": "Rework the Flottille site"}}},
             {"say": "On it."}
+        ]},
+        {"when": "cut the first turn", "times": 1, "do": [{"die": 0}]},
+        {"when": "Your process died", "do": [
+            {"mcp": {"tool": "session_title", "arguments": {"title": "Move the site to Astro"}}}
+        ]},
+        {"when": "hold the first turn", "do": [{"hold": "release"}]},
+        {"when": "[flottille:subscription]", "do": [
+            {"mcp": {"tool": "session_title", "arguments": {"title": "Move the site to Astro"}}}
+        ]},
+        {"when": "retitle yourself", "do": [
+            {"mcp": {"tool": "session_title", "arguments": {"title": "Document the Flottille site"}}}
         ]},
         {"when": "title it twice", "do": [
             {"mcp": {"tool": "session_title", "arguments": {"title": "Rework the Flottille site"}}},
@@ -263,6 +282,154 @@ fn the_user_renames_a_session_and_the_agent_cannot_retitle_it_in_its_first_turn(
             .collect::<Vec<_>>(),
         [(json!("refused"), Value::Null)],
         "refused for the user's title, not for its input"
+    );
+}
+
+/// Moves the test clock by `minutes`.
+fn minutes(user: &User, minutes: u64) {
+    user.call("test.advance", json!({"ms": minutes * 60_000}))
+        .unwrap();
+}
+
+#[test]
+fn a_title_the_agent_gives_in_a_turn_a_wake_started_stays_its_own() {
+    let user = user_with_clock();
+    project(&user);
+    let (id, mcp) = root(&user, "look around");
+    let woke = mcp.call("wake", json!({"minutes": 1, "why": "check the deploy"}));
+    assert!(!woke.error, "{}", woke.text);
+
+    minutes(&user, 2);
+    eventually("the title", || !titled(&user, &id).is_empty());
+
+    assert_eq!(
+        title_of(&user, &id),
+        (json!("Move the site to Astro"), json!("agent")),
+        "no message of the user started that turn"
+    );
+}
+
+#[test]
+fn a_turn_a_wake_started_cannot_retitle_what_the_user_named() {
+    let user = user_with_clock();
+    project(&user);
+    let (id, mcp) = root(&user, "look around");
+    user.call(
+        "agent.rename",
+        json!({"agent": id, "title": "Site, take two"}),
+    )
+    .unwrap();
+    let woke = mcp.call("wake", json!({"minutes": 1, "why": "check the deploy"}));
+    assert!(!woke.error, "{}", woke.text);
+
+    minutes(&user, 2);
+    eventually("the call", || !served(&user, &id).is_empty());
+
+    assert_eq!(
+        title_of(&user, &id),
+        (json!("Site, take two"), json!("user"))
+    );
+    assert_eq!(served(&user, &id)[0]["outcome"], "refused");
+}
+
+#[test]
+fn a_session_a_pilot_asks_to_title_itself_keeps_its_agent_s_title() {
+    let user = user();
+    project(&user);
+    let (pilot, mcp) = root(&user, "look around");
+    user.call("agent.mode", json!({"agent": pilot, "mode": "full"}))
+        .unwrap();
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Docs", "brief": "Write the docs"}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let led = || -> String {
+        let agents = user.call("agent.list", json!({})).unwrap();
+        agents["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["title"] == "Docs" || agent["launched_by"] == json!(pilot))
+            .map(|agent| agent["id"].as_str().unwrap().to_owned())
+            .unwrap_or_default()
+    };
+    eventually("the led session's first turn", || {
+        let id = led();
+        !id.is_empty() && shown(&user, &id)["agent"]["state"] == "idle"
+    });
+    let led = led();
+
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": led, "text": "retitle yourself, please"}),
+    );
+    assert!(!sent.error, "{}", sent.text);
+    eventually("the title", || !titled(&user, &led).is_empty());
+
+    assert_eq!(
+        title_of(&user, &led),
+        (json!("Document the Flottille site"), json!("agent")),
+        "its pilot wrote it, not the user"
+    );
+}
+
+#[test]
+fn a_first_turn_cut_short_does_not_end_the_first_turn() {
+    let user = user();
+    project(&user);
+    let id = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "cut the first turn"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Its process died: it goes on in its next turn, which nobody started.
+    eventually("the title", || !titled(&user, &id).is_empty());
+
+    assert_eq!(
+        title_of(&user, &id),
+        (json!("Move the site to Astro"), json!("agent")),
+        "its first title is its own"
+    );
+}
+
+#[test]
+fn a_first_turn_the_user_cancelled_does_not_end_the_first_turn() {
+    let user = user();
+    project(&user);
+    let id = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "hold the first turn"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the turn", || {
+        shown(&user, &id)["agent"]["state"] == "working"
+    });
+    user.call("agent.cancel", json!({"agent": id})).unwrap();
+    eventually("the turn's end", || {
+        shown(&user, &id)["agent"]["state"] == "idle"
+    });
+
+    // The user writes again: the agent has still not had its first turn.
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "retitle yourself, please"}),
+    )
+    .unwrap();
+    eventually("the title", || !titled(&user, &id).is_empty());
+
+    assert_eq!(
+        title_of(&user, &id),
+        (json!("Document the Flottille site"), json!("agent"))
     );
 }
 
