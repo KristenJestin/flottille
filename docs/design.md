@@ -2012,7 +2012,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the same chip, and nothing of what the agent received (`agent read --json` keeps it); the header says the session's title and its place,
   and no state; a rail with, from its top, the session's tree of agents and the sessions it leads (above, "A pilot sums up"; each agent's row with the share
   of its context the agent used, a percentage beside a thin bar, at the right of the name's line so that the second line has the whole row's width and is cut, with its whole text in a tooltip, only when it cannot fit; the session's own
-  agent says only what it runs on, the others their name over their model, their effort (by name, `Sonnet 5.5 · medium`) and what they do; a review is one such row, `Review, round 1` over `3/4 checks · 2 findings`, with a chevron at its right end that folds its checks and its findings, unfolded while it runs and folded once it is done; the composer's bar does not say
+  agent says only what it runs on, the others their name over their model, their effort (by name, `Sonnet 5.5 · medium`) and what they do; a review is one such row, `Review, round 1` over `3/4 checks · 2 findings`, with a chevron at its right end that folds its checks and its findings, folded until the user unfolds it, as every row of the panel that holds agents (#1804); the composer's bar does not say
   it; under the composer's field, one picker says the provider (not changeable), the model and the
   effort, the start composer's own: a change chosen while a turn runs waits for its end,
   and a dot on the picker says it until the agent took it, saying when it applies,
