@@ -10206,7 +10206,10 @@ fn a_tab_with_no_recorded_owner_is_left_open_and_the_idle_rule_still_stops_the_s
         .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "3000");
     user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
     let (a, mcp_a) = tabs_ready(&user);
-    tabs_until(&user, &a, |tabs| tabs.len() == 1);
+    // Once the look after the action wrote what it does: the picture is its last.
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["picture"].is_string()
+    });
     a_tab_of_no_one_s(&user);
     // The session's next action meets it there: it is not the session's.
     open_page(&mcp_a, None);

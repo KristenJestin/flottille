@@ -4704,6 +4704,16 @@ fn browser_running(user: &User) -> Option<Value> {
 /// A tab the browser opened alone (#1846), `t9`, beside the agent's `t1`: no session's end closes
 /// it, so the browser stays until its server idles.
 fn a_tab_of_no_one_s(user: &User) {
+    // Once the look after the agent's last action listed its tabs and asked the page: a tab
+    // there before that look would be one the action opened.
+    eventually("the look after the action", || {
+        let calls = logged(user, "browser", "call");
+        let last = |tool: &str| calls.iter().rposition(|line| line["tool"] == tool);
+        let acted = calls
+            .iter()
+            .rposition(|line| !DAEMON_LOOKS.contains(&line["tool"].as_str().unwrap_or_default()));
+        last("agent_browser_get_url") > acted
+    });
     let file = socket_folder(user).unwrap().join("browser.json");
     let mut held = browser_running(user).unwrap();
     held["tabs"] = json!([
@@ -6349,7 +6359,8 @@ fn a_tab_of_a_chrome_started_again_is_not_taken_for_an_ended_session_s() {
 fn an_agent_browser_whose_server_idled_still_closes_an_ended_session_s_tabs() {
     let user = User::with_fake_agent()
         .with_fake_agent_browser(&fake_mcp())
-        .with_env("FLOTTILLE_IDLE_RELEASE_MS", "300")
+        // Long enough for its actions: a released process's MCP session is revoked with it.
+        .with_env("FLOTTILLE_IDLE_RELEASE_MS", "6000")
         .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
     user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
     let (a, mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
