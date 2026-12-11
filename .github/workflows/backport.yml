@@ -5,11 +5,8 @@
 name: backport
 
 on:
-  # Run with the repository's token, from dev's workflow, whatever the pull request's branch says.
-  # A label added after the merge brings it too.
-  pull_request_target:
-    types: [closed, labeled]
-    branches: [dev]
+  push:
+    branches: ["probe/**"]
 
 permissions: {}
 
