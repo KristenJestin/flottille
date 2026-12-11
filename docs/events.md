@@ -1325,7 +1325,8 @@ questions up to `upto` are not told again.
 #### `agent.titled`
 
 A session was named (`docs/tools.md`, "The session's title"): by its agent (`session_title`), or by
-the user (`agent.rename`), whose title then stays. The window's sidebar, header, quick switcher and
+the user (`agent.rename`), whose title then stays; a `session_title` its agent calls in a later
+turn the user started answers them and is `by` `user`. The window's sidebar, header, quick switcher and
 notifications follow it.
 
 | Field | |

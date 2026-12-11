@@ -2492,11 +2492,20 @@ turn it runs anyway, and costs no quota.
   the reason (`refused: a title is at most 60 characters, this one has 72: …`, `… is one line …`,
   `… is 3 to 8 words …`). It is masked of the daemon's secrets and of those of the caller's
   place before it is stored.
-- The agent may call it again when the work changes, as long as the user has not named the
-  session.
+- The agent calls it on its own only in its first turn, and may call it again in that turn as
+  long as the user has not named the session. A call in **a later turn the user started** answers
+  them, who asked it to rename the session: **the title is the user's**, stored `by: user` as
+  `agent.rename` stores it, and it replaces any title before it, the user's own, the ticket's or
+  the pull request's on the row and in the header (`docs/design.md` §10, the sidebar's rows). A
+  turn the user started is one whose prompt holds a message of the user, after a turn that ended
+  normally: a turn a wake, a child's report, a pilot's message to a session it leads, a routine
+  or a resume started is the agent's own, and so is the turn that follows a first turn that was
+  cut (`interrupted`, `failed`, `cancelled`), which has not had its first turn yet: what the agent
+  titles in them stays `by: agent`, refused once the user named the session. It runs on the
+  machine of the session like any call, so a session on another machine behaves the same.
 - **The user's title always wins.** The user renames a session from the window (its header and
   its row's "⋯" menu, a dialog with a labelled field) or the command line (`flottille agent
-  rename`, `agent.rename`). Once they did, `session_title` is refused, saying so (`refused: the
+  rename`, `agent.rename`). Once they did, `session_title` is refused in the agent's first turn, saying so (`refused: the
   user named this session "…", and the user's title stays: do not title it again`). The user may
   rename it again at any time.
 - Each title given emits `agent.titled {agent, title, by}`, `by` being `agent` or `user`

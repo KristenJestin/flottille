@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.hasClickAction
@@ -22,6 +23,9 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.app.ui.FillColour
@@ -95,8 +99,11 @@ class SessionPageTest {
         return phone
     }
 
+    private lateinit var context: android.content.Context
+
     private fun start(phone: FakePhone, shared: List<Picture> = emptyList()) {
         rule.setContent {
+            context = androidx.compose.ui.platform.LocalContext.current
             FlottilleApp(
                 phone = phone,
                 deviceName = "pixel",
@@ -773,4 +780,70 @@ class SessionPageTest {
         rule.onNodeWithTag("entry:2").assertIsDisplayed()
         assertEquals(listOf("server" to "a1"), phone.follows)
     }
+
+    @Test
+    fun bold_italic_lists_and_headings_are_rendered_no_asterisk_or_hash_shown() {
+        val message = """
+            **What works:**
+
+            - **The build:** it passes
+            - *Lint* is ~~red~~ clean
+              1. a nested step
+
+            ## Next steps
+
+            Nothing else.
+        """.trimIndent()
+        val phone = phone(page(entries = listOf(Entry(1, "user", "How is it **going**?"), Entry(2, "agent", message))))
+        start(phone)
+        open()
+
+        val inMessages = hasAnyAncestor(hasTestTag("entry:1") or hasTestTag("entry:2"))
+        rule.onAllNodes(hasText("What works", substring = true) and inMessages).assertCountEquals(1)
+        rule.onAllNodes(hasText("*", substring = true) and inMessages).assertCountEquals(0)
+        rule.onAllNodes(hasText("#", substring = true) and inMessages).assertCountEquals(0)
+        rule.onAllNodes(hasText("~~", substring = true) and inMessages).assertCountEquals(0)
+        assertTrue("bold", spans("What works:").any { it.item.fontWeight == FontWeight.Bold })
+        assertTrue("bold in a list", spans("The build: it passes").any { it.item.fontWeight == FontWeight.Bold })
+        assertTrue("italic", spans("Lint is red clean").any { it.item.fontStyle == FontStyle.Italic })
+        assertTrue("struck", spans("Lint is red clean").any { it.item.textDecoration == TextDecoration.LineThrough })
+        // The user's own message is Markdown too.
+        assertTrue("the user's bold", spans("How is it going?").any { it.item.fontWeight == FontWeight.Bold })
+        // The lists have their marks, the nested one inside its item.
+        rule.onAllNodes(hasText("•") and hasAnyAncestor(hasTestTag("entry:2"))).assertCountEquals(2)
+        rule.onAllNodes(hasText("1.") and hasAnyAncestor(hasTestTag("entry:2"))).assertCountEquals(1)
+        // The heading is larger than the text.
+        assertTrue("the heading is larger", fontSize("Next steps") > fontSize("Nothing else."))
+    }
+
+    @Test
+    fun copying_a_message_copies_its_markdown_source() {
+        val message = "**Done.** See `main.rs` and [the notes](https://example.org/notes)."
+        val phone = phone(page(entries = listOf(Entry(1, "user", "Fix the *login*"), Entry(2, "agent", message))))
+        start(phone)
+        open()
+
+        rule.onNodeWithTag("entry:2").performTouchInput { longClick() }
+        rule.waitForIdle()
+        assertEquals(message, clipboard())
+        assertHas("toast", "Copied")
+
+        rule.onNodeWithTag("entry:1").performTouchInput { longClick() }
+        rule.waitForIdle()
+        assertEquals("Fix the *login*", clipboard())
+    }
+
+    /** The size of the type the text that reads [text] is laid out in, in sp. */
+    private fun fontSize(text: String): Float {
+        val out = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        rule.onNodeWithText(text).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!.invoke(out)
+        return out.first().layoutInput.style.fontSize.value
+    }
+
+    /** The styles of the text that reads [text]. */
+    private fun spans(text: String) =
+        rule.onNodeWithText(text).fetchSemanticsNode().config[SemanticsProperties.Text].flatMap { it.spanStyles }
+
+    private fun clipboard(): String? =
+        context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
 }

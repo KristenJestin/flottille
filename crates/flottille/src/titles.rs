@@ -1,7 +1,10 @@
 //! A session's title (`docs/tools.md`, "The session's title"): its root's agent names it with
 //! `session_title` during its first turn and may correct it while the user has not named it; the
-//! user renames it (`agent.rename`), and the user's title always wins. Until either, the session
-//! keeps the first line of its first message. A child's title is its `agent_launch` title.
+//! user renames it (`agent.rename`), and the user's title always wins. An agent calls it on its
+//! own only in its first turn, so a call in a later turn the user started answers them and is
+//! their rename (#1788).
+//! Until either, the session keeps the first line of its first message. A child's title is its
+//! `agent_launch` title.
 
 use std::sync::Arc;
 
@@ -54,7 +57,8 @@ struct Asked {
     title: String,
 }
 
-/// `session_title`: the root's agent names its session, unless the user named it.
+/// `session_title`: the root's agent names its session, unless the user named it. Called in a
+/// later turn the user started it answers them: the title is theirs, as `agent.rename` sets it.
 pub fn session_title(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let asked: Asked = match arguments("session_title", args) {
         Ok(asked) => asked,
@@ -70,7 +74,14 @@ pub fn session_title(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcom
             "refused: a child's title is the one its parent gave it with agent_launch".to_owned(),
         );
     }
-    if let Some(refused) = user_named(&agent) {
+    let by = match answers_the_user(daemon, &agent.id) {
+        Ok(true) => BY_USER,
+        Ok(false) => BY_AGENT,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    if by == BY_AGENT
+        && let Some(refused) = user_named(&agent)
+    {
         return refused;
     }
     let title = match checked(&asked.title) {
@@ -78,7 +89,7 @@ pub fn session_title(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcom
         Err(why) => return Outcome::Invalid(format!("refused: {why}")),
     };
     let titled = daemon.write(|store| {
-        let event = store.retitle_agent(&agent.id, &title, BY_AGENT)?;
+        let event = store.retitle_agent(&agent.id, &title, by)?;
         Ok((event.is_some(), event))
     });
     match titled {
@@ -91,6 +102,30 @@ pub fn session_title(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcom
             _ => Outcome::Failed(format!("there is no agent {}", agent.id)),
         },
         Err(error) => Outcome::Failed(error.to_string()),
+    }
+}
+
+/// Whether a call of the agent now answers the user: the turn it is made in was started by a
+/// message of the user (the last prompt holds a delivery of kind `user`, as `agents::cut_message`
+/// reads it), and a turn before it ended normally. A turn a wake, a report, a pilot's message, a
+/// routine or a resume started is the agent's own, and so is one that follows a first turn that
+/// never finished (`interrupted`, `failed`, `cancelled`): it has not had its first turn yet.
+fn answers_the_user(daemon: &Arc<Daemon>, agent: &str) -> flottille_core::Result<bool> {
+    let prompted = daemon.read(|store| store.last_agent_events(agent, "agent.prompted", 1))?;
+    let Some(deliveries) = prompted
+        .first()
+        .and_then(|prompted| prompted.data["deliveries"].as_array())
+    else {
+        return Ok(false);
+    };
+    let mut from_the_user = false;
+    for id in deliveries.iter().filter_map(Value::as_str) {
+        let delivery = daemon.read(|store| store.delivery(id))?;
+        from_the_user |= delivery.is_some_and(|delivery| delivery.kind == "user");
+    }
+    match from_the_user {
+        true => daemon.read(|store| store.has_finished_a_turn(agent)),
+        false => Ok(false),
     }
 }
 

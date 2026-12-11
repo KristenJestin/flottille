@@ -2433,6 +2433,19 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// Whether a turn of the agent ended normally: one that did not end `interrupted`, `failed`
+    /// or `cancelled`.
+    pub fn has_finished_a_turn(&self, agent: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.turn_ended' \
+             AND coalesce(json_extract(e.data, '$.stop_reason'), '') \
+             NOT IN ('interrupted', 'failed', 'cancelled'))",
+            params![agent],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The last event named `name` of each of `agents` that has one: [`Store::last_agent_events`]
     /// of one event, for many agents in one query.
     pub fn last_agent_event_of_each(

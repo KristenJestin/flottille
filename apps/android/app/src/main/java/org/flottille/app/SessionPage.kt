@@ -387,7 +387,7 @@ fun SessionPage(
                         modifier = Modifier.padding(Space.Lg),
                     )
                 } else {
-                    ConversationList(phone, key, page, opening, requests, records, requestCard, onOlder = {
+                    ConversationList(phone, key, page, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onOlder = {
                         scope.launch {
                             try {
                                 phone.older(key.machine, key.agent)
@@ -632,6 +632,7 @@ private fun ConversationList(
     requests: List<Request>,
     records: List<Pair<Request, Boolean>>,
     requestCard: @Composable (Request, Modifier) -> Unit,
+    onCopied: () -> Unit,
     onOlder: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -718,7 +719,7 @@ private fun ConversationList(
                             when (line) {
                                 is Block.Message -> when (line.entry.kind) {
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening)
-                                    else -> MessageView(phone, key, line.entry, line.id)
+                                    else -> MessageView(phone, key, line.entry, line.id, opening, onCopied)
                                 }
                                 is Block.Delivery -> DeliveryView(line.entry, line.id, open, toggle)
                                 is Block.Steps -> StepsView(line.steps, open, toggle)
@@ -758,12 +759,15 @@ private fun ConversationList(
     }
 }
 
-/** A message: the user's in a bubble on the right, the agent's as plain text. */
+/** A message, in Markdown: the user's in a bubble on the right, the agent's on the page. */
 @Composable
-private fun MessageView(phone: Phone, key: SessionKey, entry: Entry, id: String) {
+private fun MessageView(phone: Phone, key: SessionKey, entry: Entry, id: String, opening: Opening, onCopied: () -> Unit) {
     val palette = LocalPalette.current
+    // A link of the message opens as a link card's Open: the machine's own through a tunnel, a page
+    // of the web in the user's browser, any other scheme not at all.
+    val onLink: (String) -> Unit = { url -> opening.open("message:$id", null, url, false) }
     if (entry.kind != "user") {
-        Label(entry.text, style = Type.Body.copy(lineHeight = 22.sp), modifier = Modifier.fillMaxWidth().testTag("entry:$id"))
+        Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"), onCopied, onLink)
         return
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -777,7 +781,7 @@ private fun MessageView(phone: Phone, key: SessionKey, entry: Entry, id: String)
             ) {
                 // Each picture sent sits inside the bubble of its message, above its words.
                 entry.images.forEach { name -> PictureView(phone, key, name) }
-                if (entry.text.isNotEmpty()) Label(entry.text)
+                if (entry.text.isNotEmpty()) Markdown(entry.text, onCopied = onCopied, onLink = onLink)
             }
         }
     }
