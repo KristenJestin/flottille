@@ -616,6 +616,7 @@ fn of_this_machine_s_pages(update: &Update) -> bool {
             | Update::CompactionChanged
             | Update::SessionsChanged
             | Update::VaultChanged
+            | Update::KeysChanged
             | Update::ProgramSignIn { .. }
             | Update::SignIn { .. }
             | Update::ShareRefused { .. }
@@ -2505,8 +2506,9 @@ impl Shell {
             project: Some(name.clone()),
         });
         self.perform(Command::NotificationSettingsRead);
-        // The Tracker's select offers the entries the project sees.
+        // The Tracker's dialog says the state of its key, and lends it to a connection.
         self.perform(Command::Vault);
+        self.perform(Command::FeatureKeys);
         self.project_settings = Some(made.clone());
         Some(made)
     }
@@ -4205,6 +4207,7 @@ impl Shell {
                 self.actions.send(Command::AllSettingsRead);
             }
             Update::VaultChanged => self.actions.send(Command::Vault),
+            Update::KeysChanged => self.actions.send(Command::FeatureKeys),
             Update::ProgramSignIn {
                 program,
                 state,
@@ -5056,6 +5059,13 @@ impl Shell {
                 }
                 let section = self.settings.read(cx).vault().clone();
                 section.update(cx, |section, cx| section.listed(listed, cx));
+            }
+            Outcome::FeatureKeys { listed } => {
+                if let (Some(page), Ok(keys)) = (self.project_settings.clone(), &listed) {
+                    page.update(cx, |page, cx| page.keys_listed(keys, cx));
+                }
+                let section = self.settings.read(cx).vault().clone();
+                section.update(cx, |section, cx| section.keys_listed(listed, cx));
             }
             Outcome::ShareMachines { listed } => {
                 let section = self.settings.read(cx).vault().clone();
@@ -6069,6 +6079,7 @@ impl Shell {
         self.actions.send(Command::NotificationSettingsRead);
         self.actions.send(Command::TravelledFolderRead);
         self.actions.send(Command::Vault);
+        self.actions.send(Command::FeatureKeys);
         self.actions.send(Command::SignIns);
         // Hidden here, by this window or by `flottille project hide` since it opened.
         self.perform_here(Command::HiddenRead {

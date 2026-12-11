@@ -1,7 +1,8 @@
-//! The vault entry a Jira project logs time with (#638): the Tracker dialog of the project's
-//! Settings shows `Jira API access with`, a select of the entries the project sees, saved as
-//! `worklog_token`, and a link that adds one in the vault's own form, over the Tracker; a `log_time`
-//! refused for want of an entry says so in the conversation, with a button to the Tracker. On
+//! The tracker's key (#638, #1808, `docs/vault.md`, "Feature keys"): the Tracker dialog of the
+//! project's Settings has Account and a masked Key with its state, and "Lend it to agents too",
+//! which makes a vault entry of it; Settings, Vault shows the key read-only in its folded "Feature
+//! keys"; the upgrade says once what it moved; a `log_time` refused for want of the key says so
+//! in the conversation, with a button to the Tracker. On
 //! GPUI's test platform in front of a real daemon, with the fake ACP agent, the in-memory keyring,
 //! throwaway repositories and temporary XDG folders. No window opens on a screen.
 
@@ -11,13 +12,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::User;
+use flottille_core::store::{Store, now_ms};
 use flottille_window::Shell;
 use flottille_window::conversation::{Block, TIME_LOGGING_KIND};
 use flottille_window::link::Connect;
-use flottille_window::project_settings::{Dialog, ProjectSettingsPage, Reveal};
+use flottille_window::project_settings::{Dialog, LEND_NOTE, ProjectSettingsPage, Reveal};
 use flottille_window::session::SessionPage;
 use flottille_window::shell::Selection;
 use flottille_window::tree::session_id;
+use flottille_window::vault::VaultSection;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -52,13 +55,10 @@ fn project(user: &User, name: &str) {
         .unwrap();
 }
 
-/// The project `app`, its tracker Jira (with the entry `token` when one is named).
-fn jira(user: &User, token: Option<&str>) {
+/// The project `app`, its tracker Jira.
+fn jira(user: &User) {
     project(user, "app");
-    let mut tracker = json!({"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]});
-    if let Some(token) = token {
-        tracker["worklog_token"] = token.into();
-    }
+    let tracker = json!({"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]});
     user.call(
         "project.set_settings",
         json!({"name": "app",
@@ -68,15 +68,17 @@ fn jira(user: &User, token: Option<&str>) {
     .unwrap();
 }
 
-fn entry(user: &User, name: &str, username: Option<&str>, project: Option<&str>) {
-    let mut set = json!({"name": name, "secret": SECRET});
-    if let Some(username) = username {
-        set["username"] = username.into();
-    }
-    if let Some(project) = project {
-        set["project"] = project.into();
-    }
-    user.call("vault.set", set).unwrap();
+/// The tracker's key of `app`, set as its dialog sets it.
+fn key(user: &User) {
+    user.call(
+        "key.set",
+        json!({"feature": "tracker:app", "account": ACCOUNT, "secret": SECRET}),
+    )
+    .unwrap();
+}
+
+fn keys(user: &User) -> serde_json::Value {
+    user.call("key.list", json!({})).unwrap()["keys"].clone()
 }
 
 fn window<'a>(
@@ -137,7 +139,7 @@ fn label(id: impl Into<gpui_kit::ElementId>, cx: &mut VisualTestContext) -> Opti
     })
 }
 
-/// `app`'s Settings, Tracker, its dialog open, the vault read.
+/// `app`'s Settings, Tracker, its dialog open.
 fn tracker_dialog(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
@@ -157,8 +159,8 @@ fn tracker_dialog(
     page.update(cx, |page, cx| page.reveal(Reveal::Tracker, cx));
     settle(cx);
     cx.update(|window, cx| window.click("tracker-row", cx));
-    until(shell, cx, "the vault is read", |cx| {
-        page.read_with(cx, |page, _| page.worklog_options().len() > 1)
+    until(shell, cx, "the key's field is drawn", |cx| {
+        has("tracker-key-field", cx)
     });
     settle(cx);
     assert_eq!(
@@ -168,34 +170,52 @@ fn tracker_dialog(
     page
 }
 
+fn type_in(
+    field: Entity<gpui_kit::base::input::InputState>,
+    text: &str,
+    cx: &mut VisualTestContext,
+) {
+    let text = text.to_owned();
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(text, window, cx)));
+}
+
+/// The height of `id` some way into its motion, then at rest.
+fn partway_then_whole(id: &str, cx: &mut VisualTestContext) -> (f32, f32) {
+    let height = |cx: &mut VisualTestContext| {
+        let id = id.to_owned();
+        cx.update(|window, _| f32::from(window.find(id).bounds().size.height))
+    };
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let partway = height(cx);
+    settle(cx);
+    (partway, height(cx))
+}
+
 #[gpui_kit::test]
-fn the_jira_tracker_shows_the_worklog_entry_and_saves_it(cx: &mut TestAppContext) {
+fn the_tracker_s_token_is_set_in_the_tracker_s_settings(cx: &mut TestAppContext) {
     let user = user();
-    jira(&user, None);
-    entry(&user, "jira-time", Some(ACCOUNT), Some("app"));
+    jira(&user);
     let (shell, cx) = window(&user, cx);
     let page = tracker_dialog(&shell, cx);
 
-    // A visible label, and under it what the entry is: no secret is anywhere.
+    // Visible labels; the key's state said under them: none yet.
     assert_eq!(
-        label("tracker-worklog-field-label", cx).as_deref(),
-        Some("Jira API access with")
+        label("tracker-account-field-label", cx).as_deref(),
+        Some("Account")
     );
-    assert_eq!(
-        label("tracker-worklog-field-hint", cx).as_deref(),
-        Some(
-            "A Jira API token in the vault, its username your Jira e-mail: it logs time, \
-             replies, mentions and finds people."
-        )
-    );
-    assert_eq!(
-        label("tracker-worklog-add", cx).as_deref(),
-        Some("New entry in the vault")
-    );
+    assert_eq!(label("tracker-key-field-label", cx).as_deref(), Some("Key"));
     assert!(
-        page.read_with(cx, |page, _| page.worklog_choice())
-            .is_none(),
-        "none is chosen: the file names no entry"
+        has("tracker-key-missing", cx),
+        "the state says it is missing"
+    );
+    let field = page
+        .read_with(cx, |page, _| page.key_input().cloned())
+        .unwrap();
+    assert!(
+        field.read_with(cx, |f, _| f.presentation().is_masked()),
+        "the key's field is masked"
     );
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),
@@ -203,156 +223,249 @@ fn the_jira_tracker_shows_the_worklog_entry_and_saves_it(cx: &mut TestAppContext
         "nothing moves at rest"
     );
 
-    cx.update(|window, cx| window.click("tracker-worklog", cx));
-    settle(cx);
-    cx.update(|window, cx| window.click("tracker-worklog-jira-time", cx));
-    settle(cx);
-    assert_eq!(
-        page.read_with(cx, |page, _| page.worklog_choice())
-            .as_deref(),
-        Some("jira-time")
-    );
+    let account = page
+        .read_with(cx, |page, _| page.account_field().cloned())
+        .unwrap();
+    type_in(account, ACCOUNT, cx);
+    type_in(field.clone(), SECRET, cx);
     cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the tracker is saved", |_| {
-        std::fs::read_to_string(user.project_file("app"))
-            .is_ok_and(|file| file.contains("worklog_token = \"jira-time\""))
+    until(&shell, cx, "the key is set", |_| {
+        keys(&user)[0]["state"] == "set"
     });
+    assert_eq!(keys(&user)[0]["account"], ACCOUNT);
+    // Sent, the key is in the field no more; the vault holds no entry for it.
+    assert_eq!(field.read_with(cx, |f, _| f.value().to_string()), "");
+    assert_eq!(
+        user.call("vault.list", json!({})).unwrap()["entries"],
+        json!([])
+    );
     let file = std::fs::read_to_string(user.project_file("app")).unwrap();
     assert!(!file.contains(SECRET), "{file}");
 
-    // None, chosen again, takes it off. The saved file is read again and the dialog's choices come
-    // from the daemon: a fixed settle polls neither, so each is waited for.
-    until(&shell, cx, "the saved settings are read again", |cx| {
+    // Opened again, it says the key is set, and the state moved there.
+    until(&shell, cx, "the dialog closed", |cx| {
         page.read_with(cx, |page, cx| page.has_read(cx) && page.dialog().is_none())
+    });
+    until(&shell, cx, "the key is listed", |cx| {
+        page.read_with(cx, |page, _| page.tracker_key_state() == "set")
     });
     settle(cx);
     cx.update(|window, cx| window.click("tracker-row", cx));
-    until(&shell, cx, "the dialog shows the entry again", |cx| {
-        has("tracker-worklog", cx)
+    until(&shell, cx, "the dialog is open", |cx| {
+        has("tracker-key-field", cx)
     });
     settle(cx);
-    cx.update(|window, cx| window.click("tracker-worklog", cx));
-    settle(cx);
-    cx.update(|window, cx| window.click("tracker-worklog-none", cx));
-    settle(cx);
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the entry is taken off", |_| {
-        std::fs::read_to_string(user.project_file("app"))
-            .is_ok_and(|file| !file.contains("worklog_token"))
-    });
+    assert!(has("tracker-key-set", cx), "the state says it is set");
+    assert!(!has("tracker-key-missing", cx));
+    assert_eq!(
+        label("tracker-key-field-hint", cx).as_deref(),
+        Some("Leave empty to keep the current key. Kept by your keyring, never shown again.")
+    );
+}
+
+/// The connection `name` declared on the fake MCP server, never reviewed: a use to lend to.
+fn connection(user: &User, name: &str) {
+    let fake =
+        std::path::Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-mcp");
+    assert!(fake.exists(), "`cargo build -p flottille-fake-mcp` first");
+    let script = user.path(&format!("{name}-script.json"));
+    std::fs::write(
+        &script,
+        json!({"server": {"name": name, "version": "1.0.0"}, "tools": []}).to_string(),
+    )
+    .unwrap();
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    user.call(
+        "connection.add",
+        json!({"name": name, "about": format!("The {name} of the tests."),
+            "command": [fake, "--script", script]}),
+    )
+    .unwrap();
 }
 
 #[gpui_kit::test]
-fn the_link_adds_an_entry_in_the_vault_over_the_tracker(cx: &mut TestAppContext) {
+fn lend_it_to_agents_too_makes_a_vault_entry_with_the_use_picked(cx: &mut TestAppContext) {
     let user = user();
-    jira(&user, None);
-    entry(&user, "jira-time", Some(ACCOUNT), Some("app"));
+    jira(&user);
+    key(&user);
+    connection(&user, "jira_api");
     let (shell, cx) = window(&user, cx);
-    let _ = tracker_dialog(&shell, cx);
+    let page = tracker_dialog(&shell, cx);
+    until(&shell, cx, "the key's state is read", |cx| {
+        has("tracker-key-set", cx)
+    });
 
-    cx.update(|window, cx| window.click("tracker-worklog-add", cx));
+    assert_eq!(
+        label("tracker-lend", cx).as_deref(),
+        Some("Lend it to agents too")
+    );
+    assert!(!has("tracker-lend-name-field", cx), "folded at first");
+    cx.update(|window, cx| window.click("tracker-lend", cx));
+    let (partway, whole) = partway_then_whole("tracker-lend-block", cx);
+    assert!(partway < whole, "it unfolds: {partway} then {whole}");
+    assert_eq!(label("tracker-lend-note", cx).as_deref(), Some(LEND_NOTE));
+    until(&shell, cx, "the connection is offered", |cx| {
+        has("tracker-lend-use", cx)
+    });
+    let name = page
+        .read_with(cx, |page, _| page.lend_name_field().cloned())
+        .unwrap();
+    type_in(name, "jira-api", cx);
+    cx.update(|window, cx| window.click("save-settings-modal", cx));
+    until(&shell, cx, "the entry is made", |_| {
+        !user.call("vault.list", json!({})).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    let entry = user.call("vault.list", json!({})).unwrap()["entries"][0].clone();
+    assert_eq!(entry["name"], "jira-api");
+    assert_eq!(entry["uses"], json!(["connection:jira_api"]), "{entry}");
+    assert_eq!(entry["username"], ACCOUNT);
+    assert_eq!(
+        keys(&user)[0]["state"],
+        "set",
+        "the key stays the tracker's"
+    );
+}
+
+/// Opens Settings on its Vault tab, once the daemon listed the entries and the keys.
+fn open_vault(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<VaultSection> {
+    cx.update(|window, cx| window.click("settings", cx));
+    until(shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
     settle(cx);
-    // Over the project's page, which is not left.
+    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    let section = shell
+        .read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .map(|page| page.read(cx).vault().clone())
+        })
+        .unwrap();
+    until(shell, cx, "the entries and keys are read", |cx| {
+        section.read_with(cx, |s, _| s.entries().is_some() && s.keys().is_some())
+    });
+    settle(cx);
+    section
+}
+
+#[gpui_kit::test]
+fn the_vault_s_list_holds_no_feature_key_its_section_lists_it_read_only_with_its_link(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    jira(&user);
+    key(&user);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+
+    // No entry in the vault's list; the key is in "Feature keys", folded.
+    assert!(!has("vault-item-tracker:app", cx));
+    assert!(has("vault-keys", cx), "the section is there");
+    assert_eq!(label("vault-keys", cx).as_deref(), Some("Feature keys"));
+    assert_eq!(label("vault-keys-summary", cx).as_deref(), Some("1 key"));
+    assert!(!section.read_with(cx, |s, _| s.keys_open()));
+    assert!(!has("vault-key-tracker:app", cx), "folded");
+
+    // Unfolded, its chevron turns and its row comes, with the feature, the state and the account.
+    cx.update(|window, cx| window.click("vault-keys", cx));
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "it unfolds without moving"
+    );
+    settle(cx);
+    assert!(section.read_with(cx, |s, _| s.keys_open()));
+    assert_eq!(
+        label("vault-key-tracker:app", cx).as_deref(),
+        Some("The tracker of the project app")
+    );
+    assert_eq!(
+        label("vault-key-tracker:app-line", cx).as_deref(),
+        Some(format!("Set · {ACCOUNT}").as_str())
+    );
+    // Nothing there shows, edits or removes it: one link, to its setting.
+    assert!(!has("vault-key-tracker:app-actions", cx));
+    for id in [
+        "vault-keys-sentence",
+        "vault-key-tracker:app",
+        "vault-key-tracker:app-line",
+    ] {
+        assert!(
+            label(id, cx).is_some_and(|said| !said.contains(SECRET)),
+            "{id}"
+        );
+    }
+    cx.update(|window, cx| window.click("vault-key-open-tracker:app", cx));
+    settle(cx);
     assert_eq!(
         shell.read_with(cx, |s, _| s.selected().cloned()),
         Some(Selection::ProjectSettings("app".into()))
     );
-    let vault = shell.read_with(cx, |s, cx| s.vault(cx));
-    assert!(
-        vault.read_with(cx, |vault, _| vault.is_open()),
-        "a new entry is being made"
-    );
-    assert!(
-        vault.read_with(cx, |vault, _| vault.name_field().is_some()),
-        "its form"
-    );
-
-    // Closed, the user is on the project's Tracker, where they were.
-    vault.update_in(cx, |vault, window, cx| vault.close(window, cx));
-    settle(cx);
-    assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::ProjectSettings("app".into()))
-    );
-    let page = shell
+    let settings = shell
         .read_with(cx, |s, cx| {
             s.main().read(cx).project_settings_page().cloned()
         })
         .unwrap();
     assert_eq!(
-        page.read_with(cx, |page, _| page.revealed().cloned()),
+        settings.read_with(cx, |page, _| page.revealed().cloned()),
         Some(Reveal::Tracker)
     );
 }
 
-#[gpui_kit::test]
-fn an_entry_added_from_the_tracker_is_bound_to_its_worklog(cx: &mut TestAppContext) {
-    let user = user();
-    jira(&user, None);
-    entry(&user, "jira-time", Some(ACCOUNT), Some("app"));
-    let (shell, cx) = window(&user, cx);
-    let _ = tracker_dialog(&shell, cx);
-    cx.update(|window, cx| window.click("tracker-worklog-add", cx));
-    settle(cx);
-    let vault = shell.read_with(cx, |s, cx| s.vault(cx));
-    let fields = vault.read_with(cx, |v, _| {
-        [
-            v.name_field().unwrap().clone(),
-            v.secret_field().unwrap().clone(),
-        ]
-    });
-    for (field, text) in fields.into_iter().zip(["app-time", SECRET]) {
-        cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(text, window, cx)));
-    }
-    cx.update(|window, cx| window.click("save-vault-entry", cx));
-    until(&shell, cx, "the entry is set", |_| {
-        user.call("vault.list", json!({})).unwrap()["entries"][0]["name"] == "app-time"
-    });
-    let set = user.call("vault.list", json!({})).unwrap()["entries"][0].clone();
-    // The entry made elsewhere stays any feature's.
-    let other = user.call("vault.list", json!({})).unwrap()["entries"][1].clone();
-    assert_eq!(other["for"], serde_json::Value::Null, "{other}");
-    assert_eq!(set["for"], "worklog:app", "{set}");
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .map(|toast| toast.title().to_owned())
+            .collect()
+    })
 }
 
 #[gpui_kit::test]
-fn the_worklog_select_lists_only_entries_the_project_sees(cx: &mut TestAppContext) {
+fn the_upgrade_is_said_once_in_the_window(cx: &mut TestAppContext) {
     let user = user();
-    jira(&user, None);
-    project(&user, "other");
-    entry(&user, "jira-time", Some(ACCOUNT), Some("app"));
-    entry(&user, "shared", Some(ACCOUNT), None);
-    entry(&user, "elsewhere", Some(ACCOUNT), Some("other"));
-    user.call(
-        "vault.set",
-        json!({"name": "notes-key", "secret": SECRET, "for": "connection:almanac"}),
+    jira(&user);
+    // The vault as a version before #1808 left it: an entry of the worklog's alone.
+    user.run(&["daemon", "stop"]);
+    let mut kept = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    kept.put_vault_entry(&flottille_core::vault::Entry {
+        name: "jira-time".into(),
+        description: None,
+        urls: Vec::new(),
+        username: Some(ACCOUNT.into()),
+        project: Some("app".into()),
+        updated_at: now_ms(),
+        bound: vec!["worklog:app".into()],
+        shared_from: None,
+    })
+    .unwrap();
+    drop(kept);
+    std::fs::write(
+        user.path("config/flottille/keyring.toml"),
+        format!("backend = \"memory\"\n[kept]\njira-time = \"{SECRET}\"\n"),
     )
     .unwrap();
-    let (shell, cx) = window(&user, cx);
-    let page = tracker_dialog(&shell, cx);
+    assert_eq!(keys(&user)[0]["moved_from"], "jira-time");
 
-    // None first, then the entries by name, each with its username.
-    assert_eq!(
-        page.read_with(cx, |page, _| page.worklog_options()),
-        [
-            ("none".to_owned(), "None".to_owned()),
-            ("jira-time".to_owned(), format!("jira-time · {ACCOUNT}")),
-            ("shared".to_owned(), format!("shared · {ACCOUNT}")),
-        ]
-    );
-    cx.update(|window, cx| window.click("tracker-worklog", cx));
-    settle(cx);
-    assert!(has("tracker-worklog-none", cx));
-    assert!(has("tracker-worklog-jira-time", cx));
-    assert!(has("tracker-worklog-shared", cx));
-    assert!(
-        !has("tracker-worklog-elsewhere", cx),
-        "another project's entry is not offered"
-    );
-    assert!(
-        !has("tracker-worklog-notes-key", cx),
-        "an entry bound to another use is not offered"
-    );
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the toast says it", |cx| {
+        toasts(&shell, cx).contains(&"Moved to its feature's settings".to_owned())
+    });
+    // Told to the daemon, it is never said again.
+    until(&shell, cx, "the daemon is told", |_| {
+        keys(&user)[0]["moved_from"].is_null()
+    });
 }
 
 /// A session of `app`, whose Jira tracker names no entry, told to log time: its turn calls
@@ -364,7 +477,7 @@ fn refused_log_time(user: &User) -> String {
                 {"action": "log_time", "ticket": "ABC-1", "duration": "1h"}}},
             {"say": "It was refused."}]}
     ]}));
-    jira(user, None);
+    jira(user);
     let answer = user
         .call(
             "agent.run",

@@ -131,6 +131,9 @@ pub enum Update {
     /// An entry of the vault was set or removed, from any client: the settings page reads the
     /// list again.
     VaultChanged,
+    /// A key of one of Flottille's features was set, removed or refused, from any client: the
+    /// vault's "Feature keys" and the tracker's dialog read them again.
+    KeysChanged,
     /// A program's own sign-in or sign-out moved (`signin.changed`): its name, its state and,
     /// when it failed, Flottille's sentence of why; never what the program printed.
     ProgramSignIn {
@@ -805,6 +808,7 @@ fn settings_changed(event: &Event) -> Option<Update> {
         },
         "notifications.settings_changed" => Update::NotificationSettingsChanged,
         "vault.changed" => Update::VaultChanged,
+        "key.changed" => Update::KeysChanged,
         "signin.changed" => Update::ProgramSignIn {
             program: text("program").unwrap_or_default(),
             state: text("state").unwrap_or_default(),

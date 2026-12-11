@@ -31,7 +31,7 @@ pub const SENTENCE: &str = "Secrets agents use through Flottille's tools, withou
 
 /// How an entry is used, said once under the sentence (rule 14).
 pub const USAGE: &str = "An agent names an entry; Flottille puts the secret where it goes. A \
-                         project's tracker and a connection pick theirs here.";
+                         connection picks its own here.";
 
 /// What the dialog says of the secret, under its field.
 pub const SECRET_HINT: &str = "Kept by your keyring and never shown again, here or anywhere.";
@@ -110,6 +110,66 @@ impl VaultEntry {
         }
     }
 }
+
+/// A key of one of Flottille's features as the daemon lists it (`docs/vault.md`, "Feature
+/// keys"): its feature, its account and its state, never its secret.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeatureKeyRow {
+    pub feature: String,
+    /// The feature as a sentence names it: `The tracker of the project app`.
+    pub said: String,
+    pub account: Option<String>,
+    /// `set`, `missing` or `refused`.
+    pub state: String,
+    /// The project whose Settings hold its setting, at its tracker.
+    pub project: Option<String>,
+    /// The vault entry the upgrade moved into it, or made it from, until the window said so.
+    pub moved_from: Option<String>,
+    pub made_from: Option<String>,
+}
+
+impl FeatureKeyRow {
+    pub fn of(value: &Value) -> Self {
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
+        Self {
+            feature: text("feature").unwrap_or_default(),
+            said: text("said").unwrap_or_default(),
+            account: text("account"),
+            state: text("state").unwrap_or_default(),
+            project: value["setting"]["project"].as_str().map(str::to_owned),
+            moved_from: text("moved_from"),
+            made_from: text("made_from"),
+        }
+    }
+
+    /// Its state as the row and the setting say it.
+    pub fn state_said(&self) -> &'static str {
+        match self.state.as_str() {
+            "set" => "Set",
+            "refused" => "Refused by the service",
+            _ => "Missing",
+        }
+    }
+
+    /// What the window says once after the upgrade made it from a vault entry.
+    pub fn upgrade_said(&self) -> Option<String> {
+        let feature = self.said.to_lowercase();
+        match (&self.moved_from, &self.made_from) {
+            (Some(entry), _) => Some(format!(
+                "The vault entry {entry} is now the key of {feature}, in its settings."
+            )),
+            (None, Some(entry)) => Some(format!(
+                "The key of {feature} was made from the vault entry {entry}, which stays lent: \
+                 they are two secrets from now on."
+            )),
+            (None, None) => None,
+        }
+    }
+}
+
+/// What the "Feature keys" section says of what it holds.
+pub const FEATURE_KEYS_SENTENCE: &str = "Keys Flottille's own features use, set in each feature's \
+                                         settings. Agents never see them.";
 
 /// What the dialog is doing.
 #[derive(Clone, Debug, PartialEq)]
@@ -212,6 +272,14 @@ pub struct VaultSection {
     _subscriptions: Vec<Subscription>,
     /// What all machines have to do with its section, given by the Settings page that shows it.
     pub(crate) scope: crate::all_settings::ScopeSlot,
+    /// The keys of Flottille's features that are set, read-only here; `None` until listed.
+    keys: Option<Vec<FeatureKeyRow>>,
+    /// The rows of "Feature keys" as drawn: one that comes unfolds, one that goes folds away.
+    key_rows: Listing<FeatureKeyRow>,
+    /// Whether "Feature keys" is unfolded: folded at first.
+    keys_open: bool,
+    /// The features whose upgrade was said, so that it is said once.
+    told: Vec<String>,
 }
 
 /// One `label: value` line of the form's facts, said to the screen reader as one.
@@ -323,7 +391,61 @@ impl VaultSection {
             machine_rows: Listing::default(),
             share_busy: false,
             _subscriptions: Vec::new(),
+            keys: None,
+            key_rows: Listing::default(),
+            keys_open: false,
+            told: Vec::new(),
         }
+    }
+
+    /// The keys of the features as last listed; `None` until the daemon has said.
+    pub fn keys(&self) -> Option<&[FeatureKeyRow]> {
+        self.keys.as_deref()
+    }
+
+    /// Whether "Feature keys" is unfolded.
+    pub fn keys_open(&self) -> bool {
+        self.keys_open
+    }
+
+    pub fn toggle_keys(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.keys_open = open;
+        cx.notify();
+    }
+
+    /// The daemon's list of the features' keys. What the upgrade made of an entry is said once,
+    /// in a toast, then told to the daemon, which forgets it.
+    pub fn keys_listed(
+        &mut self,
+        listed: Result<Vec<FeatureKeyRow>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(keys) = listed else {
+            return;
+        };
+        let mut told = Vec::new();
+        for key in keys.iter().filter(|key| !self.told.contains(&key.feature)) {
+            if let Some(said) = key.upgrade_said() {
+                toast(
+                    Toast::success("Moved to its feature's settings").detail(said),
+                    cx,
+                );
+                told.push(key.feature.clone());
+            }
+        }
+        if !told.is_empty() {
+            self.told.extend(told.iter().cloned());
+            perform_later(&self.shell, Command::FeatureKeysTold(told), cx);
+        }
+        // Only the keys that are set are kept anywhere: a missing one is said by its setting.
+        let set: Vec<FeatureKeyRow> = keys
+            .into_iter()
+            .filter(|key| key.state != "missing")
+            .collect();
+        if self.keys.as_ref() != Some(&set) {
+            self.keys = Some(set);
+        }
+        cx.notify();
     }
 
     /// The entries as last listed; `None` until the daemon has said.
@@ -417,6 +539,7 @@ impl VaultSection {
     /// Asks the daemon for the list.
     pub fn read(&self, cx: &mut Context<Self>) {
         perform_later(&self.shell, Command::Vault, cx);
+        perform_later(&self.shell, Command::FeatureKeys, cx);
     }
 
     /// The daemon's list.
@@ -1235,20 +1358,12 @@ impl VaultSection {
             )
     }
 
-    /// The uses a select offers to add: each project's worklog and each connection the window
-    /// knows, but those the entry has.
+    /// The uses a select offers to add: each connection the window knows, but those the entry
+    /// has. A feature's own key is set in its settings, never lent from here.
     fn uses_offered(&self, cx: &App) -> Vec<String> {
         let mut offered: Vec<String> = Vec::new();
         if let Some(shell) = self.shell.upgrade() {
             let shell = shell.read(cx);
-            offered.extend(
-                shell
-                    .snapshot()
-                    .projects
-                    .iter()
-                    .filter(|project| !shell.is_hidden(&project.name))
-                    .map(|project| flottille_core::vault::worklog(&project.name)),
-            );
             let connections = shell.connections(cx);
             offered.extend(
                 connections
@@ -1580,6 +1695,100 @@ impl VaultSection {
     }
 }
 
+impl VaultSection {
+    /// "Feature keys", folded at the vault's bottom: each key set, its feature, its account, its
+    /// state and the link to its setting; nothing here shows, edits or removes it.
+    fn feature_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let keys = self.keys.clone().unwrap_or_default();
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        self.key_rows.sync(
+            keys.iter().map(|key| (key.feature.clone(), key.clone())),
+            now,
+            reduce,
+        );
+        let drawn: Vec<_> = self
+            .key_rows
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let mut list = ListCard::new("vault-keys-list");
+        for (feature, placement, key) in drawn {
+            let link = key.project.clone().map(|project| {
+                let shell = self.shell.clone();
+                Button::quiet(
+                    SharedString::from(format!("vault-key-open-{feature}")),
+                    "Open its setting",
+                )
+                .on_click(move |_, window, cx| {
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell.open_project_settings_at(
+                                &project,
+                                crate::project_settings::Reveal::Tracker,
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
+                })
+            });
+            let line = match &key.account {
+                Some(account) => format!("{} · {account}", key.state_said()),
+                None => key.state_said().to_owned(),
+            };
+            let mut row = ListRow::new(
+                SharedString::from(format!("vault-key-{feature}")),
+                SharedString::from(key.said.clone()),
+            )
+            .leading(icon(Icon::Key).size(px(14.)).text_color(p.faint))
+            .line(SharedString::from(line));
+            if let Some(link) = link {
+                row = row.below(div().flex().child(link));
+            }
+            list = list.item(
+                ElementId::Name(format!("vault-key-item-{feature}").into()),
+                placement,
+                row,
+            );
+        }
+        let count = keys.len();
+        let this = cx.entity().downgrade();
+        div().child(
+            presence(
+                "vault-keys-block",
+                count > 0,
+                gpui_design_system::Disclosure::new("vault-keys", "Feature keys", self.keys_open)
+                    .summary(SharedString::from(match count {
+                        1 => "1 key".to_owned(),
+                        n => format!("{n} keys"),
+                    }))
+                    .on_toggle(move |open, _, cx| {
+                        this.update(cx, |this, cx| this.toggle_keys(open, cx)).ok();
+                    })
+                    .body(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::SM)
+                            .child(
+                                div()
+                                    .id("vault-keys-sentence")
+                                    .aria_label(FEATURE_KEYS_SENTENCE)
+                                    .text_size(px(12.5))
+                                    .text_color(p.mute)
+                                    .child(FEATURE_KEYS_SENTENCE)
+                                    .test_support(),
+                            )
+                            .child(list),
+                    ),
+            )
+            .space(space::LG),
+        )
+    }
+}
+
 impl Render for VaultSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
@@ -1630,8 +1839,8 @@ impl Render for VaultSection {
                         EmptyLine::new(
                             "no-vault",
                             Icon::Key,
-                            "No entry yet. Add a secret an agent needs, such as a tracker's \
-                                 token. In Ask and Auto agents use it through Flottille's tools \
+                            "No entry yet. Add a secret an agent needs, such as a test account's \
+                                 login. In Ask and Auto agents use it through Flottille's tools \
                                  without seeing it. In Full, a command they run can read it.",
                         ),
                     )
@@ -1642,7 +1851,8 @@ impl Render for VaultSection {
                     self.problem.clone(),
                     space::MD,
                     cx,
-                )),
+                ))
+                .child(self.feature_keys(cx)),
         );
         div()
             .text_color(p.text)
