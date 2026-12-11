@@ -2617,6 +2617,7 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
                     &daemon,
                     &name,
                     &session,
+                    params["tab"].as_u64(),
                     params["after"].as_u64(),
                     params["viewer"].as_str().unwrap_or_default(),
                 )
@@ -2629,6 +2630,7 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
                     &daemon,
                     &name,
                     &session,
+                    params["tab"].as_u64(),
                     &params["input"],
                     params["viewer"].as_str().unwrap_or_default(),
                 )

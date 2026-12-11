@@ -1161,13 +1161,17 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 - `connection.browsers {tree?}` lists the browsers the agents drive that are open (#1691,
   `docs/extensions.md`, "The browser in the window"), those of the session of the root `tree` alone
   when it is given: `{"browsers": [{name, session, title, url, shown, picture, width, height,
-  changed_at, why, lost, agents, roots}]}`, one per browser of a connection that is open (`session`
+  changed_at, why, lost, live, tabs, agents, roots}]}`, one per browser of a connection that is open (`session`
   `default` for its first, else the session an agent named, `docs/extensions.md`, "Several
   browsers"; for agent-browser's adapter, one per session of agent-browser's open in its one
   browser, `shown` `null` but for its server's own). `picture` is a small JPEG in base64 the daemon took
   through the server (`null` until one is),
   `why` what it followed (`after click`), `lost` what the last switch between shown and headless
-  did not carry across. Each root's line of `agent.list` says how many are open for its session
+  did not carry across. `tabs` (#1801) are its tabs in the browser's order, `[{id, title, url,
+  current, picture, width, height, changed_at, why}]`, `id` the daemon's own, kept while the tab
+  is open, `current` the one the agent acts in; the card's own `title`, `url` and `picture` are
+  the current tab's. Agent-browser's cards list none (`[]`), as a machine of before: the card is
+  its one page. Each root's line of `agent.list` says how many are open for its session
   (`browsers`), those its children drive on other machines included, as their ghosts' lines say
   them there (#1716, `docs/remote.md`, "What a machine may send", `ghost`); when one of those
   changes, this machine says `connection.browser {agent, open, listed: true, roots, agents}` for
@@ -1188,8 +1192,11 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   title, its address, its picture) while its server runs and no call holds it; it answers at
   once, and the card's change comes as `connection.browser`. The window no longer asks it: its
   larger view is live (`connection.browser_frame`).
-- `connection.browser_frame {name, session?, after?, viewer?}` reads the live view of a browser of the
-  connection (#1734, `docs/extensions.md`, "The live view"): `{name, session, seq, picture, width,
+- `connection.browser_frame {name, session?, tab?, after?, viewer?}` reads the live view of a browser of the
+  connection (#1734, `docs/extensions.md`, "The live view"), of its tab `tab` (an `id` of its
+  card's `tabs`, #1801; left out, the page last opened), whichever the agent acts in, which it
+  never selects; `refused` while another window views another tab of the same browser (this
+  view waits until it closes): `{name, session, tab, seq, picture, width,
   height, sharp, dialog}`, the newest frame once its `seq` is above `after` (the last the window
   has), waiting two seconds at most; with none newer, the same `seq` and `picture` `null`.
   `picture` is a JPEG in base64, `width` and `height` the page's size in CSS pixels, `sharp` the
@@ -1200,9 +1207,11 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   is refused with why and started again after 1, 2, 4… seconds, 30 at most; a Playwright with no
   screencast is said so (the card's picture stays). Ten frames a second at most, the newest of those that came, whoever reads; none
   while the page does not change. Frames are in memory only: never an event, never the store.
-  `refused` when the connection has no such browser open, or its browser does not run.
-- `connection.browser_input {name, session?, input, viewer?}` plays the user's input in the page of the
-  live view, once the browser's turn is free (behind the agent's call or a login that holds it),
+  `refused` when the connection has no such browser open, its browser does not run, or it has no
+  tab `tab` open.
+- `connection.browser_input {name, session?, tab?, input, viewer?}` plays the user's input in the page of the
+  live view (of its tab `tab`, as `connection.browser_frame` says it: the page the view holds,
+  played nowhere once it closed, and `refused` when the view shows another tab), once the browser's turn is free (behind the agent's call or a login that holds it),
   and answers once it is played. `input` is one of `{kind: "move" | "down" | "up", x, y, button?,
   count?}` (CSS pixels of the page; `left`, `right` or `middle`), `{kind: "wheel", x, y, dx, dy}`,
   `{kind: "press", key}` (a key as Playwright names it: `Enter`, `Control+a`), `{kind: "type",
