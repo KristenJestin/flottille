@@ -813,9 +813,7 @@ class SessionPageTest {
         rule.onAllNodes(hasText("•") and hasAnyAncestor(hasTestTag("entry:2"))).assertCountEquals(2)
         rule.onAllNodes(hasText("1.") and hasAnyAncestor(hasTestTag("entry:2"))).assertCountEquals(1)
         // The heading is larger than the text.
-        val heading = rule.onNodeWithText("Next steps").fetchSemanticsNode()
-        val body = rule.onNodeWithText("Nothing else.").fetchSemanticsNode()
-        assertTrue("the heading is larger", heading.size.height > body.size.height)
+        assertTrue("the heading is larger", fontSize("Next steps") > fontSize("Nothing else."))
     }
 
     @Test
@@ -833,6 +831,13 @@ class SessionPageTest {
         rule.onNodeWithTag("entry:1").performTouchInput { longClick() }
         rule.waitForIdle()
         assertEquals("Fix the *login*", clipboard())
+    }
+
+    /** The size of the type the text that reads [text] is laid out in, in sp. */
+    private fun fontSize(text: String): Float {
+        val out = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        rule.onNodeWithText(text).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!.invoke(out)
+        return out.first().layoutInput.style.fontSize.value
     }
 
     /** The styles of the text that reads [text]. */
