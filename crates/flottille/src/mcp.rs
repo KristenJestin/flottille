@@ -3979,12 +3979,12 @@ async fn perform(
     // `git` made.
     match outcome {
         Outcome::Failed(text) if !failed.is_empty() => {
-            let said = crate::incidents::said(daemon, &failed).await;
+            let said = crate::incidents::said(daemon, &grant.agent, &failed).await;
             Outcome::Failed(format!("{text}\n\n{}", said.join("\n")))
         }
         // A read of several repositories that answered for some and failed for others.
         Outcome::Done(text) if !failed.is_empty() => {
-            let said = crate::incidents::said(daemon, &failed).await;
+            let said = crate::incidents::said(daemon, &grant.agent, &failed).await;
             Outcome::Done(format!("{text}\n\n{}", said.join("\n")))
         }
         Outcome::Done(text) => match line
@@ -3992,7 +3992,7 @@ async fn perform(
             .and_then(|line| crate::incidents::push_failed(line, &text))
         {
             Some(service) => {
-                let said = crate::incidents::said(daemon, &[service]).await;
+                let said = crate::incidents::said(daemon, &grant.agent, &[service]).await;
                 Outcome::Done(format!("{text}\n\n{}", said.join("\n")))
             }
             None => Outcome::Done(text),

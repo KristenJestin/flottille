@@ -376,3 +376,151 @@ fn a_provider_s_rate_limit_reads_no_page() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(pages.reads_of("anthropic"), 0);
 }
+
+// A session whose call failed during an incident is woken when it ends (#1786).
+
+const WOKEN: &str = "[flottille:incident]";
+
+/// The session of a root agent in `app`, idle once its first turn ended: its id and its MCP
+/// session.
+fn session(user: &User) -> (String, Mcp) {
+    let opened = user.received_requests("session/new").len();
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    eventually("the first turn", || state(user, &id) == "idle");
+    (id, mcp)
+}
+
+fn state(user: &User, agent: &str) -> String {
+    user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The prompts the fake agents were sent that wake one for an incident's end.
+fn wakes(user: &User) -> Vec<String> {
+    user.received_requests("session/prompt")
+        .iter()
+        .filter_map(|p| p["params"]["prompt"][0]["text"].as_str())
+        .filter(|text| text.contains(WOKEN))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Jira's incident `inc1` ends, and the daemon has read it so.
+fn resolve(user: &User, pages: &StatusPages) {
+    pages.set(Page::Incidents(json!([resolved(
+        "inc1",
+        "Degraded performance in EU region"
+    )])));
+    eventually("the incident resolved", || {
+        incidents_notified(user)
+            .first()
+            .is_some_and(|row| row["resolved"] == true)
+    });
+}
+
+fn open_incident() -> StatusPages {
+    StatusPages::start(Page::Incidents(json!([incident(
+        "inc1",
+        "Degraded performance in EU region"
+    )])))
+}
+
+#[test]
+fn a_session_whose_call_failed_during_an_incident_is_woken_when_it_is_resolved() {
+    let pages = open_incident();
+    let user = user(&pages).with_env(KEEP, "300");
+    jira_project(&user);
+    let (_id, mcp) = session(&user);
+
+    assert!(show(&mcp, "ABC-9").error);
+    resolve(&user, &pages);
+
+    eventually("the session woken", || !wakes(&user).is_empty());
+    let woken = wakes(&user);
+    assert_eq!(woken.len(), 1, "{woken:#?}");
+    assert!(
+        woken[0].contains(
+            "Atlassian answers again: the incident \"Degraded performance in EU region\" is \
+             resolved"
+        ),
+        "{}",
+        woken[0]
+    );
+}
+
+#[test]
+fn a_session_is_woken_once_for_one_incident_however_many_calls_failed() {
+    let pages = open_incident();
+    let user = user(&pages).with_env(KEEP, "300");
+    jira_project(&user);
+    let (_id, mcp) = session(&user);
+
+    for _ in 0..3 {
+        assert!(show(&mcp, "ABC-9").error);
+    }
+    resolve(&user, &pages);
+
+    eventually("the session woken", || !wakes(&user).is_empty());
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(wakes(&user).len(), 1, "{:#?}", wakes(&user));
+}
+
+#[test]
+fn a_session_that_ended_is_not_woken() {
+    let pages = open_incident();
+    let user = user(&pages).with_env(KEEP, "300");
+    jira_project(&user);
+    let (id, mcp) = session(&user);
+    assert!(show(&mcp, "ABC-9").error);
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("the end", || state(&user, &id) == "ended");
+
+    resolve(&user, &pages);
+
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(wakes(&user).is_empty(), "{:#?}", wakes(&user));
+}
+
+#[test]
+fn a_session_whose_user_wrote_meanwhile_is_not_woken() {
+    let pages = open_incident();
+    let user = user(&pages).with_env(KEEP, "300");
+    jira_project(&user);
+    let (id, mcp) = session(&user);
+    assert!(show(&mcp, "ABC-9").error);
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "go on with the docs"}),
+    )
+    .unwrap();
+    eventually("the user's turn", || {
+        user.received_requests("session/prompt").len() >= 2 && state(&user, &id) == "idle"
+    });
+
+    resolve(&user, &pages);
+
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(wakes(&user).is_empty(), "{:#?}", wakes(&user));
+}
+
+#[test]
+fn an_incident_still_open_wakes_no_one() {
+    let pages = open_incident();
+    let user = user(&pages).with_env(KEEP, "300");
+    jira_project(&user);
+    let (_id, mcp) = session(&user);
+    assert!(show(&mcp, "ABC-9").error);
+
+    // The page is read again several times while the incident is open.
+    let before = pages.reads();
+    eventually("the page read again", || pages.reads() >= before + 3);
+
+    assert!(wakes(&user).is_empty(), "{:#?}", wakes(&user));
+}
