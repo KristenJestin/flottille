@@ -1050,8 +1050,16 @@ pub(super) async fn tabs_closed_by_command(
         Ok(None) => network::made(browser.vault.path()).await.ok(),
         Err(_) => None,
     };
+    // Only in a Chrome that runs: a command would start one that ended, whose tabs went with it.
+    let running = session_states(browser.vault.path()).await;
     let mut closed = true;
     for (session, id) in tabs {
+        let open = running
+            .iter()
+            .any(|(named, state)| named == session && *state == network::Session::Open);
+        if !open {
+            continue;
+        }
         let mut args = Vec::new();
         if session != super::adapters::FIRST_SESSION {
             args.extend(["--session".to_owned(), session.clone()]);

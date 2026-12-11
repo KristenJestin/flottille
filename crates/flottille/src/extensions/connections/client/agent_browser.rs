@@ -105,8 +105,9 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
         Some(running) => Some(saved_state(daemon, name, running).await),
         None => None,
     };
-    // Its tabs' agents go to the page it reopens (#1846).
-    server.owners.lock().unwrap().carry();
+    // Its tabs' agents go to the page it reopens (#1846): the server's own Chrome alone
+    // restarts.
+    server.owners.lock().unwrap().carry(SERVER_SESSION);
     if let Some(running) = turn.take() {
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
@@ -393,7 +394,7 @@ pub(super) async fn tabs_owned(
     name: &str,
     running: &Running,
     place: Option<&str>,
-    acted: Option<(&Grant, Option<&[String]>)>,
+    acted: Option<(&Grant, Option<&super::Before>)>,
 ) {
     let Some(now) = tabs_now(daemon, name, running, place, false).await else {
         return;
@@ -417,6 +418,7 @@ pub(super) async fn tabs_closed(
     name: &str,
     running: &Running,
     mine: &[(String, String)],
+    others: bool,
 ) -> Option<super::Left> {
     use super::Left;
     let places: std::collections::BTreeSet<&str> =
@@ -434,6 +436,23 @@ pub(super) async fn tabs_closed(
         };
         let listed: Vec<String> = listed.into_iter().map(|tab| tab.id).collect();
         let left = match (listed.iter().all(|id| ids.contains(&id)), named) {
+            // Agents still have tabs in its sessions of their own, other Chromes of the same
+            // server and network: the server's own Chrome closes alone, as its close does.
+            (true, None) if others => {
+                match own_call(running, super::super::agent_browser::CLOSE, json!({}))
+                    .await
+                    .and_then(|result| said_by(&result))
+                {
+                    Some(_) => {
+                        let views = &daemon.extensions.connections.views;
+                        if let Some(card) = views.removed(name, SERVER_SESSION) {
+                            connections::views::changed(daemon, name, &card, false);
+                        }
+                        Left::Some
+                    }
+                    None => Left::Unknown,
+                }
+            }
             (true, None) => Left::None,
             (true, Some(session)) => {
                 match own_call(
