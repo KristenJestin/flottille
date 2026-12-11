@@ -305,6 +305,20 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_is_told_not_to_retry_a_service_with_an_incident() {
+        let folder = Path::new("/work/zebra");
+        for name in [LEAD, WORKER] {
+            let text = instructions(role(name).unwrap(), &session(folder), &[]);
+            let (before, _) = text.split_once(BOUNDARY).unwrap();
+            assert!(
+                before.contains("`[flottille:status]`")
+                    && before.contains("do not retry that call nor reach the same service"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn every_agent_is_told_a_chart_block_is_drawn_as_a_chart() {
         let folder = Path::new("/work/zebra");
         for name in [LEAD, WORKER] {

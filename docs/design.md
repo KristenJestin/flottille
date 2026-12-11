@@ -1323,7 +1323,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   question`), a vault entry asked for, what a session did to a ticket or a pull request (opened,
   merged, edited or commented a pull request; created, edited, commented, closed or reopened a
   ticket, as `agent.tool_served` says a write of `forge` or `tickets` was done), a report, a
-  failure, a pause and what the daemon says of a run's agent folders or a dropped message. Each
+  failure, a pause, an outside service's incident (its click opens its status page) and what the
+  daemon says of a run's agent folders or a dropped message. Each
   says why it is there, a short excerpt (what is asked, the question, the title or the start of the
   text posted) and when, each on one line cut with an ellipsis. The bell opens a panel of the kit
   (not a page), which rises and fades in and out: the notifications **grouped by session**, the
@@ -2216,7 +2217,7 @@ window is closed.
 - **What rings.** Each new notification of the centre (§10) whose settings say it rings. The user
   chooses, by kind, **Ring** (the desktop and the sound), **Centre only** (kept in the bell, never
   rings) or **Off** (not even kept), kinds being request, question, vault entry, report, failure,
-  pull request, ticket, paused and routine; a project may have its own level for a kind, which wins
+  pull request, ticket, paused, routine and incident; a project may have its own level for a kind, which wins
   over the general one. A request, a question and a vault entry need the user, so they cannot be
   Off, only lowered to Centre only. Without a choice, the requests, the questions, the failures and
   the reports of a root session ring and the rest stays in the centre. **Quiet hours** (a range

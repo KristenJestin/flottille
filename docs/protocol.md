@@ -3429,7 +3429,8 @@ waits for was answered, wherever it was answered, and resolving reads it. `needs
 the kinds that wait for the user's answer (`request`, `question`, `vault`), `false` for the kinds
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
 request a `request` row is about, absent on every other row: what a client answers from the row (the
-phone's Allow), never another request of the same session.
+phone's Allow), never another request of the same session. `link` is an `incident` row's incident page, absent
+on every other row: what a client opens with the system's handler.
 
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
@@ -3442,6 +3443,7 @@ phone's Allow), never another request of the same session.
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
+| `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 
 The reports, questions and failures of a child go to its parent and are not here, as in the inbox.
@@ -3483,7 +3485,7 @@ the configuration folder says it, the defaults for what it does not:
 ```json
 {"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
            "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
-           "daemon": "centre", "routine": "centre"},
+           "daemon": "centre", "routine": "centre", "incident": "centre"},
  "sound": {"on": true, "volume": 100, "kinds": {"request": true, "report": false}},
  "quiet": {"on": false, "from": "22:00", "to": "08:00",
            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},

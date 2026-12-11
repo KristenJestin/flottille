@@ -50,6 +50,8 @@ struct Showing {
     /// Whether Allow was offered: the notification said the whole call.
     allows: bool,
     session: Option<String>,
+    /// An incident's page, which the default action opens.
+    link: Option<String>,
 }
 
 /// What rings, and what it rang.
@@ -236,6 +238,7 @@ async fn to_the_desktop(
                 request,
                 allows,
                 session: notification.session.clone(),
+                link: notification.link.clone(),
             },
         );
     }
@@ -344,7 +347,11 @@ fn body_of(daemon: &Arc<Daemon>, notification: &Notification, whole: Option<&str
         (None, Some(session)) => session,
         (None, None) => String::new(),
     };
-    let said = whole.unwrap_or(&notification.excerpt);
+    let excerpt = match &notification.link {
+        Some(link) => format!("{}\n{link}", notification.excerpt),
+        None => notification.excerpt.clone(),
+    };
+    let said = whole.unwrap_or(&excerpt);
     let body = match (place.is_empty(), said.is_empty()) {
         (true, _) => said.to_owned(),
         (false, true) => place,
@@ -374,10 +381,15 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
             number,
             key,
         } => {
-            let (request, allows, session) = {
+            let (request, allows, session, link) = {
                 let shown = daemon.rings.shown.lock().unwrap();
                 match shown.get(&(server, number)) {
-                    Some(one) => (one.request, one.allows, one.session.clone()),
+                    Some(one) => (
+                        one.request,
+                        one.allows,
+                        one.session.clone(),
+                        one.link.clone(),
+                    ),
                     None => return,
                 }
             };
@@ -388,6 +400,13 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
                     ("deny", Some(number), _) => ("approval.deny", number),
                     ("default", _, Some(session)) => {
                         open_session(&daemon.paths, &session);
+                        return;
+                    }
+                    // An incident opens its page with the system's handler.
+                    ("default", _, None) => {
+                        if let Some(link) = link {
+                            flottille_window::open::system()(std::path::Path::new(&link));
+                        }
                         return;
                     }
                     _ => return,
@@ -464,6 +483,7 @@ mod tests {
             resolved: false,
             needs_you,
             request: None,
+            link: None,
         }
     }
 
