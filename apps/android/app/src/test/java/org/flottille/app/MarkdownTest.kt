@@ -2,7 +2,6 @@ package org.flottille.app
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,7 +13,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
@@ -35,15 +33,13 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
  * A message rendered as Markdown (#1794), with invented messages: one test for each scenario of the
  * issue, named after it. The session page's own (the page renders it, a long press copies it) are
- * in `SessionPageTest`.
+ * in `SessionPageTest`, its links in `TunnelPageTest`.
  */
 // Native graphics: text is measured as on a phone (the legacy shadows give each glyph one pixel), so
 // that a long line is wider than the screen.
@@ -100,21 +96,6 @@ class MarkdownTest {
         rule.waitForIdle()
         assertEquals(line, clipboard())
         assertEquals(1, copied)
-    }
-
-    @Test
-    fun a_link_opens_with_the_system_s_handler() {
-        show { "Read [the guide](https://example.org/guide) first." }
-
-        val text = "Read the guide first."
-        val node = rule.onNodeWithText(text)
-        val box = layout(node).getBoundingBox(text.indexOf("guide"))
-        node.performTouchInput { click(box.center) }
-        rule.waitForIdle()
-
-        val started = shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
-        assertEquals(Intent.ACTION_VIEW, started?.action)
-        assertEquals("https://example.org/guide", started?.dataString)
     }
 
     @Test
