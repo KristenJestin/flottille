@@ -464,6 +464,15 @@ into `next/*`, below): the `pre-commit` hook refuses a commit on them.
   the line's tip). A pull request opened with the workflow's token starts no run of its own, so the
   workflow starts `ci.yml` on the branch (`workflow_dispatch`), whose `verify` is the check of the
   pull request's head.
+
+  **The repository needs an Actions policy for it.** Since 2 December 2026 GitHub blocks
+  `pull_request_target` in a public repository unless an Actions policy allows it; a blocked run
+  ends in `startup_failure` ("This run likely failed because of a workflow file issue"), with no
+  job and no log, and the file is not at fault. The runs until then succeeded, the first failures
+  were the announced brownouts of 16 November, and none has started since the 3rd. In the
+  repository's Settings, Actions, Policies: a policy in `Active` status, on this repository,
+  with `pull_request_target` allowed for the workflow file `.github/workflows/backport.yml` only
+  (workflow file targeting), so that no other workflow gains the trigger.
 - **A backport by hand**, when the pick does not apply: `git switch -c backport/<pr>-X.Y
   origin/stable/X.Y`, `git cherry-pick -x <squash>`, the conflicts solved, pushed, and a pull
   request into `stable/X.Y`.
