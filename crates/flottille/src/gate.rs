@@ -685,6 +685,16 @@ pub fn changes_a_worklog(tool: &str, args: &Value) -> bool {
         )
 }
 
+/// Whether a call of `tickets` changes a part of a ticket's description: its card says the part as
+/// it stood, and one changed on the tracker before the user allows it is not written over unseen.
+pub fn edits_a_description_part(tool: &str, args: &Value) -> bool {
+    tool == "tickets"
+        && args["action"] == "edit"
+        && ["append", "replace", "section"]
+            .iter()
+            .any(|key| !args[*key].is_null())
+}
+
 /// Whether a call of `forge` approves a pull request or requests changes on it.
 pub fn decides_a_review(tool: &str, args: &Value) -> bool {
     tool == "forge"
@@ -996,7 +1006,12 @@ pub const TICKET_ACTIONS: &str = "list, search, show, people, me, types, fields,
 /// What `tickets close` closes for, as `gh issue close --reason` names it.
 pub const CLOSE_REASONS: [&str; 2] = ["completed", "not planned"];
 /// The arguments of `tickets` that belong to `edit` or `close` alone.
-const TICKET_ONLY: [(&str, &[&str]); 9] = [
+const TICKET_ONLY: [(&str, &[&str]); 14] = [
+    ("append", &["edit"]),
+    ("replace", &["edit"]),
+    ("with", &["edit"]),
+    ("section", &["show", "edit"]),
+    ("find", &["show"]),
     ("duration", &["log_time", "worklog_edit"]),
     ("started", &["log_time", "worklog_edit"]),
     ("worklog", &["worklog_edit", "worklog_delete"]),
@@ -1140,7 +1155,16 @@ fn tickets(call: &Call) -> Verdict {
         if action == "worklog_edit" {
             &["title", "body", "description", "status", "kind", "comment"]
         } else {
-            &["title", "body", "description", "status", "kind"]
+            // A part of a description: what is added, and a passage's new words.
+            &[
+                "title",
+                "body",
+                "description",
+                "status",
+                "kind",
+                "append",
+                "with",
+            ]
         },
         &mut found,
     ) {

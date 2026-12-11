@@ -27,6 +27,8 @@ mod spec_tickets;
 mod spec_writing;
 #[path = "../specs.rs"]
 mod specs;
+#[path = "../ticket_description_parts.rs"]
+mod ticket_description_parts;
 #[path = "../ticket_edit_rest.rs"]
 mod ticket_edit_rest;
 #[path = "../ticket_fields.rs"]

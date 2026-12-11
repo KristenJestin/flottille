@@ -38,6 +38,7 @@ mod fields;
 mod links;
 mod me;
 mod milestones;
+mod parts;
 mod people;
 pub mod progress;
 mod replies;
@@ -90,6 +91,8 @@ pub struct Ticket {
     pub category: String,
     pub url: Option<String>,
     pub description: String,
+    /// The description whole, masked, never cut: what `show` gives a part of.
+    pub description_whole: String,
     /// The description ended with Flottille's mark: an agent wrote it.
     pub description_by_agent: bool,
     /// Oldest first, the newest [`COMMENTS`] only.
@@ -282,6 +285,17 @@ impl Ticket {
     /// What `tickets show` answers: the comments themselves only when `full`, otherwise their
     /// number and the way to get them, for the ticket that was named when one was.
     pub fn text(&self, full: bool, named: Option<&str>, age: Option<u64>) -> String {
+        self.text_with(full, named, age, None)
+    }
+
+    /// `text`, with `outline` said before the description.
+    fn text_with(
+        &self,
+        full: bool,
+        named: Option<&str>,
+        age: Option<u64>,
+        outline: Option<String>,
+    ) -> String {
         let again = match named {
             Some(ticket) => format!(
                 "{{\"action\": \"show\", \"ticket\": {}, \"detail\": \"full\"}}",
@@ -324,6 +338,7 @@ impl Ticket {
                 reads::age_text(age)
             ));
         }
+        text.extend(outline);
         if self.description.is_empty() {
             text.push_str("\nNo description.\n");
         } else {
@@ -558,6 +573,7 @@ async fn read_issue(forge: &Forge, number: u64) -> Result<Ticket, String> {
         category: String::new(),
         url: issue["url"].as_str().map(masked),
         description: cut(description, DESCRIPTION_CHARS),
+        description_whole: description.to_owned(),
         description_by_agent,
         older: comments.len().saturating_sub(COMMENTS),
         comments: newest(comments),
@@ -723,6 +739,7 @@ fn work_item(key: &str, item: &Value, site: &str) -> Ticket {
         // The configured site: the host of `self` may be an Atlassian one that is no site.
         url: Some(masked(&format!("https://{site}/browse/{key}"))),
         description: cut(description, DESCRIPTION_CHARS),
+        description_whole: description.to_owned(),
         description_by_agent,
         older: comments.len().saturating_sub(COMMENTS),
         comments: newest(comments),
@@ -1021,6 +1038,15 @@ struct TicketsCall {
     fresh: bool,
     title: Option<String>,
     body: Option<String>,
+    /// `edit`: a part of the description changed (`parts::Part`): text added at its end, one
+    /// passage and its new words, or one section by its heading (its new text in `body`).
+    append: Option<String>,
+    replace: Option<String>,
+    with: Option<String>,
+    /// `show`: one section of the description, by its heading; `edit`: the one `body` replaces.
+    section: Option<String>,
+    /// `show`: the passages of the description that hold these words.
+    find: Option<String>,
     labels: Option<Vec<String>>,
     /// `status`: the status to move to.
     status: Option<String>,
@@ -1088,6 +1114,18 @@ fn present<'de, D: serde::Deserializer<'de>>(
 }
 
 impl TicketsCall {
+    /// The part of the description an `edit` changes (`parts::Part::asked`).
+    fn part(&self) -> Result<Option<parts::Part>, String> {
+        parts::Part::asked(&json!({
+            "action": self.action,
+            "append": self.append,
+            "replace": self.replace,
+            "with": self.with,
+            "section": self.section,
+            "body": self.body,
+        }))
+    }
+
     /// What was said of the assignee: none when left out or blank, `Some(None)` for `null` (take
     /// it away), else the name, trimmed.
     fn assignment(&self) -> Option<Option<&str>> {
@@ -1207,6 +1245,9 @@ pub fn unwritable(project: &Project, keyed: bool, args: &Value) -> Option<String
     }
     if !WRITES.contains(&action) {
         return None;
+    }
+    if let Err(why) = parts::Part::asked(args) {
+        return Some(why);
     }
     // `acli` takes labels separated by commas, and `gh` too: one holding a comma would be two.
     if let Some(label) = ["labels", "remove_labels"]
@@ -2531,6 +2572,18 @@ async fn show(
         Ok(full) => full,
         Err(refusal) => return refusal,
     };
+    let given = |text: &Option<String>| {
+        text.as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let (section, find) = (given(&asked.section), given(&asked.find));
+    if section.is_some() && find.is_some() {
+        return Outcome::Refused(
+            "refused: tickets show takes section or find, one at a time".into(),
+        );
+    }
     let key = match key_of(daemon, place, project, asked) {
         Ok(key) => key,
         Err(refusal) => return refusal,
@@ -2544,13 +2597,21 @@ async fn show(
             if held.is_some() && age.is_none() {
                 events::remember(daemon, project, &key, &ticket);
             }
+            if let Some(said) = described(&ticket, section.as_deref(), find.as_deref()) {
+                return said;
+            }
+            // A description longer than one answer, or cut, is said with its outline first.
+            let whole = &ticket.description_whole;
+            let outline = (whole.chars().count() > crate::results::page_room(&daemon.paths)
+                || *whole != ticket.description)
+                .then(|| parts::outline(whole, &ticket.reference));
             // The threads are Jira's REST read (its `parentId`): drawn when the project has its
             // entry, and said when they could not be read.
             let unthreaded = match full {
                 true => replies::threaded(daemon, project, &key, &mut ticket).await,
                 false => None,
             };
-            let text = ticket.text(full, asked.ticket.as_deref(), age);
+            let text = ticket.text_with(full, asked.ticket.as_deref(), age, outline);
             Outcome::Done(match unthreaded {
                 Some(why) => {
                     format!("{text}\n(The replies are not told from the comments: {why})\n")
@@ -2563,6 +2624,29 @@ async fn show(
             key.text()
         )),
     }
+}
+
+/// What `show` with `section` or `find` answers: that section of the ticket's description, or the
+/// passages that hold those words; none for a show of the whole ticket.
+fn described(ticket: &Ticket, section: Option<&str>, find: Option<&str>) -> Option<Outcome> {
+    let said = match (section, find) {
+        (Some(name), _) => match parts::section(&ticket.description_whole, name) {
+            Ok(text) => format!(
+                "The section \"{}\" of the description:\n\n{text}\n",
+                masked(name)
+            ),
+            Err(why) => return Some(Outcome::Refused(format!("refused: {why}"))),
+        },
+        (None, Some(words)) => parts::find(&ticket.description_whole, words),
+        (None, None) => return None,
+    };
+    if !ticket.description_by_agent {
+        crate::web::shown(&said, crate::web::Source::Link);
+    }
+    Some(Outcome::Done(format!(
+        "Ticket {}: {}\n{said}",
+        ticket.reference, ticket.title
+    )))
 }
 
 /// The GitHub repository of the project's tracker, for a write: a Jira one writes through `acli`.
@@ -2644,7 +2728,15 @@ async fn create(daemon: &Daemon, project: &Project, asked: &TicketsCall) -> Outc
 /// `tickets comment`, `edit`, `close`, `reopen` and `status` of an issue or a work item.
 async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Key) -> Outcome {
     let action = asked.action.as_str();
-    let body = asked.body.as_deref().filter(|b| !b.trim().is_empty());
+    let part = match asked.part() {
+        Ok(part) => part,
+        Err(why) => return Outcome::Refused(why),
+    };
+    // A section's new text is its part's, never the whole description.
+    let body = asked
+        .body
+        .as_deref()
+        .filter(|b| !b.trim().is_empty() && part.is_none());
     let title = asked.title.as_deref().filter(|t| !t.trim().is_empty());
     // `me` is the user, `gh`'s `@me` as `acli`'s.
     let people = |list: &'_ Option<Vec<String>>| -> Vec<String> {
@@ -2664,7 +2756,8 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             return Outcome::Refused("refused: tickets comment needs body, the comment".into());
         }
         ("edit", None, None)
-            if flagged.iter().all(|(_, names)| names.is_empty())
+            if part.is_none()
+                && flagged.iter().all(|(_, names)| names.is_empty())
                 && asked.milestone_named().is_none()
                 && !asked.remove_milestone
                 && asked.fields_given().is_none()
@@ -2705,6 +2798,18 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
         Err(refusal) => return refusal,
     };
     let repo = forge.gh_repository();
+    // The issue's body as GitHub holds it, with the part changed.
+    let edited = match &part {
+        Some(part) => match Box::pin(held_description(project, key))
+            .await
+            .and_then(|held| held.edited(part))
+        {
+            Ok((parts::Document::Markdown(text), _)) => Some(text),
+            Ok((parts::Document::Adf(_), _)) => unreachable!("a GitHub issue's body is Markdown"),
+            Err(why) => return Outcome::Failed(why),
+        },
+        None => None,
+    };
     let number = number.to_string();
     let mut args = vec!["issue", action, &number, "-R", &repo];
     // `gh issue comment` takes no title, and the gate refused one there.
@@ -2713,6 +2818,9 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
     }
     if let Some(body) = body.filter(|_| action == "comment" || action == "edit") {
         args.extend(["--body", body]);
+    }
+    if let Some(edited) = &edited {
+        args.extend(["--body", edited.as_str()]);
     }
     if action == "edit" {
         for (flag, names) in &flagged {
@@ -3255,11 +3363,28 @@ async fn write_work_item(
 ) -> Outcome {
     let key = on.3;
     let action = asked.action.as_str();
+    // A part of the description changed on the document Jira holds, the rest as it is there.
+    let edited = match asked.part() {
+        Ok(Some(part)) if action == "edit" => {
+            let key = Key::Jira(key.to_owned());
+            match Box::pin(held_description(project, &key))
+                .await
+                .and_then(|held| held.edited(&part))
+            {
+                Ok((parts::Document::Adf(document), _)) => Some(document),
+                Ok((parts::Document::Markdown(text), _)) => Some(crate::adf::from_markdown(&text)),
+                Err(why) => return Outcome::Failed(why),
+            }
+        }
+        Ok(_) => None,
+        Err(why) => return Outcome::Refused(why),
+    };
     // Words that mention someone go through Jira's REST API with the project's entry: that `acli`
     // keeps a mention node is not confirmed. A comment is posted so, with no call to `acli`; an
     // edit sets the description so, and `acli` does the rest if there is any.
     let mentioning = body
         .map(crate::adf::from_markdown)
+        .or_else(|| edited.clone())
         .filter(|document| !crate::adf::mentions(document).is_empty());
     let mut description = None;
     match (action, mentioning) {
@@ -3280,7 +3405,7 @@ async fn write_work_item(
         || title.is_some()
         || asked.assignment().is_some()
         || labels.iter().any(|(_, names)| !names.is_empty())
-        || (body.is_some() && description.is_none());
+        || ((body.is_some() || edited.is_some()) && description.is_none());
     if acli_has_work && let Err(problem) = jira_site(site, "written").await {
         return Outcome::Failed(problem);
     }
@@ -3308,7 +3433,9 @@ async fn write_work_item(
         if let Some(through_api) = through_api {
             set = set_said(&through_api);
             match edited_through_api(daemon, project, site, key, through_api).await {
-                Ok(Some(text)) => crate::posts::record_body(daemon, on, &text),
+                // A part an agent changed leaves the rest the people's own.
+                Ok(Some(text)) if edited.is_none() => crate::posts::record_body(daemon, on, &text),
+                Ok(Some(_)) => {}
                 Ok(None) => {}
                 Err(refusal) => return Outcome::Failed(refusal),
             }
@@ -3317,18 +3444,19 @@ async fn write_work_item(
     }
     if fielded {
         let more = title.is_some()
-            || (body.is_some() && !described)
+            || ((body.is_some() || edited.is_some()) && !described)
             || asked.assignment().is_some()
             || labels.iter().any(|(_, names)| !names.is_empty());
         if !more {
             return Outcome::Done(format!("{key} was changed."));
         }
     }
-    let file = match body
-        .filter(|_| !described)
-        .map(|body| AdfFile::of(daemon, body))
-        .transpose()
-    {
+    let file = match (&edited, body) {
+        _ if described => None,
+        (Some(document), _) => Some(AdfFile::json(daemon, document)),
+        (None, body) => body.map(|body| AdfFile::of(daemon, body)),
+    };
+    let file = match file.transpose() {
         Ok(file) => file,
         Err(why) => return Outcome::Failed(why),
     };
@@ -3493,6 +3621,71 @@ async fn edited_through_api(
     jira.put(&format!("issue/{key}"), &json!({"fields": fields}))
         .await?;
     Ok(text)
+}
+
+/// The description of `key` as its tracker holds it, never masked nor cut: what an edit of a part
+/// changes and writes back (`parts`). GitHub's Markdown body; Jira's ADF document.
+async fn held_description(project: &Project, key: &Key) -> Result<parts::Document, String> {
+    match (&project.tracker, key) {
+        (Some(ProjectTracker::Github { repository }), Key::Issue(number)) => {
+            let forge = github_of(project, repository)
+                .await
+                .map_err(|why| format!("{why}; nothing was written"))?;
+            let number = number.to_string();
+            let repository = forge.gh_repository();
+            let issue = forge::gh_json(&[
+                "issue",
+                "view",
+                &number,
+                "-R",
+                &repository,
+                "--json",
+                "body",
+            ])
+            .await
+            .map_err(|why| format!("{why}; nothing was written"))?;
+            Ok(parts::Document::Markdown(
+                issue["body"].as_str().unwrap_or_default().to_owned(),
+            ))
+        }
+        (Some(ProjectTracker::Jira { site, .. }), Key::Jira(key)) => {
+            let (checked, item) =
+                futures::join!(jira_site(site, "read"), viewed(key, site, "description"));
+            checked.map_err(|why| format!("{why}; nothing was written"))?;
+            let item = item.map_err(|why| format!("{why}; nothing was written"))?;
+            Ok(parts::Document::Adf(item["fields"]["description"].clone()))
+        }
+        _ => Err(format!("refused: {NO_TRACKER}")),
+    }
+}
+
+/// What the card of an `edit` of a part of the description says: the part alone, as it is now
+/// and as it becomes; or why it is refused before the user is asked (a passage found twice or not
+/// at all, a heading no section has).
+pub async fn description_says(
+    daemon: &Daemon,
+    place: &Place,
+    project: &Project,
+    args: &Value,
+) -> Result<Vec<String>, String> {
+    let Ok(Some(part)) = parts::Part::asked(args) else {
+        return Ok(Vec::new());
+    };
+    let asked: TicketsCall = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+    let key = match key_of(daemon, place, project, &asked) {
+        Ok(key) => key,
+        Err(
+            Outcome::Refused(why)
+            | Outcome::Failed(why)
+            | Outcome::Invalid(why)
+            | Outcome::Held(why),
+        ) => return Err(why),
+        Err(Outcome::Done(_)) => return Ok(Vec::new()),
+    };
+    let (_, change) = Box::pin(held_description(project, &key))
+        .await?
+        .edited(&part)?;
+    Ok(change.says(&key.text(), &part))
 }
 
 /// The id of the comment just posted with `text` on the work item `on`, from a read right after
