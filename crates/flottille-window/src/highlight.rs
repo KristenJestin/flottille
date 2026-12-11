@@ -415,7 +415,11 @@ pub fn highlighter(view: EntityId, made: &Made, cx: &mut App) -> Highlighter {
                     .iter()
                     .map(|(range, token)| {
                         let style = HighlightStyle {
-                            color: Some(mix(ink, token.ink(&syntax), t)),
+                            // Mixed all the way, a float would land beside the ink itself.
+                            color: Some(match t >= 1. {
+                                true => token.ink(&syntax),
+                                false => mix(ink, token.ink(&syntax), t),
+                            }),
                             ..Default::default()
                         };
                         (range.clone(), style)
