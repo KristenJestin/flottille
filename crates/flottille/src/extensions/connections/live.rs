@@ -102,7 +102,9 @@ struct Stream {
     /// The page's size when its helper started (`ready`), before this stream changed it.
     started_at: Mutex<Option<Value>>,
     /// The windows that read it, by the id each gives, and when each last did.
-    viewers: Mutex<HashMap<String, Instant>>,
+    viewers: Mutex<HashMap<String, (Instant, Option<u64>)>>,
+    /// The tab it streams, by its id (#1801): `None` for the page the agent last opened.
+    tab: Mutex<Option<u64>>,
     /// Asks its task to end the helper's process at once (its own `Child`, never a pid that may
     /// be another's), and is told once it is ended.
     kill: mpsc::UnboundedSender<oneshot::Sender<()>>,
@@ -127,6 +129,9 @@ pub struct Streams {
     /// once no view watches, whichever helper changed it, even one that was ended (a helper only
     /// knows the size the page had when it started).
     originals: Mutex<HashMap<String, Value>>,
+    /// The tabs of each browser a live view resized (#1801), by their ids: each gets back its
+    /// size once no view watches, whichever helper resized it.
+    resized: Mutex<HashMap<String, std::collections::BTreeSet<u64>>>,
 }
 
 impl Streams {
@@ -176,14 +181,38 @@ impl Streams {
     }
 }
 
-/// `connection.browser_frame {name, session?, after?}`: the newest frame of the browser, once it
-/// is newer than `after` (the `seq` of the last one the window has), waiting [`WAIT`] at most;
+/// Where the tab `tab` of the browser is (#1801), as its card listed it at the last look: its
+/// place among the pages and its address, by which the helper finds that page and keeps it.
+/// `None` for no tab asked.
+fn tab_where(
+    daemon: &Daemon,
+    name: &str,
+    session: &str,
+    tab: Option<u64>,
+) -> Result<Option<Value>, String> {
+    let Some(tab) = tab else {
+        return Ok(None);
+    };
+    daemon
+        .extensions
+        .connections
+        .views
+        .card(name, session)
+        .and_then(|card| card.tab_where(tab))
+        .map(|(index, url)| Some(json!({"index": index, "url": url})))
+        .ok_or_else(|| format!("no tab {tab} of the browser of {name} is open"))
+}
+
+/// `connection.browser_frame {name, session?, tab?, after?}`: the newest frame of the browser, once
+/// it is newer than `after` (the `seq` of the last one the window has), waiting [`WAIT`] at most;
 /// with none newer, the same `seq` and no picture. The first read starts the stream; a stream
-/// nobody read for a while ends.
+/// nobody read for a while ends. `tab` streams that tab of the browser (#1801), whichever the
+/// agent acts in: the helper watches its page and never selects it.
 pub async fn frame(
     daemon: &Arc<Daemon>,
     name: &str,
     session: &str,
+    tab: Option<u64>,
     after: Option<u64>,
     viewer: &str,
 ) -> Result<Value, String> {
@@ -191,6 +220,7 @@ pub async fn frame(
     if views.card(name, session).is_none() {
         return Err(format!("no browser of {name} is open"));
     }
+    let place = tab_where(daemon, name, session, tab)?;
     // Agent-browser's browser shows its pictures: the live view is Playwright MCP's.
     if super::client::drives_agent_browser(daemon, name) {
         return Err(format!(
@@ -201,11 +231,37 @@ pub async fn frame(
     let key = super::adapters::browser_key(name, session);
     let stream = streamed(daemon, name, session, &key)?;
     *stream.read_at.lock().unwrap() = Instant::now();
+    // Another tab asked: the helper streams its page from now on, and the frame of the one before
+    // is no longer the view's. One tab per stream: while another window views another tab of
+    // the browser, this view waits for it to close rather than take the stream from it.
+    if let Some(place) = place {
+        let before = *stream.tab.lock().unwrap();
+        if before != tab {
+            let other = stream
+                .viewers
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, (read, of))| id != viewer && *of == before && read.elapsed() < WATCHING);
+            if other {
+                return Err(format!(
+                    "another window views another tab of the browser of {name}: this view \
+                     waits until it closes"
+                ));
+            }
+            *stream.tab.lock().unwrap() = tab;
+            stream.seen.send_modify(|seen| seen.frame = None);
+            let mut watch = json!({"verb": "watch"});
+            watch["index"] = place["index"].clone();
+            watch["url"] = place["url"].clone();
+            played_in_time(daemon, &key, &stream, watch).await?;
+        }
+    }
     stream
         .viewers
         .lock()
         .unwrap()
-        .insert(viewer.to_owned(), Instant::now());
+        .insert(viewer.to_owned(), (Instant::now(), tab));
     let mut seen = stream.seen.subscribe();
     let after = after.unwrap_or(0);
     let newer = tokio::time::timeout(
@@ -226,6 +282,7 @@ pub async fn frame(
     Ok(json!({
         "name": name,
         "session": session,
+        "tab": tab,
         "seq": seen.seq,
         "picture": frame.as_ref().map(|frame| &*frame.picture),
         "width": frame.as_ref().map(|frame| frame.width),
@@ -245,10 +302,16 @@ pub async fn input(
     daemon: &Arc<Daemon>,
     name: &str,
     session: &str,
+    tab: Option<u64>,
     input: &Value,
     viewer: &str,
 ) -> Result<Value, String> {
-    let verb = verb(input)?;
+    let mut verb = verb(input)?;
+    // The page of the tab the view shows (#1801): the page the helper watches, which it holds
+    // itself, never one found again by a place that a tab closing meanwhile would shift.
+    if verb["verb"] != "end" && tab.is_some() {
+        verb["watched"] = json!(true);
+    }
     let key = super::adapters::browser_key(name, session);
     let lives = &daemon.extensions.connections.lives;
     let answered = json!({"name": name, "session": session});
@@ -256,7 +319,7 @@ pub async fn input(
         if let Some(stream) = lives.of(&key) {
             let mut viewers = stream.viewers.lock().unwrap();
             viewers.remove(viewer);
-            viewers.retain(|_, read| read.elapsed() < WATCHING);
+            viewers.retain(|_, (read, _)| read.elapsed() < WATCHING);
             // An empty line is the stream's own word to end: its task gives the page back its
             // size under the turn, then closes the helper's input.
             if viewers.is_empty() {
@@ -268,6 +331,12 @@ pub async fn input(
     let stream = lives
         .of(&key)
         .ok_or_else(|| format!("the live view of the browser of {name} is not open"))?;
+    // The input goes to the tab the view shows, and to no other.
+    if tab.is_some() && *stream.tab.lock().unwrap() != tab {
+        return Err(format!(
+            "the live view of the browser of {name} shows another tab: the input was not played"
+        ));
+    }
     // A dialog's answer never waits behind the turn: the page waits for it, and so may the
     // call that holds the turn.
     if verb["verb"] == "dialog" {
@@ -308,6 +377,15 @@ pub async fn input(
                     .entry(key.clone())
                     .or_insert(size);
             }
+            if let Some(tab) = tab {
+                lives
+                    .resized
+                    .lock()
+                    .unwrap()
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(tab);
+            }
         }
         for (part, verb) in typed_in_parts(verb).into_iter().enumerate() {
             // A part may have opened a dialog (an Enter that sent a form): the page takes
@@ -336,7 +414,14 @@ fn typed_in_parts(verb: Value) -> Vec<Value> {
     let chars: Vec<char> = text.chars().collect();
     chars
         .chunks(TYPED)
-        .map(|part| json!({"verb": "type", "text": part.iter().collect::<String>()}))
+        .map(|part| {
+            let mut typed = json!({"verb": "type", "text": part.iter().collect::<String>()});
+            // Each part in the page of the tab the view shows.
+            if !verb["watched"].is_null() {
+                typed["watched"] = verb["watched"].clone();
+            }
+            typed
+        })
         .collect()
 }
 
@@ -543,6 +628,7 @@ fn streamed(
         read_at: Mutex::new(Instant::now()),
         started_at: Mutex::new(None),
         viewers: Mutex::new(HashMap::new()),
+        tab: Mutex::new(None),
         kill,
         task: task.abort_handle(),
     });
@@ -775,7 +861,24 @@ async fn run(
             let Some(size) = lives.originals.lock().unwrap().get(&key).cloned() else {
                 return;
             };
-            let verb = json!({"id": RESTORE, "verb": "restore", "size": size,
+            // Every tab a view resized, whichever helper did (one ended since knows nothing of it),
+            // found as the card lists it now.
+            let card = daemon
+                .extensions
+                .connections
+                .views
+                .card(&of.name, &of.session);
+            let pages: Vec<Value> = lives
+                .resized
+                .lock()
+                .unwrap()
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .filter_map(|tab| card.as_ref()?.tab_where(*tab))
+                .map(|(index, url)| json!({"index": index, "url": url}))
+                .collect();
+            let verb = json!({"id": RESTORE, "verb": "restore", "size": size, "pages": pages,
                 "before": flottille_core::store::now_ms() as u64 + PLAYED.as_millis() as u64});
             if stdin
                 .write_all(format!("{verb}\n").as_bytes())
@@ -798,6 +901,7 @@ async fn run(
             if tokio::time::timeout(PLAYED, restored).await == Ok(true) && lives.of(&key).is_none()
             {
                 lives.originals.lock().unwrap().remove(&key);
+                lives.resized.lock().unwrap().remove(&key);
             }
         };
         super::client::in_turn(&daemon, &key, restore).await;

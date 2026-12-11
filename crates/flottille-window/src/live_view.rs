@@ -129,8 +129,15 @@ impl Drop for Live {
 
 impl Live {
     /// Reads the frames of the browser `session` of the connection `name` on the machine
-    /// `connect` reaches, each sent to `news`, and sends what [`Live::send`] is given there.
-    pub fn start(connect: Connect, name: String, session: String, news: Tell) -> Live {
+    /// `connect` reaches, of its tab `tab` when it lists tabs (#1801), each sent to `news`, and
+    /// sends what [`Live::send`] is given there, to that tab's page.
+    pub fn start(
+        connect: Connect,
+        name: String,
+        session: String,
+        tab: Option<u64>,
+        news: Tell,
+    ) -> Live {
         let stop = Arc::new(AtomicBool::new(false));
         let (inputs, asked) = channel();
         // Its own id among the windows that watch the browser: the stream ends only once the
@@ -144,7 +151,10 @@ impl Live {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_nanos())
         );
-        let browser = json!({"name": name, "session": session, "viewer": viewer});
+        let mut browser = json!({"name": name, "session": session, "viewer": viewer});
+        if let Some(tab) = tab {
+            browser["tab"] = json!(tab);
+        }
         {
             let (connect, stop, news, browser) =
                 (connect.clone(), stop.clone(), news.clone(), browser.clone());

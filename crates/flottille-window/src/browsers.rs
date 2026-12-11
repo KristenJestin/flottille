@@ -82,6 +82,13 @@ pub struct BrowserCard {
     /// The launch of another machine of the page's tree it is read from (its watch's key),
     /// `None` for the page's own machine: what is asked of it goes there.
     pub via: Option<String>,
+    /// The tab it is, by the daemon's id (#1801): `None` for a browser whose machine lists no
+    /// tabs (agent-browser's, a machine of before), its one page.
+    pub tab: Option<u64>,
+    /// The agent acts in this tab now.
+    pub current: bool,
+    /// The browser's tabs, each its own card under the browser's line ([`BrowserCard::pages`]).
+    pub tabs: Vec<BrowserCard>,
 }
 
 impl BrowserCard {
@@ -91,7 +98,7 @@ impl BrowserCard {
             (Some(width), Some(height)) => Some((width as u32, height as u32)),
             _ => None,
         };
-        BrowserCard {
+        let mut card = BrowserCard {
             name: text("name"),
             session: text("session"),
             title: text("title"),
@@ -104,14 +111,70 @@ impl BrowserCard {
             lost: value["lost"].as_str().map(str::to_owned),
             live: value["live"] == true,
             via: None,
-        }
+            tab: None,
+            current: true,
+            tabs: Vec::new(),
+        };
+        card.tabs = value["tabs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tab| {
+                let mut of = BrowserCard::of(tab);
+                of.tab = Some(tab["id"].as_u64()?);
+                of.current = tab["current"] == true;
+                Some(of)
+            })
+            .collect();
+        card
     }
 
-    /// Its key among the cards: one per session of a connection's browser, of each machine.
-    pub fn key(&self) -> String {
+    /// Its pages, one card each, in the browser's order: every tab it lists, each with the
+    /// browser's connection, session, state and machine; or itself when it lists none.
+    pub fn pages(&self) -> Vec<BrowserCard> {
+        if self.tabs.is_empty() {
+            let mut page = self.clone();
+            page.tab = None;
+            page.current = true;
+            return vec![page];
+        }
+        self.tabs
+            .iter()
+            .map(|tab| BrowserCard {
+                name: self.name.clone(),
+                session: self.session.clone(),
+                shown: self.shown,
+                lost: self.lost.clone(),
+                live: self.live,
+                via: self.via.clone(),
+                tabs: Vec::new(),
+                ..tab.clone()
+            })
+            .collect()
+    }
+
+    /// The key of its browser among the browsers: one per session of a connection's browser, of
+    /// each machine.
+    pub fn browser_key(&self) -> String {
         match &self.via {
             Some(via) => format!("{via}:{}/{}", self.name, self.session),
             None => format!("{}/{}", self.name, self.session),
+        }
+    }
+
+    /// What its browser's line says: the connection, and the session when it is not its first.
+    pub fn browser_name(&self) -> String {
+        match self.session.as_str() {
+            "default" | "" => self.name.clone(),
+            session => format!("{} · {session}", self.name),
+        }
+    }
+
+    /// Its key among the cards: its browser's, and its tab's id when it is one.
+    pub fn key(&self) -> String {
+        match self.tab {
+            Some(tab) => format!("{}#{tab}", self.browser_key()),
+            None => self.browser_key(),
         }
     }
 
@@ -206,6 +269,7 @@ impl Pictures {
         self.decoded.retain(|picture, _| {
             cards
                 .iter()
+                .flat_map(BrowserCard::pages)
                 .any(|card| card.picture.as_ref() == Some(picture))
                 || frames
                     .values()
@@ -280,8 +344,10 @@ impl Watching {
 pub struct BrowserList {
     page: WeakEntity<SessionPage>,
     cards: Vec<BrowserCard>,
-    /// The cards as drawn: one that closes folds away before it is gone.
+    /// The browsers as drawn: one that closes folds away before it is gone.
     list: Listing<BrowserCard>,
+    /// Each browser's tabs as drawn, by the browser's key: a tab that closes folds away.
+    tab_lists: HashMap<String, Listing<BrowserCard>>,
     pictures: Pictures,
     /// The pictures each card drew, the newest last: the one before fades out under the new.
     frames: HashMap<String, Vec<Frame>>,
@@ -309,6 +375,7 @@ impl BrowserList {
             page,
             cards: Vec::new(),
             list: Listing::default(),
+            tab_lists: HashMap::new(),
             pictures: Pictures::default(),
             frames: HashMap::new(),
             next_frame: 0,
@@ -326,9 +393,13 @@ impl BrowserList {
         &self.cards
     }
 
-    pub fn viewing(&self) -> Option<&BrowserCard> {
+    /// The page whose larger view is open: a tab of a browser.
+    pub fn viewing(&self) -> Option<BrowserCard> {
         let key = self.viewing.as_ref()?;
-        self.cards.iter().find(|card| &card.key() == key)
+        self.cards
+            .iter()
+            .flat_map(BrowserCard::pages)
+            .find(|card| &card.key() == key)
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -375,7 +446,7 @@ impl BrowserList {
         if self.cards == cards {
             return;
         }
-        for card in &cards {
+        for card in cards.iter().flat_map(BrowserCard::pages) {
             if let Some(picture) = &card.picture {
                 let frames = self.frames.entry(card.key()).or_default();
                 if frames.last().map(|frame| &frame.picture) != Some(picture) {
@@ -390,19 +461,23 @@ impl BrowserList {
                 }
             }
         }
-        // A switch ends when its card says the state asked, or goes with its card.
+        // A switch ends when its browser says the state asked, or goes with its browser.
         if let Some((key, shown)) = &self.pending {
-            let card = cards.iter().find(|card| &card.key() == key);
+            let card = cards.iter().find(|card| &card.browser_key() == key);
             if card.is_none_or(|card| card.shown == Some(*shown)) {
                 self.pending = None;
             }
         }
-        self.frames
-            .retain(|key, _| cards.iter().any(|card| &card.key() == key));
+        let pages: Vec<String> = cards
+            .iter()
+            .flat_map(BrowserCard::pages)
+            .map(|card| card.key())
+            .collect();
+        self.frames.retain(|key, _| pages.contains(key));
         self.pictures.keep(&cards, &self.frames);
-        // A view whose browser closed closes with it.
+        // A view whose tab or browser closed closes with it.
         if let Some(key) = &self.viewing
-            && !cards.iter().any(|card| &card.key() == key)
+            && !pages.contains(key)
         {
             self.close_view(cx);
         }
@@ -460,7 +535,7 @@ impl BrowserList {
         self.refresher = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(REFRESH_EVERY).await;
-                let Ok(Some(card)) = this.update(cx, |list, _| list.viewing().cloned()) else {
+                let Ok(Some(card)) = this.update(cx, |list, _| list.viewing()) else {
                     break;
                 };
                 if page
@@ -476,7 +551,7 @@ impl BrowserList {
     /// The viewed browser's frames read from the daemon of its machine, while its view is open.
     fn watch(&mut self, cx: &mut Context<Self>) {
         // Agent-browser's view shows its pictures: no live view for it.
-        let Some(card) = self.viewing().cloned().filter(|card| card.live) else {
+        let Some(card) = self.viewing().filter(|card| card.live) else {
             self.watching = None;
             return;
         };
@@ -495,7 +570,13 @@ impl BrowserList {
         else {
             return;
         };
-        let live = Live::start(connect, card.name.clone(), card.session.clone(), tell);
+        let live = Live::start(
+            connect,
+            card.name.clone(),
+            card.session.clone(),
+            card.tab,
+            tell,
+        );
         self.watching = Some(Watching {
             key,
             live,
@@ -692,7 +773,7 @@ impl BrowserList {
     /// while the switch it asked runs. None for a session of its own.
     fn toggle(&self, card: &BrowserCard, id: String, cx: &mut Context<Self>) -> Option<AnyElement> {
         let label = card.toggle_label()?;
-        let key = card.key();
+        let key = card.browser_key();
         let pending = self.pending.as_ref().is_some_and(|(of, _)| of == &key);
         let label = match pending {
             true => card.pending_label(),
@@ -768,11 +849,105 @@ impl BrowserList {
             .into_any_element()
     }
 
-    /// One card: its heading (title, state word, Show/Hide), its picture, its address and when it
-    /// changed.
-    fn card(
+    /// A browser: its line (its name, its state word and its Show/Hide, said once for all its
+    /// tabs), then a card per tab, each unfolding as the agent opens it and folding away as it
+    /// closes it, sliding when one before it goes.
+    fn browser(
         &mut self,
         card: &BrowserCard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let key = card.browser_key();
+        let id = |part: &str| ElementId::Name(format!("browser-{part}-{key}").into());
+        let name = {
+            let said = SharedString::from(card.browser_name());
+            div()
+                .id(id("name"))
+                .flex_1()
+                .min_w_0()
+                .mono(11.)
+                .text_color(p.mute)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .aria_label(said.clone())
+                .child(said)
+                .test_support()
+        };
+        let word = card.state_word().map(|word| {
+            changing(id("state-fade"), word, {
+                let line = id("state");
+                move |said| {
+                    div()
+                        .id(line)
+                        .mono(11.)
+                        .text_color(p.faint)
+                        .aria_label(said.clone())
+                        .child(said)
+                        .test_support()
+                        .into_any_element()
+                }
+            })
+        });
+        let pages = card.pages();
+        // The mark says which tab the agent acts in, once there is another to tell it from.
+        let marked = pages.len() > 1;
+        let entries: Vec<(String, BrowserCard)> =
+            pages.into_iter().map(|page| (page.key(), page)).collect();
+        let at = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let tabs = self.tab_lists.entry(key.clone()).or_default();
+        tabs.sync(entries, at, reduce);
+        let listed: Vec<(String, BrowserCard, Placement)> = tabs
+            .rows()
+            .map(|listed| {
+                (
+                    listed.key.to_owned(),
+                    listed.value.clone(),
+                    listed.placement,
+                )
+            })
+            .collect();
+        let tabs: Vec<AnyElement> = listed
+            .into_iter()
+            .map(|(tab_key, page, placement)| {
+                let content = self.tab_card(&page, marked, window, cx);
+                Item::new(
+                    ElementId::Name(format!("browser-tab-item-{tab_key}").into()),
+                    placement,
+                    content,
+                )
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .id(id("card"))
+            .flex()
+            .flex_col()
+            .pt(space::SM)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .px(space::SM)
+                    .child(name)
+                    .children(word)
+                    .children(self.toggle(card, format!("browser-toggle-{key}"), cx)),
+            )
+            .child(div().flex().flex_col().children(tabs))
+            .test_support()
+            .into_any_element()
+    }
+
+    /// One tab's card: its heading (its title, and `current` while the agent acts in it among
+    /// others, `marked`), its picture, its address and when it changed.
+    fn tab_card(
+        &mut self,
+        card: &BrowserCard,
+        marked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -796,21 +971,25 @@ impl BrowserList {
                     .into_any_element()
             }
         });
-        let word = card.state_word().map(|word| {
-            changing(id("state-fade"), word, {
-                let line = id("state");
+        // The mark of the agent's tab: it fades in on the tab the agent selects and out of the one
+        // it leaves.
+        let current = presence_of(
+            id("current-block"),
+            (marked && card.current).then_some(SharedString::from("current")),
+            {
+                let line = id("current");
                 move |said| {
                     div()
                         .id(line)
                         .mono(11.)
-                        .text_color(p.faint)
+                        .text_color(p.acc)
                         .aria_label(said.clone())
                         .child(said)
                         .test_support()
                         .into_any_element()
                 }
-            })
-        });
+            },
+        );
         let picture = self.picture(card, "thumb", window, cx);
         let thumb = {
             let list = cx.entity().downgrade();
@@ -892,7 +1071,7 @@ impl BrowserList {
             },
         );
         div()
-            .id(id("card"))
+            .id(id("tab"))
             .flex()
             .flex_col()
             .gap(space::XS)
@@ -904,8 +1083,7 @@ impl BrowserList {
                     .items_center()
                     .gap(space::SM)
                     .child(div().flex_1().min_w_0().child(heading))
-                    .children(word)
-                    .children(self.toggle(card, format!("browser-toggle-{key}"), cx)),
+                    .child(current),
             )
             .child(thumb)
             .child(address)
@@ -918,9 +1096,10 @@ impl BrowserList {
     /// one.
     fn view_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let card = self.viewing().cloned();
+        let card = self.viewing();
         let open = card.is_some();
-        let Some(card) = card.or_else(|| self.cards.first().cloned()) else {
+        let Some(card) = card.or_else(|| self.cards.first().map(|card| card.pages()[0].clone()))
+        else {
             return crate::dialogs::modal(VIEW, "Browser", false, cx).into_any_element();
         };
         let key = card.key();
@@ -1265,12 +1444,17 @@ impl BrowserList {
 /// The larger view's dialog.
 pub const VIEW: &str = "browser-view-modal";
 
+/// The keys of the browsers `list` draws, those that fold away included.
+fn listed_keys(list: &Listing<BrowserCard>) -> Vec<String> {
+    list.rows().map(|listed| listed.key.to_owned()).collect()
+}
+
 impl Render for BrowserList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries: Vec<(String, BrowserCard)> = self
             .cards
             .iter()
-            .map(|card| (card.key(), card.clone()))
+            .map(|card| (card.browser_key(), card.clone()))
             .collect();
         let at = cx.background_executor().now();
         self.list.sync(entries, at, cx.reduce_motion());
@@ -1290,7 +1474,7 @@ impl Render for BrowserList {
         let cards: Vec<AnyElement> = listed
             .into_iter()
             .map(|(key, card, placement)| {
-                let content = self.card(&card, window, cx);
+                let content = self.browser(&card, window, cx);
                 Item::new(
                     ElementId::Name(format!("browser-item-{key}").into()),
                     placement,
@@ -1299,7 +1483,11 @@ impl Render for BrowserList {
                 .into_any_element()
             })
             .collect();
-        let count = self.cards.len();
+        // Only the tabs of the browsers still drawn are kept.
+        let drawn: Vec<String> = listed_keys(&self.list);
+        self.tab_lists.retain(|key, _| drawn.contains(key));
+        // Every page open, whichever browser it is in.
+        let count: usize = self.cards.iter().map(|card| card.pages().len()).sum();
         let this = cx.entity().downgrade();
         let section = div()
             .id("rail-browser")
@@ -1409,6 +1597,38 @@ mod tests {
                 .footer()
                 .contains("every 2 s while this view is open")
         );
+    }
+
+    #[test]
+    fn each_tab_is_a_card_of_its_own_with_its_browser_s_state() {
+        let mut browser = BrowserCard::of(&json!({
+            "name": "browser", "session": "work", "title": "Help", "url": "https://a.example.com/help",
+            "shown": true, "live": true, "tabs": [
+                {"id": 1, "title": "Shop", "url": "https://a.example.com/", "current": false,
+                    "picture": null, "why": "after navigate"},
+                {"id": 3, "title": "Help", "url": "https://a.example.com/help", "current": true,
+                    "picture": null, "why": "after tabs"},
+            ],
+        }));
+        browser.via = Some("server-1".into());
+        let pages = browser.pages();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].key(), "server-1:browser/work#1");
+        assert_eq!(pages[1].key(), "server-1:browser/work#3");
+        assert_eq!(pages[0].browser_key(), browser.browser_key());
+        assert_eq!((pages[0].title.as_str(), pages[0].current), ("Shop", false));
+        assert_eq!((pages[1].title.as_str(), pages[1].current), ("Help", true));
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.shown == Some(true) && page.live)
+        );
+        assert_eq!(browser.browser_name(), "browser · work");
+        // A browser that lists no tabs is its one page.
+        let one = card(false);
+        assert_eq!(one.pages().len(), 1);
+        assert_eq!(one.pages()[0].key(), "browser/default");
+        assert_eq!(one.browser_name(), "browser");
     }
 
     #[test]

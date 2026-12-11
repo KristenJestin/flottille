@@ -2744,6 +2744,14 @@ const SETTLED: &str = "async (page) => { \
         setTimeout(look, 50); setTimeout(done, 2000); \
     })).catch(() => {}); \
     return 'settled'; }";
+/// What the daemon runs in the server to tell its tabs apart (its own call, never the agent's):
+/// each page of the context marked once with an id of its own on Playwright's page object, which
+/// lives as long as the page, then the ids in the order `browser_tabs` lists them (#1801).
+const MARKED: &str = "async (page) => { const context = page.context(); \
+    context.__flottilleTabs = context.__flottilleTabs || 0; \
+    return JSON.stringify(context.pages().map((each) => { \
+        if (!each.__flottilleTab) { each.__flottilleTab = ++context.__flottilleTabs; } \
+        return each.__flottilleTab; })); }";
 /// The longest the wait for the page to settle may hold the browser's turn.
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 /// How long the daemon waits before it looks again at a page that was still blank.
@@ -2900,11 +2908,96 @@ async fn refreshed(
             let _ = std::fs::remove_file(output.join(made));
         }
     }
-    let (url, title) = tabs
-        .as_ref()
-        .and_then(said_by)
-        .map(|said| super::adapters::page_of(&said))
+    let said = tabs.as_ref().and_then(said_by);
+    let (url, title) = said
+        .as_deref()
+        .map(super::adapters::page_of)
         .unwrap_or_default();
+    // Every tab, each keeping its id (#1801); a tab in the background with no picture yet (one a
+    // link opened) is pictured once through the context's pages, never by selecting it: the
+    // agent's current tab stays its own.
+    // Masked as the card's title and address are, where the agent works.
+    let place = by
+        .map(|grant| grant.place.clone())
+        .or_else(|| views.card(name, session).and_then(|card| card.place));
+    let mask = |text: String| match &place {
+        Some(place) => crate::mcp::masked(&text, place),
+        None => flottille_core::secrets::mask(&text, &std::env::vars_os().collect()),
+    };
+    let mut listed: Vec<super::views::Listed> = said
+        .as_deref()
+        .map(super::adapters::tabs_of)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|tab| super::views::Listed {
+            url: mask(tab.url),
+            title: mask(tab.title),
+            current: tab.current,
+            id: None,
+        })
+        .collect();
+    // Each page marked with an id of the daemon's own, on the server's page object itself, in
+    // the list's order: a tab is the same page whatever closed or opened between two looks.
+    if live && !listed.is_empty() {
+        let marks = own_call(running, "browser_run_code_unsafe", json!({"code": MARKED}))
+            .await
+            .as_ref()
+            .and_then(said_by)
+            .and_then(|said| super::adapters::result_of(&said))
+            .and_then(|marks| serde_json::from_value::<Vec<u64>>(marks).ok());
+        if let Some(marks) = marks.filter(|marks| marks.len() == listed.len()) {
+            for (tab, id) in listed.iter_mut().zip(marks) {
+                tab.id = Some(id);
+            }
+        }
+    }
+    let mut shots = Vec::new();
+    // The background tabs whose picture was tried at their address, taken or not.
+    let mut tried = Vec::new();
+    if live && !listed.is_empty() {
+        let mut card = views.card(name, session).unwrap_or_default();
+        card.listed(listed.clone());
+        for (index, tab) in card.tabs.iter().enumerate() {
+            if tab.current || tab.picture.is_some() || tab.tried.as_ref() == Some(&tab.url) {
+                continue;
+            }
+            tried.push(index);
+            let code = format!(
+                "async (page) => {{ const tab = page.context().pages()[{index}]; \
+                 if (!tab) {{ return null; }} \
+                 const shot = await tab.screenshot({{ type: 'jpeg', quality: 70, scale: 'css', \
+                 timeout: 3000 }}); return shot.toString('base64'); }}"
+            );
+            let shot = own_call(running, "browser_run_code_unsafe", json!({"code": code}))
+                .await
+                .as_ref()
+                .and_then(said_by)
+                .and_then(|said| super::adapters::result_of(&said))
+                .and_then(|result| result.as_str().map(str::to_owned));
+            if let Some(shot) = shot {
+                shots.push((index, shot));
+            }
+        }
+    }
+    // A tab's place among the pages, and its picture made small with its size.
+    type Shot = (usize, (String, (u32, u32)));
+    let shots: Vec<Shot> = tokio::task::spawn_blocking(move || {
+        use base64::Engine as _;
+        shots
+            .into_iter()
+            .filter_map(|(index, shot)| {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(shot)
+                    .ok()?;
+                (!super::views::blank(&bytes))
+                    .then(|| thumbnail(&bytes))
+                    .flatten()
+                    .map(|made| (index, made))
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
     let picture = shot.as_ref().and_then(picture_of);
     // Blank still: it never replaces the picture the card shows.
     let picture = picture.filter(|bytes| {
@@ -2949,13 +3042,40 @@ async fn refreshed(
             if let Some(url) = url {
                 card.url = masked(url);
             }
-            if let Some((picture, size)) = picture
-                && card.picture.as_ref() != Some(&picture)
-            {
-                card.picture = Some(picture);
-                card.size = Some(size);
-                card.changed_at = Some(now);
-                card.why = Some(why.to_owned());
+            if !listed.is_empty() {
+                card.listed(listed);
+            }
+            // Under the turn: the tabs are those the pictures were taken of, in that order.
+            for index in tried {
+                if let Some(tab) = card.tabs.get_mut(index) {
+                    tab.tried = Some(tab.url.clone());
+                }
+            }
+            for (index, (picture, size)) in shots {
+                if let Some(tab) = card.tabs.get_mut(index)
+                    && tab.picture.is_none()
+                {
+                    tab.picture = Some(picture);
+                    tab.size = Some(size);
+                    tab.changed_at = Some(now);
+                    tab.why = Some(why.to_owned());
+                }
+            }
+            if let Some((picture, size)) = picture {
+                if let Some(tab) = card.current_tab()
+                    && tab.picture.as_ref() != Some(&picture)
+                {
+                    tab.picture = Some(picture.clone());
+                    tab.size = Some(size);
+                    tab.changed_at = Some(now);
+                    tab.why = Some(why.to_owned());
+                }
+                if card.picture.as_ref() != Some(&picture) {
+                    card.picture = Some(picture);
+                    card.size = Some(size);
+                    card.changed_at = Some(now);
+                    card.why = Some(why.to_owned());
+                }
             }
         });
     if changed && let Some(card) = views.card(name, session) {

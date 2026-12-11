@@ -16,12 +16,15 @@
 //! no answer of their own (`answers`, which still apply, `error` among them):
 //! - `browser_navigate` opens `url` (`pages` of the script: `{url: {"title", "lands_on"}}`, a page
 //!   that redirects to `lands_on`);
-//! - `browser_tabs` with `list` says the current tab;
+//! - `browser_tabs` lists the tabs, the current one marked, and takes `new` (selected), `select`
+//!   and `close` by `index` (#1801); an answer's `opens_tab` (`{"url", "title"}`) opens a tab the
+//!   action does not select, as a link with `target=_blank` does;
 //! - `browser_take_screenshot` answers a picture of its own per address, written to the output
 //!   folder and linked;
 //! - `browser_run_code_unsafe` plays the daemon's three scripts: reading the session cookies
 //!   (`cookies()`) and adding them (`addCookies(…)`), each logged `state`, and reading the
-//!   page's address (`page.url()`, logged `address`);
+//!   page's address (`page.url()`, logged `address`); and the daemon's picture of a tab in the
+//!   background (`pages()[<index>]`, logged `tab_shot`), a picture of its address;
 //! - `browser_evaluate` of Flottille's look at a form answers the fields of `login.fields` (a
 //!   standard sign-in form without it; `login.eval_fail` fails it);
 //! - `browser_type` fills the field of its `target` in the form file `login.form`, a secret's name
@@ -142,6 +145,29 @@ impl Playwright {
         if let Some(visit) = answer["visit"].as_str() {
             held["visit"] = json!(visit);
         }
+        // A page an action opens in a tab of its own, which Playwright MCP does not select
+        // (a link with `target=_blank`, #1801).
+        if answer["opens_tab"].is_object() {
+            let mut tabs = tabs_of(&held);
+            let tab = opened(&tabs, &answer["opens_tab"]);
+            tabs.push(tab);
+            held["tabs"] = json!(tabs);
+        }
+        // A tab that closes itself as the action runs (a sign-in's popup), the action's own tab
+        // staying the current one.
+        if let Some(index) = answer["closes_tab"].as_u64().map(|at| at as usize) {
+            let mut tabs = tabs_of(&held);
+            let current = held["current"].as_u64().unwrap_or(0) as usize;
+            if index < tabs.len() && index != current {
+                tabs.remove(index);
+                held["current"] = json!(if index < current {
+                    current - 1
+                } else {
+                    current
+                });
+                held["tabs"] = json!(tabs);
+            }
+        }
         // The page an action leads to, as the script says it.
         if answer["page"].is_object() {
             held["page"] = answer["page"].clone();
@@ -188,11 +214,56 @@ impl Playwright {
                 }
                 Some(self.acted(&held, &format!("await page.goto('{url}');"), answer))
             }
-            "browser_tabs" if arguments["action"] == "list" => Some(text(&format!(
-                "### Result\n- 0: (current) [{}]({})",
-                held["page"]["title"].as_str().unwrap_or(""),
-                held["page"]["url"].as_str().unwrap_or("about:blank")
-            ))),
+            "browser_tabs" if arguments["action"] == "list" => Some(tabs_listed(&held)),
+            // Several tabs (#1801), as Playwright MCP keeps them: a new one is selected, a
+            // closed one leaves the list.
+            "browser_tabs" => match arguments["action"].as_str().unwrap_or_default() {
+                "new" => {
+                    let url = arguments["url"].as_str().unwrap_or("about:blank");
+                    let title = script["pages"][url]["title"].as_str().unwrap_or("");
+                    let mut tabs = tabs_of(&held);
+                    let tab = opened(&tabs, &json!({"url": url, "title": title}));
+                    tabs.push(tab);
+                    held["current"] = json!(tabs.len() - 1);
+                    held["page"] = tabs[tabs.len() - 1].clone();
+                    held["tabs"] = json!(tabs);
+                    Some(tabs_listed(&held))
+                }
+                "select" => {
+                    let tabs = tabs_of(&held);
+                    let index = arguments["index"].as_u64().unwrap_or(0) as usize;
+                    match tabs.get(index) {
+                        Some(tab) => {
+                            held["page"] = tab.clone();
+                            held["current"] = json!(index);
+                            Some(tabs_listed(&held))
+                        }
+                        None => Some(error("Error: Tab not found")),
+                    }
+                }
+                "close" => {
+                    let mut tabs = tabs_of(&held);
+                    let current = held["current"].as_u64().unwrap_or(0) as usize;
+                    let index = arguments["index"]
+                        .as_u64()
+                        .map_or(current, |at| at as usize);
+                    if index >= tabs.len() || tabs.len() == 1 {
+                        Some(error("Error: Tab not found"))
+                    } else {
+                        tabs.remove(index);
+                        let current = match index.cmp(&current) {
+                            std::cmp::Ordering::Less => current - 1,
+                            std::cmp::Ordering::Equal => tabs.len() - 1,
+                            std::cmp::Ordering::Greater => current,
+                        };
+                        held["page"] = tabs[current].clone();
+                        held["current"] = json!(current);
+                        held["tabs"] = json!(tabs);
+                        Some(tabs_listed(&held))
+                    }
+                }
+                _ => None,
+            },
             "browser_take_screenshot" => Some(self.shot(&held)),
             // The page's dialog answered by the agent (#1734, the live view's helper shows it).
             "browser_handle_dialog" => {
@@ -201,7 +272,34 @@ impl Playwright {
             }
             "browser_run_code_unsafe" => {
                 let code = arguments["code"].as_str().unwrap_or_default();
-                if let Some(at) = code.find("addCookies(") {
+                if code.contains("__flottilleTab") {
+                    // The daemon's marks on the pages, in the list's order (#1801).
+                    let ids: Vec<Value> =
+                        tabs_of(&held).iter().map(|tab| tab["id"].clone()).collect();
+                    Some(text(&format!(
+                        "### Result\n{}",
+                        json!(json!(ids).to_string())
+                    )))
+                } else if let Some(at) = code.find("pages()[") {
+                    // The daemon's picture of a tab in the background (#1801), never selecting
+                    // it: the tab at that index of the context's pages.
+                    let index: usize = code[at + "pages()[".len()..]
+                        .split(']')
+                        .next()
+                        .and_then(|index| index.trim().parse().ok())
+                        .unwrap_or(usize::MAX);
+                    let tabs = tabs_of(&held);
+                    write_log(&self.log, json!({"event": "tab_shot", "index": index}));
+                    match tabs.get(index).filter(|_| script["tab_shot_fail"] != true) {
+                        Some(tab) => {
+                            let url = tab["url"].as_str().unwrap_or("about:blank");
+                            let picture = PAGE_PICTURES
+                                [url.bytes().map(usize::from).sum::<usize>() % PAGE_PICTURES.len()];
+                            Some(text(&format!("### Result\n{}", json!(picture))))
+                        }
+                        None => Some(error("Error: no such page")),
+                    }
+                } else if let Some(at) = code.find("addCookies(") {
                     let rest = &code[at + "addCookies(".len()..];
                     let cookies: Value = rest
                         .rfind(')')
@@ -530,6 +628,16 @@ impl Playwright {
     }
 
     fn keep(&self, held: &Value) {
+        // The current tab is the page: what an action did to it is its tab's.
+        let mut held = held.clone();
+        let mut tabs = tabs_of(&held);
+        let current = held["current"].as_u64().unwrap_or(0) as usize;
+        if let Some(tab) = tabs.get_mut(current) {
+            tab["url"] = held["page"]["url"].clone();
+            tab["title"] = held["page"]["title"].clone();
+        }
+        held["tabs"] = json!(tabs);
+        let held = &held;
         if let Some(running) = &self.running {
             // At once, never half written: a test may read it meanwhile.
             let written = running.state.with_extension("json.new");
@@ -600,6 +708,55 @@ fn text(said: &str) -> Value {
 
 fn error(said: &str) -> Value {
     json!({"content": [{"type": "text", "text": format!("### Error\n{said}")}], "isError": true})
+}
+
+/// The browser's tabs, the current one its page: one while no other was opened.
+fn tabs_of(held: &Value) -> Vec<Value> {
+    match held["tabs"].as_array() {
+        Some(tabs) if !tabs.is_empty() => tabs.clone(),
+        _ => vec![json!({
+            "url": held["page"]["url"].as_str().unwrap_or("about:blank"),
+            "title": held["page"]["title"].as_str().unwrap_or(""),
+            "id": 1,
+        })],
+    }
+}
+
+/// A tab opened: `tab` given the next id of the browser's pages, as the daemon's mark on a page
+/// object would be.
+fn opened(tabs: &[Value], tab: &Value) -> Value {
+    let next = tabs
+        .iter()
+        .filter_map(|tab| tab["id"].as_u64())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mut tab = tab.clone();
+    tab["id"] = json!(next);
+    tab
+}
+
+/// `browser_tabs`' answer, as Playwright MCP 0.0.86 lists them: one line per tab, the current one
+/// marked.
+fn tabs_listed(held: &Value) -> Value {
+    let current = held["current"].as_u64().unwrap_or(0) as usize;
+    let lines: Vec<String> = tabs_of(held)
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let (title, url) = match index == current {
+                true => (&held["page"]["title"], &held["page"]["url"]),
+                false => (&tab["title"], &tab["url"]),
+            };
+            format!(
+                "- {index}: {}[{}]({})",
+                if index == current { "(current) " } else { "" },
+                title.as_str().unwrap_or(""),
+                url.as_str().unwrap_or("about:blank")
+            )
+        })
+        .collect();
+    text(&format!("### Result\n{}", lines.join("\n")))
 }
 
 fn page_section(held: &Value) -> String {
@@ -743,6 +900,8 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
     let mut own_size: Option<Value> = None;
     // The verbs that wait for the dialog to be gone.
     let mut stuck: Vec<Value> = Vec::new();
+    // The id of the tab a `watch` asked.
+    let mut watched: Option<Value> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(asked) = serde_json::from_str::<Value>(&line) else {
@@ -757,8 +916,30 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
             continue;
         }
         let verb = asked["verb"].as_str().unwrap_or_default().to_owned();
+        let held = read_json(&state).unwrap_or_default();
+        let tabs = tabs_of(&held);
+        // The page a `watch` asks, by its address (the one at its place when several are), held
+        // by its id as Playwright's page object is: whatever closes around it.
+        if verb == "watch" {
+            let at = asked["index"].as_u64().map(|at| at as usize);
+            let url = &asked["url"];
+            watched = at
+                .and_then(|at| tabs.get(at))
+                .filter(|tab| &tab["url"] == url)
+                .or_else(|| tabs.iter().find(|tab| &tab["url"] == url))
+                .map(|tab| tab["id"].clone());
+        }
         let mut logged = asked.clone();
         logged["event"] = json!("live_verb");
+        // The address of the page the verb reaches: the one watched for a verb that says so
+        // (none once it closed), else the page the agent acts in.
+        logged["page"] = match asked["watched"] == true {
+            true => watched
+                .as_ref()
+                .and_then(|id| tabs.iter().find(|tab| &tab["id"] == id))
+                .map_or(Value::Null, |tab| tab["url"].clone()),
+            false => held["page"]["url"].clone(),
+        };
         write_log(&log, logged);
         // As in Playwright, the page takes nothing while its dialog is open: a verb waits, stuck,
         // until it is gone.
