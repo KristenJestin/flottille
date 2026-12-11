@@ -220,6 +220,11 @@ impl CommitChecks {
         self.repositories.as_deref()
     }
 
+    /// Whether the daemon has answered the first read, with the checks or with a problem.
+    pub fn has_read(&self) -> bool {
+        self.repositories.is_some() || self.unread.is_some()
+    }
+
     fn repository(&self, path: &str) -> Option<&RepositoryChecks> {
         self.repositories
             .as_ref()?

@@ -893,8 +893,9 @@ impl ProjectSettingsPage {
         self.loaded || self.error.is_some()
     }
 
-    /// Whether the daemon has answered the lists the page asks for as it opens, with a list or
-    /// with a problem: an answer redraws the page, so the tests wait for it.
+    /// Whether the daemon has answered the reads the page asks for as it opens (the lists, the
+    /// commit checks, the programs), with an answer or with a problem: an answer redraws the page,
+    /// so the tests wait for it.
     pub fn has_read(&self, cx: &App) -> bool {
         let commands = self.commands.read(cx);
         let skills = self.skills.read(cx);
@@ -902,6 +903,8 @@ impl ProjectSettingsPage {
         let setup = self.setup.read(cx);
         let repositories = self.repositories.read(cx);
         self.has_read_settings()
+            && self.commit_checks.read(cx).has_read()
+            && self.programs.read(cx).has_read()
             && (commands.commands().is_some() || commands.problem().is_some())
             && (skills.skills().is_some() || skills.problem().is_some())
             && (tasks.tasks().is_some() || tasks.problem().is_some())

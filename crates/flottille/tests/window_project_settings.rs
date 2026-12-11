@@ -5,11 +5,15 @@
 
 use crate::common;
 
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::link::Connect;
 use flottille_window::project_settings::{ProjectSettingsPage, Reveal};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::Selection;
@@ -56,12 +60,62 @@ fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    window_on(user, Arc::new(user.connector()), cx)
+}
+
+/// The window's connection to the daemon of `user`, through a relay that answers the methods
+/// `slow` name only after `by`, as a loaded runner does. Any other request goes through at once.
+fn delayed(user: &User, slow: &'static [&'static str], by: Duration) -> Connect {
+    let real = user.connector();
+    Arc::new(move || {
+        let daemon = real()?;
+        let (window, mut relay) = UnixStream::pair()?;
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mut to_daemon, mut from_daemon, mut to_window) =
+            (daemon.try_clone()?, daemon, relay.try_clone()?);
+        let said = asked.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            while let Ok(n @ 1..) = relay.read(&mut buf) {
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if slow
+                    .iter()
+                    .any(|method| text.contains(&format!("\"{method}\"")))
+                {
+                    said.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if to_daemon.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = to_daemon.shutdown(Shutdown::Write);
+        });
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            while let Ok(n @ 1..) = from_daemon.read(&mut buf) {
+                if asked.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(by);
+                }
+                if to_window.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = to_window.shutdown(Shutdown::Both);
+        });
+        Ok(window)
+    })
+}
+
+fn window_on<'a>(
+    user: &User,
+    connect: Connect,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let env = Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(1280.), px(2400.)));
     (shell, cx)
@@ -1275,6 +1329,29 @@ fn a_project_s_workspaces_folder_is_edited_in_a_dialog(cx: &mut TestAppContext) 
     assert!(
         text.contains(&format!("workspaces_root = \"{typed}\"")),
         "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_project_s_settings_are_read_once_its_commit_checks_and_programs_are(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    // The daemon answers the two reads after the lists the page needs: a loaded runner does.
+    let connect = delayed(
+        &user,
+        &["project.commit_checks", "project.programs"],
+        Duration::from_millis(1500),
+    );
+    let (shell, cx) = window_on(&user, connect, cx);
+    let page = open_settings(&shell, "app", cx);
+    assert!(
+        page.read_with(cx, |page, cx| page.programs().read(cx).checked().is_some()),
+        "the programs are read"
+    );
+    tab(cx, "instructions");
+    assert!(
+        visible(cx, "commit-checks-pre-commit-value-app-."),
+        "the commit checks are on the Instructions tab"
     );
 }
 
