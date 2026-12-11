@@ -519,3 +519,83 @@ fn only_the_header_says_the_row_s_title(cx: &mut TestAppContext) {
     });
     assert_eq!(own.as_deref(), Some("fix the login form"));
 }
+
+/// The agent of a session titles it `Rework the login form` in its first turn, "fix the login
+/// form", as it is told to, and `Repair the login page` when the user asks it, "rename yourself",
+/// in a later turn (#1788).
+fn agent_titles(user: &User) {
+    user.fake_script(json!({"turns": [
+        {"when": "fix the login form", "do": [
+            {"mcp": {"tool": "session_title", "arguments": {"title": "Rework the login form"}}}
+        ]},
+        {"when": "rename yourself", "do": [
+            {"mcp": {"tool": "session_title", "arguments": {"title": "Repair the login page"}}}
+        ]}
+    ]}));
+}
+
+/// Sends `message` to `agent` and waits until its turn has ended.
+fn say(user: &User, agent: &str, message: &str) {
+    let turns = user.received_requests("session/prompt").len();
+    user.call("agent.send", json!({"agent": agent, "message": message}))
+        .unwrap();
+    eventually("the turn ends", || {
+        user.received_requests("session/prompt").len() > turns
+            && user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"] == "idle"
+    });
+}
+
+#[gpui_kit::test]
+fn a_title_the_agent_gives_in_its_first_turn_leaves_the_ticket_s_title_on_the_row(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    agent_titles(&user);
+    fixture(&user);
+    let login = start(&user, Some("login"), "fix the login form");
+    let late = Late::default();
+    let (shell, cx) = shown(&user, &late, &[(&login, "The login fails")], cx);
+    cx.update(|window, cx| window.click(session_id(&login), cx));
+    turn(&shell, cx);
+    settle(cx);
+
+    let shown = user.call("agent.show", json!({"agent": login})).unwrap();
+    assert_eq!(shown["agent"]["title"], "Rework the login form");
+    assert_eq!(shown["agent"]["titled_by"], "agent");
+    assert_eq!(header(cx).as_deref(), Some("The login fails"));
+    assert_eq!(
+        label(cx, session_id(&login)).as_deref(),
+        Some("The login fails")
+    );
+}
+
+#[gpui_kit::test]
+fn a_title_the_agent_gives_in_a_later_turn_replaces_the_ticket_s_title_on_the_row_and_in_the_header(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    agent_titles(&user);
+    fixture(&user);
+    let login = start(&user, Some("login"), "fix the login form");
+    let late = Late::default();
+    let (shell, cx) = shown(&user, &late, &[(&login, "The login fails")], cx);
+    cx.update(|window, cx| window.click(session_id(&login), cx));
+    turn(&shell, cx);
+    settle(cx);
+    assert_eq!(header(cx).as_deref(), Some("The login fails"));
+
+    say(&user, &login, "rename yourself");
+
+    until(&shell, cx, "a title says the new one", |cx| {
+        header(cx).as_deref() == Some("Repair the login page")
+            || label(cx, session_id(&login)).as_deref() == Some("Repair the login page")
+    });
+    assert_eq!(
+        (header(cx), label(cx, session_id(&login))),
+        (
+            Some("Repair the login page".into()),
+            Some("Repair the login page".into())
+        ),
+        "both say it in the same frame, as a rename does"
+    );
+}
