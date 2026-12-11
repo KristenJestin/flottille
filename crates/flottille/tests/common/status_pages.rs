@@ -141,6 +141,13 @@ pub fn jira_project(user: &User) -> PathBuf {
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
+    jira_tracker(user);
+    folder
+}
+
+/// The project `app`'s tracker is Jira, through the fake `acli`: it knows ABC-1, and a read of
+/// ABC-9 fails as `acli` says when Atlassian's service fails.
+pub fn jira_tracker(user: &User) {
     user.call(
         "project.set_settings",
         json!({"name": "app",
@@ -155,7 +162,6 @@ pub fn jira_project(user: &User) -> PathBuf {
             "ABC-404": "✗ Error: the work item ABC-404 does not exist",
         },
     }));
-    folder
 }
 
 /// A user whose agents are the fake agent, whose tracker is the fake `acli`, and whose daemon

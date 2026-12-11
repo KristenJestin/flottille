@@ -14,6 +14,7 @@ use crate::remote_launch::{
 use crate::remote_session_tools::{forged_tool_call, night_lead_of};
 
 use common::User;
+use common::status_pages::{self, Page, StatusPages};
 use flottille_link::{Deliver, MachineMessage};
 use serde_json::{Value, json};
 
@@ -341,6 +342,107 @@ fn a_vault_ask_made_through_a_stand_in_reminds_its_caller() {
         .unwrap();
     a_while();
     assert_eq!(prompts_with(&pc, "[flottille:unanswered]"), 1);
+}
+
+/// pc and the server linked, the server's `app` tracked in Jira through the fake `acli`, whose
+/// status page is the test's and lists an open incident; pc's root has read ABC-9 on the server,
+/// which failed as Atlassian failing, and pc is off (#1786).
+fn failed_during_an_incident() -> (Linked, StatusPages) {
+    let pages = StatusPages::start(Page::Incidents(json!([status_pages::incident(
+        "inc1",
+        "Degraded performance in EU region"
+    )])));
+    let user = server_user(None)
+        .with_fake_acli()
+        .with_env(status_pages::BASE, &pages.base)
+        .with_env(status_pages::KEEP, "300");
+    let linked = linked(user);
+    status_pages::jira_tracker(&linked.server.user);
+    // The root's project on pc tracks its tickets too: its call carries the tool.
+    let mut caller = linked.caller.clone();
+    caller["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("tickets"));
+    let answers = sent_with(
+        &linked.key,
+        &linked.server,
+        vec![forged_tool_call(
+            &linked.root,
+            &linked.night,
+            &linked.root,
+            "full",
+            "tickets",
+            json!({"action": "show", "ticket": "ABC-9"}),
+            &caller,
+        )],
+    );
+    let answer = answers[0].clone().unwrap();
+    assert!(
+        answer.to_string().contains("Atlassian reports an incident"),
+        "{answer:#}"
+    );
+    (linked, pages)
+}
+
+/// The server reads its incident as resolved.
+fn incident_resolved(server: &Machine, pages: &StatusPages) {
+    pages.set(Page::Incidents(json!([status_pages::resolved(
+        "inc1",
+        "Degraded performance in EU region"
+    )])));
+    eventually("the incident resolved on the server", || {
+        server.user.call("notifications.list", json!({})).unwrap()["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "incident" && row["resolved"] == true)
+    });
+}
+
+#[test]
+fn a_stand_in_s_call_failed_during_an_incident_wakes_its_caller_when_it_ends() {
+    let (linked, pages) = failed_during_an_incident();
+
+    incident_resolved(&linked.server, &pages);
+    eventually("the wake kept for pc", || {
+        kept_with(&linked.server, &kind("incident")) == 1
+    });
+    back_on(&linked.pc);
+
+    prompted_with(
+        &linked.pc,
+        &[
+            "[flottille:incident]",
+            "Atlassian answers again: the incident",
+            "Degraded performance in EU region",
+        ],
+    );
+}
+
+#[test]
+fn a_caller_whose_user_wrote_on_its_machine_is_not_woken_for_its_call_elsewhere() {
+    let (linked, pages) = failed_during_an_incident();
+    back_on(&linked.pc);
+
+    // The user writes to the session on its own machine: the server, where its call waits on
+    // the incident, is told, as a session of one machine forgets its wait.
+    linked
+        .pc
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": linked.root, "message": "Leave Jira, work on the docs."}),
+        )
+        .unwrap();
+    eventually("the server told", || {
+        kept_with(&linked.pc, &kind("user-wrote")) == 0
+    });
+    incident_resolved(&linked.server, &pages);
+
+    a_while();
+    assert_eq!(kept_with(&linked.server, &kind("incident")), 0);
+    assert_eq!(prompts_with(&linked.pc, "[flottille:incident]"), 0);
 }
 
 /// What a machine sends for a caller of the receiver's, by the route of what its daemon delivered
