@@ -1173,9 +1173,14 @@ fn the_large_view_of_a_background_tab_shows_that_tab_and_leaves_the_agent_s_curr
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .any(|verb| verb["verb"] == "watch" && verb["index"] == 0)
     });
-    until(&shell, cx, "that tab's first frame", |cx| {
+    // The page at the view's size: the picture fills its box.
+    until(&shell, cx, "that tab at the view's size", |cx| {
         shown.read_with(cx, |page, cx| {
-            page.browsers(cx).read(cx).live_frame().is_some()
+            let list = page.browsers(cx).read(cx);
+            match (list.live_frame(), list.live_size()) {
+                (Some(frame), Some(size)) => (frame.width, frame.height) == size,
+                _ => false,
+            }
         })
     });
     // A click in it goes to that page.
