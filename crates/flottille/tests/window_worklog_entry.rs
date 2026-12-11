@@ -333,6 +333,32 @@ fn lend_it_to_agents_too_makes_a_vault_entry_with_the_use_picked(cx: &mut TestAp
     );
 }
 
+#[gpui_kit::test]
+fn the_tracker_s_dialog_says_a_key_jira_refused(cx: &mut TestAppContext) {
+    let user = user();
+    jira(&user);
+    key(&user);
+    // Jira answered 401 to it the last time it was used.
+    user.run(&["daemon", "stop"]);
+    let mut kept = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    let mut refused = kept.feature_keys().unwrap().remove(0);
+    refused.refused = true;
+    kept.put_feature_key(&refused).unwrap();
+    drop(kept);
+    assert_eq!(keys(&user)[0]["state"], "refused");
+
+    let (shell, cx) = window(&user, cx);
+    tracker_dialog(&shell, cx);
+    until(&shell, cx, "the key's state is read", |cx| {
+        has("tracker-key-refused", cx)
+    });
+    assert_eq!(
+        label("tracker-key-refused", cx).as_deref(),
+        Some("Key: Refused by Jira")
+    );
+    assert!(!has("tracker-key-set", cx));
+}
+
 /// Opens Settings on its Vault tab, once the daemon listed the entries and the keys.
 fn open_vault(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<VaultSection> {
     cx.update(|window, cx| window.click("settings", cx));

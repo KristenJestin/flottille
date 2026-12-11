@@ -126,6 +126,8 @@ pub struct FeatureKeyRow {
     /// The vault entry the upgrade moved into it, or made it from, until the window said so.
     pub moved_from: Option<String>,
     pub made_from: Option<String>,
+    /// The vault entries the upgrade left in the vault, neither moved nor copied.
+    pub left: Vec<String>,
 }
 
 impl FeatureKeyRow {
@@ -139,6 +141,12 @@ impl FeatureKeyRow {
             project: value["setting"]["project"].as_str().map(str::to_owned),
             moved_from: text("moved_from"),
             made_from: text("made_from"),
+            left: value["left"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect(),
         }
     }
 
@@ -154,7 +162,7 @@ impl FeatureKeyRow {
     /// What the window says once after the upgrade made it from a vault entry.
     pub fn upgrade_said(&self) -> Option<String> {
         let feature = self.said.to_lowercase();
-        match (&self.moved_from, &self.made_from) {
+        let made = match (&self.moved_from, &self.made_from) {
             (Some(entry), _) => Some(format!(
                 "The vault entry {entry} is now the key of {feature}, in its settings."
             )),
@@ -163,6 +171,22 @@ impl FeatureKeyRow {
                  they are two secrets from now on."
             )),
             (None, None) => None,
+        };
+        let left = match self.left.as_slice() {
+            [] => None,
+            [one] => Some(format!(
+                "The vault entry {one} was also bound to it: it stays in the vault, bound to \
+                 nothing."
+            )),
+            more => Some(format!(
+                "The vault entries {} were also bound to it: they stay in the vault, bound to \
+                 nothing.",
+                more.join(", ")
+            )),
+        };
+        match (made, left) {
+            (Some(made), Some(left)) => Some(format!("{made} {left}")),
+            (made, left) => made.or(left),
         }
     }
 }
