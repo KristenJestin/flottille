@@ -13,9 +13,11 @@
 // and text, never code: there is no verb that runs a script, and nothing read from stdin is ever
 // evaluated. `ready` says the page's size as the helper found it; `restore` sets the size the
 // daemon gives, the page's own from before the first view (which the daemon keeps), to each page
-// the view resized. `watch` streams the page at `index` among the browser's pages (a tab, #1801),
-// and a verb's `index` plays it in that page: neither selects a tab of Playwright MCP's, whose
-// current tab stays the agent's.
+// the view resized and to each of `pages` (`{index, url}`, those an ended helper resized). `watch`
+// streams the page at `url` among the browser's pages, the one at `index` when several are (a
+// tab, #1801), and holds it: a verb that says `watched` plays in that page and no other, whatever
+// tab closes or opens meanwhile, and in none once it is closed. Neither selects a tab of
+// Playwright MCP's, whose current tab stays the agent's.
 'use strict';
 
 const { createRequire } = require('module');
@@ -59,6 +61,8 @@ async function main() {
   const resized = new Set();
   let dialog = null;
   let streaming = null;
+  // The listeners on the page streamed, taken off when the stream moves to another.
+  let listening = null;
   // The verb being played, whose `done` a dialog it opens says at once.
   let playing = null;
 
@@ -72,6 +76,10 @@ async function main() {
   async function stream(next) {
     if (streaming === next) return;
     if (streaming) await streaming.screencast.stop().catch(() => {});
+    if (listening) {
+      for (const [event, listener] of listening.listeners) listening.page.off(event, listener);
+      listening = null;
+    }
     streaming = next;
     if (dialog) closed(dialog);
     if (!next) return;
@@ -80,7 +88,7 @@ async function main() {
       say({ unsupported: true });
       process.exit(2);
     }
-    next.on('dialog', (opened) => {
+    const onDialog = (opened) => {
       dialog = opened;
       say({ dialog: { type: opened.type(), message: opened.message(), default: opened.defaultValue() } });
       // The verb that opened it is played: the page now waits for the dialog alone.
@@ -91,15 +99,24 @@ async function main() {
       // The page runs nothing while a dialog is open: this constant of the helper's own returns
       // once the dialog is gone, whoever answered it (the agent's `browser_handle_dialog` too).
       next.evaluate('0').catch(() => {}).finally(() => closed(opened));
-    });
-    next.on('filechooser', () => say({ filechooser: true }));
-    next.on('close', () => {
+    };
+    const onChooser = () => say({ filechooser: true });
+    const onClose = () => {
       if (watched === next) watched = null;
       if (streaming === next) {
         streaming = null;
         current();
       }
-    });
+    };
+    listening = {
+      page: next,
+      listeners: [
+        ['dialog', onDialog],
+        ['filechooser', onChooser],
+        ['close', onClose],
+      ],
+    };
+    for (const [event, listener] of listening.listeners) next.on(event, listener);
     await next.screencast.start({
       quality: 70,
       onFrame: ({ data, viewportWidth, viewportHeight }) => {
@@ -168,15 +185,26 @@ async function main() {
     closed(open);
   }
 
-  // The page at `index` among the browser's pages, else the one the view shows.
+  // The page at the address `url`, the one at `index` when several are; else none.
+  function found(where) {
+    if (!where || typeof where.url !== 'string') return null;
+    const pages = context.pages().filter((p) => !p.isClosed());
+    const at = typeof where.index === 'number' ? context.pages()[where.index] : null;
+    if (at && !at.isClosed() && at.url() === where.url) return at;
+    return pages.find((p) => p.url() === where.url) || null;
+  }
+
+  // The page a verb plays in: the one watched for a verb that says so (none once it closed),
+  // else the one the view shows.
   function target(asked) {
-    if (typeof asked.index !== 'number') return page;
-    return context.pages()[asked.index] || null;
+    if (asked.watched === true) return watched && !watched.isClosed() ? watched : null;
+    return page;
   }
 
   async function verb(asked) {
     if (asked.verb === 'watch') {
-      watched = target(asked);
+      watched = found(asked);
+      if (!watched) say({ error: 'the tab asked is no longer open' });
       current();
       return;
     }
@@ -184,11 +212,15 @@ async function main() {
       // No view watches any more: each page it resized gets back its own size, which the daemon
       // gives (under the browser's turn).
       const size = asked.size;
-      const pages = [...resized].filter((p) => !p.isClosed());
+      const pages = new Set([...resized].filter((p) => !p.isClosed()));
+      for (const where of Array.isArray(asked.pages) ? asked.pages : []) {
+        const each = found(where);
+        if (each) pages.add(each);
+      }
       resized.clear();
       if (!size || typeof size !== 'object') return;
-      const shown = target({});
-      for (const each of pages.length ? pages : shown ? [shown] : []) {
+      if (!pages.size && page && !page.isClosed()) pages.add(page);
+      for (const each of pages) {
         await each.setViewportSize({
           width: Math.round(number(size.width)),
           height: Math.round(number(size.height)),
@@ -197,7 +229,10 @@ async function main() {
       return;
     }
     const page = target(asked);
-    if (!page || page.isClosed()) return;
+    if (!page || page.isClosed()) {
+      if (asked.watched === true) say({ error: 'the tab the view showed is closed' });
+      return;
+    }
     const x = number(asked.x);
     const y = number(asked.y);
     switch (asked.verb) {
