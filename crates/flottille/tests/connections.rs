@@ -10319,3 +10319,73 @@ fn a_tab_keeps_its_session_across_the_browser_shown_again() {
     });
     assert_eq!(tabs_closed(&user).len(), 1);
 }
+
+#[test]
+fn a_user_s_tab_the_browser_falls_back_to_is_not_the_closing_agent_s() {
+    let user = user();
+    let (a, mcp) = tabs_ready(&user);
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["picture"].is_string()
+    });
+    // The user's tab, then the agent's help in a tab of its own, which it closes: the browser
+    // falls back to the user's.
+    a_tab_of_no_one_s(&user);
+    tabs_action(
+        &mcp,
+        json!({"action": "new", "url": "https://shop.example.com/help"}),
+    );
+    tabs_until(&user, &a, |tabs| tabs.len() == 3);
+    tabs_action(&mcp, json!({"action": "close", "index": 2}));
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 2 && tabs[1]["current"] == true
+    });
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("a's tab closed", || {
+        open_tabs(&user) == ["https://shop.example.com/basket"]
+    });
+    assert_eq!(connection(&user, "browser")["running"], true);
+}
+
+#[test]
+fn a_page_reopened_after_a_restart_keeps_every_agent_of_its_address() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (a, _mcp_a) = tabs_ready(&user);
+    // b opens the same page in a tab of its own, the current one.
+    let (b, mcp_b) = other_session(&user);
+    tabs_action(
+        &mcp_b,
+        json!({"action": "new", "url": "https://shop.example.com/products"}),
+    );
+    tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    // Shown: the browser starts again on that page alone.
+    assert_eq!(show(&user, true).unwrap()["shown"], true);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
+    assert_eq!(connection(&user, "browser")["running"], true);
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+}
+
+#[test]
+fn a_page_a_login_reopens_keeps_the_agents_of_the_page_before() {
+    let user = user();
+    let (a, _mcp_a) = tabs_ready(&user);
+    // b signs in: the browser starts again, on the page the login left.
+    let (b, mcp_b) = other_session(&user);
+    done(login(&mcp_b));
+
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
+    assert_eq!(connection(&user, "browser")["running"], true);
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+}

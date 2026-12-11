@@ -23,7 +23,8 @@
 //!   folder and linked;
 //! - `browser_run_code_unsafe` plays the daemon's three scripts: reading the session cookies
 //!   (`cookies()`) and adding them (`addCookies(…)`), each logged `state`, and reading the
-//!   page's address (`page.url()`, logged `address`); and the daemon's picture of a tab in the
+//!   page's address (`page.url()`, logged `address`); the daemon's marks (`__flottilleTab`),
+//!   with the current page's before an action (`current:`); and the daemon's picture of a tab in the
 //!   background (`pages()[<index>]`, logged `tab_shot`), a picture of its address; and the
 //!   daemon's close of the tabs of a session that ended (`const closing = [<ids>]`, logged
 //!   `tabs_closed`, `close_tabs_fail` failing it), answering how many tabs are left;
@@ -312,13 +313,17 @@ impl Playwright {
                         )))
                     }
                 } else if code.contains("__flottilleTab") {
-                    // The daemon's marks on the pages, in the list's order (#1801).
-                    let ids: Vec<Value> =
-                        tabs_of(&held).iter().map(|tab| tab["id"].clone()).collect();
-                    Some(text(&format!(
-                        "### Result\n{}",
-                        json!(json!(ids).to_string())
-                    )))
+                    // The daemon's marks on the pages, in the list's order (#1801), and before
+                    // an action the current page's (`current:`, #1846).
+                    let tabs = tabs_of(&held);
+                    let ids: Vec<Value> = tabs.iter().map(|tab| tab["id"].clone()).collect();
+                    let current = held["current"].as_u64().unwrap_or(0) as usize;
+                    let said = match code.contains("current:") {
+                        true => json!({"ids": ids,
+                            "current": tabs.get(current).map(|tab| tab["id"].clone())}),
+                        false => json!(ids),
+                    };
+                    Some(text(&format!("### Result\n{}", json!(said.to_string()))))
                 } else if let Some(at) = code.find("pages()[") {
                     // The daemon's picture of a tab in the background (#1801), never selecting
                     // it: the tab at that index of the context's pages.

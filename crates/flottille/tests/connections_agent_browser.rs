@@ -6252,8 +6252,16 @@ fn open_tab_ids(user: &User) -> Vec<String> {
     }
 }
 
-/// The tabs the daemon closed by their ids, in order.
+/// The tabs the daemon closed, each by its `t<N>` id whichever id it was asked by, in order.
 fn closed_tab_ids(user: &User) -> Vec<String> {
+    logged(user, "browser", "tab_closed")
+        .iter()
+        .map(|line| line["tabId"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// The ids the daemon asked to close, as it gave them.
+fn closes_asked(user: &User) -> Vec<String> {
     logged(user, "browser", "tab_closed")
         .iter()
         .map(|line| line["tab"].as_str().unwrap_or_default().to_owned())
@@ -6274,6 +6282,14 @@ fn an_agent_browser_session_s_tabs_close_when_it_ends_and_another_session_s_stay
     let mut closed = closed_tab_ids(&user);
     closed.sort();
     assert_eq!(closed, ["t1", "t2"], "a's two tabs, and no other");
+    // Asked by their CDP target ids, which the structured list gives.
+    assert!(
+        closes_asked(&user)
+            .iter()
+            .all(|id| id.starts_with("C0FFEE")),
+        "{:?}",
+        closes_asked(&user)
+    );
     assert_eq!(connection(&user, "browser")["running"], true);
 }
 
@@ -6293,7 +6309,10 @@ fn an_agent_browser_whose_every_tab_was_the_session_s_closes_and_its_server_stop
 #[test]
 fn an_agent_browser_tab_of_no_one_s_is_left_open_after_a_session_s_end() {
     let user = user();
-    let (a, mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
+    // A list in lines alone: the tabs are told by their `t<N>` ids.
+    let mut script = agent_browser_tabbed();
+    script["tabs_text_only"] = json!(true);
+    let (a, mcp) = tabs_ready_on(&user, &script);
     a_tab_of_no_one_s(&user);
     // The session's next action meets it there: it is not the session's.
     open_page(&mcp, None);
@@ -6301,6 +6320,7 @@ fn an_agent_browser_tab_of_no_one_s_is_left_open_after_a_session_s_end() {
     user.call("agent.stop", json!({"agent": a})).unwrap();
     eventually("a's tab closed", || open_tab_ids(&user) == ["t9"]);
     assert_eq!(closed_tab_ids(&user), ["t1"]);
+    assert_eq!(closes_asked(&user), ["t1"]);
     assert_eq!(connection(&user, "browser")["running"], true);
 }
 
@@ -6380,4 +6400,103 @@ fn an_agent_browser_whose_server_idled_still_closes_an_ended_session_s_tabs() {
             closed == ["t1", "t2"]
         },
     );
+}
+
+#[test]
+fn an_agent_browser_tab_another_session_works_in_stays_when_its_opener_ends() {
+    let user = user();
+    let (a, _mcp_a) = tabs_ready_on(&user, &agent_browser_tabbed());
+    // b works in a's tab, the active one.
+    let (b, mcp_b) = other_session(&user);
+    open_page(&mcp_b, None);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        closed_tab_ids(&user).is_empty(),
+        "{:?}",
+        closed_tab_ids(&user)
+    );
+    assert!(browser_running(&user).is_some());
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("the browser closed", || browser_running(&user).is_none());
+}
+
+#[test]
+fn an_agent_browser_agent_ended_while_its_first_action_runs_has_its_tab_closed() {
+    let user = user();
+    let mut script = agent_browser_tabbed();
+    script["answers"]["agent_browser_open"] = json!({"text": "opened", "sleep_ms": 2000});
+    browser(&user, &script, json!({}));
+    let (a, mcp) = signed_up(&user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"agent_browser_open": "passes"}}),
+    )
+    .unwrap();
+    restart(&user, "browser");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // The agent ends meanwhile: what its call answers is not this test's.
+            let _ = mcp.call(
+                "conn_browser",
+                json!({"action": "agent_browser_open",
+                    "arguments": {"url": "https://shop.example.com/"}}),
+            );
+        });
+        eventually("the browser started", || browser_running(&user).is_some());
+        user.call("agent.stop", json!({"agent": a})).unwrap();
+    });
+    eventually("its browser closed", || browser_running(&user).is_none());
+}
+
+#[test]
+fn ending_an_agent_keeps_the_server_of_another_session_s_browser() {
+    let user = user();
+    browser(&user, &agent_browser_tabbed(), json!({}));
+    let (a, mcp_a) = signed_up(&user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"agent_browser_open": "passes",
+            "agent_browser_tab_new": "passes", "agent_browser_session": "passes"}}),
+    )
+    .unwrap();
+    restart(&user, "browser");
+    open_page(&mcp_a, None);
+    server_card(&user, &a);
+    // b works in a session of agent-browser's own, another Chrome of the same server.
+    let (_b, mcp_b) = other_session(&user);
+    second_session_opened(&mcp_b);
+    done(mcp_b.call(
+        "conn_browser",
+        json!({"action": "agent_browser_tab_new",
+            "arguments": {"url": "https://shop.example.com/help", "session": "work"}}),
+    ));
+
+    // a's every tab was the server's own Chrome's: that Chrome closes, the server stays for b.
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(connection(&user, "browser")["running"], true);
+}
+
+#[test]
+fn an_idle_server_s_tabs_are_not_closed_by_starting_a_chrome_that_ended() {
+    let user = User::with_fake_agent()
+        .with_fake_agent_browser(&fake_mcp())
+        // Long enough for its actions: a released process's MCP session is revoked with it.
+        .with_env("FLOTTILLE_IDLE_RELEASE_MS", "6000")
+        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    let (a, _mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
+    eventually("the idle server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    // The user closes its window: Chrome ends, agent-browser's daemon stays.
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(800));
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(relaunches(&user), 0, "a Chrome was started to close a tab");
+    assert!(closed_tab_ids(&user).is_empty());
 }

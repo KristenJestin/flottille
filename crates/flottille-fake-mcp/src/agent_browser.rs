@@ -676,7 +676,9 @@ pub fn origin(url: &str) -> String {
 /// `AGENT_BROWSER_SOCKET_DIR`: each with an id `t<N>` never given again, the active one the page
 /// open. `agent_browser_tab_new` opens `url` in a new tab, active; `agent_browser_tab_list` lists
 /// them as agent-browser prints them (`→ [t1] <title> - <url>`, the active one marked) and in its
-/// structured answer (`response.data.tabs`, unless the script says `tabs_text_only`);
+/// structured answer (`response.data.tabs`, each with a `targetId` of its own, unless the script
+/// says `tabs_text_only`); a tab is closed by either id; a `session` has its tabs in a file of its
+/// own;
 /// `agent_browser_tab_close` closes the tab `tab` (logged `tab_closed`, `tab_close_fail` failing
 /// it). An answer's `opens_tab` (`{"url", "title"}`) opens a tab it does not make active, as a
 /// popup does. `None` for any other tool.
@@ -687,7 +689,6 @@ pub fn tabs(
     script: &Value,
     log: &Option<String>,
 ) -> Option<Value> {
-    let (file, mut held) = browser_file()?;
     let opens = answer["opens_tab"].is_object();
     let tab_tool = matches!(
         tool,
@@ -696,6 +697,11 @@ pub fn tabs(
     if !opens && !tab_tool {
         return None;
     }
+    // A session of its own (`session`) is another Chrome, whose tabs are its own file's.
+    let (file, mut held) = match arguments["session"].as_str() {
+        Some(session) => session_file(session)?,
+        None => browser_file()?,
+    };
     let mut tabs = tabs_held(&held);
     let mut active = held["active"].as_u64().unwrap_or(0) as usize;
     // The active tab is the page.
@@ -740,8 +746,9 @@ pub fn tabs(
                 .iter()
                 .enumerate()
                 .map(|(at, tab)| {
-                    json!({"tabId": tab["tabId"], "title": tab["title"], "url": tab["url"],
-                        "active": at == active})
+                    let id = tab["tabId"].as_str().unwrap_or_default();
+                    json!({"tabId": id, "targetId": target_of(id), "title": tab["title"],
+                        "url": tab["url"], "active": at == active})
                 })
                 .collect();
             let mut result = json!({"content": [{"type": "text", "text": lines.join("\n")}]});
@@ -753,11 +760,15 @@ pub fn tabs(
         }
         "agent_browser_tab_close" => {
             let asked = arguments["tab"].as_str().map(str::to_owned);
-            write_log(log, json!({"event": "tab_closed", "tab": asked}));
             let at = match &asked {
-                Some(id) => tabs.iter().position(|tab| tab["tabId"] == id.as_str()),
+                Some(id) => tabs.iter().position(|tab| names(tab, id)),
                 None => Some(active),
             };
+            write_log(
+                log,
+                json!({"event": "tab_closed", "tab": asked, "session": arguments["session"],
+                    "tabId": at.and_then(|at| tabs.get(at)).map(|tab| tab["tabId"].clone())}),
+            );
             match at.filter(|_| script["tab_close_fail"] != true) {
                 Some(at) if at < tabs.len() => {
                     let closed = tabs.remove(at);
@@ -789,6 +800,30 @@ pub fn tabs(
     result
 }
 
+/// The CDP target id agent-browser lists beside the tab `id` (`t<N>`): one of its own per tab.
+fn target_of(id: &str) -> String {
+    let number: u64 = id.trim_start_matches('t').parse().unwrap_or(0);
+    format!("C0FFEE{:026X}", number.wrapping_mul(0x9E37_79B9))
+}
+
+/// Whether `tab` is the one `id` names: its `t<N>` id or its target id.
+fn names(tab: &Value, id: &str) -> bool {
+    let own = tab["tabId"].as_str().unwrap_or_default();
+    own == id || target_of(own) == id
+}
+
+/// The file of the tabs of agent-browser's session `session` of `AGENT_BROWSER_SOCKET_DIR`, and
+/// what it holds.
+fn session_file(session: &str) -> Option<(std::path::PathBuf, Value)> {
+    let folder = std::env::var_os("AGENT_BROWSER_SOCKET_DIR")?;
+    let file = std::path::Path::new(&folder).join(format!("session-{session}.json"));
+    let held = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    Some((file, held))
+}
+
 /// The tabs `held` keeps: the page alone, `t1`, while no other was opened.
 fn tabs_held(held: &Value) -> Vec<Value> {
     match held["tabs"].as_array() {
@@ -800,7 +835,8 @@ fn tabs_held(held: &Value) -> Vec<Value> {
 }
 
 /// `agent-browser [--session <name>] tab close <id>` (#1846): the tab `id` of the browser of
-/// `AGENT_BROWSER_SOCKET_DIR` closed, logged `tab_closed` (`by`: `command`, and its `session`).
+/// `AGENT_BROWSER_SOCKET_DIR` closed, logged `tab_closed` (`by`: `command`, and its `session`);
+/// the server's own browser, ended, started again first, as any command of agent-browser's does.
 pub fn tab_closed(args: &[String], log: &Option<String>) {
     let after = |word: &str| {
         args.iter()
@@ -809,19 +845,29 @@ pub fn tab_closed(args: &[String], log: &Option<String>) {
             .cloned()
     };
     let id = after("close");
-    write_log(
-        log,
-        json!({"event": "tab_closed", "tab": id, "by": "command", "session": after("--session")}),
-    );
-    let Some((file, mut held)) = browser_file() else {
+    let session = after("--session");
+    // As every command of agent-browser's: a browser that ended starts again.
+    if session.is_none() {
+        browser(log, "tab close");
+    }
+    let held = match &session {
+        Some(session) => session_file(session),
+        None => browser_file(),
+    };
+    let Some((file, mut held)) = held else {
         return;
     };
     let mut tabs = tabs_held(&held);
     let active = held["active"].as_u64().unwrap_or(0) as usize;
-    let Some(at) = tabs
+    let at = tabs
         .iter()
-        .position(|tab| Some(tab["tabId"].as_str().unwrap_or_default()) == id.as_deref())
-    else {
+        .position(|tab| id.as_deref().is_some_and(|id| names(tab, id)));
+    write_log(
+        log,
+        json!({"event": "tab_closed", "tab": id, "by": "command", "session": session,
+            "tabId": at.and_then(|at| tabs.get(at)).map(|tab| tab["tabId"].clone())}),
+    );
+    let Some(at) = at else {
         eprintln!("✗ Tab not found");
         std::process::exit(1);
     };
