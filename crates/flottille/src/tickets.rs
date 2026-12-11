@@ -868,7 +868,7 @@ pub(crate) async fn acli(args: &[&str]) -> Result<(bool, String, String), Gh> {
         Ok(Ok(output)) => {
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             if !output.status.success() {
-                crate::incidents::failed("acli", Some(&stderr));
+                crate::incidents::failed("acli", args, Some(&stderr));
             }
             Ok((
                 output.status.success(),
@@ -878,7 +878,7 @@ pub(crate) async fn acli(args: &[&str]) -> Result<(bool, String, String), Gh> {
         }
         Ok(Err(error)) => Err(Gh::Failed(error.to_string())),
         Err(_) => {
-            crate::incidents::failed("acli", None);
+            crate::incidents::failed("acli", args, None);
             Err(Gh::Failed(forge::no_answer(ACLI_TIME)))
         }
     }

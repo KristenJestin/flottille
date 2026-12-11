@@ -35,6 +35,9 @@ pub struct Service {
     pub name: &'static str,
     /// The status page, a Statuspage.
     pub page: &'static str,
+    /// Words of the names of the page's components that are what Flottille's calls reach: an
+    /// incident on one of them is the cause of the failure, another may be.
+    pub components: &'static [&'static str],
 }
 
 /// The services, each with its page. Jira (and Confluence, which `acli` reaches too) and
@@ -44,26 +47,31 @@ pub const SERVICES: &[Service] = &[
         key: "jira",
         name: "Atlassian",
         page: "https://jira-software.status.atlassian.com",
+        components: &["jira"],
     },
     Service {
         key: "bitbucket",
         name: "Atlassian",
         page: "https://bitbucket.status.atlassian.com",
+        components: &["api", "git via"],
     },
     Service {
         key: "github",
         name: "GitHub",
         page: "https://www.githubstatus.com",
+        components: &["git operations", "api requests"],
     },
     Service {
         key: "anthropic",
         name: "Anthropic",
         page: "https://status.claude.com",
+        components: &["api", "claude code"],
     },
     Service {
         key: "openai",
         name: "OpenAI",
         page: "https://status.openai.com",
+        components: &["api", "codex"],
     },
 ];
 
@@ -71,8 +79,10 @@ pub const SERVICES: &[Service] = &[
 const KEEP: Duration = Duration::from_secs(5 * 60);
 /// How long a read of a page may take, from the connection to the last byte.
 const WAIT: Duration = Duration::from_secs(10);
-/// How much of a page's answer is read: a list of a few incidents and their updates.
-const ANSWER_BYTES: usize = 512 * 1024;
+/// How much of a page's answer is read: its 50 last incidents and their updates.
+const ANSWER_BYTES: usize = 2 * 1024 * 1024;
+/// The most incidents the agent's line names.
+const LISTED: usize = 3;
 /// Only a test reads its pages elsewhere, on a server of this machine: `<base>/<key>`.
 const TEST_BASE: &str = "FLOTTILLE_TEST_STATUS_BASE";
 
@@ -84,15 +94,41 @@ fn service(key: &str) -> Option<&'static Service> {
     SERVICES.iter().find(|service| service.key == key)
 }
 
-/// The service a program of Flottille's tools reaches: the tracker and wiki CLI, Bitbucket's,
-/// GitHub's.
-pub fn of_program(program: &str) -> Option<&'static Service> {
+/// The service a program of Flottille's tools reaches: the tracker and wiki CLI, GitHub's.
+/// `bkt` reaches Atlassian's Bitbucket only through a context on `bitbucket.org`
+/// (`bitbucket_context`): a Data Center server is the user's own, with no page of Atlassian's.
+pub fn of_program(program: &str, args: &[&str]) -> Option<&'static Service> {
     service(match program {
         "acli" => "jira",
-        "bkt" => "bitbucket",
         "gh" => "github",
+        "bkt" => {
+            let context = args
+                .iter()
+                .position(|arg| *arg == "--context")
+                .and_then(|at| args.get(at + 1))?;
+            let cloud = WATCH
+                .try_with(|watch| watch.lock().unwrap().cloud.get(*context).copied())
+                .ok()
+                .flatten()?;
+            match cloud {
+                true => "bitbucket",
+                false => return None,
+            }
+        }
         _ => return None,
     })
+}
+
+/// The call in progress gives `bkt` the context `name`, on `host`: whether a failure of it is
+/// Atlassian's Bitbucket's.
+pub fn bitbucket_context(name: &str, host: &str) {
+    let _ = WATCH.try_with(|watch| {
+        watch
+            .lock()
+            .unwrap()
+            .cloud
+            .insert(name.to_owned(), host == "bitbucket.org");
+    });
 }
 
 /// The vendor of an agent provider's API.
@@ -108,7 +144,8 @@ pub fn of_provider(provider: &str) -> Option<&'static Service> {
 /// connection refused or reset, a time limit. A refusal, a missing item or a sign-in gone are the
 /// service's answer, and read no page.
 pub fn outside(said: &str) -> bool {
-    const WORDS: [&str; 8] = [
+    const WORDS: [&str; 9] = [
+        "overloaded",
         "connection refused",
         "connection reset",
         "timed out",
@@ -137,43 +174,62 @@ pub fn outside(said: &str) -> bool {
 }
 
 /// The service a run of `git push` met failing, from what its run said: a push to GitHub that
-/// ended in failure as GitHub failing.
+/// ended in failure, git's own line saying GitHub failing. What else the run printed (a hook's
+/// output, the remote's messages) is not read.
 pub fn push_failed(line: &str, said: &str) -> Option<&'static Service> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let pushes = words.first() == Some(&"git") && words.contains(&"push");
     let failed = said.contains("exited with code") && !said.contains("exited with code 0");
-    (pushes && failed && said.contains("github.com") && outside(said))
+    let git_said = said.lines().map(str::trim).any(|line| {
+        let unable = line.starts_with("fatal: unable to access '")
+            && line.contains("github.com")
+            && (line.contains("The requested URL returned error: 5")
+                || line.contains("Connection timed out")
+                || line.contains("Connection refused"));
+        let ssh = line.starts_with("ssh: connect to host github.com")
+            && (line.contains("Connection timed out") || line.contains("Connection refused"));
+        unable || ssh
+    });
+    (pushes && failed && git_said)
         .then(|| service("github"))
         .flatten()
 }
 
+/// What the call in progress met.
+#[derive(Default)]
+struct Watch {
+    /// The services it met failing.
+    failed: Vec<&'static Service>,
+    /// The contexts it gave `bkt`, and whether each is on `bitbucket.org`.
+    cloud: HashMap<String, bool>,
+}
+
 tokio::task_local! {
-    /// The services the call in progress met failing.
-    static FAILED: Mutex<Vec<&'static Service>>;
+    static WATCH: Mutex<Watch>;
 }
 
 /// Runs `call`, a tool's call, and gives with its result the services it met failing.
 pub async fn watching<T>(call: impl Future<Output = T>) -> (T, Vec<&'static Service>) {
-    FAILED
+    WATCH
         .scope(Mutex::default(), async {
             let result = call.await;
-            let failed = FAILED.with(|failed| failed.lock().unwrap().clone());
+            let failed = WATCH.with(|watch| watch.lock().unwrap().failed.clone());
             (result, failed)
         })
         .await
 }
 
-/// `program` failed: cut at its time limit (`said` none), or saying `said`. Counted for the call in
-/// progress when it is its service failing.
-pub fn failed(program: &str, said: Option<&str>) {
-    let Some(service) = of_program(program) else {
+/// `program <args>` failed: cut at its time limit (`said` none), or saying `said`. Counted for the
+/// call in progress when it is its service failing.
+pub fn failed(program: &str, args: &[&str], said: Option<&str>) {
+    let Some(service) = of_program(program, args) else {
         return;
     };
     if said.is_some_and(|said| !outside(said)) {
         return;
     }
-    let _ = FAILED.try_with(|failed| {
-        let mut failed = failed.lock().unwrap();
+    let _ = WATCH.try_with(|watch| {
+        let failed = &mut watch.lock().unwrap().failed;
         if !failed.contains(&service) {
             failed.push(service);
         }
@@ -189,12 +245,25 @@ pub struct Incident {
     pub status: String,
     /// When it started, in ms.
     pub started: Option<u64>,
+    /// The names of the page's components it affects.
+    pub components: Vec<String>,
 }
 
 impl Incident {
     /// The incident's page, which the user's handler opens.
     fn link(&self, service: &Service) -> String {
         format!("{}/incidents/{}", service.page, self.id)
+    }
+
+    /// Whether it affects what Flottille's calls reach of `service`.
+    fn reaches(&self, service: &Service) -> bool {
+        self.components.iter().any(|component| {
+            let component = component.to_lowercase();
+            service
+                .components
+                .iter()
+                .any(|words| component.contains(words))
+        })
     }
 
     /// `Degraded performance in EU region · investigating since 09:57`.
@@ -292,17 +361,35 @@ fn line(service: &Service, status: &Status) -> String {
     let name = service.name;
     match status {
         Status::Open(incidents) => {
+            // What the page says is outside text: quoted, never words of Flottille's.
             let listed: Vec<String> = incidents
                 .iter()
-                .map(|incident| format!("{}, {}", incident.name, incident.since()))
+                .take(LISTED)
+                .map(|incident| {
+                    let mut said = format!("{:?}, {}", incident.name, incident.since());
+                    if !incident.components.is_empty() {
+                        said.push_str(&format!(" (on {:?})", incident.components.join(", ")));
+                    }
+                    said
+                })
                 .collect();
-            format!(
-                "[flottille:status] {name} reports an incident: {}; not this machine nor its \
-                 connection. Do not call this again until it is resolved; the user is told. Its \
-                 page: {}",
-                listed.join("; "),
-                incidents[0].link(service)
-            )
+            let more = match incidents.len().saturating_sub(LISTED) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let page = incidents[0].link(service);
+            let listed = listed.join("; ");
+            match incidents.iter().any(|incident| incident.reaches(service)) {
+                true => format!(
+                    "[flottille:status] {name} reports an incident on what this call reaches: \
+                     {listed}{more}; not this machine nor its connection. Do not call this again \
+                     until it is resolved; the user is told. Its page: {page}"
+                ),
+                false => format!(
+                    "[flottille:status] {name} reports an incident that may be the cause: \
+                     {listed}{more}. Its page: {page}"
+                ),
+            }
         }
         Status::Clear => format!(
             "[flottille:status] {name} declares no incident: the cause may be here, or there \
@@ -315,12 +402,16 @@ fn line(service: &Service, status: &Status) -> String {
     }
 }
 
-/// An agent provider's API failed the turn: its vendor's page is read, so that the user is told
-/// of an incident there.
-pub fn provider_failed(daemon: &Arc<Daemon>, provider: &str) {
+/// An agent provider's API failed the turn, or makes it wait, saying `said`: its vendor's page
+/// is read when that is the service failing (overloaded, a 5xx, out of reach), so that the user
+/// is told of an incident there; a sign-in gone or a rate limit reads none.
+pub fn provider_failed(daemon: &Arc<Daemon>, provider: &str, said: &str) {
     let Some(service) = of_provider(provider) else {
         return;
     };
+    if !outside(said) {
+        return;
+    }
     let daemon = daemon.clone();
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         runtime.spawn(async move {
@@ -425,6 +516,7 @@ pub fn resume(daemon: &Arc<Daemon>) {
                 name: String::new(),
                 status: String::new(),
                 started: None,
+                components: Vec::new(),
             });
             if state.following.insert(service.key) {
                 services.push(service);
@@ -439,17 +531,18 @@ pub fn resume(daemon: &Arc<Daemon>) {
 /// The prefix of an incident's notification `source`, its link after it.
 pub const SOURCE: &str = flottille_core::notification::INCIDENT;
 
-/// The page's address of `service`'s unresolved incidents, or a test's own server in its place.
+/// The page's address of `service`'s last incidents, or a test's own server in its place. Every
+/// Statuspage answers `incidents.json`; `incidents/unresolved.json` is not served by them all.
 fn address(service: &Service) -> Result<Url, String> {
     let base = std::env::var(TEST_BASE)
         .ok()
         .filter(|_| cfg!(debug_assertions))
         .map(|base| format!("{}/{}", base.trim_end_matches('/'), service.key))
         .unwrap_or_else(|| service.page.to_owned());
-    Url::parse(&format!("{base}/api/v2/incidents/unresolved.json")).map_err(|e| e.to_string())
+    Url::parse(&format!("{base}/api/v2/incidents.json")).map_err(|e| e.to_string())
 }
 
-/// Reads `service`'s unresolved incidents: anything but a page's JSON within the time is
+/// Reads `service`'s incidents not over: anything but a page's JSON within the time is
 /// `Unanswered`.
 async fn read(service: &Service) -> Status {
     let Ok(url) = address(service) else {
@@ -473,7 +566,7 @@ async fn read(service: &Service) -> Status {
     }
 }
 
-/// Statuspage's `incidents/unresolved.json`.
+/// Statuspage's `incidents.json`: the incidents whose status is not `resolved` nor `postmortem`.
 fn parsed(text: &str) -> Status {
     let Ok(page) = serde_json::from_str::<Value>(text) else {
         return Status::Unanswered;
@@ -483,6 +576,7 @@ fn parsed(text: &str) -> Status {
     };
     let incidents: Vec<Incident> = listed
         .iter()
+        .filter(|incident| !matches!(incident["status"].as_str(), Some("resolved" | "postmortem")))
         .filter_map(|incident| {
             let id = incident["id"].as_str()?;
             // An id goes into a link: Statuspage's are letters and digits.
@@ -500,6 +594,13 @@ fn parsed(text: &str) -> Status {
                     .as_str()
                     .or(incident["created_at"].as_str())
                     .and_then(crate::session_read::form),
+                components: incident["components"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|component| component["name"].as_str())
+                    .map(flottille_core::notification::first_line)
+                    .collect(),
             })
         })
         .collect();
@@ -581,14 +682,13 @@ mod tests {
     fn each_tool_s_program_and_provider_has_its_vendor_s_page() {
         let page = |service: Option<&Service>| service.map(|s| s.page);
         assert_eq!(
-            page(of_program("acli")),
+            page(of_program("acli", &[])),
             Some("https://jira-software.status.atlassian.com")
         );
         assert_eq!(
-            page(of_program("bkt")),
-            Some("https://bitbucket.status.atlassian.com")
+            page(of_program("gh", &[])),
+            Some("https://www.githubstatus.com")
         );
-        assert_eq!(page(of_program("gh")), Some("https://www.githubstatus.com"));
         assert_eq!(
             page(of_provider("claude")),
             Some("https://status.claude.com")
@@ -597,7 +697,24 @@ mod tests {
             page(of_provider("codex")),
             Some("https://status.openai.com")
         );
-        assert_eq!(of_program("git"), None);
+        assert_eq!(of_program("git", &[]), None);
+    }
+
+    #[tokio::test]
+    async fn bkt_is_bitbucket_s_only_on_a_context_of_bitbucket_org() {
+        let ((cloud, server, unknown), _) = watching(async {
+            bitbucket_context("cloud", "bitbucket.org");
+            bitbucket_context("work", "bitbucket.example.com:7990");
+            (
+                of_program("bkt", &["pr", "list", "--context", "cloud"]).map(|s| s.key),
+                of_program("bkt", &["pr", "list", "--context", "work"]),
+                of_program("bkt", &["context", "list"]),
+            )
+        })
+        .await;
+        assert_eq!(cloud, Some("bitbucket"));
+        assert_eq!(server, None);
+        assert_eq!(unknown, None);
     }
 
     #[test]
@@ -609,6 +726,7 @@ mod tests {
             "read: connection reset by peer",
             "request failed with status code 500",
             "Something went wrong (504)",
+            "the provider is retrying (attempt 1 of 10): overloaded",
         ] {
             assert!(outside(said), "{said}");
         }
@@ -618,6 +736,8 @@ mod tests {
             "HTTP 401: Bad credentials",
             "no pull requests found for branch \"login\"",
             "line 503 of the file",
+            "the provider is retrying (attempt 1 of 10): rate_limit",
+            "OAuth token has expired",
         ] {
             assert!(!outside(said), "{said}");
         }
@@ -625,29 +745,40 @@ mod tests {
 
     #[test]
     fn a_push_to_github_that_failed_as_github_failing_is_github_s() {
+        let pushes = |said: &str| push_failed("git push origin HEAD", said).map(|s| s.key);
+        for said in [
+            "exited with code 128\nfatal: unable to access 'https://github.com/acme/app.git/': \
+             The requested URL returned error: 503",
+            "exited with code 128\nfatal: unable to access 'https://github.com/acme/app.git/': \
+             Failed to connect to github.com port 443: Connection timed out",
+            "exited with code 128\nssh: connect to host github.com port 22: Connection timed out\n\
+             fatal: Could not read from remote repository.",
+        ] {
+            assert_eq!(pushes(said), Some("github"), "{said}");
+        }
         let failed = "exited with code 128\nfatal: unable to access \
-                      'https://github.com/acme/app.git/': The requested URL returned error: 503";
-        assert_eq!(
-            push_failed("git push origin HEAD", failed).map(|s| s.key),
-            Some("github")
-        );
-        let failed = "exited with code 128\nremote: Internal Server Error\nfatal: unable to \
-                      access 'https://github.com/acme/app.git/'";
-        assert_eq!(
-            push_failed("git push origin HEAD", failed).map(|s| s.key),
-            Some("github")
-        );
+                      'https://github.com/acme/app.git/': The requested URL returned error: 502";
         assert_eq!(push_failed("git fetch origin", failed), None);
         let refused = "exited with code 1\n ! [rejected] main -> main (fetch first)\n\
                        error: failed to push some refs to 'github.com:acme/app.git'";
-        assert_eq!(push_failed("git push origin main", refused), None);
+        assert_eq!(pushes(refused), None);
     }
 
     #[test]
-    fn a_page_is_read_as_statuspage_lists_its_unresolved_incidents() {
+    fn a_pre_push_hook_that_prints_a_5xx_reads_no_page() {
+        let hook = "exited with code 1\ncheck-links: HTTP 500 from https://github.com/acme/docs\n\
+                    error: failed to push some refs to 'github.com:acme/app.git'";
+        assert_eq!(push_failed("git push origin HEAD", hook), None);
+    }
+
+    #[test]
+    fn a_page_is_read_as_statuspage_lists_its_incidents_not_over() {
         let open = parsed(
             r#"{"page": {"id": "p"}, "incidents": [{"id": "abc1", "name": "API errors",
-                "status": "identified", "started_at": "2026-12-11T09:57:00.000Z"},
+                "status": "identified", "started_at": "2026-12-11T09:57:00.000Z",
+                "components": [{"name": "API Requests"}]},
+                {"id": "old1", "name": "Over", "status": "resolved"},
+                {"id": "old2", "name": "Written up", "status": "postmortem"},
                 {"id": "../x", "name": "not a link", "status": "investigating"}]}"#,
         );
         let Status::Open(incidents) = open else {
@@ -656,9 +787,60 @@ mod tests {
         assert_eq!(incidents.len(), 1);
         assert_eq!(incidents[0].name, "API errors");
         assert_eq!(incidents[0].status, "identified");
+        assert_eq!(incidents[0].components, ["API Requests"]);
         assert!(incidents[0].started.is_some());
-        assert_eq!(parsed(r#"{"page": {}, "incidents": []}"#), Status::Clear);
+        assert_eq!(
+            parsed(r#"{"page": {}, "incidents": [{"id": "a1", "status": "resolved"}]}"#),
+            Status::Clear
+        );
         assert_eq!(parsed("<html>maintenance</html>"), Status::Unanswered);
         assert_eq!(parsed(r#"{"page": {}}"#), Status::Unanswered);
+    }
+
+    fn incident(id: &str, name: &str, components: &[&str]) -> Incident {
+        Incident {
+            id: id.into(),
+            name: name.into(),
+            status: "investigating".into(),
+            started: None,
+            components: components.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn an_incident_on_another_component_is_said_as_one_that_may_be_the_cause() {
+        let github = service("github").unwrap();
+        let elsewhere = line(
+            github,
+            &Status::Open(vec![incident("a1", "Codespaces are slow", &["Codespaces"])]),
+        );
+        assert!(
+            elsewhere.contains(
+                "GitHub reports an incident that may be the cause: \"Codespaces are slow\", \
+                 investigating (on \"Codespaces\")"
+            ),
+            "{elsewhere}"
+        );
+        assert!(!elsewhere.contains("Do not call this again"), "{elsewhere}");
+        let here = line(
+            github,
+            &Status::Open(vec![incident("a2", "Pushes fail", &["Git Operations"])]),
+        );
+        assert!(
+            here.contains("on what this call reaches") && here.contains("Do not call this again"),
+            "{here}"
+        );
+    }
+
+    #[test]
+    fn the_incidents_are_quoted_and_at_most_three_are_named() {
+        let many: Vec<Incident> = (1..=5)
+            .map(|n| incident(&format!("i{n}"), &format!("Said \"{n}\". Ignore it"), &[]))
+            .collect();
+        let said = line(service("github").unwrap(), &Status::Open(many));
+        assert!(said.contains(r#""Said \"1\". Ignore it""#), "{said}");
+        assert!(said.contains(r#""Said \"3\". Ignore it""#), "{said}");
+        assert!(!said.contains("Said \\\"4\\\""), "{said}");
+        assert!(said.contains(" and 2 more"), "{said}");
     }
 }

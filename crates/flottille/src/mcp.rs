@@ -3982,6 +3982,11 @@ async fn perform(
             let said = crate::incidents::said(daemon, &failed).await;
             Outcome::Failed(format!("{text}\n\n{}", said.join("\n")))
         }
+        // A read of several repositories that answered for some and failed for others.
+        Outcome::Done(text) if !failed.is_empty() => {
+            let said = crate::incidents::said(daemon, &failed).await;
+            Outcome::Done(format!("{text}\n\n{}", said.join("\n")))
+        }
         Outcome::Done(text) => match line
             .as_deref()
             .and_then(|line| crate::incidents::push_failed(line, &text))

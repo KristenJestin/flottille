@@ -1000,7 +1000,7 @@ async fn run_within(
         Ok(Ok(output)) => {
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             if !output.status.success() {
-                crate::incidents::failed(program, Some(&stderr));
+                crate::incidents::failed(program, args, Some(&stderr));
             }
             Ok(Some((
                 output.status.success(),
@@ -1010,7 +1010,7 @@ async fn run_within(
         }
         Ok(Err(error)) => Err(Gh::Failed(error.to_string())),
         Err(_) => {
-            crate::incidents::failed(program, None);
+            crate::incidents::failed(program, args, None);
             Ok(None)
         }
     }
