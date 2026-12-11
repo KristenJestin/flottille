@@ -285,3 +285,87 @@ fn two_clients_see_the_same_read_state(first: &mut TestAppContext, second: &mut 
         bell_count(&two, cx) == 0
     });
 }
+
+/// What the window opens with the system's handler, recorded instead of opened.
+fn recording_opener(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>> {
+    let opened: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>> = Default::default();
+    let given = opened.clone();
+    shell.update(cx, |s, _| {
+        s.set_opener(std::sync::Arc::new(move |path: &std::path::Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    opened
+}
+
+#[gpui_kit::test]
+fn an_incident_is_told_opens_its_status_page_and_says_when_it_is_resolved(cx: &mut TestAppContext) {
+    use common::status_pages::{KEEP, Page, StatusPages, incident, jira_project};
+    let pages = StatusPages::start(Page::Incidents(json!([incident(
+        "inc1",
+        "Degraded performance in EU region"
+    )])));
+    let user = common::status_pages::user(&pages).with_env(KEEP, "300");
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    jira_project(&user);
+    let opened = user.received_requests("session/new").len();
+    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = common::mcp::server_of(&user, opened);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    let (shell, cx) = window(&user, cx);
+    let opener = recording_opener(&shell, cx);
+
+    mcp.call("tickets", json!({"action": "show", "ticket": "ABC-9"}));
+
+    until(&shell, cx, "the bell counts the incident", |cx| {
+        bell_said(&shell, cx)
+            .iter()
+            .any(|(said, _, _)| said == "Atlassian reports an incident")
+    });
+    let (_, detail, _) = bell_said(&shell, cx)
+        .into_iter()
+        .find(|(said, _, _)| said == "Atlassian reports an incident")
+        .unwrap();
+    assert!(
+        detail.starts_with("Degraded performance in EU region · investigating since "),
+        "{detail}"
+    );
+    let key = shell.read_with(cx, |s, _| {
+        s.snapshot()
+            .bell
+            .iter()
+            .find(|item| item.kind == "incident")
+            .unwrap()
+            .key
+            .clone()
+    });
+    cx.update(|window, cx| window.click("bell", cx));
+    settle(cx);
+
+    cx.update(|window, cx| window.click(format!("bell-{key}"), cx));
+    settle(cx);
+
+    assert_eq!(
+        opener.lock().unwrap().clone(),
+        [std::path::PathBuf::from(
+            "https://jira-software.status.atlassian.com/incidents/inc1"
+        )]
+    );
+    eventually("the daemon has it read", || {
+        rows(&user)
+            .iter()
+            .any(|row| row["kind"] == "incident" && row["read_at"].is_number())
+    });
+
+    pages.set(Page::Incidents(json!([])));
+
+    until(&shell, cx, "the row says the incident is resolved", |cx| {
+        bell_said(&shell, cx)
+            .iter()
+            .any(|(said, _, _)| said == "Atlassian's incident is resolved")
+    });
+}

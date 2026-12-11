@@ -48,7 +48,14 @@ pub struct Notification {
     /// answers from the row, never another request of the same session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<u64>,
+    /// For an outside service's incident, its page on the service's status page (its `source`):
+    /// what a client opens with the system's handler.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
+
+/// The prefix of an incident's `source`, its link after it.
+pub const INCIDENT: &str = "incident:";
 
 /// A notification about to be kept: the store gives its id.
 #[derive(Clone, Debug, PartialEq)]

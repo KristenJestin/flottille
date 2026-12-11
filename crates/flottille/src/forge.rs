@@ -997,13 +997,22 @@ async fn run_within(
     let waited = tokio::time::timeout(time, child.wait_with_output()).await;
     Reads::ran(started.elapsed());
     match waited {
-        Ok(Ok(output)) => Ok(Some((
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ))),
+        Ok(Ok(output)) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            if !output.status.success() {
+                crate::incidents::failed(program, args, Some(&stderr));
+            }
+            Ok(Some((
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr,
+            )))
+        }
         Ok(Err(error)) => Err(Gh::Failed(error.to_string())),
-        Err(_) => Ok(None),
+        Err(_) => {
+            crate::incidents::failed(program, args, None);
+            Ok(None)
+        }
     }
 }
 

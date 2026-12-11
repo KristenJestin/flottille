@@ -27,7 +27,8 @@ const LAST: usize = 100;
 
 /// The events the centre makes rows of, or resolves them with: a request held for the user and
 /// its answer, a question and what answers it, a report, a failure, a pause, a vault entry asked
-/// for, what the daemon says of a run's agent folders and of a message dropped.
+/// for, what the daemon says of a run's agent folders and of a message dropped, an outside
+/// service's incident and its end.
 const EVENTS: &[&str] = &[
     "approval.requested",
     "approval.forwarded",
@@ -48,6 +49,8 @@ const EVENTS: &[&str] = &[
     "run.agent_folders_put_back",
     "remote.delivery_dropped",
     "routine.ran",
+    "incident.opened",
+    "incident.resolved",
 ];
 
 #[derive(Default, Deserialize)]
@@ -663,6 +666,33 @@ fn note(
                 _ => Vec::new(),
             }
         }
+        // An outside service's incident: the user is told while it is open, and its row is
+        // resolved when the page says it is over.
+        "incident.opened" => add(
+            daemon,
+            event,
+            "incident",
+            format!(
+                "{}{}",
+                crate::incidents::SOURCE,
+                data["incident"]["link"].as_str().unwrap_or_default()
+            ),
+            None,
+            format!(
+                "{} reports an incident",
+                data["name"].as_str().unwrap_or_default()
+            ),
+            notification::excerpt(data["incident"]["excerpt"].as_str().unwrap_or_default()),
+        )?,
+        "incident.resolved" => resolve(
+            daemon,
+            &format!(
+                "{}{}",
+                crate::incidents::SOURCE,
+                data["incident"]["link"].as_str().unwrap_or_default()
+            ),
+            event.at,
+        )?,
         "agent.tool_served" => match notification::forged(event) {
             Some(forged) => add(
                 daemon,

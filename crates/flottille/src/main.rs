@@ -56,6 +56,7 @@ mod import_command;
 mod inactive;
 mod inbox;
 mod inbox_command;
+mod incidents;
 mod items;
 mod judge;
 mod landlock;
