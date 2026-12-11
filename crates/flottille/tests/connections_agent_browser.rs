@@ -4701,6 +4701,18 @@ fn browser_running(user: &User) -> Option<Value> {
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
+/// A tab the browser opened alone (#1846), `t9`, beside the agent's `t1`: no session's end closes
+/// it, so the browser stays until its server idles.
+fn a_tab_of_no_one_s(user: &User) {
+    let file = socket_folder(user).unwrap().join("browser.json");
+    let mut held = browser_running(user).unwrap();
+    held["tabs"] = json!([
+        {"tabId": "t1", "url": held["page"]["url"], "title": held["page"]["title"]},
+        {"tabId": "t9", "url": "https://shop.example.com/help", "title": "Help · Invented shop"}]);
+    held["next_tab"] = json!(9);
+    std::fs::write(&file, held.to_string()).unwrap();
+}
+
 /// The folder `AGENT_BROWSER_SOCKET_DIR` names for the connection `browser`: the one folder of its
 /// vault folder, of a name no one can guess.
 fn socket_folder(user: &User) -> Option<PathBuf> {
@@ -4792,6 +4804,7 @@ fn a_browser_that_outlives_its_idle_server_keeps_its_display_folder() {
     let folder = display_folder(&user);
     assert!(folder.is_some());
     // No session runs: the server stops when it has idled; the browser is not closed.
+    a_tab_of_no_one_s(&user);
     user.call("agent.stop", json!({"agent": id})).unwrap();
     eventually("the idle server stops", || {
         connection(&user, "browser")["running"] == false
@@ -5617,6 +5630,7 @@ fn a_shown_browser_closed_after_its_server_idled_ends_for_the_agent() {
         server_card(&user, &id)["shown"] == true
     });
     // No session runs: the server stops when it has idled; the browser and its card do not.
+    a_tab_of_no_one_s(&user);
     user.call("agent.stop", json!({"agent": id})).unwrap();
     eventually("the idle server stops", || {
         connection(&user, "browser")["running"] == false
@@ -5752,6 +5766,7 @@ fn hiding_a_closed_window_after_its_server_idled_starts_no_server() {
     eventually("the card says shown", || {
         server_card(&user, &id)["shown"] == true
     });
+    a_tab_of_no_one_s(&user);
     user.call("agent.stop", json!({"agent": id})).unwrap();
     eventually("the idle server stops", || {
         connection(&user, "browser")["running"] == false
@@ -5909,6 +5924,9 @@ fn no_port_of_agent_browser_is_opened() {
         "agent_browser_screenshot",
         "agent_browser_state_save",
         "agent_browser_state_load",
+        // Which tabs an action opened, and the close of an ended agent's (#1846).
+        "agent_browser_tab_list",
+        "agent_browser_tab_close",
     ];
     for line in logged(&user, "browser", "call") {
         let tool = line["tool"].as_str().unwrap();
@@ -6266,14 +6284,7 @@ fn an_agent_browser_whose_every_tab_was_the_session_s_closes_and_its_server_stop
 fn an_agent_browser_tab_of_no_one_s_is_left_open_after_a_session_s_end() {
     let user = user();
     let (a, mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
-    // A tab the browser opened alone, no call of a session's running.
-    let file = socket_folder(&user).unwrap().join("browser.json");
-    let mut held = browser_running(&user).unwrap();
-    held["tabs"] = json!([
-        {"tabId": "t1", "url": held["page"]["url"], "title": held["page"]["title"]},
-        {"tabId": "t9", "url": "https://shop.example.com/help", "title": "Help · Invented shop"}]);
-    held["next_tab"] = json!(9);
-    std::fs::write(&file, held.to_string()).unwrap();
+    a_tab_of_no_one_s(&user);
     // The session's next action meets it there: it is not the session's.
     open_page(&mcp, None);
 

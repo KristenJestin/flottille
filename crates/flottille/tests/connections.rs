@@ -4801,6 +4801,29 @@ fn browser_running(user: &User) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(state).ok()?).ok()
 }
 
+/// A tab the browser opened alone (#1846), beside the agent's: no session's end closes it, so the
+/// browser stays until its server idles.
+fn a_tab_of_no_one_s(user: &User) {
+    let state = last_browser(user).unwrap()["state_file"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut held = browser_running(user).unwrap();
+    let mut tabs = held["tabs"].as_array().cloned().unwrap_or_else(|| {
+        vec![json!({"url": held["page"]["url"], "title": held["page"]["title"], "id": 1})]
+    });
+    let next = tabs
+        .iter()
+        .filter_map(|tab| tab["id"].as_u64())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    tabs.push(json!({"url": "https://shop.example.com/basket",
+        "title": "Basket · Invented shop", "id": next}));
+    held["tabs"] = json!(tabs);
+    std::fs::write(&state, held.to_string()).unwrap();
+}
+
 /// The user closes the shown window of the browser: Chrome ends, Playwright's server stays. Once
 /// the watch saw it run: a browser never seen is never said ended.
 fn window_closed_by_the_user(user: &User) {
@@ -8890,6 +8913,7 @@ fn a_shown_browser_whose_server_idled_ends_for_the_agent() {
     eventually("the card says shown", || {
         server_card(&user, &id)["shown"] == true
     });
+    a_tab_of_no_one_s(&user);
     user.call("agent.stop", json!({"agent": id})).unwrap();
     eventually("the idle server stops", || {
         connection(&user, "browser")["running"] == false
@@ -9131,6 +9155,7 @@ fn hiding_a_shown_browser_after_its_server_idled_starts_no_server() {
     eventually("the card says shown", || {
         server_card(&user, &id)["shown"] == true
     });
+    a_tab_of_no_one_s(&user);
     user.call("agent.stop", json!({"agent": id})).unwrap();
     eventually("the idle server stops", || {
         connection(&user, "browser")["running"] == false
@@ -10182,17 +10207,7 @@ fn a_tab_with_no_recorded_owner_is_left_open_and_the_idle_rule_still_stops_the_s
     user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
     let (a, mcp_a) = tabs_ready(&user);
     tabs_until(&user, &a, |tabs| tabs.len() == 1);
-    // A tab the browser opened alone, no call of a session's running.
-    let state = last_browser(&user).unwrap()["state_file"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut held = browser_running(&user).unwrap();
-    let mut tabs = held["tabs"].as_array().cloned().unwrap();
-    tabs.push(json!({"url": "https://shop.example.com/basket",
-        "title": "Basket · Invented shop", "id": 2}));
-    held["tabs"] = json!(tabs);
-    std::fs::write(&state, held.to_string()).unwrap();
+    a_tab_of_no_one_s(&user);
     // The session's next action meets it there: it is not the session's.
     open_page(&mcp_a, None);
     tabs_until(&user, &a, |tabs| tabs.len() == 2);

@@ -773,6 +773,10 @@ pub fn tabs(
         }
         _ => None,
     };
+    // A list changes nothing: the browser's file stays as it was.
+    if tool == "agent_browser_tab_list" && !opens {
+        return result;
+    }
     if let Some(tab) = tabs.get(active) {
         held["page"] = json!({"url": tab["url"], "title": tab["title"]});
     }
