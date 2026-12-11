@@ -37,6 +37,8 @@ mod developer_reports;
 mod fake_records;
 #[path = "../families.rs"]
 mod families;
+#[path = "../gradle_downloads.rs"]
+mod gradle_downloads;
 #[path = "../images.rs"]
 mod images;
 #[path = "../inline_pictures.rs"]
