@@ -682,14 +682,19 @@ jobs:
         with:
           path: ~/.gradle/caches/modules-2
           key: gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.sh') }}
-          restore-keys: gradle-
+          restore-keys: |
+            gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.sh') }}-
+            gradle-
       - run: apps/android/ci.sh
+      # Saved even when the build failed, on a 429 above all: what was downloaded once is kept, and
+      # the next run starts from it. A cache is immutable once saved, so the key carries the run's
+      # id: the partial save of a failed run does not keep the name from a complete one.
       - uses: actions/cache/save@v4
-        if: github.event_name != 'pull_request'
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         continue-on-error: true
         with:
           path: ~/.gradle/caches/modules-2
-          key: gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.sh') }}
+          key: gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.sh') }}-${{ github.run_id }}
       # The APK (`docs/releases.md`, "The version"), on every pull request that touches the app and
       # every push, for every channel: the version of `tools/version.sh`. This job runs the
       # branch's own code and holds no secret: the APK it builds is unsigned, and a copy of it is

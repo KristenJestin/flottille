@@ -268,7 +268,10 @@ The jobs of the whole suite's run:
   any test, and every test task reads it from there with `robolectric.offline=true`: a test that
   needs a jar it was not given fails, it never goes to the network. Gradle's downloads
   (`~/.gradle/caches/modules-2`) are kept from one run to the next: Maven Central answers a jar
-  fetched on every run with 429, Too Many Requests.
+  fetched on every run with 429, Too Many Requests. The cache is saved even when the build failed
+  (a key with the run's id: a saved cache never changes), `settings.gradle.kts` reads Google's
+  mirror of Maven Central before Maven Central, and `gradle.properties` has Gradle retry a
+  download.
 - **`verify`**, the required check, always concludes. On a push it fails unless `check`,
   `build-tests`, `doc-tests` and every partition passed; on a pull request, unless `check`,
   `guards` and `test-selected` did (`test-selected` skipped, for a pull request that selects nothing, is a
