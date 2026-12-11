@@ -2189,10 +2189,20 @@ of the browser's (it has none), and nothing of the window reaches the page.
   changes or closes (`docs/protocol.md`, `connection.browsers`). Each root's line of `agent.list`
   counts those of its session (`browsers`), which another machine's ghost carries as it carries
   the rest of the line.
+- **A card per tab** (#1801). Whether the agent opened another browser or another tab of the same
+  one, every page it has open is seen: a card lists its browser's **tabs**, in the browser's
+  order, each with its own title, address, picture and `after <action> · time`, the one the agent
+  acts in marked `current`; the card's own title, address and picture are the current tab's (what
+  a machine of before reads). Playwright MCP numbers its tabs by their place, which moves when one
+  before closes, so the daemon gives each an id of its own, kept while it is open: with as many
+  tabs as at the last look each is the one at its place (one at another address navigated), with
+  fewer the ones that closed are those whose address no tab at their place has, with more the new
+  ones are past the end, where Playwright adds them. A tab's picture is refreshed after an action
+  in it (the agent's current tab); a tab that navigated drops the picture of its last page.
 - **The daemon looks itself**, after each of the agent's actions of the server, once the agent
   has its answer and under the same turn (no other call meets it), through the server it already
-  drives: `browser_tabs` with `list` (the page's address and title) and `browser_take_screenshot`
-  with no file name, at once, once the page settled: its load done, then a quiet moment (300 ms
+  drives: `browser_tabs` with `list` (every tab's address and title, the current one marked) and
+  `browser_take_screenshot` with no file name (the current tab), at once, once the page settled: its load done, then a quiet moment (300 ms
   with nothing of the page changing, two seconds at most), waited by the daemon's own
   `browser_run_code_unsafe` after the agent has its answer (#1799), with timers alone (a shown
   window minimized or covered yields no frame), five seconds at most. A picture of one colour, a
@@ -2201,7 +2211,11 @@ of the browser's (it has none), and nothing of the window reaches the page.
   once. Only at a browser that runs: Chrome runs on its profile (below).
   Playwright starts a new browser at its next call, so a look, or the window's refresh, at one the
   user closed would open it again; none is sent, and no card is made of a browser that does not
-  run. A picture the same as the last is no change, the daemon compares them itself. The
+  run. A tab in the background that has no picture yet (one a link opened, which Playwright MCP
+  does not select) is pictured once, in the same look, by the daemon's own
+  `browser_run_code_unsafe` on that page of the context (`page.context().pages()[<its place>]`,
+  `screenshot` at the CSS pixels' scale): never by selecting it, so the agent's current tab, and
+  where its next action goes, stay as they were. A picture the same as the last is no change, the daemon compares them itself. The
   full-sized picture Playwright writes to the vault folder's `output/` for the look is removed once
   the small one is made. It makes the picture a JPEG 480 pixels wide at most (about 19 KB for a
   real page) and keeps it with the card; the title and the address are masked as every output of
@@ -2249,18 +2263,24 @@ of the browser's (it has none), and nothing of the window reaches the page.
   mode); the look asks `agent_browser_get_title`, `_get_url` and `_screenshot`, only while its
   own session answers on its socket with Chrome running; the sessions its agents opened
   (agent-browser's `--session`, a socket each in the socket folder) are cards of their own, with
-  no Show/Hide (the server neither knows nor switches their mode, and `connection.show_browser`
+  no tabs listed (each card is its session's one page: agent-browser 0.43 lists its tabs only
+  through another action per look, `agent_browser_tab_list`, and pictures only its active one,
+  so its view keeps one page per session, #1801), and no Show/Hide (the server neither knows nor switches their mode, and `connection.show_browser`
   refuses them); a switch carries the visit through `agent_browser_state_save` and `_state_load`
   (the daemon's own calls, the agent's stay locked) to a file of the vault folder, removed at
   once, at the close and at the daemon's start; the watch reads the sockets, never the server:
   a session nobody listens on two looks in a row ended, and the server's own once its daemon,
   seen running Chrome, answers with none. Nothing of Playwright's view (its cards per browser of
   the connection, its live view) changes for it, nor anything of agent-browser's for Playwright.
-- **In the window**: the rail's **Browser** section, under the Agents, holds one card per browser
-  of the session (its title, `headless` or `shown`, its own Show/Hide, the picture, the address,
-  `after click · 14:03:41`); a card unfolds when its browser opens and folds away when it closes,
-  a new picture cross-fades over the old, the words fade from one to the next. The picture opens
-  the larger view, the kit's large dialog, **live** (below): the address with a lock, the state,
+- **In the window**: the rail's **Browser** section, under the Agents, holds each browser of the
+  session: its line once (the connection, and the session when it is not its first, `headless` or
+  `shown`, its own Show/Hide, which restarts the whole browser), then **one card per tab** (#1801:
+  its title, `current` on the agent's tab while there is another, the picture, the address,
+  `after click · 14:03:41`); the count is of every page open. A browser unfolds when it opens and
+  folds away when it closes, a tab's card the same as the agent opens or closes it (the cards
+  after it sliding), the `current` mark fades from tab to tab, a new picture cross-fades over the
+  old, the words fade from one to the next. A tab's picture opens its larger view, **of that tab**
+  whichever the agent acts in, the kit's large dialog, **live** (below): the address with a lock, the state,
   Show or Hide, the page itself, and a footer line that says what acts in the page (and what the
   last switch did not carry). The
   session's sidebar row has a globe on its second line while one is open, with the count when
@@ -2289,7 +2309,9 @@ it, as the agent does.
   pipes of the daemon's alone. It disconnects when nobody read the view for ten seconds, when the
   view closes, and with the browser; the browser stays the agent's.
 - **Frames only when the page changes.** It runs Playwright's `page.screencast` on the page the
-  agent acts in (the last one opened), which sends a JPEG when the page changes and nothing while
+  view shows: the tab the window asked (`tab`, #1801), found by its place among the context's
+  pages, else the last one opened. Watching a tab and acting in it never select it: Playwright
+  MCP's current tab, where the agent's next action goes, stays the agent's. The screencast sends a JPEG when the page changes and nothing while
   it does not (an idle page: none; a field's blinking caret: two a second). The daemon keeps the
   newest in memory, never in the store nor in an event, and sends **ten a second at most**, the
   newest of those that came: a property of the stream, the same for a window on this machine and
@@ -2304,8 +2326,8 @@ it, as the agent does.
 - **At the view's size.** The page's viewport follows the view's box (`setViewportSize`: the page
   is not loaded again, its `resize` handlers run). The agent then works at that size too, while
   the view is open: when the last window watching it closes (or its stream ends unread), the page
-  gets back the size it had before the first view, under the browser's turn as any input of the
-  view's. The daemon keeps that size per browser, so a helper that was ended, or a view opened
+  (each tab the view showed and resized) gets back the size it had before the first view, under
+  the browser's turn as any input of the view's. The daemon keeps that size per browser, so a helper that was ended, or a view opened
   while the last one's restore waits for the turn (it starts a stream of its own at once), never
   makes the view's size the page's own.
 - **Its start.** The helper is run only by a process of the server's that runs
