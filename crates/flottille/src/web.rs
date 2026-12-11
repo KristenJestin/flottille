@@ -981,12 +981,15 @@ pub async fn web(
                 ),
             };
             let (outcome, heard) = search(&Net::of_env(), &query, brave).await;
-            if let Some(status) = heard {
-                let status = match brave_refused_the_key(status) {
-                    true => StatusCode::UNAUTHORIZED,
-                    false => status,
-                };
-                crate::feature_keys::heard(daemon, BRAVE_KEY, status);
+            match heard {
+                Some((_, true)) => {
+                    crate::feature_keys::heard(daemon, BRAVE_KEY, StatusCode::UNAUTHORIZED)
+                }
+                // A success clears a refusal; any other answer says nothing of the key.
+                Some((status, false)) if status.is_success() => {
+                    crate::feature_keys::heard(daemon, BRAVE_KEY, status)
+                }
+                _ => {}
             }
             outcome
         }
@@ -1059,6 +1062,7 @@ async fn call(
         body: api.body.clone(),
         authorization,
         origin: signed.map(|signed| signed.origin),
+        secret: ENTRY_SAID,
     };
     let net = Net::of_env();
     let host = url.host_str().unwrap_or_default().to_owned();
@@ -1149,7 +1153,14 @@ struct Sending {
     body: Option<String>,
     authorization: Option<HeaderValue>,
     origin: Option<url::Origin>,
+    /// What goes only to `origin`, as a refused redirect says it.
+    secret: &'static str,
 }
+
+/// The secret a call of an API signs in with, and the search's key, as a refused redirect says
+/// them.
+const ENTRY_SAID: &str = "the vault entry's secret";
+const KEY_SAID: &str = "the Brave Search key";
 
 impl Sending {
     fn read() -> Sending {
@@ -1159,6 +1170,7 @@ impl Sending {
             body: None,
             authorization: None,
             origin: None,
+            secret: ENTRY_SAID,
         }
     }
 }
@@ -1841,6 +1853,10 @@ trait Provider: Sync {
     fn keyed(&self) -> bool {
         false
     }
+    /// Whether its answer says the key it was sent is wrong.
+    fn refused_its_key(&self, _status: StatusCode, _page: &str) -> bool {
+        false
+    }
     /// The results its page gives, or why it gave none.
     fn results(&self, status: StatusCode, page: &str) -> Result<Vec<Hit>, String>;
 }
@@ -1877,8 +1893,17 @@ impl Provider for Brave<'_> {
         true
     }
 
+    fn refused_its_key(&self, status: StatusCode, page: &str) -> bool {
+        // A `422` is also its answer to a query it does not take (too long): only its code tells
+        // a token it does not know.
+        status == StatusCode::UNAUTHORIZED
+            || (status == StatusCode::UNPROCESSABLE_ENTITY
+                && serde_json::from_str::<Value>(page)
+                    .is_ok_and(|answer| answer["error"]["code"] == "SUBSCRIPTION_TOKEN_INVALID"))
+    }
+
     fn results(&self, status: StatusCode, page: &str) -> Result<Vec<Hit>, String> {
-        if brave_refused_the_key(status) {
+        if self.refused_its_key(status, page) {
             return Err(format!(
                 "Brave Search refused its key (it answered {status}): set it again in \
                  Settings, Features, Web"
@@ -1924,15 +1949,6 @@ impl Provider for Brave<'_> {
             .take(HITS)
             .collect())
     }
-}
-
-/// Whether Brave Search's answer says its key is wrong: `401`, or the `422` it answers a token it
-/// does not know with.
-fn brave_refused_the_key(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::UNAUTHORIZED | StatusCode::UNPROCESSABLE_ENTITY
-    )
 }
 
 struct DuckDuckGo<'a> {
@@ -2081,8 +2097,9 @@ pub type BraveKey = Option<Result<String, String>>;
 
 /// A search: Brave Search first when its key is set, then DuckDuckGo; a provider that refuses,
 /// asks to prove a human is there or fails is skipped for the next, and the answer says which
-/// gave the results. What Brave Search answered is given back, to say whether it refused its key.
-async fn search(net: &Net, query: &str, brave: BraveKey) -> (Outcome, Option<StatusCode>) {
+/// gave the results; only the last provider's refusal is the search's. What Brave Search answered is
+/// given back, with whether it refused its key.
+async fn search(net: &Net, query: &str, brave: BraveKey) -> (Outcome, Heard) {
     let mut skipped = Vec::new();
     let mut heard = None;
     let key = match brave {
@@ -2105,30 +2122,43 @@ async fn search(net: &Net, query: &str, brave: BraveKey) -> (Outcome, Option<Sta
         providers.push(brave);
     }
     providers.push(&duckduckgo);
+    let mut refused = false;
     for provider in providers {
         let (status, answered) = provider_hits(net, provider, query).await;
-        if provider.name() == "Brave Search" {
+        if provider.keyed() {
             heard = status;
         }
         match answered {
             Ok(hits) => return (found(provider.name(), query, &hits, &skipped), heard),
-            Err(Missed::Refused(why)) => return (Outcome::Refused(why), heard),
-            Err(Missed::Failed(why)) => skipped.push(why),
+            Err(Missed::Refused(why)) => {
+                refused = true;
+                skipped.push(why);
+            }
+            Err(Missed::Failed(why)) => {
+                refused = false;
+                skipped.push(why);
+            }
         }
     }
     let why = match skipped.as_slice() {
         [one] => one.clone(),
         all => format!("no search provider gave results: {}", all.join("; ")),
     };
-    (Outcome::Failed(why), heard)
+    match refused {
+        true => (Outcome::Refused(why), heard),
+        false => (Outcome::Failed(why), heard),
+    }
 }
 
-/// The results of one provider, and the status it answered.
+/// What the provider that holds a key answered, and whether it refused that key.
+type Heard = Option<(StatusCode, bool)>;
+
+/// The results of one provider, and what it answered.
 async fn provider_hits(
     net: &Net,
     provider: &dyn Provider,
     query: &str,
-) -> (Option<StatusCode>, Result<Vec<Hit>, Missed>) {
+) -> (Heard, Result<Vec<Hit>, Missed>) {
     let url = match provider.request(query) {
         Ok(url) => url,
         Err(why) => {
@@ -2139,6 +2169,7 @@ async fn provider_hits(
     let sending = Sending {
         headers: provider.headers(),
         origin: provider.keyed().then(|| url.origin()),
+        secret: KEY_SAID,
         ..Sending::read()
     };
     let (status, page) = match tokio::time::timeout(TOTAL, fetch_any(net, url, &sending)).await {
@@ -2155,7 +2186,7 @@ async fn provider_hits(
     };
     let text = String::from_utf8_lossy(&page.bytes);
     (
-        Some(status),
+        Some((status, provider.refused_its_key(status, &text))),
         provider.results(status, &text).map_err(Missed::Failed),
     )
 }
@@ -2289,8 +2320,9 @@ async fn fetch_any(
             && next.origin() != *origin
         {
             return Err(Missed::Refused(format!(
-                "refused: {url} redirects to {next}, and the vault entry's secret goes only to \
-                 {}: web did not follow it",
+                "refused: {url} redirects to {next}, and {} goes only to {}: web did not \
+                 follow it",
+                sending.secret,
                 origin.ascii_serialization()
             )));
         }
@@ -3549,10 +3581,21 @@ mod tests {
                 excerpt: "Waits on several branches & more.".into(),
             }]
         );
+        let invalid = json!({"error": {"code": "SUBSCRIPTION_TOKEN_INVALID"}}).to_string();
         let why = brave
-            .results(StatusCode::UNPROCESSABLE_ENTITY, "{}")
+            .results(StatusCode::UNPROCESSABLE_ENTITY, &invalid)
             .unwrap_err();
         assert!(why.starts_with("Brave Search refused its key"), "{why}");
+        assert!(brave.refused_its_key(StatusCode::UNPROCESSABLE_ENTITY, &invalid));
+        assert!(brave.refused_its_key(StatusCode::UNAUTHORIZED, ""));
+        // A query it does not take is no refusal of the key.
+        let validation = json!({"error": {"code": "VALIDATION"}}).to_string();
+        let why = brave
+            .results(StatusCode::UNPROCESSABLE_ENTITY, &validation)
+            .unwrap_err();
+        assert!(why.starts_with("Brave Search refused the search"), "{why}");
+        assert!(!brave.refused_its_key(StatusCode::UNPROCESSABLE_ENTITY, &validation));
+        assert!(!brave.refused_its_key(StatusCode::FORBIDDEN, ""));
         let why = brave
             .results(StatusCode::TOO_MANY_REQUESTS, "{}")
             .unwrap_err();

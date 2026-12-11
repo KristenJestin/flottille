@@ -1683,7 +1683,7 @@ The keys of Flottille's features (`docs/vault.md`, "Feature keys"), each by its 
   none (`state: "missing"`, with `feature`, `said` and `setting` alone). `said` names the feature
   (`The tracker of the project app`), `setting` where it is set (`{"project": "app", "at":
   "tracker"}`; the web search's `{"at": "web"}`, Settings, Features, Web), `state` `set`,
-  `refused` (its service answered `401` to it the last time, or Brave Search `422`) or
+  `refused` (its service answered `401` to it the last time, or Brave Search a `422` whose code is `SUBSCRIPTION_TOKEN_INVALID`) or
   `missing`, `moved_from` and `made_from` the vault entry the upgrade moved into it or made it
   from, and `left` the entries it left in the vault, until `key.told`. A project's removal removes
   its tracker's key.

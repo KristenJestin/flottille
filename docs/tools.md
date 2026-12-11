@@ -2608,7 +2608,12 @@ turn it runs anyway, and costs no quota.
   Too Many Requests, its rate limit is reached): DuckDuckGo answered instead.`), the results
   naming their provider (`1 results of DuckDuckGo for "…"`). When none gives results the search
   fails naming each one's reason (`no search provider gave results: …`); none found says so. A
-  `401` or `422` from Brave marks its key refused, which its setting says; a success clears it.
+  `401` from Brave, or a `422` whose code says the token is invalid (`SUBSCRIPTION_TOKEN_INVALID`;
+  a `422` for a query it does not take says nothing of the key), marks its key refused, which its setting says; a success clears it.
+  Each provider has its own 30 seconds, so a slow Brave still leaves DuckDuckGo its time. A
+  refusal of an address or a redirect (Brave's name resolving to a private address, its answer
+  redirecting to another origin, which its key never follows) skips that provider too; only the
+  last one's refusal is the search's.
   The key is read from the keyring at the moment of the search, never waited for (a keyring that
   does not answer skips Brave, saying why), and never appears in an answer, a log or an event.
   Each provider is an implementation of a small seam in `web.rs`; SearXNG is left out for now.

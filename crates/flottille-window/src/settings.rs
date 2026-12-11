@@ -3398,9 +3398,10 @@ impl SettingsPage {
             WEB.to_owned(),
             crate::extensions::icon_named("globe"),
             "Web".to_owned(),
+            // A key Brave refused is not asked first: DuckDuckGo answers.
             match self.web_key_state(cx) {
-                "missing" => "DuckDuckGo",
-                _ => "Brave Search",
+                "set" => "Brave Search",
+                _ => "DuckDuckGo",
             }
             .to_owned(),
             WEB_LINE.to_owned(),

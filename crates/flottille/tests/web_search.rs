@@ -99,6 +99,18 @@ const CHALLENGE: &str = "<html><body><div class=\"anomaly-modal\">Unfortunately,
 
 fn answer(addr: SocketAddr, asked: &Asked, braving: Braving) -> Vec<u8> {
     let path = asked.path.as_str();
+    // Brave's API moved to another origin, on the port `to` names.
+    if path.starts_with("/brave-moved") {
+        let port = path
+            .split(['?', '&'])
+            .find_map(|pair| pair.strip_prefix("to="))
+            .unwrap();
+        return format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/brave\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+    }
     let (status, kind, body) = match path.split('?').next().unwrap() {
         "/brave" => match braving {
             // A key it does not know is refused; the token is echoed back, as a careless API
@@ -106,8 +118,18 @@ fn answer(addr: SocketAddr, asked: &Asked, braving: Braving) -> Vec<u8> {
             _ if asked.header("x-subscription-token") != Some(KEY) => (
                 "422 Unprocessable Entity",
                 "application/json",
-                json!({"error": {"detail": format!("unknown token {:?}",
+                json!({"type": "ErrorResponse", "error": {"status": 422,
+                    "code": "SUBSCRIPTION_TOKEN_INVALID",
+                    "detail": format!("unknown token {:?}",
                     asked.header("x-subscription-token"))}})
+                .to_string(),
+            ),
+            // A query it does not take (too long): the same status, another code.
+            _ if path.contains("q=rejected") => (
+                "422 Unprocessable Entity",
+                "application/json",
+                json!({"type": "ErrorResponse", "error": {"status": 422,
+                    "code": "VALIDATION", "detail": "Unable to validate request parameter(s)"}})
                 .to_string(),
             ),
             Braving::Answers => (
@@ -157,6 +179,64 @@ fn user_of(web: &Web) -> User {
         .with_env("FLOTTILLE_TEST_WEB_OPEN", &web.addr.to_string())
         .with_env("FLOTTILLE_TEST_WEB_SEARCH", &web.url("/html/"))
         .with_env("FLOTTILLE_TEST_WEB_BRAVE", &web.url("/brave"))
+}
+
+#[test]
+fn a_query_brave_rejects_falls_back_to_duckduckgo_and_leaves_the_key_set() {
+    let web = Web::start(Braving::Answers);
+    let user = user_of(&web);
+    brave_key(&user);
+    let mcp = session(&user);
+
+    let text = done(search(&mcp, "rejected"));
+
+    assert!(
+        text.contains(
+            "Brave Search refused the search (it answered 422 Unprocessable Entity): \
+             DuckDuckGo answered instead."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("1 results of DuckDuckGo"), "{text}");
+    assert_eq!(paths(&web), ["/brave", "/html/"]);
+    // Brave took the key: only the query was refused.
+    assert_eq!(key_state(&user)["state"], "set");
+}
+
+#[test]
+fn brave_redirecting_to_another_host_falls_back_to_duckduckgo() {
+    let web = Web::start(Braving::Answers);
+    let elsewhere = Web::start(Braving::Answers);
+    let user = User::with_fake_agent()
+        .with_env(
+            "FLOTTILLE_TEST_WEB_OPEN",
+            &format!("{},{}", web.addr, elsewhere.addr),
+        )
+        .with_env("FLOTTILLE_TEST_WEB_SEARCH", &web.url("/html/"))
+        .with_env(
+            "FLOTTILLE_TEST_WEB_BRAVE",
+            &web.url(&format!("/brave-moved?to={}", elsewhere.addr.port())),
+        );
+    brave_key(&user);
+    let mcp = session(&user);
+
+    let text = done(search(&mcp, "tokio join"));
+
+    assert!(
+        text.contains(&format!(
+            "and the Brave Search key goes only to http://{}: web did not follow it: \
+             DuckDuckGo answered instead.",
+            web.addr
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("vault entry"), "{text}");
+    assert!(text.contains("1 results of DuckDuckGo"), "{text}");
+    assert!(
+        elsewhere.asked().is_empty(),
+        "the key never left its origin"
+    );
+    assert_eq!(key_state(&user)["state"], "set");
 }
 
 /// The web search's key, set as Settings, Features, Web sets it.
