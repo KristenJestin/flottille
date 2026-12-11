@@ -1194,7 +1194,7 @@ fn the_large_view_of_a_background_tab_shows_that_tab_and_leaves_the_agent_s_curr
     until(&shell, cx, "the click reached that page", |_| {
         live_verbs(&user)
             .iter()
-            .any(|verb| verb["verb"] == "up" && verb["index"] == 0)
+            .any(|verb| verb["verb"] == "up" && verb["page"] == "https://shop.example.com/products")
     });
     // Nothing selected it: the agent's next action goes to its own tab.
     assert_eq!(selections(&user), 0);
