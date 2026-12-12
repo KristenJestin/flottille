@@ -7,9 +7,9 @@
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
-/// The folders the system installs its browsers in: the distribution's packages, the vendors'
-/// (`/opt/google/chrome`) and the snaps'.
-pub const SYSTEM_FOLDERS: [&str; 5] = ["/usr/bin", "/usr/lib", "/usr/lib64", "/opt", "/snap/bin"];
+/// The folders the system installs its browsers in: the distribution's packages and the vendors'
+/// (`/opt/google/chrome`). Not the snaps' (`/snap/bin`): a snap cannot start confined.
+pub const SYSTEM_FOLDERS: [&str; 4] = ["/usr/bin", "/usr/lib", "/usr/lib64", "/opt"];
 
 /// The names of a Chromium's program, as the distributions and the vendors install it.
 pub const NAMES: &str = "chromium, chromium-browser, google-chrome…, chrome, msedge…, brave…";
@@ -77,6 +77,13 @@ pub fn not_a_system_browser(given: &str, system: &System) -> Option<String> {
         return Some(under_none());
     };
     let inside = Path::new("/").join(inside);
+    if inside.starts_with("/snap") {
+        return Some(
+            "a snap's browser cannot start confined (Landlock's no_new_privs keeps snap-confine \
+             from its privileges): a plain package of it can"
+                .to_owned(),
+        );
+    }
     if !SYSTEM_FOLDERS
         .iter()
         .any(|folder| inside.starts_with(folder))
@@ -87,40 +94,13 @@ pub fn not_a_system_browser(given: &str, system: &System) -> Option<String> {
     if !named_chromium(&name) {
         return Some(format!("its name is not a Chromium's ({NAMES})"));
     }
-    // The way as given, its links included, each where it is.
-    let mut at = system.root.clone();
-    let mut way = vec![at.clone()];
-    for part in inside.components().skip(1) {
-        at.push(part);
-        way.push(at.clone());
-    }
-    for step in &way {
-        let Ok(found) = std::fs::symlink_metadata(step) else {
-            return Some("it does not exist".to_owned());
-        };
-        if let Some(why) = not_the_systems(&found, system) {
-            return Some(why);
-        }
-    }
-    // The way to the file it leads to, and the file.
-    let Ok(file) = std::fs::canonicalize(path) else {
+    let file = match resolved(path, system) {
+        Ok(file) => file,
+        Err(why) => return Some(why),
+    };
+    let Ok(found) = std::fs::metadata(&file) else {
         return Some("it does not exist".to_owned());
     };
-    if !file.starts_with(&system.root) {
-        return Some("it leads out of the system's folders".to_owned());
-    }
-    for step in file
-        .ancestors()
-        .filter(|step| step.starts_with(&system.root))
-    {
-        let Ok(found) = std::fs::metadata(step) else {
-            return Some("it does not exist".to_owned());
-        };
-        if let Some(why) = not_the_systems(&found, system) {
-            return Some(why);
-        }
-    }
-    let found = std::fs::metadata(&file).ok()?;
     if !found.is_file() || found.mode() & 0o111 == 0 {
         return Some("it is not an executable file".to_owned());
     }
@@ -128,6 +108,64 @@ pub fn not_a_system_browser(given: &str, system: &System) -> Option<String> {
         return Some("the user can write it".to_owned());
     }
     None
+}
+
+/// The links a resolution follows at most, as the kernel's.
+const LINKS: usize = 40;
+
+/// The file `path` leads to, resolved one part at a time as the kernel does: each folder, link
+/// and file met on the way, those of every link's target included, is the system's alone
+/// (`not_the_systems`), so that no link met can be made to lead elsewhere. Why not, else.
+fn resolved(path: &Path, system: &System) -> Result<PathBuf, String> {
+    let missing = || "it does not exist".to_owned();
+    let mut at = PathBuf::from("/");
+    let mut rest: std::collections::VecDeque<std::ffi::OsString> = path
+        .components()
+        .skip(1)
+        .map(|part| part.as_os_str().to_owned())
+        .collect();
+    let mut followed = 0;
+    let checked = |step: &Path, found: &std::fs::Metadata| match step.starts_with(&system.root) {
+        true => not_the_systems(found, system).map_or(Ok(()), Err),
+        false => Ok(()),
+    };
+    checked(&at, &std::fs::symlink_metadata(&at).map_err(|_| missing())?)?;
+    while let Some(part) = rest.pop_front() {
+        match part.to_str() {
+            Some(".") => continue,
+            Some("..") => {
+                at.pop();
+                continue;
+            }
+            _ => {}
+        }
+        let step = at.join(&part);
+        let found = std::fs::symlink_metadata(&step).map_err(|_| missing())?;
+        checked(&step, &found)?;
+        if !found.file_type().is_symlink() {
+            at = step;
+            continue;
+        }
+        followed += 1;
+        if followed > LINKS {
+            return Err("it goes through too many links".to_owned());
+        }
+        let target = std::fs::read_link(&step).map_err(|_| missing())?;
+        if target.is_absolute() {
+            at = PathBuf::from("/");
+        }
+        for part in target
+            .components()
+            .rev()
+            .filter(|part| !matches!(part, Component::RootDir))
+        {
+            rest.push_front(part.as_os_str().to_owned());
+        }
+    }
+    if !at.starts_with(&system.root) {
+        return Err("it leads out of the system's folders".to_owned());
+    }
+    Ok(at)
 }
 
 fn under_none() -> String {
@@ -269,7 +307,6 @@ mod tests {
             "/usr/bin/chromium-browser",
             "/opt/google/chrome/google-chrome",
             "/usr/lib64/brave-browser/brave",
-            "/snap/bin/chromium",
         ] {
             let (_folder, system, given) = system_with(at, 0o555);
             assert_eq!(not_a_system_browser(&given, &system), None, "{at}");
@@ -323,6 +360,24 @@ mod tests {
         std::os::unix::fs::symlink(&own, &link).unwrap();
         let said = not_a_system_browser(link.to_str().unwrap(), &system).unwrap();
         assert!(said.contains("leads out"), "{said}");
+        // A link met on the way, in a folder others can write, which could be made to lead
+        // elsewhere: its target is the system's, the link is not.
+        let (_folder, system, _) = system_with("/usr/lib/chromium/chromium", 0o555);
+        let shared = system.root.join("var/shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::os::unix::fs::symlink("../../usr/lib/chromium/chromium", shared.join("chromium"))
+            .unwrap();
+        let link = system.root.join("usr/bin/chromium");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../var/shared/chromium", &link).unwrap();
+        let said = not_a_system_browser(link.to_str().unwrap(), &system).unwrap();
+        assert!(said.contains("written by others"), "{said}");
+        // A snap's: it cannot start confined.
+        let (_folder, system, given) = system_with("/snap/bin/chromium", 0o555);
+        let said = not_a_system_browser(&given, &system).unwrap();
+        assert!(said.contains("snap"), "{said}");
+        assert!(said.contains("confined"), "{said}");
         // Outside the system's folders, by another name, relative, missing, not executable.
         let (_folder, system, _) = system_with("/usr/lib/chromium/chromium", 0o555);
         let at = |path: &str| format!("{}{path}", system.root.display());
