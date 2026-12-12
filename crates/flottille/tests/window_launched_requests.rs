@@ -308,3 +308,112 @@ fn the_user_writes_to_a_launched_session_from_its_page(cx: &mut TestAppContext) 
         .to_string();
     assert!(read.contains("add a glossary"), "{read}");
 }
+
+const ELSEWHERE: &str = "begin the docs session in beta";
+
+/// A user with two projects, `atlas` and `beta`, whose pilot in `atlas` launches the session
+/// `Docs` in `beta`, which asks to read `.env` (a call held for the user).
+fn user_in_two_projects() -> User {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": ELSEWHERE, "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led",
+                "project": "beta"}}}]},
+        {"when": "Write the docs", "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
+            {"say": "I asked to read it."}]}
+    ]}));
+    let folder = user.path("work/beta");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "beta\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "beta"}))
+        .unwrap();
+    user
+}
+
+/// The pilot in `atlas`, the session it leads in `beta`, and the number of that session's held
+/// call.
+fn launched_elsewhere(user: &User) -> (String, String, u64) {
+    let lead = user
+        .call("agent.start", json!({"project": "atlas", "message": ELSEWHERE}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the launch is held", || !requests(user).is_empty());
+    let launch = requests(user)[0]["number"].as_u64().unwrap();
+    user.call("approval.approve", json!({"number": launch}))
+        .unwrap();
+    eventually("the session led in beta exists", || {
+        agents(user)
+            .iter()
+            .any(|a| a["led_by"] == lead.as_str() && a["project"] == "beta")
+    });
+    let led = agents(user)
+        .into_iter()
+        .find(|a| a["led_by"] == lead.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its call is held for the user", || {
+        requests(user)
+            .iter()
+            .any(|r| r["agent"] == led.as_str() && r["tool"] == "fs_read")
+    });
+    let number = requests(user)
+        .iter()
+        .find(|r| r["agent"] == led.as_str())
+        .unwrap()["number"]
+        .as_u64()
+        .unwrap();
+    (lead, led, number)
+}
+
+#[gpui_kit::test]
+fn an_approval_held_by_a_led_session_of_another_project_is_shown_and_answerable(
+    cx: &mut TestAppContext,
+) {
+    let user = user_in_two_projects();
+    let (lead, led, number) = launched_elsewhere(&user);
+    let (shell, cx) = window(&user, cx);
+    // The pilot's row says it needs the user.
+    until(&shell, cx, "the pilot's row needs you", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.session(&lead).and_then(|row| row.read(cx).mark())
+        }) == Some(AgentState::NeedsYou)
+    });
+    open(&shell, &lead, cx);
+
+    // The card waits in the pilot's rail, named with the led session.
+    until(&shell, cx, "the card in the pilot's rail", |cx| {
+        present(cx, format!("allow-{number}"))
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(format!("approval-details-{number}"), cx));
+    until(&shell, cx, "its details", |cx| {
+        present(cx, format!("approval-source-{number}"))
+    });
+    assert_eq!(
+        label(cx, format!("approval-source-{number}")).as_deref(),
+        Some(format!("asked by Docs · #{number}").as_str())
+    );
+
+    // On the led session's own page, its line and its card; Allow answers it.
+    open_launched(&shell, &lead, &led, cx);
+    until(&shell, cx, "the request's line in its conversation", |cx| {
+        blocks(&shell, cx).contains(&Block::Approval { number })
+            && present(cx, format!("approval-line-{number}"))
+    });
+    until(&shell, cx, "its card with Allow", |cx| {
+        present(cx, format!("allow-{number}"))
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(format!("allow-{number}"), cx));
+    eventually("the request is answered", || !waits(&user, number));
+    until(&shell, cx, "its line says the outcome", |cx| {
+        label(cx, format!("approval-record-{number}")).is_some_and(|said| !said.is_empty())
+    });
+}
