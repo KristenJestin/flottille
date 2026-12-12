@@ -1465,6 +1465,90 @@ fn a_ready_url_that_stops_answering_is_down_then_ready_again() {
 }
 
 #[test]
+fn a_ready_command_that_fails_is_down_then_ready_again() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_READY_PROBE_MS", "300");
+    let (agent, mcp, workspace) = session(&user);
+    with_tasks(
+        &user,
+        &workspace,
+        "\n[tasks.db]\nline = \"./db.sh\"\nserve = true\nready = { command = \"./ping.sh\" }\n",
+        &[
+            ("db.sh", "#!/bin/sh\ntouch up\nexec sleep 300\n"),
+            ("ping.sh", "#!/bin/sh\ntest -f up\n"),
+        ],
+    );
+    let run = run_id(&ok(
+        mcp.call("run", json!({"task": "db", "notify": "ready"}))
+    ));
+    prompted(&user, &["[flottille:command-ready]", &run]);
+
+    std::fs::remove_file(workspace.join("up")).unwrap();
+
+    let down = prompted(&user, &["[flottille:command-down]", &run]);
+    assert!(
+        down.contains(&format!(
+            "run {run}: db stopped answering (it still runs): `./ping.sh` failed twice in a row"
+        )),
+        "{down}"
+    );
+    assert_eq!(listed_run(&user, &agent, &run)["ready"], "down");
+    std::fs::write(workspace.join("up"), "").unwrap();
+    let again = prompted(&user, &["[flottille:command-ready]", &run, "ready again"]);
+    assert!(
+        again.contains(&format!("run {run}: db is ready again")),
+        "{again}"
+    );
+    assert_eq!(listed_run(&user, &agent, &run)["ready"], "ready");
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
+#[test]
+fn a_down_line_not_ended_yet_is_told_once() {
+    let user = User::with_fake_agent();
+    let (agent, mcp, workspace) = session(&user);
+    let port = free_port();
+    let server = common::fake_server();
+    with_tasks(
+        &user,
+        &workspace,
+        &format!(
+            "\n[tasks.api]\nline = \"./api.sh\"\nserve = true\n\
+             ready = {{ url = \"http://127.0.0.1:{port}\" }}\ndown = {{ line = \"crashed\" }}\n"
+        ),
+        // Says `crashed` without ending its line while it still answers, so that a probe makes
+        // it ready again; then more of that same line once the test created `more`.
+        &[(
+            "api.sh",
+            &format!(
+                "#!/bin/sh\n{server} --listen {port} > /dev/null &\n\
+                 while [ ! -e crash ]; do sleep 0.1; done\nprintf 'crashed'\n\
+                 while [ ! -e more ]; do sleep 0.1; done\nprintf ', still the same line'\n\
+                 exec sleep 300\n",
+                server = server.display()
+            ),
+        )],
+    );
+    let run = run_id(&ok(
+        mcp.call("run", json!({"task": "api", "notify": "ready"}))
+    ));
+    prompted(&user, &["[flottille:command-ready]", &run]);
+
+    std::fs::write(workspace.join("crash"), "").unwrap();
+    prompted(&user, &["[flottille:command-down]", &run]);
+    prompted(&user, &["[flottille:command-ready]", &run, "ready again"]);
+    std::fs::write(workspace.join("more"), "").unwrap();
+
+    eventually("the rest of the line in its output", || {
+        ok(mcp.call("run_status", json!({"run": run}))).contains("still the same line")
+    });
+    // What a second down would take to be delivered.
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(told(&user, "command-down", &run), 1);
+    assert_eq!(listed_run(&user, &agent, &run)["ready"], "ready");
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
+#[test]
 fn a_run_that_ends_while_down_is_told_by_its_end_alone() {
     let user = User::with_fake_agent();
     let (agent, mcp, workspace) = session(&user);

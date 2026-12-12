@@ -756,6 +756,13 @@ fn settle(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// Moves the window's clock on by `by`, drawing a frame.
+fn advance(cx: &mut VisualTestContext, by: Duration) {
+    cx.executor().advance_clock(by);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
 /// Types `text` in the composer's field, given the focus by a click as a user would.
 fn type_task(text: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.click("composer-field", cx));
@@ -11847,6 +11854,108 @@ fn a_task_s_ready_and_address_are_chosen_in_its_form(cx: &mut TestAppContext) {
         file().contains(r#"url = "https://{workspace}.atlas.localhost""#)
     });
     assert!(!file().contains("ready"), "{}", file());
+}
+
+#[gpui_kit::test]
+fn a_task_s_down_is_shown_and_saved_in_its_form_beside_its_ready(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    user.call(
+        "task.add",
+        json!({"project": "atlas", "name": "web", "line": "npm run dev", "serve": true,
+            "ready": {"line": "up"}, "down": {"line": "crashed"}}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    let section = tasks_section(&shell, cx);
+    until(&shell, cx, "the task is listed", |cx| {
+        !tasks_listed(&shell, cx).is_empty()
+    });
+    settle(cx);
+    let block_height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find("task-down-block")
+                .filter(|block| block.visible())
+                .map(|block| f32::from(block.bounds().size.height))
+        })
+    };
+    let down_text = |cx: &mut VisualTestContext| {
+        section.read_with(cx, |s, cx| {
+            s.down_field().unwrap().read(cx).value().to_string()
+        })
+    };
+
+    // Edited, the form shows the down the task says, under its ready.
+    cx.update(|window, cx| window.click("task-web", cx));
+    until(&shell, cx, "the form is open on it", |cx| {
+        section.read_with(cx, |s, _| s.is_open())
+    });
+    settle(cx);
+    assert_eq!(down_text(cx), "crashed");
+    let full = block_height(cx).expect("the down field, beside the ready one");
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("task-down-text-label").label(),
+            Some("Down once a line holds")
+        );
+        assert!(
+            window.find("task-down-block").bounds().top()
+                > window.find("task-ready-line-block").bounds().top(),
+            "under the ready field"
+        );
+    });
+
+    // Without a ready there is no down: its field folds away with the switch, and unfolds back.
+    cx.update(|window, cx| window.click("task-ready-switch", cx));
+    advance(cx, gpui_design_system::motion::PANEL / 3);
+    let folding = block_height(cx).expect("still drawn while it folds");
+    assert!(
+        0. < folding && folding < full,
+        "it folds: {folding} of {full}"
+    );
+    settle(cx);
+    assert_eq!(block_height(cx), None);
+    cx.update(|window, cx| window.click("task-ready-switch", cx));
+    advance(cx, gpui_design_system::motion::PANEL / 3);
+    let coming = block_height(cx).expect("it unfolds");
+    assert!(
+        0. < coming && coming < full,
+        "it unfolds: {coming} of {full}"
+    );
+    settle(cx);
+    assert_eq!(block_height(cx), Some(full));
+
+    // Changed, it is saved; emptied, it is removed.
+    let field = section.read_with(cx, |s, _| s.down_field().unwrap().clone());
+    let file = || std::fs::read_to_string(user.project_file("atlas")).unwrap();
+    cx.update(|window, cx| {
+        field.update(cx, |f, cx| {
+            f.set_value("Waiting for file changes", window, cx)
+        })
+    });
+    cx.update(|window, cx| window.click("save-task", cx));
+    until(&shell, cx, "the file says so", |_| {
+        file().contains(r#"down = { line = "Waiting for file changes" }"#)
+    });
+    assert!(file().contains(r#"ready = { line = "up" }"#), "{}", file());
+    until(&shell, cx, "the form closed", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("task-web", cx));
+    until(&shell, cx, "the form is open on it again", |cx| {
+        section.read_with(cx, |s, _| s.is_open())
+    });
+    settle(cx);
+    assert_eq!(down_text(cx), "Waiting for file changes");
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value("", window, cx)));
+    cx.update(|window, cx| window.click("save-task", cx));
+    until(&shell, cx, "the file no longer says it", |_| {
+        !file().contains("down =")
+    });
+    assert!(file().contains(r#"ready = { line = "up" }"#), "{}", file());
 }
 
 #[gpui_kit::test]

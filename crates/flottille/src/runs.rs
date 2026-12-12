@@ -144,6 +144,9 @@ struct Going {
     turns: AtomicU32,
     /// The end of its output not yet looked at for that text, from a line's start.
     unseen: Mutex<Vec<u8>>,
+    /// The line not ended yet at its start already made it ready or down: it is not looked at
+    /// again as more of it comes, nor once it ends.
+    tail_told: AtomicBool,
     /// The agent asked to be told when it is ready (`notify`).
     notify: AtomicBool,
     /// Told when it is ready, for what waits on it (a service a task needs).
@@ -1458,6 +1461,7 @@ fn start(
         down: Mutex::default(),
         turns: AtomicU32::new(0),
         unseen: Mutex::default(),
+        tail_told: AtomicBool::new(false),
         notify: AtomicBool::new(readying.notify),
         readied: Notify::new(),
         guarded: Mutex::new(guarded),
@@ -1682,11 +1686,22 @@ fn lines_seen(daemon: &Arc<Daemon>, going: &Going, read: &[u8]) {
         text.as_ref()
             .is_some_and(|text| line.contains(text.as_str()))
     };
-    for line in text.split('\n') {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.len() - 1;
+    let mut tail_told = false;
+    for (at, line) in lines.into_iter().enumerate() {
+        // The line not ended yet when it was last looked at, already told.
+        if at == 0 && going.tail_told.load(Ordering::SeqCst) {
+            tail_told = at == last;
+            continue;
+        }
         // Read, not held: marking it takes the lock again.
         let readiness = *going.readiness.lock().unwrap();
-        match readiness {
-            Some(Readiness::Starting | Readiness::Down) if holds(line, &going.ready_line) => {}
+        let told = match readiness {
+            Some(Readiness::Starting | Readiness::Down) if holds(line, &going.ready_line) => {
+                mark_ready(daemon, going);
+                true
+            }
             Some(Readiness::Ready) if holds(line, &going.down_line) => {
                 let line: String = line.trim().chars().take(LINE_CHARS).collect();
                 mark_down(
@@ -1694,12 +1709,15 @@ fn lines_seen(daemon: &Arc<Daemon>, going: &Going, read: &[u8]) {
                     going,
                     &secrets::mask_also(&line, &going.env, &going.secrets),
                 );
-                continue;
+                true
             }
-            _ => continue,
+            _ => false,
+        };
+        if at == last {
+            tail_told = told;
         }
-        mark_ready(daemon, going);
     }
+    going.tail_told.store(tail_told, Ordering::SeqCst);
 }
 
 /// The name a delivery calls the run by: its task's, or its line.

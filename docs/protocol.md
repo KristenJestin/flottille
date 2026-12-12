@@ -2300,7 +2300,7 @@ matter's or the first line of its text).
 A project's tasks (`docs/projects.md`, "Tasks"), as its Settings edit them. A task in a result is
 `{"name", "line", "repository", "serve", "check", "read_only", "ask_before_running", "ready",
 "down", "url", "needs"}`, `repository` `null` for the place's top, `needs` the services it needs (none: `[]`), `ready` `null` or `{"line"}`, `{"url"}` or
-`{"command"}`, `down` `null` or `{"line"}` (written in the project's file; kept by an edit, dropped with `ready`), `url` `null`, an address or `{"command"}` (`docs/projects.md`, "Tasks"). Each write is checked as the file is, and written under
+`{"command"}`, `down` `null` or `{"line"}` (kept by an edit that does not give it, dropped with `ready`), `url` `null`, an address or `{"command"}` (`docs/projects.md`, "Tasks"). Each write is checked as the file is, and written under
 `[tasks.<name>]` where it stands, what is around it kept, a flag that is off left out.
 `not-found` for a project or a task that does not exist, `refused` for a task the file would
 refuse, `invalid-config` when the project's file cannot be used.
@@ -2316,14 +2316,14 @@ refuse, `invalid-config` when the project's file cannot be used.
 #### `task.add`
 
 `{"project", "name", "line", "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "url"?, "needs"?}`: the task. `refused` when the project has one of that
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?}`: the task. `refused` when the project has one of that
 name, or `needs` names a service `services.toml` does not hold.
 
 #### `task.edit`
 
 `{"project", "name", "line"?, "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "url"?, "needs"?}`: what is given replaces what the task had
-(`repository: null` puts it back at the top; `ready` or `url` `null` or `""` removes it). Answers
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?}`: what is given replaces what the task had
+(`repository: null` puts it back at the top; `ready`, `down` or `url` `null` or `""` removes it, and removing `ready` removes `down`). Answers
 the task.
 
 #### `task.copy`
