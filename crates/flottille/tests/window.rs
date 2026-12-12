@@ -11940,8 +11940,9 @@ fn a_task_s_down_is_shown_and_saved_in_its_form_beside_its_ready(cx: &mut TestAp
         file().contains(r#"down = { line = "Waiting for file changes" }"#)
     });
     assert!(file().contains(r#"ready = { line = "up" }"#), "{}", file());
-    until(&shell, cx, "the form closed", |cx| {
+    until(&shell, cx, "the list read again", |cx| {
         !section.read_with(cx, |s, _| s.is_open())
+            && tasks_listed(&shell, cx)[0].down.as_deref() == Some("Waiting for file changes")
     });
     settle(cx);
     cx.update(|window, cx| window.click("task-web", cx));
