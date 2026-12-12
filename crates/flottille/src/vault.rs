@@ -178,6 +178,19 @@ impl Keyring {
         }
     }
 
+    /// Asks the keyring to unlock: the system's shows its own prompt and this waits for the
+    /// user's answer. Only for a write the user makes from the window, who is there to answer;
+    /// every other write is answered `LOCKED` at once.
+    async fn unlock(&self) -> Result<(), String> {
+        match self {
+            Keyring::Memory { file, .. } => {
+                fake_unlock(file);
+                Ok(())
+            }
+            Keyring::Os => os().await?.unlock().await.map_err(said),
+        }
+    }
+
     /// The secret of `name`, or `LOCKED` at once: a locked item is never read, which would ask
     /// the user to unlock it and wait.
     async fn read(&self, name: &str) -> Result<Option<String>, String> {
@@ -288,6 +301,27 @@ fn refuses_a_store(file: &Path) -> bool {
     true
 }
 
+/// For a test of the keyring's prompt: each unlock asked is counted in the memory keyring's file
+/// (`unlocks_asked`), and `unlock = "accepted"` there plays the user who unlocks it (`locked` is
+/// then cleared); left out, the user dismisses the prompt and it stays locked.
+fn fake_unlock(file: &Path) {
+    let Ok(mut document) = std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .parse::<toml_edit::DocumentMut>()
+    else {
+        return;
+    };
+    let asked = document
+        .get("unlocks_asked")
+        .and_then(|asked| asked.as_integer())
+        .unwrap_or(0);
+    document["unlocks_asked"] = toml_edit::value(asked + 1);
+    if document.get("unlock").and_then(|said| said.as_str()) == Some("accepted") {
+        document.remove("locked");
+    }
+    let _ = std::fs::write(file, document.to_string());
+}
+
 /// A key of the keyring's file, as text.
 fn setting(file: &Path, key: &str) -> Option<String> {
     let document = std::fs::read_to_string(file)
@@ -324,6 +358,16 @@ fn said(error: oo7::Error) -> String {
     if crate::remote_command::no_service(&error) {
         return NO_KEYRING.to_owned();
     }
+    // A locked collection, or its prompt dismissed: Flottille's words, which say what to do.
+    if matches!(
+        error,
+        oo7::Error::DBus(
+            oo7::dbus::Error::Service(oo7::dbus::ServiceError::IsLocked(_))
+                | oo7::dbus::Error::Dismissed
+        ) | oo7::Error::File(oo7::file::Error::Locked)
+    ) {
+        return LOCKED.to_owned();
+    }
     format!("the keyring: {error}")
 }
 
@@ -352,6 +396,11 @@ struct Set {
     bound: Option<Uses>,
     /// The user's group it is listed under; left out or empty, none.
     group: Option<String>,
+    /// The user is in front of the save (the window's): a locked keyring is asked to unlock,
+    /// with its own prompt, and the secret written again once. Left out, a locked keyring is
+    /// answered `LOCKED` at once: no write that no one watches waits for a human.
+    #[serde(default)]
+    unlock: bool,
 }
 
 /// What `for` says of an entry's uses, or `url` of its addresses: one text, or the list.
@@ -670,11 +719,14 @@ async fn set(
         // Masked before it is kept anywhere, so that nothing written after can hold it.
         mask_lines(secret, entry.file_use());
         secrets::add_vault_login(entry.username.as_deref(), secret);
-        daemon
-            .vault
-            .store(&entry.name, secret)
-            .await
-            .map_err(unavailable)?;
+        match daemon.vault.store(&entry.name, secret).await {
+            Err(why) if why == LOCKED && asked.unlock => {
+                daemon.vault.unlock().await.map_err(unavailable)?;
+                daemon.vault.store(&entry.name, secret).await
+            }
+            stored => stored,
+        }
+        .map_err(unavailable)?;
     } else if entry.username.is_some() && entry.username != username_was {
         // The daemon reads the secret itself, to mask the new login: it goes nowhere else, and a
         // keyring that cannot be read (locked) leaves the edit as it is: the login is masked when
@@ -2231,6 +2283,17 @@ mod tests {
             .unwrap_err();
         assert!(asked.elapsed() < SECRET_WAIT, "answered at once");
         assert_eq!(refused, LOCKED);
+    }
+
+    #[test]
+    fn a_save_to_a_locked_keyring_says_the_locked_sentence_not_the_dbus_error() {
+        use oo7::dbus::{Error, ServiceError};
+        let refused = oo7::Error::DBus(Error::Service(ServiceError::IsLocked(
+            "Cannot create an item in a locked collection".into(),
+        )));
+        assert_eq!(said(refused), LOCKED);
+        // The user who dismisses the keyring's prompt leaves it locked: the same sentence.
+        assert_eq!(said(oo7::Error::DBus(Error::Dismissed)), LOCKED);
     }
 
     /// A daemon on temporary folders whose keyring is its memory.

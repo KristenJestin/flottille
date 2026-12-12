@@ -15,8 +15,11 @@ vault only shows them, read-only, at its bottom ("Feature keys", below).
 In the keyring of the user's session: the Secret Service on Linux (GNOME Keyring, KWallet,
 KeePassXC…), reached through the `oo7` crate (already part of the window, which keeps nothing in
 it itself). Each secret is an item labelled `Flottille: <name>`, with the attributes
-`application = flottille` and `flottille-entry = <name>`. A keyring that is locked asks the user
-to unlock it, as it does for any program. The device key of remote's clients is one more item,
+`application = flottille` and `flottille-entry = <name>`. A save from the window to a locked
+keyring asks it to unlock, which shows the keyring's own prompt, then writes once more; dismissed,
+the dialog says the keyring is locked and keeps what was typed. Any other write (a connection's
+sign-in, a share, a feature's key) never prompts: it is answered at once that the keyring is
+locked. The device key of remote's clients is one more item,
 `Flottille: device`, told apart from an entry named `device` by its attribute
 `flottille-key = device` instead of `flottille-entry` (`docs/remote.md`, "Identity and keys").
 
@@ -1248,7 +1251,8 @@ Flottille confines is kept out of.
 The tests never reach the user's keyring: their daemon's configuration folder holds `keyring.toml`
 with `backend = "memory"`, which keeps the secrets in the daemon's memory, lost when it stops. The
 daemon says so in its log at start. `locked = true` in the same file, read again at each use, plays
-a locked keyring. It is chosen by the daemon's configuration, never by an environment variable an
+a locked keyring; each unlock asked is counted there (`unlocks_asked`), and `unlock = "accepted"`
+plays the user who unlocks it at the prompt (left out, the prompt is dismissed). It is chosen by the daemon's configuration, never by an environment variable an
 agent could set for what it runs. Only a debug build accepts it (`cargo test`, and as much
 `cargo build` and `cargo run`, which build without optimisation), never a packaged build: a
 release build (`cargo build --release`, what a release ships) that finds `backend = "memory"` says

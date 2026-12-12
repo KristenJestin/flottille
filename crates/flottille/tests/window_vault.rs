@@ -1135,3 +1135,93 @@ fn a_project_named_every_has_a_fold_of_its_own(cx: &mut TestAppContext) {
     assert!(top_of("vault-tools-key", cx) < top_of("vault-fold-every", cx));
     assert!(top_of("vault-fold-every", cx) < top_of("vault-every-login", cx));
 }
+
+/// The keyring's file, locked; `unlock` what its fake `Unlock` does: `"accepted"` plays the user
+/// who unlocks it at the keyring's prompt, left out the user who dismisses it.
+fn lock_the_keyring(user: &User, unlock: Option<&str>) {
+    let unlock = unlock
+        .map(|said| format!("unlock = \"{said}\"\n"))
+        .unwrap_or_default();
+    std::fs::write(
+        user.path("config/flottille/keyring.toml"),
+        format!("backend = \"memory\"\nlocked = true\n{unlock}"),
+    )
+    .unwrap();
+}
+
+/// A new entry typed in the dialog and saved.
+fn add_shop_login(section: &Entity<VaultSection>, cx: &mut VisualTestContext) {
+    click("add-vault-entry", cx);
+    settle(cx);
+    type_in(section, VaultSection::name_field, "shop-login", cx);
+    type_in(section, VaultSection::secret_field, SECRET, cx);
+    type_in(section, VaultSection::username_field, "me@example.com", cx);
+    click("save-vault-entry", cx);
+}
+
+#[gpui_kit::test]
+fn a_save_from_the_window_asks_the_keyring_to_unlock_and_goes_through_once_unlocked(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    lock_the_keyring(&user, Some("accepted"));
+
+    add_shop_login(&section, cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        toasts(&shell, cx).contains(&"Entry shop-login added".to_owned())
+    });
+    assert_eq!(listed(&user)[0]["name"], "shop-login");
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn the_dialog_keeps_its_fields_after_the_refusal(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    // The user dismisses the keyring's prompt: it stays locked.
+    lock_the_keyring(&user, None);
+
+    add_shop_login(&section, cx);
+    until(&shell, cx, "the save is refused", |cx| {
+        section.read_with(cx, |s, _| s.form_error().is_some())
+    });
+    // Flottille's words, never the keyring's error.
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        Some(
+            "the keyring is locked: the user must unlock it in their session, then try again"
+                .to_owned()
+        )
+    );
+    let (partway, whole) = partway_then_whole("vault-error-block", cx);
+    assert!(
+        partway < whole,
+        "the refusal unfolds: {partway} then {whole}"
+    );
+    let value = |field: fn(&VaultSection) -> Option<&Entity<gpui_kit::base::input::InputState>>,
+                 cx: &mut VisualTestContext| {
+        section.read_with(cx, |s, cx| field(s).unwrap().read(cx).value().to_string())
+    };
+    assert_eq!(value(VaultSection::name_field, cx), "shop-login");
+    assert_eq!(value(VaultSection::secret_field, cx), SECRET);
+    assert_eq!(value(VaultSection::username_field, cx), "me@example.com");
+    assert_eq!(listed(&user), json!([]), "nothing is stored");
+
+    // Unlocked in the user's session, the same Save goes through, nothing typed again.
+    std::fs::write(
+        user.path("config/flottille/keyring.toml"),
+        "backend = \"memory\"\n",
+    )
+    .unwrap();
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is listed", |cx| {
+        section.read_with(cx, |s, _| s.entries().is_some_and(|e| e.len() == 1))
+    });
+    assert_eq!(listed(&user)[0]["name"], "shop-login");
+}
