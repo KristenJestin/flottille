@@ -250,7 +250,8 @@ The jobs of the whole suite's run:
 - **`real-browser`** runs the tests that drive the real Playwright MCP (`connections::` of
   `group_remote`: the vault's browser login, a `*.localhost` name on this machine's network),
   which no other job can run: they need Playwright MCP at the version CI tests (the job installs
-  `@playwright/mcp@0.0.86`) and its Chromium (`npx playwright install chromium`), and print
+  `@playwright/mcp@0.0.86`) and its Chromium (`npx playwright install chromium`), the system's
+  own Chromium beside it (a plain package of it, not Ubuntu's snap, #1763), and print
   `skipped:` and pass without them. The job installs them
   (and Weston, for the headed tests of #1066, which start one of their own) and sets
   `FLOTTILLE_REAL_BROWSER=required`, which turns each of those skips into a failure, so that a
