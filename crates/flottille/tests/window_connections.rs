@@ -4385,3 +4385,85 @@ fn a_dialog_being_filled_holds_the_update_back(cx: &mut TestAppContext) {
     });
     until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
 }
+
+#[gpui_kit::test]
+fn a_browser_far_from_playwrights_version_says_so_under_its_row(cx: &mut TestAppContext) {
+    // Its browser starts only with a user namespace, or Landlock ruling connecting (#1763).
+    if !common::user_namespaces() && common::landlock_abi() < 9 {
+        eprintln!("skipped: this machine refuses user namespaces, and the browser with them");
+        return;
+    }
+    // The system's root is a folder of the test's, owned by its user as root: the fake installed
+    // there as a system Chromium, and Playwright MCP built for a Chromium far from it.
+    let user = user();
+    let root = user.path("system");
+    let browser = root.join("usr/lib/chromium/chromium");
+    std::fs::create_dir_all(browser.parent().unwrap()).unwrap();
+    std::fs::copy(fake_mcp(), &browser).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    let user = user.with_env("FLOTTILLE_TEST_SYSTEM_ROOT", root.to_str().unwrap());
+    let modules = user.path("npx/lib/node_modules");
+    let entry = modules.join("@playwright/mcp/cli.js");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "").unwrap();
+    std::fs::create_dir_all(modules.join("playwright-core")).unwrap();
+    std::fs::write(
+        modules.join("playwright-core/browsers.json"),
+        json!({"browsers": [{"name": "chromium", "browserVersion": "147.0.7600.0"}]}).to_string(),
+    )
+    .unwrap();
+    let script = json!({"server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
+        "tools": [{"name": "browser_navigate", "description": "browser_navigate of the browser.",
+            "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}],
+        "entry": entry});
+    turn_on(&user);
+    write_script(&user, "browser", &script);
+    user.call(
+        "connection.add",
+        json!({"name": "browser", "about": "The browser of the user.",
+            "command": ["playwright-mcp", "--executable-path", browser]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    until(&shell, cx, "the server is listed", |cx| {
+        present(cx, "connection-browser")
+    });
+    settle(cx);
+    let said = "connection-browser-version-browser";
+    assert!(!present(cx, said));
+
+    // Its review starts it: the line comes under the row, unfolding.
+    user.call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    let block = "connection-browser-version-block-browser";
+    let mut heights = Vec::new();
+    let mut after = 0;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while after < 40 {
+        assert!(Instant::now() < deadline, "it never came: {heights:?}");
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        heights.push(height(cx, block));
+        match present(cx, said) {
+            true => after += 1,
+            false => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    let whole = height(cx, block);
+    assert!(whole > 0.5, "{whole}");
+    assert!(
+        heights.iter().any(|h| *h > 0.5 && *h < whole - 0.5),
+        "it came at once: {heights:?}"
+    );
+    let line = label(cx, said).unwrap();
+    assert!(line.starts_with("The agent's browser"), "{line}");
+    for words in ["140.0.7339.185", "147.0.7600.0", "may misbehave"] {
+        assert!(line.contains(words), "{words}: {line}");
+    }
+}
