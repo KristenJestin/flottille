@@ -547,8 +547,13 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       FLOTTILLE_REAL_BROWSER: required
+    # Its tests run a browser on pages of their own: no token beyond reading the repository.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: rui314/setup-mold@v1
       - uses: Swatinem/rust-cache@v2
         with:
