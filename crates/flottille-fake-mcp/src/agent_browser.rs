@@ -708,13 +708,7 @@ pub fn tabs(
     let (file, mut held) = match arguments["session"].as_str() {
         // agent-browser's daemon for that session answers on its socket from then on.
         Some(session) => {
-            let folder = std::env::var_os("AGENT_BROWSER_SOCKET_DIR")?;
-            if !std::path::Path::new(&folder)
-                .join(format!("{session}.sock"))
-                .exists()
-            {
-                self::session(session);
-            }
+            held_session(session);
             session_file(session)?
         }
         None => browser_file()?,
@@ -833,6 +827,53 @@ fn target_of(id: &str) -> String {
 fn names(tab: &Value, id: &str) -> bool {
     let own = tab["tabId"].as_str().unwrap_or_default();
     own == id || target_of(own) == id
+}
+
+/// agent-browser's session `session` of `AGENT_BROWSER_SOCKET_DIR`, started by the first command
+/// that names it: its daemon answers on `<session>.sock` from a process of its own session, with
+/// its Chrome, as the server's own does (`held_socket`), and outlives this server.
+fn held_session(session: &str) {
+    use std::os::unix::process::CommandExt as _;
+    let Some(folder) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") else {
+        return;
+    };
+    let folder = std::path::Path::new(&folder);
+    let (socket, file) = (
+        folder.join(format!("{session}.sock")),
+        folder.join(format!("session-{session}.json")),
+    );
+    if socket.exists() {
+        return;
+    }
+    if !file.exists() {
+        let _ = std::fs::write(&file, "{}");
+    }
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("--hold-socket")
+        .arg(&socket)
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // SAFETY: only `setsid`, which is async-signal-safe, between the fork and the exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    if command.spawn().is_ok() {
+        for _ in 0..100 {
+            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 /// The file of the tabs of agent-browser's session `session` of `AGENT_BROWSER_SOCKET_DIR`, and
