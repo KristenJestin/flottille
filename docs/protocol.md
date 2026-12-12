@@ -2219,10 +2219,12 @@ cannot say whether it is merged: …"`); the remote branch is never deleted (`do
 not ended or a command run works in it (each named), or when a worktree holds a
 changed or untracked file or a commit on no remote, unless the forge says the branch's pull
 request merged it: the message names every one, and the branch that holds the commit.
-`teardown` says each step run, `done` or `failed` with the end of its output (a step past its time
+`teardown` says each step chosen, `done`, `skipped` (the workspace has none of its repositories)
+or `failed` with the end of its output (a step past its time
 limit is stopped and failed); a `block` step that fails refuses the removal instead, the workspace
 kept and its worktrees untouched, naming the step and its output, unless the removal discards work
-(`docs/workspaces.md`, "Removal").
+(`docs/workspaces.md`, "Removal"); so does what a step left in the workspace, checked again once
+the steps ran.
 
 ### The items methods
 

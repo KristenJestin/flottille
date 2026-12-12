@@ -1605,11 +1605,14 @@ fn snapshot(project: &Project, taken: &[String]) -> Vec<Step> {
 }
 
 /// The teardown of a new workspace, as the project's is now: each step with the places it runs
-/// in, a step for each repository expanded as the setup's is, and a task's line.
+/// in, a step for each repository expanded in the setup's reverse order (dependents first), and a
+/// task's line.
 fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
+    // The mirror of the setup: what depends on a repository is undone before it.
     let in_order: Vec<String> = project
         .in_dependency_order()
         .into_iter()
+        .rev()
         .map(|r| r.path.clone())
         .filter(|path| taken.contains(path))
         .collect();
@@ -3087,6 +3090,22 @@ async fn remove_held(
     // removal, whose work the user said to discard, never stays stuck on a step that fails.
     let discarding = approved.is_some_and(|approved| !approved.is_empty());
     let teardown = tear_down(daemon, workspace, chosen, discarding).await?;
+    // A step that wrote in the workspace would stop `git worktree remove` halfway: what it left
+    // is checked as the work was, before any worktree is touched. A removal the user's answer
+    // allowed forces every worktree, and takes it.
+    if approved.is_none() && teardown.iter().any(|step| step["outcome"] != "skipped") {
+        let left = checked(daemon, workspace).await?.problems;
+        if !left.is_empty() {
+            return Err(Failure::refused(format!(
+                "the workspace {} of project {} is kept, its copies untouched: its teardown left \
+                 {}",
+                workspace.name,
+                workspace.project,
+                left.join("; ")
+            )));
+        }
+        refuse_in_use(daemon, workspace, by)?;
+    }
 
     for link in ours {
         std::fs::remove_file(&link).map_err(|error| {
@@ -3294,7 +3313,8 @@ pub fn chosen_teardown<'a>(
 }
 
 /// Runs the chosen teardown steps in order, each in its places, with the environment of a run in
-/// the workspace: `{label, outcome, output}` for each, `outcome` being `done` or `failed`. A step
+/// the workspace: `{label, outcome, output}` for each, `outcome` being `done`, `failed`, or
+/// `skipped` when the workspace has none of the places it runs in. A step
 /// that fails or passes its time limit is said and the next one runs; one that blocks refuses the
 /// removal instead, the worktrees untouched, unless it is `forced`.
 async fn tear_down(
@@ -3306,6 +3326,7 @@ async fn tear_down(
     let mut said = Vec::new();
     for step in chosen {
         let mut failure = None;
+        let mut reached = false;
         for place in &step.places {
             // A repository the workspace does not take, or whose copy is gone, has nothing to undo.
             if let Some(path) = place
@@ -3318,6 +3339,7 @@ async fn tear_down(
             if !dir.is_dir() {
                 continue;
             }
+            reached = true;
             let id = format!("teardown-{}-{}", workspace.id, now_ms());
             let live = StepLive::default();
             let ran = match guard_line(daemon, workspace, &id).await {
@@ -3350,6 +3372,7 @@ async fn tear_down(
             }
         }
         match failure {
+            None if !reached => said.push(json!({"label": step.label, "outcome": "skipped"})),
             None => said.push(json!({"label": step.label, "outcome": "done"})),
             Some(output) => {
                 if step.on_failure == OnFailure::Block && !forced {
@@ -3887,6 +3910,10 @@ pub fn teardown_said(teardown: &Value) -> String {
         let label = step["label"].as_str().unwrap_or_default();
         match step["outcome"].as_str() {
             Some("done") => said.push_str(&format!(" Its teardown step \"{label}\" is done.")),
+            Some("skipped") => said.push_str(&format!(
+                " Its teardown step \"{label}\" was skipped: the workspace has none of the \
+                 repositories it runs in."
+            )),
             _ => said.push_str(&format!(
                 " Its teardown step \"{label}\" failed, and the removal went on: {}",
                 step["output"].as_str().unwrap_or_default()

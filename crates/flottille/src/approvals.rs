@@ -321,6 +321,9 @@ async fn decide_steps(
     let request = daemon
         .read(|store| store.request(number))?
         .ok_or_else(|| Failure::new("not-found", format!("there is no request #{number}")))?;
+    if request.state != RequestState::Pending {
+        return Err(already(&request));
+    }
     if !removes_a_workspace(&request) {
         return Err(Failure::refused(format!(
             "steps answer only a request that removes a workspace, and request #{number} ({}) \

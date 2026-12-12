@@ -531,3 +531,168 @@ fn a_forced_removal_runs_a_failing_block_step_and_says_it() {
     );
     assert!(!folder.exists());
 }
+
+#[test]
+fn a_removal_refused_by_its_checks_runs_no_step() {
+    let user = User::new();
+    project(&user);
+    let (fake, record) = recorder(&user);
+    teardown(
+        &user,
+        json!({"label": "Drop the database", "run": format!("sh {} drop", fake.display())}),
+    );
+    let folder = ready(&user, "login");
+    std::fs::write(folder.join("notes.txt"), "work in progress\n").unwrap();
+
+    let (code, message) = remove(&user, json!({})).unwrap_err();
+
+    assert_eq!(code, "refused");
+    assert!(message.contains("notes.txt"), "{message}");
+    assert_eq!(recorded(&record), Vec::<String>::new(), "a step ran");
+}
+
+#[test]
+fn a_step_that_leaves_work_in_the_workspace_refuses_the_removal_before_any_worktree_is_touched() {
+    let user = User::new();
+    project(&user);
+    let other = script(&user, "readme.txt", "changed by the teardown\n");
+    // An untracked file, then a tracked file edited: each is work git would not let go.
+    for (label, line, left) in [
+        (
+            "Leave a file",
+            "touch leftover.txt".to_owned(),
+            "leftover.txt",
+        ),
+        (
+            "Edit a file",
+            format!("cp {} README.md", other.display()),
+            "README.md",
+        ),
+    ] {
+        user.call(
+            "setup.add",
+            json!({"project": "app", "teardown": true, "at": 1,
+                "step": {"label": label, "run": line}}),
+        )
+        .unwrap();
+        let name = format!("ws-{}", left.replace('.', "-").to_lowercase());
+        let folder = ready(&user, &name);
+
+        let (code, message) = remove(&user, json!({"name": name})).unwrap_err();
+
+        assert_eq!(code, "refused", "{message}");
+        assert!(
+            message.contains(&format!("{left} holds work that is not committed")),
+            "the refusal names what the teardown left: {message}"
+        );
+        assert!(message.contains("its teardown left"), "{message}");
+        assert!(folder.join(".git").exists(), "a worktree was touched");
+        assert!(
+            workspace(&user, &name).is_ok(),
+            "the workspace was forgotten"
+        );
+        user.call(
+            "setup.remove",
+            json!({"project": "app", "teardown": true, "number": 1}),
+        )
+        .unwrap();
+    }
+}
+
+/// A project `app` whose folder holds two repositories, `api` depending on `lib`.
+fn two_repositories(user: &User) {
+    let folder = user.path("work/app");
+    for name in ["lib", "api"] {
+        let dir = folder.join(name);
+        user.git_init(&dir);
+        std::fs::write(dir.join("README.md"), format!("{name}\n")).unwrap();
+        user.git(&dir, &["add", "."]);
+        user.git(&dir, &["commit", "--quiet", "-m", "start"]);
+    }
+    user.write_project_file(
+        "app",
+        &format!(
+            "folder = \"{}\"\n[[repositories]]\npath = \"lib\"\n[[repositories]]\npath = \"api\"\n\
+             depends_on = [\"lib\"]\n",
+            folder.display()
+        ),
+    );
+}
+
+#[test]
+fn a_step_for_each_repository_runs_in_each_one_dependents_first_with_its_path_filled() {
+    let user = User::new();
+    two_repositories(&user);
+    let (fake, record) = recorder(&user);
+    teardown(
+        &user,
+        json!({"label": "Each", "run": format!("sh {} {{repository}}", fake.display()),
+            "for_each_repository": true}),
+    );
+    let folder = ready(&user, "login");
+
+    let removed = remove(&user, json!({})).unwrap();
+
+    assert_eq!(
+        recorded(&record),
+        [
+            format!("api {} checkout", folder.join("api").display()),
+            format!("lib {} checkout", folder.join("lib").display()),
+        ],
+        "the dependent first, then what it depends on"
+    );
+    assert_eq!(removed["teardown"][0]["outcome"], "done");
+}
+
+#[test]
+fn a_step_in_a_repository_the_workspace_does_not_take_is_said_skipped() {
+    let user = User::new();
+    two_repositories(&user);
+    let (fake, record) = recorder(&user);
+    teardown(
+        &user,
+        json!({"label": "Lib only", "run": format!("sh {} lib", fake.display()),
+            "repository": "lib"}),
+    );
+    user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "login", "repositories": ["api"]}),
+    )
+    .unwrap();
+    eventually("the setup's end", || {
+        workspace(&user, "login").unwrap()["state"] == "ready"
+    });
+
+    let removed = remove(&user, json!({})).unwrap();
+
+    assert_eq!(recorded(&record), Vec::<String>::new());
+    assert_eq!(
+        removed["teardown"],
+        json!([{"label": "Lib only", "outcome": "skipped"}])
+    );
+}
+
+#[test]
+fn steps_on_a_request_already_decided_say_it_is_decided() {
+    let user = User::with_fake_agent().with_fake_escalation();
+    project(&user);
+    teardown(
+        &user,
+        json!({"label": "Drop", "run": "tools/db own --drop"}),
+    );
+    ready(&user, "login");
+    let mcp = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+
+    let (code, message) = user
+        .call(
+            "approval.approve",
+            json!({"number": number, "steps": ["Nope"]}),
+        )
+        .unwrap_err();
+
+    assert_eq!(code, "refused");
+    assert!(message.contains("is already decided"), "{message}");
+}

@@ -858,7 +858,7 @@ setup's `run` step is run. Each step holds:
 |---|---|
 | `label = "<text>"` | Required, and no other step's: what the removal's confirmation calls it, and what a removal names it by. |
 | `run = "<line>"` or `task = "<name>"` | What it runs, as a setup step does; `copy`, `link` and `root_entries` undo nothing and are refused. |
-| `repository`, `for_each_repository`, `time_limit` | Where it runs and how long it may take, as a setup step's. |
+| `repository`, `for_each_repository`, `time_limit` | Where it runs and how long it may take, as a setup step's, but for `for_each_repository`, which runs it in each repository of the workspace in the reverse of the setup's order, dependents first, the mirror of the setup's leaves first, `{repository}` being its path. A step none of whose repositories the workspace takes is said `skipped`. |
 | `checked = true \| false` | Its box when the confirmation opens, and whether it runs when a removal names no steps; `true` when left out. |
 | `on_failure = "warn" \| "block"` | `warn` (the default): a step that fails, or passes its time limit, is said (the removal's answer, a toast, the `workspace.removed` event) and the removal goes on. `block`: the removal stops before any worktree is touched, the workspace kept, the failure named with the end of the step's output. |
 
@@ -872,7 +872,11 @@ is touched, naming its steps.
 A removal that discards work (the user's answer said to discard what would be lost) runs them too,
 a `block` step as a `warn` one: a forced removal never stays stuck. A step that has nothing to undo
 must succeed: the project writes it so (`tools/db own --drop` on a workspace that never had its
-database does nothing). Flottille does not try to know.
+database does nothing). Flottille does not try to know. A step must not leave work in the
+workspace either: once the steps ran, the removal checks the workspace again as it did before
+them, and refuses, nothing of it touched, when a step left a file not committed (`the workspace
+login of project app is kept, its copies untouched: its teardown left leftover.txt holds work that
+is not committed`); a removal that discards work takes it.
 
 The teardown is snapshotted when a workspace is created, as the setup is: a workspace made before
 the project had one has none, and an edit changes only the workspaces made after it. The Setup
