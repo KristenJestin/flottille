@@ -189,8 +189,13 @@ fn main() {
     {
         return agent_browser::chrome(&args[1]);
     }
-    if args.first().is_some_and(|arg| arg == "--chrome") {
-        return playwright::chrome(&args[1]);
+    // As a system Chromium asked its version (#1763).
+    if args == ["--version"] {
+        println!("Chromium {CHROMIUM} built on Debian GNU/Linux 13 (trixie)");
+        return;
+    }
+    if args.first().is_some_and(|arg| arg == "--hold-entry") {
+        return hold_entry();
     }
     // Run as `playwright-mcp` by a test, with no option of its own: its script and its log are
     // named after its connection's folder, in the test's folder.
@@ -202,6 +207,9 @@ fn main() {
         let connection = folder.split('-').next().unwrap_or_default().to_owned();
         Some(format!("{dir}/{connection}-{suffix}"))
     };
+    if args.first().is_some_and(|arg| arg == "--chrome") {
+        return playwright::chrome(&args[1], named("script.json"), named("log.jsonl"));
+    }
     // Run as the live view's helper, by the program that runs the server (#1734).
     if args.first().is_some_and(|arg| arg.ends_with("live.js")) {
         return playwright::live(&args[1..], named("log.jsonl"), named("script.json"));
@@ -237,6 +245,15 @@ fn main() {
     }
     // As Playwright, its secrets read as it starts.
     let mut browser = playwright::Playwright::of(&args, &log);
+    // `entry` in the script: Playwright MCP's own script, as Node runs it under npx, a process
+    // of the server's whose argument is that path (#1763).
+    let _entry = script["entry"].as_str().map(|entry| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--hold-entry")
+            .arg(entry)
+            .spawn()
+            .expect("the entry's process")
+    });
     let child = args.iter().any(|arg| arg == "--child").then(|| {
         std::process::Command::new("sleep")
             .arg("1000")
@@ -439,6 +456,21 @@ fn main() {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
         });
+    }
+}
+
+/// The version the fake says as a system Chromium (`--version`).
+const CHROMIUM: &str = "140.0.7339.185";
+
+/// `--hold-entry <path>`: stays while its parent, the server, runs, its argument the path of
+/// Playwright MCP's script. Ten minutes at most.
+fn hold_entry() {
+    // SAFETY: getppid has no precondition.
+    let parent = unsafe { libc::getppid() };
+    let began = std::time::Instant::now();
+    // SAFETY: as above.
+    while began.elapsed() < Duration::from_secs(600) && unsafe { libc::getppid() } == parent {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
