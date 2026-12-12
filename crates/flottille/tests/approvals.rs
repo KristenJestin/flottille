@@ -201,6 +201,34 @@ fn approving_it_performs_the_action_and_stores_the_result() {
 }
 
 #[test]
+fn answering_a_held_request_fits_in_an_8_mb_stack() {
+    // The common default of `ulimit -s`: the daemon's stack is its own, whatever the user's limit
+    // (#1838).
+    let user = User::with_fake_agent().with_stack_limit(8 * 1024 * 1024);
+    let (id, mcp, _) = session(&user);
+    let pid = user.status()["pid"].clone();
+    assert!(pid.is_u64(), "{pid}");
+    let elsewhere = user.path("elsewhere/note.txt");
+    let number = held(mcp.call(
+        "fs_write",
+        json!({"path": elsewhere.to_str().unwrap(), "content": "written\n"}),
+    ));
+
+    cli(&user, &["approve", &number.to_string()]).unwrap();
+
+    let delivery = settled(&user, number);
+    assert_eq!(delivery.agent, id);
+    assert!(
+        delivery.body.contains("Flottille has now done it"),
+        "{}",
+        delivery.body
+    );
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "written\n");
+    // The same daemon answered: none started again after one that overflowed its stack.
+    assert_eq!(user.status()["pid"], pid);
+}
+
+#[test]
 fn denying_it_stores_the_refusal_for_the_agent() {
     let user = User::with_fake_agent();
     let (_, mcp, _) = session(&user);
