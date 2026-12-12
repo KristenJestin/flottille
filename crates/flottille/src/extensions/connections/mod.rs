@@ -40,7 +40,7 @@ use crate::projects::Failure;
 
 pub use adapters::{in_clear, out_of_reach as browser_out_of_reach, site};
 pub use agent_browser::provide;
-pub use client::{Live, stop_all};
+pub use client::{Live, close_tabs_of, stop_all};
 
 /// The browsers a daemon that died left, closed before any server or login of theirs starts:
 /// Chrome ends with its server's pipe, but one that outlived it (a server killed before it could

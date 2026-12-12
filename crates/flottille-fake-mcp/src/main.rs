@@ -225,6 +225,13 @@ fn main() {
     if !serves && args.iter().any(|arg| arg == "open") {
         return agent_browser::open(&args, &script, &log);
     }
+    if !serves
+        && args
+            .windows(2)
+            .any(|pair| pair[0] == "tab" && pair[1] == "close")
+    {
+        return agent_browser::tab_closed(&args, &log);
+    }
     if !serves && args.iter().any(|arg| arg == "close") {
         return agent_browser::close(&args, &log);
     }
@@ -374,6 +381,12 @@ fn main() {
                     let relaunched = agent_browser::browser(&log, &format!("call {tool}"));
                     agent_browser::held_socket(relaunched);
                 }
+                let played = played.or_else(|| match browser.is_none() {
+                    true => {
+                        agent_browser::tabs(&tool, &params["arguments"], &answer, &script, &log)
+                    }
+                    false => None,
+                });
                 let played =
                     played.or_else(|| match agent_browser::shot(&answer) {
                         Some(result) => Some(result),

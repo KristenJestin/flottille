@@ -105,6 +105,9 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
         Some(running) => Some(saved_state(daemon, name, running).await),
         None => None,
     };
+    // Its tabs' agents go to the page it reopens (#1846): the server's own Chrome alone
+    // restarts.
+    server.owners.lock().unwrap().carry(SERVER_SESSION);
     if let Some(running) = turn.take() {
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
@@ -154,6 +157,7 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
         true => "after you showed it",
         false => "after you hid it",
     };
+    tabs_owned(daemon, name, running, None, None).await;
     refreshed(daemon, name, running, None, why).await;
     let not_shown = running.headless.clone().filter(|_| shown);
     let said = match (headed, &not_shown) {
@@ -340,6 +344,207 @@ pub(super) async fn refreshed(
     }
 }
 
+/// The tabs open in agent-browser's session `place` (the server's own for `None`) (#1846),
+/// through the daemon's own `agent_browser_tab_list`: asked only while that session's Chrome
+/// runs (a command would start one). None when it does not and `before` an action, which then
+/// starts it: the tabs of the Chrome that ended are forgotten, the next one giving its ids again.
+/// `None` when they cannot be read (`connections::agent_browser::tabs_listed`).
+pub(super) async fn tabs_now(
+    daemon: &Daemon,
+    name: &str,
+    running: &Running,
+    place: Option<&str>,
+    before: bool,
+) -> Option<Vec<super::Seen>> {
+    let session = place.unwrap_or(SERVER_SESSION);
+    let vault = vault_of(daemon, name).ok()?;
+    let open = connections::agent_browser::session_states(vault.path())
+        .await
+        .iter()
+        .any(|(named, state)| named == session && *state == Session::Open);
+    if !open {
+        if before {
+            server_of(daemon, name)
+                .owners
+                .lock()
+                .unwrap()
+                .forget(session);
+        }
+        return before.then(Vec::new);
+    }
+    let mut arguments = json!({});
+    if let Some(place) = place {
+        arguments["session"] = json!(place);
+    }
+    let listed = own_call(running, "agent_browser_tab_list", arguments)
+        .await
+        .filter(|result| result["isError"] != true)?;
+    let tabs = connections::agent_browser::tabs_listed(&listed)?;
+    Some(
+        tabs.into_iter()
+            .map(|(id, url, current)| super::Seen { id, url, current })
+            .collect(),
+    )
+}
+
+/// The tabs of agent-browser's session `place` as a look sees them now, recorded
+/// (`super::owned`): after the action of `acted`'s agent, the tabs it acted in are its own.
+pub(super) async fn tabs_owned(
+    daemon: &Daemon,
+    name: &str,
+    running: &Running,
+    place: Option<&str>,
+    acted: Option<(&Grant, Option<&super::Before>)>,
+) {
+    let session = place.unwrap_or(SERVER_SESSION);
+    let Some(now) = tabs_now(daemon, name, running, place, false).await else {
+        // The look failed while its Chrome runs: what the agent acted in is kept for it all the
+        // same. A Chrome that does not run has nothing it acted in.
+        let runs = match vault_of(daemon, name) {
+            Ok(vault) => connections::agent_browser::session_states(vault.path())
+                .await
+                .iter()
+                .any(|(named, state)| named == session && *state == Session::Open),
+            Err(_) => false,
+        };
+        if runs && let Some((grant, before)) = acted {
+            let server = server_of(daemon, name);
+            let mut owners = server.owners.lock().unwrap();
+            owners.of = Some((
+                name.to_owned(),
+                connections::adapters::FIRST_SESSION.to_owned(),
+            ));
+            owners.look_failed(session, &grant.agent, before, true);
+        }
+        return;
+    };
+    super::owned(
+        daemon,
+        (name, connections::adapters::FIRST_SESSION),
+        (None, place.unwrap_or(SERVER_SESSION)),
+        &now,
+        acted,
+    );
+}
+
+/// The tabs `mine` (each by agent-browser's session and its id) of an agent that ended, closed
+/// by the daemon's own `agent_browser_tab_close`; a session of its own whose every tab is
+/// the agent's is closed whole (`agent_browser_close`). What is left of the server's own
+/// session: `Left::None` when every tab was the agent's, which the caller closes with the
+/// server.
+pub(super) async fn tabs_closed(
+    daemon: &Daemon,
+    name: &str,
+    running: &Running,
+    mine: &[(String, String)],
+    others: bool,
+) -> Option<super::Left> {
+    use super::Left;
+    // Its sessions of their own first, the server's own last: whether another still runs is
+    // known once those closed whole here are.
+    let places: std::collections::BTreeSet<&str> =
+        mine.iter().map(|(place, _)| place.as_str()).collect();
+    let mut places: Vec<&str> = places.into_iter().collect();
+    places.sort_by_key(|place| *place == SERVER_SESSION);
+    let mut closed_whole: Vec<&str> = Vec::new();
+    let mut server = Some(Left::Some);
+    for place in places {
+        let ids: Vec<&String> = mine
+            .iter()
+            .filter(|(at, _)| at == place)
+            .map(|(_, id)| id)
+            .collect();
+        let named = (place != SERVER_SESSION).then_some(place);
+        let Some(listed) = tabs_now(daemon, name, running, named, false).await else {
+            continue;
+        };
+        let listed: Vec<String> = listed.into_iter().map(|tab| tab.id).collect();
+        let whole = listed.iter().all(|id| ids.contains(&id));
+        // A session of agent-browser's own that may run, whoever acted in it (an agent whose look
+        // failed, the user): anything but one seen closed or gone, nor one closed whole here. It
+        // shares the server's network, which stays.
+        let others = match (whole, named) {
+            (true, None) => {
+                others
+                    || match vault_of(daemon, name) {
+                        Ok(vault) => connections::agent_browser::session_states(vault.path())
+                            .await
+                            .iter()
+                            .any(|(session, state)| {
+                                session != SERVER_SESSION
+                                    && !matches!(state, Session::Closed | Session::Gone)
+                                    && !closed_whole.contains(&session.as_str())
+                            }),
+                        // Not known: as if one ran.
+                        Err(_) => true,
+                    }
+            }
+            _ => others,
+        };
+        let left = match (whole, named) {
+            // Agents still have tabs in its sessions of their own, other Chromes of the same
+            // server and network: the server's own Chrome closes alone, as its close does.
+            (true, None) if others => {
+                match own_call(running, super::super::agent_browser::CLOSE, json!({}))
+                    .await
+                    .and_then(|result| said_by(&result))
+                {
+                    Some(_) => {
+                        let views = &daemon.extensions.connections.views;
+                        if let Some(card) = views.removed(name, SERVER_SESSION) {
+                            connections::views::changed(daemon, name, &card, false);
+                        }
+                        Left::Some
+                    }
+                    None => Left::Unknown,
+                }
+            }
+            (true, None) => Left::None,
+            (true, Some(session)) => {
+                match own_call(
+                    running,
+                    super::super::agent_browser::CLOSE,
+                    json!({"session": session}),
+                )
+                .await
+                .and_then(|result| said_by(&result))
+                {
+                    Some(_) => {
+                        closed_whole.push(session);
+                        Left::None
+                    }
+                    None => Left::Unknown,
+                }
+            }
+            (false, _) => {
+                let mut left = Left::Some;
+                for id in ids.into_iter().filter(|id| listed.contains(id)) {
+                    let mut arguments = json!({"tab": id});
+                    if let Some(session) = named {
+                        arguments["session"] = json!(session);
+                    }
+                    let closed = own_call(running, "agent_browser_tab_close", arguments)
+                        .await
+                        .and_then(|result| said_by(&result));
+                    if closed.is_none() {
+                        left = Left::Unknown;
+                    }
+                }
+                left
+            }
+        };
+        match named {
+            None => server = Some(left),
+            Some(session) if left == Left::Unknown => eprintln!(
+                "flottille daemon: connection {name}: the tabs of session {session} could not be \
+                 closed: its server did not answer"
+            ),
+            Some(_) => {}
+        }
+    }
+    server
+}
+
 /// The file a switch saved this visit's state to, removed when it is dropped, whatever was said
 /// of it: it holds the session's cookies, a credential, so it never outlives the switch.
 pub(super) struct Saved {
@@ -488,6 +693,8 @@ async fn watch(daemon: Weak<Daemon>, name: String, server: Arc<Server>) {
         }
         for card in views.keep_sessions(&name, &kept) {
             misses.remove(&card.session);
+            // Its Chrome ended: the next one gives its tab ids again (#1846).
+            server.owners.lock().unwrap().forget(&card.session);
             connections::views::changed(&daemon, &name, &card, false);
         }
         match (views.card(&name, SERVER_SESSION), state_of(SERVER_SESSION)) {
@@ -497,6 +704,8 @@ async fn watch(daemon: Weak<Daemon>, name: String, server: Arc<Server>) {
                 server_misses += 1;
                 if server_misses >= ENDED_AFTER {
                     (seen, server_misses) = (false, 0);
+                    // Its Chrome ended: the next one gives its tab ids again (#1846).
+                    server.owners.lock().unwrap().forget(SERVER_SESSION);
                     ended(&daemon, &name, SERVER_SESSION, &server, &mut turn, card).await;
                 }
             }

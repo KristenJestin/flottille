@@ -671,3 +671,301 @@ pub fn origin(url: &str) -> String {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     format!("{scheme}://{authority}")
 }
+
+/// agent-browser's tabs (#1846), as 0.27.1 and later keep them in the browser of
+/// `AGENT_BROWSER_SOCKET_DIR`: each with an id `t<N>` never given again, the active one the page
+/// open. `agent_browser_tab_new` opens `url` in a new tab, active; `agent_browser_tab_list` lists
+/// them as agent-browser prints them (`→ [t1] <title> - <url>`, the active one marked) and in its
+/// structured answer (`response.data.tabs`, each with a `targetId` of its own, unless the script
+/// says `tabs_text_only`); a tab is closed by either id; a `session` has its tabs in a file of its
+/// own, which `agent_browser_close` with it ends (logged `session_closed`); an answer's
+/// `fails_next_list` fails the next list once;
+/// `agent_browser_tab_close` closes the tab `tab` (logged `tab_closed`, `tab_close_fail` failing
+/// it). An answer's `opens_tab` (`{"url", "title"}`) opens a tab it does not make active, as a
+/// popup does. `None` for any other tool.
+pub fn tabs(
+    tool: &str,
+    arguments: &Value,
+    answer: &Value,
+    script: &Value,
+    log: &Option<String>,
+) -> Option<Value> {
+    let opens = answer["opens_tab"].is_object();
+    let tab_tool = matches!(
+        tool,
+        "agent_browser_tab_new" | "agent_browser_tab_list" | "agent_browser_tab_close"
+    );
+    // The next list fails once: the daemon's look after this action (#1846).
+    if answer["fails_next_list"] == true
+        && let Some((file, mut held)) = browser_file()
+    {
+        held["fail_list"] = json!(true);
+        let _ = std::fs::write(&file, held.to_string());
+    }
+    // A session of its own closed: its daemon and its socket end, its Chrome with them.
+    if tool == "agent_browser_close"
+        && let Some(session) = arguments["session"].as_str()
+    {
+        let (file, _) = session_file(session)?;
+        let _ = std::fs::remove_file(&file);
+        let socket = file.with_file_name(format!("{session}.sock"));
+        for _ in 0..100 {
+            if !socket.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        write_log(log, json!({"event": "session_closed", "session": session}));
+        return Some(json!({"content": [{"type": "text", "text": "✓ Browser closed"}]}));
+    }
+    if !opens && !tab_tool {
+        return None;
+    }
+    // A session of its own (`session`) is another Chrome, whose tabs are its own file's.
+    let (file, mut held) = match arguments["session"].as_str() {
+        // agent-browser's daemon for that session answers on its socket from then on.
+        Some(session) => {
+            held_session(session);
+            session_file(session)?
+        }
+        None => browser_file()?,
+    };
+    let mut tabs = tabs_held(&held);
+    let mut active = held["active"].as_u64().unwrap_or(0) as usize;
+    // The active tab is the page.
+    if let Some(tab) = tabs.get_mut(active) {
+        tab["url"] = json!(held["page"]["url"].as_str().unwrap_or("about:blank"));
+        tab["title"] = json!(held["page"]["title"].as_str().unwrap_or(""));
+    }
+    let mut next = || {
+        let next = held["next_tab"].as_u64().unwrap_or(1) + 1;
+        held["next_tab"] = json!(next);
+        format!("t{next}")
+    };
+    if opens {
+        let id = next();
+        tabs.push(json!({"tabId": id, "url": answer["opens_tab"]["url"],
+            "title": answer["opens_tab"]["title"]}));
+    }
+    let result = match tool {
+        "agent_browser_tab_new" => {
+            let url = arguments["url"].as_str().unwrap_or("about:blank");
+            let title = script["pages"][url]["title"].as_str().unwrap_or("");
+            let id = next();
+            tabs.push(json!({"tabId": id, "url": url, "title": title}));
+            active = tabs.len() - 1;
+            Some(json!({"content": [{"type": "text", "text": format!("✓ Tab {id}")}]}))
+        }
+        "agent_browser_tab_list" if held["fail_list"] == true => {
+            held["fail_list"] = json!(false);
+            let _ = std::fs::write(&file, held.to_string());
+            return Some(json!({"content": [{"type": "text",
+                "text": "✗ Browser not responding"}], "isError": true}));
+        }
+        "agent_browser_tab_list" => {
+            let lines: Vec<String> = tabs
+                .iter()
+                .enumerate()
+                .map(|(at, tab)| {
+                    format!(
+                        "{} [{}] {} - {}",
+                        if at == active { "→" } else { " " },
+                        tab["tabId"].as_str().unwrap_or("?"),
+                        tab["title"].as_str().unwrap_or("Untitled"),
+                        tab["url"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            let listed: Vec<Value> = tabs
+                .iter()
+                .enumerate()
+                .map(|(at, tab)| {
+                    let id = tab["tabId"].as_str().unwrap_or_default();
+                    json!({"tabId": id, "targetId": target_of(id), "title": tab["title"],
+                        "url": tab["url"], "active": at == active})
+                })
+                .collect();
+            let mut result = json!({"content": [{"type": "text", "text": lines.join("\n")}]});
+            if script["tabs_text_only"] != true {
+                result["structuredContent"] = json!({"response": {"success": true,
+                    "data": {"tabs": listed}}});
+            }
+            Some(result)
+        }
+        "agent_browser_tab_close" => {
+            let asked = arguments["tab"].as_str().map(str::to_owned);
+            let at = match &asked {
+                Some(id) => tabs.iter().position(|tab| names(tab, id)),
+                None => Some(active),
+            };
+            write_log(
+                log,
+                json!({"event": "tab_closed", "tab": asked, "session": arguments["session"],
+                    "tabId": at.and_then(|at| tabs.get(at)).map(|tab| tab["tabId"].clone())}),
+            );
+            match at.filter(|_| script["tab_close_fail"] != true) {
+                Some(at) if at < tabs.len() => {
+                    let closed = tabs.remove(at);
+                    if at < active || active >= tabs.len() {
+                        active = active.saturating_sub(1);
+                    }
+                    Some(json!({"content": [{"type": "text",
+                        "text": format!("✓ Closed {}", closed["tabId"].as_str().unwrap_or("?"))}]}))
+                }
+                _ => Some(json!({"content": [{"type": "text",
+                    "text": "✗ Tab not found"}], "isError": true})),
+            }
+        }
+        _ => None,
+    };
+    // A list changes nothing: the browser's file stays as it was.
+    if tool == "agent_browser_tab_list" && !opens {
+        return result;
+    }
+    if let Some(tab) = tabs.get(active) {
+        held["page"] = json!({"url": tab["url"], "title": tab["title"]});
+    }
+    held["active"] = json!(active);
+    held["tabs"] = json!(tabs);
+    let written = file.with_extension("json.new");
+    if std::fs::write(&written, held.to_string()).is_ok() {
+        let _ = std::fs::rename(&written, &file);
+    }
+    result
+}
+
+/// The CDP target id agent-browser lists beside the tab `id` (`t<N>`): one of its own per tab.
+fn target_of(id: &str) -> String {
+    let number: u64 = id.trim_start_matches('t').parse().unwrap_or(0);
+    format!("C0FFEE{:026X}", number.wrapping_mul(0x9E37_79B9))
+}
+
+/// Whether `tab` is the one `id` names: its `t<N>` id or its target id.
+fn names(tab: &Value, id: &str) -> bool {
+    let own = tab["tabId"].as_str().unwrap_or_default();
+    own == id || target_of(own) == id
+}
+
+/// agent-browser's session `session` of `AGENT_BROWSER_SOCKET_DIR`, started by the first command
+/// that names it: its daemon answers on `<session>.sock` from a process of its own session, with
+/// its Chrome, as the server's own does (`held_socket`), and outlives this server.
+fn held_session(session: &str) {
+    use std::os::unix::process::CommandExt as _;
+    let Some(folder) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") else {
+        return;
+    };
+    let folder = std::path::Path::new(&folder);
+    let (socket, file) = (
+        folder.join(format!("{session}.sock")),
+        folder.join(format!("session-{session}.json")),
+    );
+    if socket.exists() {
+        return;
+    }
+    if !file.exists() {
+        let _ = std::fs::write(&file, "{}");
+    }
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("--hold-socket")
+        .arg(&socket)
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // SAFETY: only `setsid`, which is async-signal-safe, between the fork and the exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    if command.spawn().is_ok() {
+        for _ in 0..100 {
+            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// The file of the tabs of agent-browser's session `session` of `AGENT_BROWSER_SOCKET_DIR`, and
+/// what it holds.
+fn session_file(session: &str) -> Option<(std::path::PathBuf, Value)> {
+    let folder = std::env::var_os("AGENT_BROWSER_SOCKET_DIR")?;
+    let file = std::path::Path::new(&folder).join(format!("session-{session}.json"));
+    let held = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    Some((file, held))
+}
+
+/// The tabs `held` keeps: the page alone, `t1`, while no other was opened.
+fn tabs_held(held: &Value) -> Vec<Value> {
+    match held["tabs"].as_array() {
+        Some(tabs) if !tabs.is_empty() => tabs.clone(),
+        _ => vec![json!({"tabId": "t1",
+            "url": held["page"]["url"].as_str().unwrap_or("about:blank"),
+            "title": held["page"]["title"].as_str().unwrap_or("")})],
+    }
+}
+
+/// `agent-browser [--session <name>] tab close <id>` (#1846): the tab `id` of the browser of
+/// `AGENT_BROWSER_SOCKET_DIR` closed, logged `tab_closed` (`by`: `command`, and its `session`);
+/// the server's own browser, ended, started again first, as any command of agent-browser's does.
+pub fn tab_closed(args: &[String], log: &Option<String>) {
+    let after = |word: &str| {
+        args.iter()
+            .position(|arg| arg == word)
+            .and_then(|at| args.get(at + 1))
+            .cloned()
+    };
+    let id = after("close");
+    let session = after("--session");
+    // As every command of agent-browser's: a browser that ended starts again.
+    if session.is_none() {
+        browser(log, "tab close");
+    }
+    let held = match &session {
+        Some(session) => session_file(session),
+        None => browser_file(),
+    };
+    let Some((file, mut held)) = held else {
+        return;
+    };
+    let mut tabs = tabs_held(&held);
+    let active = held["active"].as_u64().unwrap_or(0) as usize;
+    let at = tabs
+        .iter()
+        .position(|tab| id.as_deref().is_some_and(|id| names(tab, id)));
+    write_log(
+        log,
+        json!({"event": "tab_closed", "tab": id, "by": "command", "session": session,
+            "tabId": at.and_then(|at| tabs.get(at)).map(|tab| tab["tabId"].clone())}),
+    );
+    let Some(at) = at else {
+        eprintln!("✗ Tab not found");
+        std::process::exit(1);
+    };
+    tabs.remove(at);
+    let active = if at < active || active >= tabs.len() {
+        active.saturating_sub(1)
+    } else {
+        active
+    };
+    if let Some(tab) = tabs.get(active) {
+        held["page"] = json!({"url": tab["url"], "title": tab["title"]});
+    }
+    held["active"] = json!(active);
+    held["tabs"] = json!(tabs);
+    let written = file.with_extension("json.new");
+    if std::fs::write(&written, held.to_string()).is_ok() {
+        let _ = std::fs::rename(&written, &file);
+    }
+    println!("✓ Closed");
+}

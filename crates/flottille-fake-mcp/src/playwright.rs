@@ -23,8 +23,12 @@
 //!   folder and linked;
 //! - `browser_run_code_unsafe` plays the daemon's three scripts: reading the session cookies
 //!   (`cookies()`) and adding them (`addCookies(…)`), each logged `state`, and reading the
-//!   page's address (`page.url()`, logged `address`); and the daemon's picture of a tab in the
-//!   background (`pages()[<index>]`, logged `tab_shot`), a picture of its address;
+//!   page's address (`page.url()`, logged `address`); the daemon's marks (`__flottilleTab`),
+//!   with the current page's before an action (`current:`), an answer's `fails_next_look` or
+//!   `fails_next_before` failing the next of them once; and the daemon's picture of a tab in the
+//!   background (`pages()[<index>]`, logged `tab_shot`), a picture of its address; and the
+//!   daemon's close of the tabs of a session that ended (`const closing = [<ids>]`, logged
+//!   `tabs_closed`, `close_tabs_fail` failing it), answering how many tabs are left;
 //! - `browser_evaluate` of Flottille's look at a form answers the fields of `login.fields` (a
 //!   standard sign-in form without it; `login.eval_fail` fails it);
 //! - `browser_type` fills the field of its `target` in the form file `login.form`, a secret's name
@@ -147,6 +151,16 @@ impl Playwright {
         }
         // A page an action opens in a tab of its own, which Playwright MCP does not select
         // (a link with `target=_blank`, #1801).
+        // The daemon's next marks fail once: its look after this action (`fails_next_look`), or
+        // its read before the next action (`fails_next_before`, #1846).
+        for (key, flag) in [
+            ("fails_next_look", "fail_look"),
+            ("fails_next_before", "fail_before"),
+        ] {
+            if answer[key] == true {
+                held[flag] = json!(true);
+            }
+        }
         if answer["opens_tab"].is_object() {
             let mut tabs = tabs_of(&held);
             let tab = opened(&tabs, &answer["opens_tab"]);
@@ -272,14 +286,64 @@ impl Playwright {
             }
             "browser_run_code_unsafe" => {
                 let code = arguments["code"].as_str().unwrap_or_default();
-                if code.contains("__flottilleTab") {
-                    // The daemon's marks on the pages, in the list's order (#1801).
-                    let ids: Vec<Value> =
-                        tabs_of(&held).iter().map(|tab| tab["id"].clone()).collect();
-                    Some(text(&format!(
-                        "### Result\n{}",
-                        json!(json!(ids).to_string())
-                    )))
+                if let Some(at) = code.find("const closing = ") {
+                    // The daemon closing the tabs of a session that ended, by their marks
+                    // (#1846): logged `tabs_closed` with the ids asked; `close_tabs_fail` fails it.
+                    let ids: Vec<u64> = code[at + "const closing = ".len()..]
+                        .split(';')
+                        .next()
+                        .and_then(|ids| serde_json::from_str(ids).ok())
+                        .unwrap_or_default();
+                    write_log(&self.log, json!({"event": "tabs_closed", "ids": ids}));
+                    if script["close_tabs_fail"] == true {
+                        Some(error(
+                            "Error: Target page, context or browser has been closed",
+                        ))
+                    } else {
+                        let tabs = tabs_of(&held);
+                        let current = held["current"].as_u64().unwrap_or(0) as usize;
+                        let current_id = tabs.get(current).map(|tab| tab["id"].clone());
+                        let left: Vec<Value> = tabs
+                            .into_iter()
+                            .filter(|tab| !tab["id"].as_u64().is_some_and(|id| ids.contains(&id)))
+                            .collect();
+                        // As Playwright MCP: the current tab stays, else the last one is.
+                        let current = left
+                            .iter()
+                            .position(|tab| Some(&tab["id"]) == current_id.as_ref())
+                            .unwrap_or(left.len().saturating_sub(1));
+                        if let Some(tab) = left.get(current) {
+                            held["page"] = json!({"url": tab["url"], "title": tab["title"]});
+                        }
+                        held["current"] = json!(current);
+                        let count = left.len();
+                        held["tabs"] = json!(left);
+                        Some(text(&format!(
+                            "### Result\n{}",
+                            json!(json!({"left": count}).to_string())
+                        )))
+                    }
+                } else if code.contains("__flottilleTab")
+                    && let flag = match code.contains("current:") {
+                        true => "fail_before",
+                        false => "fail_look",
+                    }
+                    && held[flag] == true
+                {
+                    held[flag] = json!(false);
+                    Some(error("Error: Execution context was destroyed"))
+                } else if code.contains("__flottilleTab") {
+                    // The daemon's marks on the pages, in the list's order (#1801), and before
+                    // an action the current page's (`current:`, #1846).
+                    let tabs = tabs_of(&held);
+                    let ids: Vec<Value> = tabs.iter().map(|tab| tab["id"].clone()).collect();
+                    let current = held["current"].as_u64().unwrap_or(0) as usize;
+                    let said = match code.contains("current:") {
+                        true => json!({"ids": ids,
+                            "current": tabs.get(current).map(|tab| tab["id"].clone())}),
+                        false => json!(ids),
+                    };
+                    Some(text(&format!("### Result\n{}", json!(said.to_string()))))
                 } else if let Some(at) = code.find("pages()[") {
                     // The daemon's picture of a tab in the background (#1801), never selecting
                     // it: the tab at that index of the context's pages.

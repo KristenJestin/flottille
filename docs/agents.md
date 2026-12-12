@@ -1016,7 +1016,8 @@ prepared before it starts; the agent that started it and the session write to ea
 - **Stopping** an agent stops its tree, deepest first: each ends (`agent.ended`, or
   `agent.failed` when it is a failure that spreads), what was queued for it is superseded, the
   pending requests it made or held are cancelled (`approval.cancelled`: the user never sees them),
-  its process and its runs are stopped. Workspaces stay. Nothing is delivered to an agent that
+  the browser tabs it opened are closed (`docs/extensions.md`, the connections' lifetime), its
+  process and its runs are stopped. Workspaces stay. Nothing is delivered to an agent that
   ended. What Flottille keeps of its session goes (the bridge's history, Codex's
   thread), but for a root that ended or failed whose agent resumes or loads sessions: that one
   is kept, so that the user can resume the root on it. It holds the whole conversation, what the

@@ -261,6 +261,54 @@ fn cards(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<BrowserC
     page.read_with(cx, |page, cx| page.browsers(cx).read(cx).cards().to_vec())
 }
 
+/// The lines of the fake browser of `server` whose event is `event`.
+fn browser_logged(server: &Machine, event: &str) -> Vec<Value> {
+    std::fs::read_to_string(server.user.path("browser-log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == event)
+        .collect()
+}
+
+/// Whether the connection `browser` of `server` runs its server.
+fn browser_runs(server: &Machine) -> bool {
+    server.user.call("connection.list", json!({})).unwrap()["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["name"] == "browser" && row["running"] == true)
+}
+
+#[test]
+fn a_child_s_tab_on_another_machine_closes_when_its_root_is_stopped() {
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    // The child opens a page in the browser of its own machine (#1846).
+    let opened = child.call(
+        "conn_browser",
+        json!({"action": "browser_navigate",
+            "arguments": {"url": "https://shop.example.com/"}}),
+    );
+    assert!(!opened.error, "{}", opened.text);
+    eventually("the look marked its tab", || {
+        browser_logged(&server, "call").iter().any(|line| {
+            line["tool"] == "browser_run_code_unsafe"
+                && line["arguments"]["code"]
+                    .as_str()
+                    .is_some_and(|code| code.contains("__flottilleTabs"))
+        })
+    });
+    assert!(browser_runs(&server));
+
+    // The root is stopped on pc: its child on the server ends with it, and its tab closes there,
+    // the browser, left with none, stopping.
+    pc.user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("the server's browser stops", || !browser_runs(&server));
+    assert_eq!(browser_logged(&server, "tabs_closed").len(), 1);
+}
+
 #[gpui_kit::test]
 fn a_child_on_another_machine_shows_its_browser_in_its_root_s_rail(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();

@@ -1104,6 +1104,56 @@ fn a_tab_the_agent_closes_leaves_the_panel(cx: &mut TestAppContext) {
     assert!(label(cx, format!("browser-current-{SECOND_TAB}")).is_none());
 }
 
+/// Another session of `app`, in Full, on the same browser as `browsing`'s: its id and its MCP
+/// client.
+fn other_session(user: &User) -> (String, Mcp) {
+    let opened = user.received_requests("session/new").len();
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": "start"}))
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(user, opened);
+    user.call("agent.mode", json!({"agent": id, "mode": "full"}))
+        .unwrap();
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+#[gpui_kit::test]
+fn a_tab_closed_as_its_session_ends_folds_away_from_the_panel(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    // Another session opens the second tab of the same browser (#1846).
+    let (other, other_mcp) = other_session(&user);
+    new_tab(&other_mcp, "browser");
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "two tabs", |cx| {
+        tabs_of(&shown, cx, "browser").len() == 2
+    });
+    settle(cx);
+    let whole = tab_height(cx, SECOND_TAB);
+
+    user.call("agent.stop", json!({"agent": other})).unwrap();
+    until(&shell, cx, "the other session's tab closed", |cx| {
+        tabs_of(&shown, cx, "browser").len() == 1
+    });
+    // It folds away as any tab that closes, then is gone; the session's own stays.
+    one_frame(cx);
+    assert!(
+        present(cx, &format!("browser-tab-{SECOND_TAB}")),
+        "it left at once"
+    );
+    cx.executor()
+        .advance_clock(gpui_design_system::motion::PANEL / 2);
+    one_frame(cx);
+    assert!(tab_height(cx, SECOND_TAB) < whole);
+    settle(cx);
+    assert!(!present(cx, &format!("browser-tab-{SECOND_TAB}")));
+    assert!(present(cx, &format!("browser-tab-{TAB}")));
+    assert_eq!(label(cx, "rail-browser-heading-count").unwrap(), "1");
+}
+
 #[gpui_kit::test]
 fn the_current_tab_is_marked_and_follows_the_agent_s_tab_selection(cx: &mut TestAppContext) {
     let (user, _wayland) = user();
