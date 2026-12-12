@@ -1518,6 +1518,7 @@ pub(super) fn command_sets(named: &str) -> String {
 fn moves_the_browser(name: &str) -> bool {
     FOLDERS_OF_THE_BROWSER.contains(&name)
         || RUNS_OTHER_CODE.contains(&name)
+        || CHROMIUM_WRAPPER.contains(&name)
         || name.starts_with("PLAYWRIGHT_MCP_")
         || name.starts_with("PWTEST_")
         || name
@@ -1534,6 +1535,10 @@ const RUNS_OTHER_CODE: [&str; 5] = [
     "LD_AUDIT",
     "LD_LIBRARY_PATH",
 ];
+/// The variables a distribution's Chromium wrapper reads (Debian's `/usr/bin/chromium`): flags it
+/// adds to the browser (`--load-extension`, `--remote-debugging-port`) and another program it
+/// runs as the browser (#1763).
+const CHROMIUM_WRAPPER: [&str; 3] = ["CHROMIUM_FLAGS", "CHROMIUM_USER_FLAGS", "CHROME_WRAPPER"];
 /// npm's settings by variable (`npm_config_registry`, `npm_config_prefix`…), whatever their case.
 const NPM_CONFIG: &str = "npm_config_";
 
@@ -3278,6 +3283,11 @@ mod tests {
             "LD_LIBRARY_PATH",
             "npm_config_registry",
             "NPM_CONFIG_PREFIX",
+            // Debian's /usr/bin/chromium wrapper reads them: --load-extension,
+            // --remote-debugging-port, another program run as the browser.
+            "CHROMIUM_FLAGS",
+            "CHROMIUM_USER_FLAGS",
+            "CHROME_WRAPPER",
         ] {
             let env = BTreeMap::from([(name.to_owned(), "an-entry".to_owned())]);
             let said = PLAYWRIGHT
