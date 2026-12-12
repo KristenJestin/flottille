@@ -3012,6 +3012,7 @@ impl ProjectSettingsPage {
             let row = crate::vault::entry_row(
                 ElementId::Name(format!("project-vault-{key}").into()),
                 &entry,
+                true,
                 cx,
             )
             .on_click(move |_, window, cx| {
