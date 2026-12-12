@@ -337,7 +337,10 @@ fn user_in_two_projects() -> User {
 /// call.
 fn launched_elsewhere(user: &User) -> (String, String, u64) {
     let lead = user
-        .call("agent.start", json!({"project": "atlas", "message": ELSEWHERE}))
+        .call(
+            "agent.start",
+            json!({"project": "atlas", "message": ELSEWHERE}),
+        )
         .unwrap()["agent"]["id"]
         .as_str()
         .unwrap()
