@@ -178,6 +178,19 @@ impl Keyring {
         }
     }
 
+    /// Asks the keyring to unlock: the system's shows its own prompt and this waits for the
+    /// user's answer. Only for a write the user makes from the window, who is there to answer;
+    /// every other write is answered `LOCKED` at once.
+    async fn unlock(&self) -> Result<(), String> {
+        match self {
+            Keyring::Memory { file, .. } => {
+                fake_unlock(file);
+                Ok(())
+            }
+            Keyring::Os => os().await?.unlock().await.map_err(said),
+        }
+    }
+
     /// The secret of `name`, or `LOCKED` at once: a locked item is never read, which would ask
     /// the user to unlock it and wait.
     async fn read(&self, name: &str) -> Result<Option<String>, String> {
@@ -288,6 +301,27 @@ fn refuses_a_store(file: &Path) -> bool {
     true
 }
 
+/// For a test of the keyring's prompt: each unlock asked is counted in the memory keyring's file
+/// (`unlocks_asked`), and `unlock = "accepted"` there plays the user who unlocks it (`locked` is
+/// then cleared); left out, the user dismisses the prompt and it stays locked.
+fn fake_unlock(file: &Path) {
+    let Ok(mut document) = std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .parse::<toml_edit::DocumentMut>()
+    else {
+        return;
+    };
+    let asked = document
+        .get("unlocks_asked")
+        .and_then(|asked| asked.as_integer())
+        .unwrap_or(0);
+    document["unlocks_asked"] = toml_edit::value(asked + 1);
+    if document.get("unlock").and_then(|said| said.as_str()) == Some("accepted") {
+        document.remove("locked");
+    }
+    let _ = std::fs::write(file, document.to_string());
+}
+
 /// A key of the keyring's file, as text.
 fn setting(file: &Path, key: &str) -> Option<String> {
     let document = std::fs::read_to_string(file)
@@ -324,6 +358,16 @@ fn said(error: oo7::Error) -> String {
     if crate::remote_command::no_service(&error) {
         return NO_KEYRING.to_owned();
     }
+    // A locked collection, or its prompt dismissed: Flottille's words, which say what to do.
+    if matches!(
+        error,
+        oo7::Error::DBus(
+            oo7::dbus::Error::Service(oo7::dbus::ServiceError::IsLocked(_))
+                | oo7::dbus::Error::Dismissed
+        ) | oo7::Error::File(oo7::file::Error::Locked)
+    ) {
+        return LOCKED.to_owned();
+    }
     format!("the keyring: {error}")
 }
 
@@ -350,6 +394,13 @@ struct Set {
     /// entry keeps the ones it has.
     #[serde(rename = "for")]
     bound: Option<Uses>,
+    /// The user's group it is listed under; left out or empty, none.
+    group: Option<String>,
+    /// The user is in front of the save (the window's): a locked keyring is asked to unlock,
+    /// with its own prompt, and the secret written again once. Left out, a locked keyring is
+    /// answered `LOCKED` at once: no write that no one watches waits for a human.
+    #[serde(default)]
+    unlock: bool,
 }
 
 /// What `for` says of an entry's uses, or `url` of its addresses: one text, or the list.
@@ -491,7 +542,7 @@ pub async fn call(
             {
                 params = json!({"name": entry.name, "description": entry.description,
                     "url": entry.urls, "username": entry.username, "project": entry.project,
-                    "for": entry.bound});
+                    "for": entry.bound, "group": entry.group});
             }
             for (field, change) in edit {
                 params[field.as_str()] = change["after"].clone();
@@ -662,16 +713,20 @@ async fn set(
         updated_at: now_ms(),
         bound,
         shared_from,
+        group: given(asked.group),
     };
     if let Some(secret) = &asked.secret {
         // Masked before it is kept anywhere, so that nothing written after can hold it.
         mask_lines(secret, entry.file_use());
         secrets::add_vault_login(entry.username.as_deref(), secret);
-        daemon
-            .vault
-            .store(&entry.name, secret)
-            .await
-            .map_err(unavailable)?;
+        match daemon.vault.store(&entry.name, secret).await {
+            Err(why) if why == LOCKED && asked.unlock => {
+                daemon.vault.unlock().await.map_err(unavailable)?;
+                daemon.vault.store(&entry.name, secret).await
+            }
+            stored => stored,
+        }
+        .map_err(unavailable)?;
     } else if entry.username.is_some() && entry.username != username_was {
         // The daemon reads the secret itself, to mask the new login: it goes nowhere else, and a
         // keyring that cannot be read (locked) leaves the edit as it is: the login is masked when
@@ -958,6 +1013,8 @@ pub async fn receive(
         bound: Option<String>,
         /// All its uses; a machine of an older version says its one use in `for` alone.
         uses: Option<Vec<String>>,
+        /// The user's group; a machine of an older version says none.
+        group: Option<String>,
     }
     let shared: Shared = serde_json::from_value(entry.clone())
         .map_err(|_| "refused: this is not a vault entry's metadata".to_owned())?;
@@ -1015,6 +1072,10 @@ pub async fn receive(
         updated_at: now_ms(),
         bound,
         shared_from: Some(from.to_owned()),
+        group: shared
+            .group
+            .map(|group| group.trim().to_owned())
+            .filter(|group| !group.is_empty()),
     };
     // The copy it replaces, to put back if the store refuses the new one.
     let before = match &existing {
@@ -1293,6 +1354,8 @@ struct Ask {
     /// An agent's proposed edit of an entry that exists, instead of a new one: each field changed
     /// to its `before` and `after` (`docs/vault.md`, "Proposing an edit of an entry").
     edit: Option<Value>,
+    /// The group the agent proposed for the new entry.
+    group: Option<String>,
 }
 
 impl Ask {
@@ -1301,7 +1364,7 @@ impl Ask {
             "name": self.name, "why": self.why, "description": self.description,
             "url": self.urls.first(), "urls": self.urls, "host": self.host, "username": self.username, "for": self.bound,
             "every": self.every, "connection": self.connection,
-            "takes_username": self.takes_username, "edit": self.edit,
+            "takes_username": self.takes_username, "edit": self.edit, "group": self.group,
             "joined": self.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()})
     }
 }
@@ -1390,6 +1453,7 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
                 takes_username: data["takes_username"] == true,
                 joined: Vec::new(),
                 edit: data.get("edit").filter(|edit| edit.is_object()).cloned(),
+                group: given(data, "group"),
             }),
             "vault.ask_joined" => {
                 if let Some(ask) = state.open.iter_mut().find(|a| data["ask"] == a.number) {
@@ -1631,6 +1695,8 @@ struct Asked {
     connection: Option<String>,
     /// propose: what the entry is for, as agents read it.
     description: Option<String>,
+    /// list: only the entries of this group; ask: the group the new entry is listed under.
+    group: Option<String>,
 }
 
 /// `vault`: what the agent's project sees of the vault, metadata only. No action gives a secret.
@@ -1651,28 +1717,45 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             );
         }
     }
-    let entries = match daemon.read(|store| store.vault_entries()) {
+    let mut entries = match daemon.read(|store| store.vault_entries()) {
         Ok(entries) => entries,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
+    flottille_core::vault::listed_order(&mut entries);
+    let group = asked
+        .group
+        .map(|group| group.trim().to_owned())
+        .filter(|group| !group.is_empty());
     // A line a field: a URL and a username in one word would read as a URL's password, masked.
     let mut text = String::new();
-    for entry in entries
-        .iter()
-        .filter(|entry| entry.seen_by(&grant.place.project))
-    {
+    for entry in entries.iter().filter(|entry| {
+        entry.seen_by(&grant.place.project)
+            && group.as_ref().is_none_or(|group| {
+                entry
+                    .group
+                    .as_ref()
+                    .is_some_and(|its| its.to_lowercase() == group.to_lowercase())
+            })
+    }) {
         text.push_str(&format!("- {}", entry.name));
         if let Some(description) = &entry.description {
             text.push_str(&format!(": {description}"));
         }
-        let lines = entry.urls.iter().map(|url| ("url", url));
-        for (label, value) in lines.chain(entry.username.iter().map(|name| ("username", name))) {
+        let group = entry.group.iter().map(|group| ("group", group));
+        let urls = entry.urls.iter().map(|url| ("url", url));
+        let username = entry.username.iter().map(|name| ("username", name));
+        for (label, value) in group.chain(urls).chain(username) {
             text.push_str(&format!("\n  {label}: {value}"));
         }
         text.push('\n');
     }
     if text.is_empty() {
-        return Outcome::Done("The vault holds no entry for this project.".into());
+        return Outcome::Done(match group {
+            Some(group) => {
+                format!("The vault holds no entry of the group {group} for this project.")
+            }
+            None => "The vault holds no entry for this project.".into(),
+        });
     }
     Outcome::Done(format!(
         "The vault's entries (give a name to the tool that needs its secret):\n{text}"
@@ -1722,11 +1805,13 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                 urls.extend(url.listed());
                 Uses::All(urls)
             });
+            // The group the ask proposed is a new entry's: an entry that exists keeps its own.
             let proposed = Asked {
                 action: "propose".to_owned(),
                 name: Some(name),
                 why: Some(why),
                 url,
+                group: None,
                 ..asked
             };
             return propose(daemon, grant, proposed);
@@ -1822,6 +1907,7 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         urls.push(origin);
     }
     let username = given(asked.username).map(masked);
+    let group = given(asked.group).map(masked);
     let connection = connection.map(|(connection, _)| connection);
     // Where the secret goes, as a connection's login reads each URL: the card says the first's
     // host, never its own reading of the text.
@@ -1875,7 +1961,7 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                         "why": why, "description": null, "url": urls.first(),
                         "urls": urls, "host": host,
                         "username": username, "for": bound, "every": every,
-                        "connection": connection, "takes_username": false}),
+                        "connection": connection, "takes_username": false, "group": group}),
                     false,
                 )?,
                 false,
@@ -1919,10 +2005,10 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             "refused: propose needs name, the entry's, and why, what is wrong with it".into(),
         );
     };
-    if asked.connection.is_some() {
+    if asked.connection.is_some() || asked.group.is_some() {
         return Outcome::Refused(
             "refused: propose changes url, username, description, project and for; connection \
-             is for asking a new entry"
+             and group are for asking a new entry"
                 .into(),
         );
     }
@@ -2094,6 +2180,7 @@ mod tests {
             updated_at: 0,
             bound: Vec::new(),
             shared_from: None,
+            group: None,
         }
     }
 
@@ -2196,6 +2283,17 @@ mod tests {
             .unwrap_err();
         assert!(asked.elapsed() < SECRET_WAIT, "answered at once");
         assert_eq!(refused, LOCKED);
+    }
+
+    #[test]
+    fn a_save_to_a_locked_keyring_says_the_locked_sentence_not_the_dbus_error() {
+        use oo7::dbus::{Error, ServiceError};
+        let refused = oo7::Error::DBus(Error::Service(ServiceError::IsLocked(
+            "Cannot create an item in a locked collection".into(),
+        )));
+        assert_eq!(said(refused), LOCKED);
+        // The user who dismisses the keyring's prompt leaves it locked: the same sentence.
+        assert_eq!(said(oo7::Error::DBus(Error::Dismissed)), LOCKED);
     }
 
     /// A daemon on temporary folders whose keyring is its memory.

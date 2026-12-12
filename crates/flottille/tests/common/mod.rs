@@ -90,6 +90,10 @@ const SIGN_INS: [&str; 7] = [
 /// environment.
 const CLEAN_ENVIRONMENT: &str = "FLOTTILLE_TEST_CLEAN_ENVIRONMENT";
 
+/// The marker `User::with_stack_limit` sets: the bytes of stack the commands of this user, and so
+/// the daemon they start, are limited to, as `ulimit -s` limits them.
+const STACK_LIMIT: &str = "FLOTTILLE_TEST_STACK_LIMIT";
+
 /// The file `User::new` writes in the daemon's configuration folder, which no test's own folder
 /// listing counts (`names_in`).
 const HARNESS_FILE: &str = "tool-results.toml";
@@ -283,6 +287,12 @@ impl User {
     /// in Full inherits the daemon's environment as it is (`docs/tools.md`).
     pub fn with_clean_environment(self) -> User {
         self.with_env(CLEAN_ENVIRONMENT, "1")
+    }
+
+    /// This user's daemon, and every command it starts, has a stack limited to `bytes`, as on a
+    /// machine whose `ulimit -s` says so, whatever the limit of the machine the test runs on.
+    pub fn with_stack_limit(self, bytes: u64) -> User {
+        self.with_env(STACK_LIMIT, &bytes.to_string())
     }
 
     /// This user's daemon keeps the items of its projects up to date (`docs/items.md`): every
@@ -1236,6 +1246,27 @@ fn command_for(program: &Path, dir: &Path, env: &[(String, String)], args: &[&st
     command
         .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null());
+    if let Some((_, bytes)) = env.iter().find(|(name, _)| name == STACK_LIMIT) {
+        let bytes: libc::rlim_t = bytes.parse().unwrap();
+        // SAFETY: the closure runs in the forked child before `exec`, and calls only `getrlimit`
+        // and `setrlimit`, which are async-signal-safe: it allocates nothing and takes no lock.
+        unsafe {
+            command.pre_exec(move || {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_STACK, &mut limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = bytes.min(limit.rlim_max);
+                if libc::setrlimit(libc::RLIMIT_STACK, &limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     // The daemon runs git: never with the machine's settings, unless a test gives its own
     // (`with_env`).
     for (name, value) in GIT_ENV {

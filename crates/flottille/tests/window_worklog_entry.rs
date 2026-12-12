@@ -474,6 +474,7 @@ fn the_upgrade_is_said_once_in_the_window(cx: &mut TestAppContext) {
         updated_at: now_ms(),
         bound: vec!["worklog:app".into()],
         shared_from: None,
+        group: None,
     })
     .unwrap();
     drop(kept);

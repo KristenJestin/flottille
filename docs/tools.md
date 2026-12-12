@@ -1267,8 +1267,11 @@ text.
 ## The vault
 
 **`vault {action: "list"}`** lists the entries of the user's vault the agent's project sees
-(`docs/vault.md`): each name with what it is for, its URL and its username, one field a line (the
-use an entry is bound to is not told: it could name another project). It is
+(`docs/vault.md`): each name with what it is for, its group, its URLs and its username, one field a
+line (the use an entry is bound to is not told: it could name another project), every project's
+first, then by group, those with none last; `group` lists that group's entries alone. Its
+description tells the agent to pick an entry by its group and what it is for, not by guessing
+from its name. It is
 listed to an agent whose project sees at least one entry, misses one a feature names, has a
 connection whose `login` takes one, or is a root while Connections is on, which may propose a
 connection whose entries it then asks for (a tool that could
@@ -1277,8 +1280,9 @@ removed. No action returns a secret: any other action is refused, saying that a 
 shown and that its name is given to the tool that needs it, which puts the secret where it goes
 itself. A read: the gate allows it in every mode.
 
-**`vault {action: "ask", name, why, url?, username?, for?, project?, connection?}`** asks the user
-to add a new entry (`docs/vault.md`, "Asking the user for an entry"): `url` where the secret goes,
+**`vault {action: "ask", name, why, url?, username?, for?, project?, connection?, group?}`** asks
+the user to add a new entry (`docs/vault.md`, "Asking the user for an entry"): `group` the group
+the form opens with, `url` where the secret goes,
 `username` the account, `for` its one use (`worklog`, or `connection:<name>` for a connection the
 user declared), `project` `this` or `every` (a connection's entry is every project's),
 `connection` the connection whose server is given it, declared or asked by a request waiting for

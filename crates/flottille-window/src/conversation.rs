@@ -119,7 +119,7 @@ pub enum Block {
     /// The agent asked the user for a vault entry (`vault.asked`): the conversation records it in
     /// one line and the card, with its buttons, is in the rail's "Waiting for you". `outcome`
     /// once the daemon says it was answered (`vault.ask_answered`).
-    VaultAsk(VaultAsk),
+    VaultAsk(Box<VaultAsk>),
     /// A connection waits for the user's review of the new actions the agent's accepted request
     /// gave it (`connection.review_waits`), until it is reviewed, removed or turned off
     /// (`connection.review_done`).
@@ -157,6 +157,8 @@ pub struct VaultAsk {
     pub bound: Vec<String>,
     /// The connection it is for: the entry is every project's.
     pub connection: Option<String>,
+    /// The group the agent proposed for a new entry.
+    pub group: Option<String>,
     pub why: String,
     /// An agent's proposed edit of an entry that exists, instead of a new one: each field
     /// changed, in the order the card says them. Empty for a new entry.
@@ -244,6 +246,7 @@ impl VaultAsk {
                 None => option("for").into_iter().collect(),
             },
             connection: option("connection"),
+            group: option("group"),
             why: text("why"),
             edit: ["url", "username", "description", "project", "for"]
                 .into_iter()
@@ -1480,7 +1483,7 @@ impl Conversation {
             }
             "vault.asked" => {
                 let mut changes = self.close(Some(event.at));
-                changes.extend(self.push(Block::VaultAsk(VaultAsk::of(event.seq, data))));
+                changes.extend(self.push(Block::VaultAsk(Box::new(VaultAsk::of(event.seq, data)))));
                 changes
             }
             "vault.ask_answered" => {

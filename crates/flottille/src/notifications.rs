@@ -321,6 +321,33 @@ fn seed(
 /// The root of the agent's tree, its project and its workspace: the session a row belongs to.
 fn session_of(daemon: &Daemon, agent: &str) -> (Option<String>, Option<String>, Option<String>) {
     let root = crate::tree::root_of(daemon, agent);
+    session_at(daemon, root)
+}
+
+/// [`session_of`] for a request held for the user: the session at the top of the lead chain,
+/// the one the user follows, where the led session is shown in its leader's Agents panel. A
+/// leader of another machine is stood in for here and shown nowhere: the chain stops below it.
+fn top_of(daemon: &Daemon, agent: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let mut root = crate::tree::root_of(daemon, agent);
+    // Each session is its own root, at any length of chain: only a loop ends the walk early.
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(root.clone()) {
+        let leader = daemon
+            .read(|store| store.agent(&root))
+            .ok()
+            .flatten()
+            .filter(is_led)
+            .and_then(|agent| agent.launched_by)
+            .filter(|leader| !crate::across::is_stand_in(leader));
+        match leader {
+            Some(leader) => root = crate::tree::root_of(daemon, &leader),
+            None => break,
+        }
+    }
+    session_at(daemon, root)
+}
+
+fn session_at(daemon: &Daemon, root: String) -> (Option<String>, Option<String>, Option<String>) {
     match daemon.read(|store| store.agent(&root)).ok().flatten() {
         Some(Agent {
             id,
@@ -362,7 +389,10 @@ fn add_while(
 ) -> flottille_core::Result<Vec<u64>> {
     let (session, project, workspace) = match agent {
         Some(agent) => {
-            let (session, project, workspace) = session_of(daemon, agent);
+            let (session, project, workspace) = match kind {
+                "request" => top_of(daemon, agent),
+                _ => session_of(daemon, agent),
+            };
             // An agent the store no longer knows: the event says where it ran.
             (
                 session,
@@ -425,10 +455,19 @@ fn root(daemon: &Daemon, id: Option<&str>) -> Option<String> {
 /// [`root`] for what a session's own says, its report and its failure: a child an agent of
 /// another machine launched has no parent here, and says them to that agent, not to the user. Its
 /// question to the user (its parent's machine being off) is still the user's, which [`root`] keeps.
+/// A led session says them to its leader, which is woken at each end of its turns: only the top
+/// of a lead chain tells the user. Its question goes to the user only when its leader cannot take
+/// it (`tree::pilot_of`), which [`root`] keeps too.
 fn session(daemon: &Daemon, id: Option<&str>) -> Option<String> {
     let id = id?;
     let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
-    (!agent.is_child()).then_some(agent.id)
+    (!agent.is_child() && !is_led(&agent)).then_some(agent.id)
+}
+
+/// A session another agent started and still leads, on this machine or another (its leader stood
+/// in for here): not one handed to the user, nor one they detached.
+fn is_led(agent: &Agent) -> bool {
+    agent.led && agent.launched_by.is_some()
 }
 
 /// Whether the session ended or failed.
@@ -833,11 +872,16 @@ mod tests {
 
     /// A request of `a` held for the user: its number.
     fn held(daemon: &Daemon) -> u64 {
+        held_in(daemon, "a")
+    }
+
+    /// A request of `agent` held for the user: its number.
+    fn held_in(daemon: &Daemon, agent: &str) -> u64 {
         daemon
             .write(|store| {
                 let (request, event) = store.ask(&Request {
                     number: 0,
-                    agent: "a".into(),
+                    agent: agent.into(),
                     call_key: None,
                     tool: "fs_read".into(),
                     arguments: json!({"path": ".env"}),
@@ -1162,5 +1206,206 @@ mod tests {
             ..served
         };
         assert!(!relevant(&read));
+    }
+
+    /// The chain of the user's session `a`: it leads `b`, which leads `c`, each a root its leader
+    /// launched.
+    fn a_lead_chain(daemon: &Daemon) {
+        for (id, leader) in [("b", "a"), ("c", "b")] {
+            let mut led = crate::daemon::tests::an_agent(id);
+            led.launched_by = Some(leader.into());
+            led.led = true;
+            daemon
+                .write(|store| {
+                    let event = store.create_agent(&led, ("agent.created", json!({})))?;
+                    Ok(((), Some(event)))
+                })
+                .unwrap();
+        }
+    }
+
+    /// `agent` says `name` with `data`, as its own event.
+    fn says(daemon: &Daemon, agent: &str, name: &str, data: Value) -> Event {
+        daemon
+            .write(|store| {
+                let event = store.append_agent_event(agent, name, data, false)?;
+                Ok((event.clone(), Some(event)))
+            })
+            .unwrap()
+    }
+
+    fn reports(daemon: &Daemon, agent: &str, text: &str) {
+        says(
+            daemon,
+            agent,
+            "agent.reported",
+            json!({"agent": agent, "text": text}),
+        );
+    }
+
+    fn kept(daemon: &Daemon) -> Vec<(String, Option<String>, String)> {
+        rows(daemon)
+            .into_iter()
+            .map(|row| (row.kind, row.session, row.excerpt))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_top_of_a_lead_chain_notifies_its_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        a_lead_chain(&daemon);
+        keep(&daemon);
+
+        reports(&daemon, "c", "Layout fixed");
+        reports(&daemon, "b", "Prototype ready");
+        reports(&daemon, "a", "Dashboard done");
+        keep(&daemon);
+
+        assert_eq!(
+            kept(&daemon),
+            [(
+                "report".to_owned(),
+                Some("a".to_owned()),
+                "Dashboard done".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn only_the_top_of_a_lead_chain_notifies_its_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        a_lead_chain(&daemon);
+        keep(&daemon);
+
+        says(
+            &daemon,
+            "b",
+            "agent.failed",
+            json!({"agent": "b", "reason": "b broke"}),
+        );
+        says(
+            &daemon,
+            "a",
+            "agent.failed",
+            json!({"agent": "a", "reason": "a broke"}),
+        );
+        keep(&daemon);
+
+        assert_eq!(
+            kept(&daemon),
+            [(
+                "failure".to_owned(),
+                Some("a".to_owned()),
+                "a broke".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_detached_session_notifies_its_next_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        a_lead_chain(&daemon);
+        reports(&daemon, "b", "Before");
+        keep(&daemon);
+
+        daemon
+            .write(|store| {
+                let (_, event) = store.change_agent(
+                    "b",
+                    flottille_core::store::AgentChange {
+                        detached_from: Some("a".into()),
+                        ..Default::default()
+                    },
+                    Some(("agent.detached", json!({"agent": "b", "from": "a"}))),
+                )?;
+                Ok(((), event))
+            })
+            .unwrap();
+        reports(&daemon, "b", "After");
+        keep(&daemon);
+
+        assert_eq!(
+            kept(&daemon),
+            [(
+                "report".to_owned(),
+                Some("b".to_owned()),
+                "After".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_request_held_in_a_led_session_notifies_and_opens_the_top_of_the_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        a_lead_chain(&daemon);
+        keep(&daemon);
+
+        let number = held_in(&daemon, "c");
+        keep(&daemon);
+
+        let kept = rows(&daemon);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].title, format!("Request #{number} waits for you"));
+        assert_eq!(kept[0].session.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_question_a_led_session_asks_the_user_is_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        a_lead_chain(&daemon);
+        keep(&daemon);
+
+        // Its leader follows it: the question went to the leader.
+        says(
+            &daemon,
+            "b",
+            "agent.asked",
+            json!({"agent": "b", "to": "pilot", "pilot": "a", "question": "Which chart?"}),
+        );
+        // Its leader cannot take it: the question is the user's.
+        says(
+            &daemon,
+            "b",
+            "agent.asked",
+            json!({"agent": "b", "to": "user", "pilot": null, "question": "Which colour?"}),
+        );
+        keep(&daemon);
+
+        assert_eq!(
+            kept(&daemon),
+            [(
+                "question".to_owned(),
+                Some("b".to_owned()),
+                "Which colour?".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn the_startup_seed_brings_back_no_row_from_a_led_sessions_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        a_lead_chain(&daemon);
+        reports(&daemon, "c", "Layout fixed");
+        reports(&daemon, "b", "Prototype ready");
+        says(
+            &daemon,
+            "b",
+            "agent.failed",
+            json!({"agent": "b", "reason": "b broke"}),
+        );
+        let upto = last(&daemon);
+        daemon
+            .read(|store| store.set_notification_cursor(upto))
+            .unwrap();
+
+        keep(&daemon);
+
+        assert!(kept(&daemon).is_empty(), "{:?}", kept(&daemon));
     }
 }
