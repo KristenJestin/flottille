@@ -1000,7 +1000,7 @@ The vault's entries (their secrets are never shown):
 ### `flottille vault set <name>`
 
 Adds the entry, or replaces it whole, with `--description <line>`, `--url <url>`, `--username
-<login>`, `--project <project>` (left out, every project's agents see it) and `--for <use>`
+<login>`, `--group <group>` (the group it is listed under), `--project <project>` (left out, every project's agents see it) and `--for <use>`
 (`connection:<name>`: the one use that reads it, `docs/vault.md`, "Bound
 to one use"; left out, an entry set again keeps its use). The secret is read
 from the standard input, less its last line end, or typed at a prompt that does not echo it when
@@ -1011,8 +1011,8 @@ unknown project. `--json` prints `vault.set`.
 
 ### `flottille vault edit <name>`
 
-Changes what an entry says, with `--description <line>`, `--url <url>`, `--username <login>` and
-`--project <project>`: each flag given replaces its value, and each flag left out keeps the
+Changes what an entry says, with `--description <line>`, `--url <url>`, `--username <login>`,
+`--group <group>` and `--project <project>`: each flag given replaces its value, and each flag left out keeps the
 entry's. An empty value clears it, so `--project ""` makes the entry every project's again. The
 secret and the use the entry is bound to (`--for`) are kept as they are; the command never reads
 a secret. To replace the secret, use `vault set`, which reads it from the standard input, so that

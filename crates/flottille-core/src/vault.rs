@@ -28,6 +28,9 @@ pub struct Entry {
     /// sync (`docs/remote.md`, "Vault entries"); `None` for this machine's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_from: Option<String>,
+    /// The user's group it is listed under ("Preview accounts"), free text; none for most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// The use of the worklog of `project`: the token its tracker logs time with.
@@ -246,8 +249,25 @@ impl Entry {
         json!({"name": self.name, "description": self.description, "url": self.urls.first(),
             "urls": self.urls,
             "username": self.username, "project": self.project, "for": self.bound.first(),
-            "uses": self.bound, "shared_from": self.shared_from})
+            "uses": self.bound, "shared_from": self.shared_from, "group": self.group})
     }
+}
+
+/// Orders `entries` as every list of the vault shows them (#1762): every project's first, then
+/// each project by name; within one, by group in alphabetical order, those with none last; then
+/// by name.
+pub fn listed_order(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| {
+        let key = |entry: &Entry| {
+            (
+                entry.project.clone(),
+                entry.group.is_none(),
+                entry.group.as_ref().map(|group| group.to_lowercase()),
+                entry.name.clone(),
+            )
+        };
+        key(a).cmp(&key(b))
+    });
 }
 
 #[cfg(test)]

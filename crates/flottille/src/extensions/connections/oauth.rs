@@ -143,12 +143,13 @@ fn kept_urls(has: &[String], url: &str) -> Vec<String> {
 /// Keeps the tokens in the vault, bound to the connection, every project's.
 async fn keep(daemon: &Arc<Daemon>, name: &str, tokens: &Tokens) -> Result<(), String> {
     tokens.masked();
-    let has = daemon
+    // The user's group is the user's: a sign-in again keeps it.
+    let (has, group) = daemon
         .read(|store| store.vault_entries())
         .map_err(|error| error.to_string())?
         .into_iter()
         .find(|kept| kept.name == entry(name))
-        .map(|kept| kept.urls)
+        .map(|kept| (kept.urls, kept.group))
         .unwrap_or_default();
     crate::vault::call(
         daemon.clone(),
@@ -156,7 +157,8 @@ async fn keep(daemon: &Arc<Daemon>, name: &str, tokens: &Tokens) -> Result<(), S
         json!({"name": entry(name), "secret": serde_json::to_string(tokens).expect("JSON"),
             "description": format!("The OAuth tokens of the connection {name}, kept by its \
                 sign-in (flottille connection login {name})."),
-            "url": kept_urls(&has, &tokens.url), "for": flottille_core::vault::connection(name)}),
+            "url": kept_urls(&has, &tokens.url), "for": flottille_core::vault::connection(name),
+            "group": group}),
     )
     .await
     .map_err(|failure| failure.message)?;

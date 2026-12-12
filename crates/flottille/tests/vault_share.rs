@@ -205,6 +205,25 @@ fn a_shared_entry_is_in_the_other_machine_s_keyring_with_its_metadata() {
     assert_eq!(entries(&server).len(), 1);
 }
 
+/// #1762: the group travels with the entry, through the same share.
+#[test]
+fn an_entry_seen_on_another_machine_shows_its_group() {
+    let (_hub, pc, server) = pc_and_server(User::new());
+    pc.user
+        .call(
+            "vault.set",
+            json!({"name": "acme-preview-admin", "secret": SECRET,
+                "group": "Preview accounts"}),
+        )
+        .unwrap();
+
+    json_of(share(&pc, "acme-preview-admin", "server"));
+
+    let copy = entry(&server, "acme-preview-admin").expect("the entry on the server");
+    assert_eq!(copy["group"], "Preview accounts", "{copy}");
+    assert_eq!(copy["shared_from"], "pc", "{copy}");
+}
+
 #[test]
 fn sharing_needs_the_device_s_signature() {
     let (_hub, pc, server) = pc_and_server(User::new());

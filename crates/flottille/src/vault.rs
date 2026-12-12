@@ -350,6 +350,8 @@ struct Set {
     /// entry keeps the ones it has.
     #[serde(rename = "for")]
     bound: Option<Uses>,
+    /// The user's group it is listed under; left out or empty, none.
+    group: Option<String>,
 }
 
 /// What `for` says of an entry's uses, or `url` of its addresses: one text, or the list.
@@ -491,7 +493,7 @@ pub async fn call(
             {
                 params = json!({"name": entry.name, "description": entry.description,
                     "url": entry.urls, "username": entry.username, "project": entry.project,
-                    "for": entry.bound});
+                    "for": entry.bound, "group": entry.group});
             }
             for (field, change) in edit {
                 params[field.as_str()] = change["after"].clone();
@@ -662,6 +664,7 @@ async fn set(
         updated_at: now_ms(),
         bound,
         shared_from,
+        group: given(asked.group),
     };
     if let Some(secret) = &asked.secret {
         // Masked before it is kept anywhere, so that nothing written after can hold it.
@@ -958,6 +961,8 @@ pub async fn receive(
         bound: Option<String>,
         /// All its uses; a machine of an older version says its one use in `for` alone.
         uses: Option<Vec<String>>,
+        /// The user's group; a machine of an older version says none.
+        group: Option<String>,
     }
     let shared: Shared = serde_json::from_value(entry.clone())
         .map_err(|_| "refused: this is not a vault entry's metadata".to_owned())?;
@@ -1015,6 +1020,10 @@ pub async fn receive(
         updated_at: now_ms(),
         bound,
         shared_from: Some(from.to_owned()),
+        group: shared
+            .group
+            .map(|group| group.trim().to_owned())
+            .filter(|group| !group.is_empty()),
     };
     // The copy it replaces, to put back if the store refuses the new one.
     let before = match &existing {
@@ -1293,6 +1302,8 @@ struct Ask {
     /// An agent's proposed edit of an entry that exists, instead of a new one: each field changed
     /// to its `before` and `after` (`docs/vault.md`, "Proposing an edit of an entry").
     edit: Option<Value>,
+    /// The group the agent proposed for the new entry.
+    group: Option<String>,
 }
 
 impl Ask {
@@ -1301,7 +1312,7 @@ impl Ask {
             "name": self.name, "why": self.why, "description": self.description,
             "url": self.urls.first(), "urls": self.urls, "host": self.host, "username": self.username, "for": self.bound,
             "every": self.every, "connection": self.connection,
-            "takes_username": self.takes_username, "edit": self.edit,
+            "takes_username": self.takes_username, "edit": self.edit, "group": self.group,
             "joined": self.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()})
     }
 }
@@ -1390,6 +1401,7 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
                 takes_username: data["takes_username"] == true,
                 joined: Vec::new(),
                 edit: data.get("edit").filter(|edit| edit.is_object()).cloned(),
+                group: given(data, "group"),
             }),
             "vault.ask_joined" => {
                 if let Some(ask) = state.open.iter_mut().find(|a| data["ask"] == a.number) {
@@ -1631,6 +1643,8 @@ struct Asked {
     connection: Option<String>,
     /// propose: what the entry is for, as agents read it.
     description: Option<String>,
+    /// list: only the entries of this group; ask: the group the new entry is listed under.
+    group: Option<String>,
 }
 
 /// `vault`: what the agent's project sees of the vault, metadata only. No action gives a secret.
@@ -1651,28 +1665,45 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             );
         }
     }
-    let entries = match daemon.read(|store| store.vault_entries()) {
+    let mut entries = match daemon.read(|store| store.vault_entries()) {
         Ok(entries) => entries,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
+    flottille_core::vault::listed_order(&mut entries);
+    let group = asked
+        .group
+        .map(|group| group.trim().to_owned())
+        .filter(|group| !group.is_empty());
     // A line a field: a URL and a username in one word would read as a URL's password, masked.
     let mut text = String::new();
-    for entry in entries
-        .iter()
-        .filter(|entry| entry.seen_by(&grant.place.project))
-    {
+    for entry in entries.iter().filter(|entry| {
+        entry.seen_by(&grant.place.project)
+            && group.as_ref().is_none_or(|group| {
+                entry
+                    .group
+                    .as_ref()
+                    .is_some_and(|its| its.to_lowercase() == group.to_lowercase())
+            })
+    }) {
         text.push_str(&format!("- {}", entry.name));
         if let Some(description) = &entry.description {
             text.push_str(&format!(": {description}"));
         }
-        let lines = entry.urls.iter().map(|url| ("url", url));
-        for (label, value) in lines.chain(entry.username.iter().map(|name| ("username", name))) {
+        let group = entry.group.iter().map(|group| ("group", group));
+        let urls = entry.urls.iter().map(|url| ("url", url));
+        let username = entry.username.iter().map(|name| ("username", name));
+        for (label, value) in group.chain(urls).chain(username) {
             text.push_str(&format!("\n  {label}: {value}"));
         }
         text.push('\n');
     }
     if text.is_empty() {
-        return Outcome::Done("The vault holds no entry for this project.".into());
+        return Outcome::Done(match group {
+            Some(group) => {
+                format!("The vault holds no entry of the group {group} for this project.")
+            }
+            None => "The vault holds no entry for this project.".into(),
+        });
     }
     Outcome::Done(format!(
         "The vault's entries (give a name to the tool that needs its secret):\n{text}"
@@ -1722,11 +1753,13 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                 urls.extend(url.listed());
                 Uses::All(urls)
             });
+            // The group the ask proposed is a new entry's: an entry that exists keeps its own.
             let proposed = Asked {
                 action: "propose".to_owned(),
                 name: Some(name),
                 why: Some(why),
                 url,
+                group: None,
                 ..asked
             };
             return propose(daemon, grant, proposed);
@@ -1822,6 +1855,7 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         urls.push(origin);
     }
     let username = given(asked.username).map(masked);
+    let group = given(asked.group).map(masked);
     let connection = connection.map(|(connection, _)| connection);
     // Where the secret goes, as a connection's login reads each URL: the card says the first's
     // host, never its own reading of the text.
@@ -1875,7 +1909,7 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                         "why": why, "description": null, "url": urls.first(),
                         "urls": urls, "host": host,
                         "username": username, "for": bound, "every": every,
-                        "connection": connection, "takes_username": false}),
+                        "connection": connection, "takes_username": false, "group": group}),
                     false,
                 )?,
                 false,
@@ -1919,10 +1953,10 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             "refused: propose needs name, the entry's, and why, what is wrong with it".into(),
         );
     };
-    if asked.connection.is_some() {
+    if asked.connection.is_some() || asked.group.is_some() {
         return Outcome::Refused(
             "refused: propose changes url, username, description, project and for; connection \
-             is for asking a new entry"
+             and group are for asking a new entry"
                 .into(),
         );
     }
@@ -2094,6 +2128,7 @@ mod tests {
             updated_at: 0,
             bound: Vec::new(),
             shared_from: None,
+            group: None,
         }
     }
 

@@ -1200,6 +1200,10 @@ const MIGRATIONS: &[&str] = &[
     -- The features the upgrade is done for: a key removed afterwards is never made again.
     CREATE TABLE features_upgraded (feature TEXT PRIMARY KEY) STRICT;
 ",
+    "
+    -- The user's group a vault entry is listed under (#1762): free text, NULL for none.
+    ALTER TABLE vault_entries ADD COLUMN entry_group TEXT;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -3955,8 +3959,8 @@ impl Store {
     /// The vault's entries, by name.
     pub fn vault_entries(&self) -> Result<Vec<crate::vault::Entry>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT name, description, url, username, project, updated_at, bound, shared_from \
-             FROM vault_entries ORDER BY name",
+            "SELECT name, description, url, username, project, updated_at, bound, shared_from, \
+             entry_group FROM vault_entries ORDER BY name",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(crate::vault::Entry {
@@ -3968,6 +3972,7 @@ impl Store {
                 updated_at: row.get(5)?,
                 bound: uses_read(row.get(6)?),
                 shared_from: row.get(7)?,
+                group: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -3979,10 +3984,10 @@ impl Store {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO vault_entries \
-             (name, description, url, username, project, updated_at, bound, shared_from) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (name) DO UPDATE SET \
-             description = ?2, url = ?3, username = ?4, project = ?5, updated_at = ?6, \
-             bound = ?7, shared_from = ?8",
+             (name, description, url, username, project, updated_at, bound, shared_from, \
+             entry_group) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (name) DO \
+             UPDATE SET description = ?2, url = ?3, username = ?4, project = ?5, \
+             updated_at = ?6, bound = ?7, shared_from = ?8, entry_group = ?9",
             params![
                 entry.name,
                 entry.description,
@@ -3991,7 +3996,8 @@ impl Store {
                 entry.project,
                 entry.updated_at,
                 uses_kept(&entry.bound),
-                entry.shared_from
+                entry.shared_from,
+                entry.group
             ],
         )?;
         let event = append_event(
@@ -4013,7 +4019,8 @@ impl Store {
         let removed = transaction
             .query_row(
                 "DELETE FROM vault_entries WHERE name = ?1 \
-                 RETURNING description, url, username, project, updated_at, bound, shared_from",
+                 RETURNING description, url, username, project, updated_at, bound, shared_from, \
+                 entry_group",
                 params![name],
                 |row| {
                     Ok(crate::vault::Entry {
@@ -4025,6 +4032,7 @@ impl Store {
                         updated_at: row.get(4)?,
                         bound: uses_read(row.get(5)?),
                         shared_from: row.get(6)?,
+                        group: row.get(7)?,
                     })
                 },
             )
@@ -8092,6 +8100,41 @@ mod tests {
             store.workspace("app", "login").unwrap().unwrap().ticket,
             None
         );
+    }
+
+    /// #1762: an entry kept before entries had a group has none, and reads as it did.
+    #[test]
+    fn an_entry_saved_before_this_has_no_group_and_reads_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let old = Connection::open(&path).unwrap();
+        let previous = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("ADD COLUMN entry_group"))
+            .unwrap();
+        for migration in &MIGRATIONS[..previous] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.pragma_update(None, "user_version", previous).unwrap();
+        old.execute_batch(
+            "INSERT INTO vault_entries (name, description, url, username, project, updated_at) \
+             VALUES ('sso', 'The dev sign-on', 'https://sso.example.com/', 'dev', 'app', 100);",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = Store::open(&path).unwrap();
+
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        let entries = store.vault_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.group, None);
+        assert_eq!(entry.description.as_deref(), Some("The dev sign-on"));
+        assert_eq!(entry.urls, ["https://sso.example.com/"]);
+        assert_eq!(entry.username.as_deref(), Some("dev"));
+        assert_eq!(entry.project.as_deref(), Some("app"));
+        assert!(entry.to_json()["group"].is_null());
     }
 
     #[test]
