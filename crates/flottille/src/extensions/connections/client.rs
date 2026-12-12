@@ -123,9 +123,11 @@ struct Owners {
     /// login), by their place and address: each tab the next look finds there takes the agents
     /// of them all, whichever address it reopened at (more agents only delay a close).
     carried: Vec<(String, String, BTreeSet<String>)>,
-    /// The agents whose action's look failed, by place: the next look that succeeds there gives
-    /// them every tab it sees (more agents only delay a close).
-    pending: BTreeMap<String, BTreeSet<String>>,
+    /// The agents whose action's look failed, by place, each with what was open before its
+    /// action: the next look that succeeds there gives them each tab opened since, and when that
+    /// is not known each tab that has an owner already. A tab that was there with none never
+    /// takes a first owner so.
+    pending: BTreeMap<String, Vec<(String, Option<Before>)>>,
 }
 
 /// A tab's address at the last look, and the agents that acted in it.
@@ -137,7 +139,7 @@ struct Owned {
 
 /// The tabs open before an agent's action, by their ids, and the one actions went to then: the
 /// action opened those after it that are not among them, and acted in that one.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Before {
     pub(super) ids: Vec<String>,
     pub(super) current: Option<String>,
@@ -169,11 +171,13 @@ impl Owners {
     fn forget(&mut self, place: &str) {
         self.tabs.retain(|(at, _), _| at != place);
         self.carried.retain(|(_, _, agents)| !agents.is_empty());
+        self.pending.remove(place);
     }
 
     /// The look after the action of `agent` at `place` failed: it acted in the tab that was
-    /// current before it, when known, and in every tab the next look there sees.
-    fn look_failed(&mut self, place: &str, agent: &str, before: Option<&Before>) {
+    /// current before it, when known, and, when the browser listed tabs (`pending`), in those the
+    /// next look there finds opened since.
+    fn look_failed(&mut self, place: &str, agent: &str, before: Option<&Before>, pending: bool) {
         if let Some(current) = before.and_then(|before| before.current.as_ref()) {
             self.tabs
                 .entry((place.to_owned(), current.clone()))
@@ -181,10 +185,12 @@ impl Owners {
                 .agents
                 .insert(agent.to_owned());
         }
-        self.pending
-            .entry(place.to_owned())
-            .or_default()
-            .insert(agent.to_owned());
+        if pending {
+            self.pending
+                .entry(place.to_owned())
+                .or_default()
+                .push((agent.to_owned(), before.cloned()));
+        }
     }
 }
 
@@ -3137,7 +3143,12 @@ async fn refreshed(
     }
     // The look after an agent's action failed: what it acted in is kept for it all the same
     // (#1846), the tab it went to now, every tab of the next look then.
-    if !recorded && let Some(grant) = by {
+    // Only while the browser runs: a look at none finds nothing it acted in; and an agent is kept
+    // pending only when the browser listed tabs, which its marks did not match.
+    if !recorded
+        && live
+        && let Some(grant) = by
+    {
         let server = server_of(daemon, &key);
         let mut owners = server.owners.lock().unwrap();
         if owners.start != Some(running.start) {
@@ -3145,7 +3156,7 @@ async fn refreshed(
             owners.start = Some(running.start);
         }
         owners.of = Some((name.to_owned(), session.to_owned()));
-        owners.look_failed("", &grant.agent, opened);
+        owners.look_failed("", &grant.agent, opened, !listed.is_empty());
     }
     let mut shots = Vec::new();
     // The background tabs whose picture was tried at their address, taken or not.
@@ -3320,7 +3331,9 @@ fn owned(
     let server = server_of(daemon, &super::adapters::browser_key(name, session));
     let mut owners = server.owners.lock().unwrap();
     if owners.start != start {
+        // Another browser: the agents pending for the last one own nothing of it.
         owners.tabs.clear();
+        owners.pending.clear();
         owners.start = start;
     }
     owners.of = Some((name.to_owned(), session.to_owned()));
@@ -3346,7 +3359,18 @@ fn owned(
                 agents: carried.clone(),
             });
         owned.url.clone_from(&tab.url);
-        owned.agents.extend(pending.iter().cloned());
+        // An agent whose look failed: in a tab opened since its action, or, that not known, in
+        // one that has an owner already; never a first owner of a tab that was there.
+        let owned_already = !owned.agents.is_empty();
+        for (agent, before) in &pending {
+            let since = match before {
+                Some(before) => !before.ids.contains(&tab.id),
+                None => owned_already,
+            };
+            if since {
+                owned.agents.insert(agent.clone());
+            }
+        }
         if let Some((grant, before)) = acted {
             let acted_in = match before {
                 Some(before) => {
@@ -3405,7 +3429,11 @@ pub fn close_tabs_of(daemon: &Arc<Daemon>, agent: &str) {
                     .carried
                     .iter()
                     .any(|(_, _, agents)| agents.contains(agent))
-                || owners.pending.values().any(|agents| agents.contains(agent))
+                || owners
+                    .pending
+                    .values()
+                    .flatten()
+                    .any(|(pending, _)| pending == agent)
         })
         .cloned()
         .collect();
@@ -3437,8 +3465,9 @@ async fn tabs_closed(daemon: &Arc<Daemon>, server: &Arc<Server>, agent: &str) {
         }
         owners.carried.retain(|(_, _, agents)| !agents.is_empty());
         for agents in owners.pending.values_mut() {
-            agents.remove(agent);
+            agents.retain(|(pending, _)| pending != agent);
         }
+        owners.pending.retain(|_, agents| !agents.is_empty());
         let mut mine = Vec::new();
         for (tab, owned) in &mut owners.tabs {
             if owned.agents.remove(agent) && owned.agents.is_empty() {

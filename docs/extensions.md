@@ -1155,8 +1155,11 @@ browser falls back to once it closes the agent's is not the agent's. Under the a
 the daemon reads which tabs are open before it, and which one is current, and again in the look
 after it. A tab no agent acted in (the user's, in a shown browser, or one the browser opened
 alone between actions) is no one's, as is a popup that opens after the action's look, until an
-agent acts in it. A look that fails after an action keeps what the agent acted in all the same:
-the tab current before it, and every tab the next look there sees. Playwright MCP's tabs are told apart by the daemon's marks on its page objects
+agent acts in it. A look that fails after an action, while the browser runs, keeps what the
+agent acted in all the same: the tab current before it, and the tabs the next look there finds
+opened since the action (when what was open before it is not known, only tabs that have an owner
+already). A tab that was there with no owner never takes a first owner so, and the agents waiting
+so for a browser that ended own nothing of the next. Playwright MCP's tabs are told apart by the daemon's marks on its page objects
 (below, "A card per tab"), which a browser started anew gives again from 1, so the tabs of one
 that ended are forgotten. agent-browser's by its own ids, read with the daemon's own
 `agent_browser_tab_list` in the session of agent-browser's the action went to (its server's, or
@@ -1179,8 +1182,8 @@ with each id for agent-browser's, or agent-browser's command line (`tab close <i
 left with no tab open stops at once, its server with it, rather than after ten minutes. For
 agent-browser's, a session whose every tab was closed so is closed whole: one of its own by
 `agent_browser_close` with that session, the server's own with the server and the browser's
-network, unless one of its sessions of their own still runs (whoever acted in it: an agent, the
-user), which shares both: then the server's own Chrome closes alone (`agent_browser_close`) and
+network, unless one of its sessions of their own may still run (whoever acted in it: an agent,
+the user; any state but closed or gone; not one that same end closed whole), which shares both: then the server's own Chrome closes alone (`agent_browser_close`) and
 the server stays. A tab no one owns
 is never closed by an end: it is left to the rule above. A close the server does not answer is
 logged in the daemon's log and never holds nor fails the end. An agent of another machine reaches

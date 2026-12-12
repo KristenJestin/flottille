@@ -398,15 +398,23 @@ pub(super) async fn tabs_owned(
 ) {
     let session = place.unwrap_or(SERVER_SESSION);
     let Some(now) = tabs_now(daemon, name, running, place, false).await else {
-        // The look failed: what the agent acted in is kept for it all the same.
-        if let Some((grant, before)) = acted {
+        // The look failed while its Chrome runs: what the agent acted in is kept for it all the
+        // same. A Chrome that does not run has nothing it acted in.
+        let runs = match vault_of(daemon, name) {
+            Ok(vault) => connections::agent_browser::session_states(vault.path())
+                .await
+                .iter()
+                .any(|(named, state)| named == session && *state == Session::Open),
+            Err(_) => false,
+        };
+        if runs && let Some((grant, before)) = acted {
             let server = server_of(daemon, name);
             let mut owners = server.owners.lock().unwrap();
             owners.of = Some((
                 name.to_owned(),
                 connections::adapters::FIRST_SESSION.to_owned(),
             ));
-            owners.look_failed(session, &grant.agent, before);
+            owners.look_failed(session, &grant.agent, before, true);
         }
         return;
     };
@@ -432,19 +440,13 @@ pub(super) async fn tabs_closed(
     others: bool,
 ) -> Option<super::Left> {
     use super::Left;
-    // A session of agent-browser's own whose Chrome runs, whoever acted in it (an agent whose
-    // look failed, the user): it shares the server's network, which stays.
-    let others = others
-        || match vault_of(daemon, name) {
-            Ok(vault) => connections::agent_browser::session_states(vault.path())
-                .await
-                .iter()
-                .any(|(session, state)| session != SERVER_SESSION && *state == Session::Open),
-            // Not known: as if one ran.
-            Err(_) => true,
-        };
+    // Its sessions of their own first, the server's own last: whether another still runs is
+    // known once those closed whole here are.
     let places: std::collections::BTreeSet<&str> =
         mine.iter().map(|(place, _)| place.as_str()).collect();
+    let mut places: Vec<&str> = places.into_iter().collect();
+    places.sort_by_key(|place| *place == SERVER_SESSION);
+    let mut closed_whole: Vec<&str> = Vec::new();
     let mut server = Some(Left::Some);
     for place in places {
         let ids: Vec<&String> = mine
@@ -457,7 +459,29 @@ pub(super) async fn tabs_closed(
             continue;
         };
         let listed: Vec<String> = listed.into_iter().map(|tab| tab.id).collect();
-        let left = match (listed.iter().all(|id| ids.contains(&id)), named) {
+        let whole = listed.iter().all(|id| ids.contains(&id));
+        // A session of agent-browser's own that may run, whoever acted in it (an agent whose look
+        // failed, the user): anything but one seen closed or gone, nor one closed whole here. It
+        // shares the server's network, which stays.
+        let others = match (whole, named) {
+            (true, None) => {
+                others
+                    || match vault_of(daemon, name) {
+                        Ok(vault) => connections::agent_browser::session_states(vault.path())
+                            .await
+                            .iter()
+                            .any(|(session, state)| {
+                                session != SERVER_SESSION
+                                    && !matches!(state, Session::Closed | Session::Gone)
+                                    && !closed_whole.contains(&session.as_str())
+                            }),
+                        // Not known: as if one ran.
+                        Err(_) => true,
+                    }
+            }
+            _ => others,
+        };
+        let left = match (whole, named) {
             // Agents still have tabs in its sessions of their own, other Chromes of the same
             // server and network: the server's own Chrome closes alone, as its close does.
             (true, None) if others => {
@@ -485,7 +509,10 @@ pub(super) async fn tabs_closed(
                 .await
                 .and_then(|result| said_by(&result))
                 {
-                    Some(_) => Left::None,
+                    Some(_) => {
+                        closed_whole.push(session);
+                        Left::None
+                    }
                     None => Left::Unknown,
                 }
             }
