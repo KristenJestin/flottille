@@ -620,7 +620,7 @@ const SERVED: [Definition; 35] = [
             ticket (null unlinks), rename_branch {branch, repository?} renames the workspace's \
             branch in each of its repositories (or the one named), only while no remote nor pull \
             request has it and the workspace did not resume it; remove, always held for the user, its request saying what \
-            would be lost and the teardown steps it runs (steps): yours too once its work is done, your commands in it stopped, and you \
+            would be lost and the teardown steps it runs (steps: their labels): yours too once its work is done, your commands in it stopped, and you \
             go on in main. name: yours when left out, but for create. To work on another branch in this workspace, switch with git: the \
             workspace follows the branch its worktrees are on. {\"action\": \"create\", \
             \"name\": \"login\"}",
@@ -636,7 +636,7 @@ const SERVED: [Definition; 35] = [
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "create: the branch it starts from in place of the base rule, on the remote: one for every repository, or {path: branch}. Its pull requests target it."},
                 "repository": {"type": "string", "description": "rename_branch: by path; every repository of the workspace when left out."},
                 "ticket": {"type": ["string", "null"], "description": "#123 or ABC-123."},
-                "steps": {"type": "array", "items": {"type": "string"}, "description": "remove: the teardown steps to run, by label; the checked ones when left out."},
+                "steps": {"type": "array", "items": {"type": "string"}},
                 "machine": {"type": "string", "description": "remove: the machine of a session or child you started on another machine, whose workspace there it removes, judged there; left out, this machine."}
             }, "required": ["action"], "additionalProperties": false})
         },
