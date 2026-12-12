@@ -86,8 +86,17 @@ pub struct VaultEntry {
 }
 
 /// Where an entry is listed: the project whose agents see it (every project's when `None`), then
-/// the user's group (none when `None`).
+/// the user's group in lowercase (none when `None`): the daemon orders and filters groups whatever
+/// their case, so "Dev SSO" and "dev sso" are one.
 type Place = (Option<String>, Option<String>);
+
+/// The place of `entry`.
+fn place_of(entry: &VaultEntry) -> Place {
+    (
+        entry.project.clone(),
+        entry.group.as_ref().map(|group| group.to_lowercase()),
+    )
+}
 
 /// A row as the list draws it: its item's id, where it is in its motion, its entry.
 type DrawnRow = (ElementId, gpui_design_system::Placement, VaultEntry);
@@ -99,17 +108,14 @@ type PlaceRows = (Option<String>, usize, Vec<DrawnRow>);
 /// project's first, then each project by name; within one, its groups alphabetically, the entries
 /// with none last.
 fn place_order(place: &Place) -> (Option<String>, bool, Option<String>) {
-    (
-        place.0.clone(),
-        place.1.is_none(),
-        place.1.as_ref().map(|group| group.to_lowercase()),
-    )
+    (place.0.clone(), place.1.is_none(), place.1.clone())
 }
 
-/// How the id of a project's fold names it: `vault-fold-every` or `vault-fold-<name>`.
+/// How the id of a project's fold names it: `vault-fold-<name>`, or `vault-fold-*` for every
+/// project's, which no project's name can be (`project::valid_name`).
 fn project_key(project: &Option<String>) -> String {
     match project {
-        None => "every".to_owned(),
+        None => "*".to_owned(),
         Some(project) => project.clone(),
     }
 }
@@ -612,8 +618,8 @@ impl VaultSection {
         self.fields.as_ref().map(|f| &f.group)
     }
 
-    /// The groups the entries are listed under, each once, alphabetically: what the dialog's
-    /// Group field offers.
+    /// The groups the entries are listed under, each once whatever its case (its first spelling
+    /// met), alphabetically: what the dialog's Group field offers.
     pub fn groups(&self) -> Vec<String> {
         let mut groups: Vec<String> = Vec::new();
         for group in self
@@ -622,7 +628,10 @@ impl VaultSection {
             .flatten()
             .filter_map(|e| e.group.as_ref())
         {
-            if !groups.iter().any(|kept| kept == group) {
+            if !groups
+                .iter()
+                .any(|kept| kept.to_lowercase() == group.to_lowercase())
+            {
                 groups.push(group.clone());
             }
         }
@@ -1374,7 +1383,7 @@ impl VaultSection {
                     SharedString::from(format!("vault-groups-item-{group}")),
                     SharedString::from(group.clone()),
                 )
-                .checked(group == typed)
+                .checked(group.to_lowercase() == typed.to_lowercase())
                 .on_click(move |window, cx| {
                     if let Some(field) = &field {
                         let group = group.clone();
@@ -1991,7 +2000,7 @@ impl VaultSection {
             .listed
             .iter()
             .flatten()
-            .map(|e| (e.name.as_str(), (e.project.clone(), e.group.clone())))
+            .map(|e| (e.name.as_str(), place_of(e)))
             .collect();
         // Each place's rows as drawn, read before the rows are built (`row` takes `self`).
         let places: Vec<(Place, usize, Vec<DrawnRow>)> = self
@@ -2025,6 +2034,11 @@ impl VaultSection {
             let count = groups.iter().map(|(_, count, _)| count).sum();
             let mut children: Vec<gpui_kit::AnyElement> = Vec::new();
             for (group, group_count, rows) in groups {
+                // Titled by the first spelling met: the rows come in the daemon's order.
+                let title = rows
+                    .iter()
+                    .find_map(|(_, _, entry)| entry.group.clone())
+                    .or_else(|| group.clone());
                 let mut list = ListCard::new(SharedString::from(match &group {
                     Some(group) => format!("vault-list-{key}-{group}"),
                     None => format!("vault-list-{key}"),
@@ -2033,14 +2047,14 @@ impl VaultSection {
                     let row = self.row(&entry, cx);
                     list = list.item(row_id, placement, row);
                 }
-                children.push(match group {
-                    Some(group) => {
+                children.push(match (group, title) {
+                    (Some(group), Some(title)) => {
                         let group_id = format!("vault-fold-{key}-group-{group}");
-                        self.fold(group_id, group, group_count, cx)
+                        self.fold(group_id, title, group_count, cx)
                             .child(list)
                             .into_any_element()
                     }
-                    None => list.into_any_element(),
+                    _ => list.into_any_element(),
                 });
             }
             let title = project.unwrap_or_else(|| EVERY_PROJECT.to_owned());
@@ -2085,7 +2099,7 @@ impl Render for VaultSection {
                 .map(|g| g.group.clone())
                 .collect();
             for entry in &listed {
-                let place = (entry.project.clone(), entry.group.clone());
+                let place = place_of(entry);
                 if !places.contains(&place) {
                     places.push(place);
                 }
@@ -2095,7 +2109,7 @@ impl Render for VaultSection {
                 places,
                 listed
                     .into_iter()
-                    .map(|e| (e.name.clone(), (e.project.clone(), e.group.clone()), e)),
+                    .map(|e| (e.name.clone(), place_of(&e), e)),
                 now,
                 reduce,
             );

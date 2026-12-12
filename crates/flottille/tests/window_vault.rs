@@ -913,15 +913,15 @@ fn the_vault_lists_its_entries_under_a_fold_per_project(cx: &mut TestAppContext)
     open_vault(&shell, cx);
 
     assert_eq!(
-        label_of("vault-fold-every-title", cx).as_deref(),
+        label_of("vault-fold-*-title", cx).as_deref(),
         Some("Every project")
     );
-    assert_eq!(label_of("vault-fold-every-count", cx).as_deref(), Some("1"));
+    assert_eq!(label_of("vault-fold-*-count", cx).as_deref(), Some("1"));
     assert_eq!(label_of("vault-fold-app-title", cx).as_deref(), Some("app"));
     assert_eq!(label_of("vault-fold-app-count", cx).as_deref(), Some("2"));
     assert_eq!(label_of("vault-fold-web-count", cx).as_deref(), Some("1"));
     // Every project's first, then each project, each entry under its own.
-    let every = top_of("vault-fold-every", cx);
+    let every = top_of("vault-fold-*", cx);
     let app = top_of("vault-fold-app", cx);
     let web = top_of("vault-fold-web", cx);
     assert!(every < top_of("vault-tools-key", cx));
@@ -971,15 +971,15 @@ fn an_entry_with_a_group_is_listed_under_it_entries_with_none_last(cx: &mut Test
     let section = open_vault(&shell, cx);
 
     assert_eq!(
-        label_of("vault-fold-app-group-Dev SSO-title", cx).as_deref(),
+        label_of("vault-fold-app-group-dev sso-title", cx).as_deref(),
         Some("Dev SSO")
     );
     assert_eq!(
-        label_of("vault-fold-app-group-Preview accounts-count", cx).as_deref(),
+        label_of("vault-fold-app-group-preview accounts-count", cx).as_deref(),
         Some("2")
     );
-    let dev = top_of("vault-fold-app-group-Dev SSO", cx);
-    let preview = top_of("vault-fold-app-group-Preview accounts", cx);
+    let dev = top_of("vault-fold-app-group-dev sso", cx);
+    let preview = top_of("vault-fold-app-group-preview accounts", cx);
     assert!(dev < top_of("vault-acme-dev-sso", cx));
     assert!(top_of("vault-acme-dev-sso", cx) < preview);
     assert!(preview < top_of("vault-acme-preview-admin", cx));
@@ -995,11 +995,11 @@ fn an_entry_with_a_group_is_listed_under_it_entries_with_none_last(cx: &mut Test
     type_in(&section, VaultSection::group_field, "Preview accounts", cx);
     click("save-vault-entry", cx);
     until(&shell, cx, "the entry moves to its new group", |cx| {
-        label_of("vault-fold-app-group-Preview accounts-count", cx).as_deref() == Some("3")
+        label_of("vault-fold-app-group-preview accounts-count", cx).as_deref() == Some("3")
     });
     settle(cx);
     assert!(
-        !shown("vault-fold-app-group-Dev SSO", cx),
+        !shown("vault-fold-app-group-dev sso", cx),
         "the empty group folded away"
     );
     let moved = listed(&user)
@@ -1080,4 +1080,58 @@ fn the_dialog_offers_no_group_while_none_exists(cx: &mut TestAppContext) {
     settle(cx);
     assert!(label_of("vault-group-field-label", cx).is_some());
     assert!(!shown("vault-groups", cx));
+}
+
+/// #1762, review: the daemon orders and filters groups whatever their case, so the window too:
+/// "Dev SSO" and "dev sso" are one fold, titled by the first spelling met, and one offer.
+#[gpui_kit::test]
+fn groups_that_differ_only_by_case_are_one_fold_and_one_offer(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    set_entry(&user, "a-sso", Some("Dev SSO"), Some("app"));
+    set_entry(&user, "b-admin", Some("dev sso"), Some("app"));
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+
+    assert_eq!(
+        label_of("vault-fold-app-group-dev sso-title", cx).as_deref(),
+        Some("Dev SSO")
+    );
+    assert_eq!(
+        label_of("vault-fold-app-group-dev sso-count", cx).as_deref(),
+        Some("2")
+    );
+    assert!(!shown("vault-fold-app-group-Dev SSO", cx), "no second fold");
+
+    click("add-vault-entry", cx);
+    settle(cx);
+    click("vault-groups", cx);
+    settle(cx);
+    assert!(shown("vault-groups-item-Dev SSO", cx));
+    assert!(!shown("vault-groups-item-dev sso", cx), "offered once");
+}
+
+/// #1762, review: a project named `every` has a fold of its own, apart from every project's.
+#[gpui_kit::test]
+fn a_project_named_every_has_a_fold_of_its_own(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "every");
+    set_entry(&user, "every-login", None, Some("every"));
+    set_entry(&user, "tools-key", None, None);
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+
+    assert_eq!(
+        label_of("vault-fold-every-title", cx).as_deref(),
+        Some("every")
+    );
+    assert_eq!(label_of("vault-fold-every-count", cx).as_deref(), Some("1"));
+    assert_eq!(
+        label_of("vault-fold-*-title", cx).as_deref(),
+        Some("Every project")
+    );
+    assert_eq!(label_of("vault-fold-*-count", cx).as_deref(), Some("1"));
+    assert!(top_of("vault-fold-*", cx) < top_of("vault-tools-key", cx));
+    assert!(top_of("vault-tools-key", cx) < top_of("vault-fold-every", cx));
+    assert!(top_of("vault-fold-every", cx) < top_of("vault-every-login", cx));
 }
