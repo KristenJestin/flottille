@@ -570,6 +570,15 @@ jobs:
           playwright-mcp --version
           cd "$(npm root --global)/@playwright/mcp" && sudo npx playwright install-deps chromium
           cd "$(npm root --global)/@playwright/mcp" && npx playwright install chromium
+      # The distribution's own Chromium (#1763), which Playwright MCP drives by
+      # `--executable-path`. Ubuntu packages it as a snap, which no confined process can start
+      # (Landlock's no_new_privs keeps snap-confine from its privileges): a plain package of it.
+      - name: Have the system's Chromium
+        run: |
+          sudo add-apt-repository -y ppa:xtradeb/apps
+          tools/apt-install.sh chromium
+          echo "FLOTTILLE_TEST_SYSTEM_CHROMIUM=$(command -v chromium)" >> "$GITHUB_ENV"
+          chromium --version
       # agent-browser's adapter, beside it (#1792): the version its tests were checked on, its
       # network through passt's `pasta`, the runner's own Chrome.
       - name: Have agent-browser
