@@ -678,7 +678,8 @@ pub fn origin(url: &str) -> String {
 /// them as agent-browser prints them (`→ [t1] <title> - <url>`, the active one marked) and in its
 /// structured answer (`response.data.tabs`, each with a `targetId` of its own, unless the script
 /// says `tabs_text_only`); a tab is closed by either id; a `session` has its tabs in a file of its
-/// own; an answer's `fails_next_list` fails the next list once;
+/// own, which `agent_browser_close` with it ends (logged `session_closed`); an answer's
+/// `fails_next_list` fails the next list once;
 /// `agent_browser_tab_close` closes the tab `tab` (logged `tab_closed`, `tab_close_fail` failing
 /// it). An answer's `opens_tab` (`{"url", "title"}`) opens a tab it does not make active, as a
 /// popup does. `None` for any other tool.
@@ -700,6 +701,22 @@ pub fn tabs(
     {
         held["fail_list"] = json!(true);
         let _ = std::fs::write(&file, held.to_string());
+    }
+    // A session of its own closed: its daemon and its socket end, its Chrome with them.
+    if tool == "agent_browser_close"
+        && let Some(session) = arguments["session"].as_str()
+    {
+        let (file, _) = session_file(session)?;
+        let _ = std::fs::remove_file(&file);
+        let socket = file.with_file_name(format!("{session}.sock"));
+        for _ in 0..100 {
+            if !socket.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        write_log(log, json!({"event": "session_closed", "session": session}));
+        return Some(json!({"content": [{"type": "text", "text": "✓ Browser closed"}]}));
     }
     if !opens && !tab_tool {
         return None;

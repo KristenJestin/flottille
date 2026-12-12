@@ -6567,7 +6567,7 @@ fn an_agent_browser_tab_action_claims_no_tab_that_was_there() {
 fn showing_an_agent_browser_keeps_the_owners_of_its_sessions_of_their_own() {
     let user = user_with_display();
     let _wayland = wayland_socket(&user);
-    let (_a, _mcp_a) = tabs_ready_on(&user, &agent_browser_tabbed());
+    let (a, _mcp_a) = tabs_ready_on(&user, &agent_browser_tabbed());
     // b works in a session of its own, which a switch of the server's Chrome does not restart.
     let (b, mcp_b) = other_session(&user);
     done(mcp_b.call(
@@ -6584,8 +6584,58 @@ fn showing_an_agent_browser_keeps_the_owners_of_its_sessions_of_their_own() {
     user.call("agent.stop", json!({"agent": b})).unwrap();
     // b's every tab in it closes: the session is closed whole.
     eventually("b's session closed", || {
-        logged(&user, "browser", "call").iter().any(|line| {
-            line["tool"] == "agent_browser_close" && line["arguments"]["session"] == "work"
-        })
+        !logged(&user, "browser", "session_closed").is_empty()
+    });
+    assert_eq!(connection(&user, "browser")["running"], true);
+    // a ends: nothing else runs, and the server stops.
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+}
+
+#[test]
+fn a_tab_of_no_one_s_never_takes_an_agent_whose_look_failed() {
+    let user = user();
+    let mut script = agent_browser_tabbed();
+    script["answers"]["agent_browser_click"] =
+        json!({"text": "clicked", "visit": "sess=s9-carried", "fails_next_list": true});
+    let (a, mcp_a) = tabs_ready_on(&user, &script);
+    // The user's own tab, then b's click in a's tab, whose look fails; a's next look succeeds.
+    a_tab_of_no_one_s(&user);
+    let (b, mcp_b) = other_session(&user);
+    click_buy(&mcp_b);
+    open_page(&mcp_a, None);
+
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        closed_tab_ids(&user).is_empty(),
+        "{:?}",
+        closed_tab_ids(&user)
+    );
+    assert!(open_tab_ids(&user).contains(&"t9".to_owned()));
+    assert_eq!(connection(&user, "browser")["running"], true);
+    let _ = a;
+}
+
+#[test]
+fn an_agent_s_own_session_closed_with_it_does_not_keep_the_server() {
+    let user = user();
+    let (a, mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
+    // a works in the server's own Chrome and in a session of its own.
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "agent_browser_tab_new",
+            "arguments": {"url": "https://shop.example.com/help", "session": "work"}}),
+    ));
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    // Both close with it; nothing runs that would keep the server.
+    eventually("its session closed", || {
+        !logged(&user, "browser", "session_closed").is_empty()
+    });
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
     });
 }

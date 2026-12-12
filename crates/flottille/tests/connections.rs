@@ -10440,3 +10440,28 @@ fn the_tab_current_after_an_action_is_its_agent_s_when_before_cannot_be_read() {
         connection(&user, "browser")["running"] == false
     });
 }
+
+#[test]
+fn a_tab_of_no_one_s_never_takes_a_session_whose_look_failed() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready_with(
+        &user,
+        json!({"browser_click": {"text": "clicked", "fails_next_look": true}}),
+        json!({}),
+    );
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["picture"].is_string()
+    });
+    // The user's own tab, then b's click in a's tab, whose look fails; a's next look succeeds.
+    a_tab_of_no_one_s(&user);
+    let (b, mcp_b) = other_session(&user);
+    click_buy(&mcp_b);
+    act_navigate(&mcp_a, "https://shop.example.com/products");
+    tabs_until(&user, &a, |tabs| tabs.len() == 2);
+
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
+    assert!(open_tabs(&user).contains(&"https://shop.example.com/basket".to_owned()));
+    assert_eq!(connection(&user, "browser")["running"], true);
+}
