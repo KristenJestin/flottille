@@ -3864,9 +3864,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     group,
                 } => (
                     "vault.set",
+                    // The user is at the window: a locked keyring may show them its prompt.
                     json!({"name": name, "secret": secret, "description": description,
                         "url": urls, "username": username, "project": project, "for": bound,
-                        "group": group}),
+                        "group": group, "unlock": true}),
                 ),
                 VaultWrite::Remove { name, confirmed } => (
                     "vault.remove",
