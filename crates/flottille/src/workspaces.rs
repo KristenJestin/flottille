@@ -16,15 +16,15 @@ use std::time::{Duration, Instant};
 
 use flottille_core::command::split_line;
 use flottille_core::glob;
-use flottille_core::project::{Project, RepositorySet, SetupStep, StepKind, valid_name};
+use flottille_core::project::{OnFailure, Project, RepositorySet, SetupStep, StepKind, valid_name};
 use flottille_core::protocol::{
-    WorkspaceCreate, WorkspaceList, WorkspaceName, WorkspaceRenameBranch,
+    WorkspaceCreate, WorkspaceList, WorkspaceName, WorkspaceRemove, WorkspaceRenameBranch,
 };
 use flottille_core::store::{Store, now_ms};
 use flottille_core::variables::{self, Names};
 use flottille_core::workspace::{
-    Action, Base, Failure as StepFailure, Fetch, FetchOutcome, State, Step, StepState, Workspace,
-    Worktree,
+    Action, Base, Failure as StepFailure, Fetch, FetchOutcome, State, Step, StepState, Teardown,
+    Workspace, Worktree,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -1000,8 +1000,10 @@ pub async fn create_from(
     // Another machine's code runs nothing here but as part of a launch this machine's gate
     // judged, which brings its setup: its worktrees alone otherwise.
     let mut steps = snapshot(&project, &taken);
+    let mut teardown = teardown_snapshot(&project, &taken);
     if travelled.as_ref().is_some_and(|travelled| !travelled.setup) {
         steps.retain(|step| matches!(step.action, Action::Worktree));
+        teardown.clear();
     }
     let workspace = Workspace {
         id: 0,
@@ -1013,6 +1015,7 @@ pub async fn create_from(
         created_at: requested_at,
         variables: project.variables.clone(),
         steps,
+        teardown,
         repositories,
         ticket,
     };
@@ -1601,6 +1604,46 @@ fn snapshot(project: &Project, taken: &[String]) -> Vec<Step> {
         .collect()
 }
 
+/// The teardown of a new workspace, as the project's is now: each step with the places it runs
+/// in, a step for each repository expanded as the setup's is, and a task's line.
+fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
+    let in_order: Vec<String> = project
+        .in_dependency_order()
+        .into_iter()
+        .map(|r| r.path.clone())
+        .filter(|path| taken.contains(path))
+        .collect();
+    project
+        .teardown
+        .iter()
+        .map(|step| {
+            let (line, task) = match step.kind() {
+                StepKind::Task(name) => (project.tasks[name].line.clone(), Some(name.to_owned())),
+                StepKind::Run(line) => (line.to_owned(), None),
+                _ => unreachable!("a teardown step runs a line or a task"),
+            };
+            let places = if step.for_each_repository {
+                in_order.iter().cloned().map(Some).collect()
+            } else {
+                match (&task, &step.repository) {
+                    (_, Some(path)) => vec![Some(path.clone())],
+                    (Some(name), None) => vec![project.tasks[name].repository.clone()],
+                    _ => vec![None],
+                }
+            };
+            Teardown {
+                label: step.label.clone(),
+                checked: step.checked,
+                places,
+                line,
+                task,
+                time_limit: step.time_limit.unwrap_or(project.run_time_limit),
+                on_failure: step.on_failure,
+            }
+        })
+        .collect()
+}
+
 fn action_of(project: &Project, step: &SetupStep) -> Action {
     let time_limit = step.time_limit.unwrap_or(project.run_time_limit);
     match step.kind() {
@@ -1931,6 +1974,15 @@ async fn guard_step(
     step: &Step,
 ) -> Result<(crate::agent_folders::Guard, Value), String> {
     let id = format!("setup-{}-{}-{}", workspace.id, step.position, now_ms());
+    guard_line(daemon, workspace, &id).await
+}
+
+/// The guard of the workspace's agent folders while a line of its own runs, `id` naming it.
+async fn guard_line(
+    daemon: &Daemon,
+    workspace: &Workspace,
+    id: &str,
+) -> Result<(crate::agent_folders::Guard, Value), String> {
     let tops: Vec<PathBuf> = workspace
         .repositories
         .iter()
@@ -1945,7 +1997,7 @@ async fn guard_step(
             &tops,
             std::env::var_os("HOME").map(PathBuf::from).as_deref(),
             &daemon.paths.state.join("agent-folders"),
-            &id,
+            id,
         )
         .await?;
     let about = json!({"agent": null, "project": workspace.project, "workspace": workspace.name,
@@ -2455,8 +2507,14 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
 
 // Removal.
 
-async fn remove(daemon: Arc<Daemon>, asked: WorkspaceName) -> Answer {
-    removed(daemon, asked, None, None, None, None).await
+async fn remove(daemon: Arc<Daemon>, asked: WorkspaceRemove) -> Answer {
+    let WorkspaceRemove {
+        project,
+        name,
+        steps,
+    } = asked;
+    let asked = WorkspaceName { project, name };
+    removed(daemon, asked, None, None, None, None, steps.as_deref()).await
 }
 
 /// The agent removing the workspace it works in: it then works in `main`.
@@ -2477,8 +2535,10 @@ async fn removed(
     digest: Option<&str>,
     moving: Option<&Moving<'_>>,
     by: Option<By<'_>>,
+    steps: Option<&[String]>,
 ) -> Answer {
     let workspace = find(&daemon, &asked)?;
+    let chosen = chosen_teardown(&workspace, steps)?;
     // Held for the whole removal, so that no preparation and no agent starts meanwhile.
     if !daemon.preparing.lock().unwrap().insert(workspace.id) {
         return Err(held(&daemon, &workspace));
@@ -2488,7 +2548,7 @@ async fn removed(
         .lock()
         .unwrap()
         .insert(workspace.id);
-    let removed = remove_held(&daemon, &workspace, approved, digest, moving, by).await;
+    let removed = remove_held(&daemon, &workspace, approved, digest, moving, by, &chosen).await;
     daemon
         .removing_workspaces
         .lock()
@@ -2613,7 +2673,7 @@ pub async fn remove_with_project(
         name: workspace.name.clone(),
     };
     let (approved, digest) = discard.unzip();
-    removed(daemon, asked, approved, digest, None, None).await
+    removed(daemon, asked, approved, digest, None, None, None).await
 }
 
 /// The work of the workspace as read now: each worktree's commit, what `git status` says and the
@@ -2981,6 +3041,7 @@ async fn remove_held(
     shown: Option<&str>,
     moving: Option<&Moving<'_>>,
     by: Option<By<'_>>,
+    chosen: &[&Teardown],
 ) -> Answer {
     refuse_in_use(daemon, workspace, by)?;
     let Checked {
@@ -3022,6 +3083,10 @@ async fn remove_held(
     // Checked again once the checks above, which take time, are done: nothing may have come to
     // work in it meanwhile.
     refuse_in_use(daemon, workspace, by)?;
+    // What the setup made outside goes first, while the workspace is all there: a forced
+    // removal, whose work the user said to discard, never stays stuck on a step that fails.
+    let discarding = approved.is_some_and(|approved| !approved.is_empty());
+    let teardown = tear_down(daemon, workspace, chosen, discarding).await?;
 
     for link in ours {
         std::fs::remove_file(&link).map_err(|error| {
@@ -3118,7 +3183,10 @@ async fn remove_held(
         }
     }
 
-    let event = Value::Object(about(workspace));
+    let mut event = Value::Object(about(workspace));
+    if !teardown.is_empty() {
+        event["teardown"] = json!(teardown);
+    }
     match moving {
         None => daemon.write(|store| {
             store
@@ -3177,7 +3245,125 @@ async fn remove_held(
         "project": workspace.project,
         "branch": workspace.branch,
         "branches": branches,
+        "teardown": teardown,
     }))
+}
+
+/// The teardown steps a removal runs: those `labels` names, in the workspace's order, or those
+/// checked by default when it names none. A label the workspace has no step for is refused,
+/// naming its steps, before anything is touched.
+pub fn chosen_teardown<'a>(
+    workspace: &'a Workspace,
+    labels: Option<&[String]>,
+) -> Result<Vec<&'a Teardown>, Failure> {
+    let Some(labels) = labels else {
+        return Ok(workspace
+            .teardown
+            .iter()
+            .filter(|step| step.checked)
+            .collect());
+    };
+    let unknown: Vec<&String> = labels
+        .iter()
+        .filter(|label| !workspace.teardown.iter().any(|step| &step.label == *label))
+        .collect();
+    if let Some(label) = unknown.first() {
+        let its = match workspace.teardown.is_empty() {
+            true => "it has no teardown step".to_owned(),
+            false => format!(
+                "its teardown steps are {}",
+                workspace
+                    .teardown
+                    .iter()
+                    .map(|step| format!("\"{}\"", step.label))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        return Err(Failure::refused(format!(
+            "workspace {} of project {} has no teardown step \"{label}\", nothing was touched: \
+             {its}",
+            workspace.name, workspace.project
+        )));
+    }
+    Ok(workspace
+        .teardown
+        .iter()
+        .filter(|step| labels.contains(&step.label))
+        .collect())
+}
+
+/// Runs the chosen teardown steps in order, each in its places, with the environment of a run in
+/// the workspace: `{label, outcome, output}` for each, `outcome` being `done` or `failed`. A step
+/// that fails or passes its time limit is said and the next one runs; one that blocks refuses the
+/// removal instead, the worktrees untouched, unless it is `forced`.
+async fn tear_down(
+    daemon: &Daemon,
+    workspace: &Workspace,
+    chosen: &[&Teardown],
+    forced: bool,
+) -> Result<Vec<Value>, Failure> {
+    let mut said = Vec::new();
+    for step in chosen {
+        let mut failure = None;
+        for place in &step.places {
+            // A repository the workspace does not take, or whose copy is gone, has nothing to undo.
+            if let Some(path) = place
+                && !workspace.repositories.iter().any(|r| &r.path == path)
+            {
+                continue;
+            }
+            let place = place.as_deref().unwrap_or(".");
+            let dir = workspace.folder_of(place);
+            if !dir.is_dir() {
+                continue;
+            }
+            let id = format!("teardown-{}-{}", workspace.id, now_ms());
+            let live = StepLive::default();
+            let ran = match guard_line(daemon, workspace, &id).await {
+                Err(why) => Err(format!("refused: {why}")),
+                Ok((guard, about)) => {
+                    let mut ran = run_line(
+                        daemon,
+                        workspace,
+                        place,
+                        &step.line,
+                        &dir,
+                        step.time_limit,
+                        &live,
+                    )
+                    .await;
+                    if let Some(restored) = guard.leave().await {
+                        crate::runs::tell_put_back(daemon, &about, &restored);
+                        if let (Err(output), Some(said)) =
+                            (&mut ran, crate::agent_folders::said(&restored))
+                        {
+                            output.push_str(&said);
+                        }
+                    }
+                    ran
+                }
+            };
+            if let Err(output) = ran {
+                failure = Some(output);
+                break;
+            }
+        }
+        match failure {
+            None => said.push(json!({"label": step.label, "outcome": "done"})),
+            Some(output) => {
+                if step.on_failure == OnFailure::Block && !forced {
+                    return Err(Failure::refused(format!(
+                        "the workspace {} of project {} is kept, its copies untouched: its \
+                         teardown step \"{}\" ({}) failed, and it blocks the removal: {output}",
+                        workspace.name, workspace.project, step.label, step.line
+                    )));
+                }
+                said.push(json!({"label": step.label, "outcome": "failed", "output": output}));
+            }
+        }
+    }
+    Ok(said)
 }
 
 /// Deletes, in each repository, the workspace's local branch once its work has landed: it holds
@@ -3590,6 +3776,7 @@ pub async fn workspace_remove(
     named: Option<&str>,
     approved: Option<&[String]>,
     digest: Option<&str>,
+    steps: Option<&[String]>,
 ) -> Outcome {
     let name = match workspace_named(daemon, place, named, "workspace remove") {
         Ok(name) => name,
@@ -3646,6 +3833,7 @@ pub async fn workspace_remove(
         digest,
         moving.as_ref(),
         Some(by),
+        steps,
     )
     .await
     {
@@ -3678,6 +3866,7 @@ pub async fn workspace_remove(
         said.push_str(" The user said to discard what would be lost: it was discarded.");
     }
     said.push_str(&branches_said(&workspace.branch, &removed["branches"]));
+    said.push_str(&teardown_said(&removed["teardown"]));
     if own {
         said.push_str(&format!(
             " The workspace {} is removed; you now work in the project's folder (main), {}: your \
@@ -3687,6 +3876,24 @@ pub async fn workspace_remove(
         ));
     }
     Outcome::Done(said)
+}
+
+/// What a removal's teardown did, in sentences after the removal's: each step done, each that
+/// failed with the end of its output. Nothing when it ran none.
+pub fn teardown_said(teardown: &Value) -> String {
+    let steps = teardown.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut said = String::new();
+    for step in steps {
+        let label = step["label"].as_str().unwrap_or_default();
+        match step["outcome"].as_str() {
+            Some("done") => said.push_str(&format!(" Its teardown step \"{label}\" is done.")),
+            _ => said.push_str(&format!(
+                " Its teardown step \"{label}\" failed, and the removal went on: {}",
+                step["output"].as_str().unwrap_or_default()
+            )),
+        }
+    }
+    said
 }
 
 fn cannot_check(repository: &str, error: &str) -> Failure {

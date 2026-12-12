@@ -320,7 +320,10 @@ preparation. Then nothing is touched unless:
   the folder of a workspace that does not take the root repository, nor in a repository folder
   whose `.git` is gone, and removing the folder would take it.
 
-Every problem is named in one refusal. Otherwise: the links Flottille made are removed, then each
+Every problem is named in one refusal. Otherwise, the teardown steps chosen run first, in order,
+while the workspace is all there (`docs/projects.md`, "The teardown"): one that fails is said and
+the removal goes on, unless it blocks, which keeps the workspace, nothing of it touched, and names
+the step with the end of its output. Then the links Flottille made are removed, then each
 worktree, the deepest first, with `git worktree remove` (never `--force`), then `git worktree
 prune`; the folder is removed (links as links, never followed); Flottille checks the folder is gone
 and that `git worktree list` no longer lists it, then forgets the workspace.

@@ -161,6 +161,8 @@ pub struct PlaceBlock {
     runs: Vec<CommandRow>,
     /// The removal's confirmation is open.
     confirming: bool,
+    /// Its teardown steps' boxes, in order, set to their defaults when it opens.
+    teardown_checked: Vec<bool>,
     busy: Option<Busy>,
     icons: HashMap<String, Entity<StateIcon>>,
     /// Each step's mark, by its position: it turns to the step's new state when it changes.
@@ -227,6 +229,7 @@ impl PlaceBlock {
             task_list: Vec::new(),
             runs: Vec::new(),
             confirming: false,
+            teardown_checked: Vec::new(),
             busy: None,
             icons: HashMap::new(),
             marks: HashMap::new(),
@@ -288,8 +291,17 @@ impl PlaceBlock {
 
     /// The removal's confirmation, opened as "Remove workspace…" does.
     pub fn ask_removal(&mut self, cx: &mut Context<Self>) {
+        self.teardown_checked = self.data.teardown.iter().map(|s| s.checked).collect();
         self.confirming = true;
         cx.notify();
+    }
+
+    /// A box of the removal's teardown clicked.
+    fn toggle_teardown(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(checked) = self.teardown_checked.get_mut(index) {
+            *checked = !*checked;
+            cx.notify();
+        }
     }
 
     pub fn renders(&self) -> usize {
@@ -356,12 +368,7 @@ impl PlaceBlock {
                 }),
                 remove: workspace.then(|| {
                     Box::new(move |cx: &mut gpui_kit::App| {
-                        removing
-                            .update(cx, |block, cx| {
-                                block.confirming = true;
-                                cx.notify();
-                            })
-                            .ok();
+                        removing.update(cx, |block, cx| block.ask_removal(cx)).ok();
                     }) as Box<dyn Fn(&mut gpui_kit::App)>
                 }),
             },
@@ -532,10 +539,16 @@ impl PlaceBlock {
     }
 
     /// What the daemon answered to this place's removal or new preparation: a toast says it.
-    pub fn answered(&mut self, refused: Option<&str>, cx: &mut Context<Self>) {
+    /// `warned`: the teardown steps of a removal that failed, the removal having gone on.
+    pub fn answered(
+        &mut self,
+        refused: Option<&str>,
+        warned: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let name = place_name(&self.data.place).to_owned();
         let said = match (self.busy.take(), refused) {
-            (Some(Busy::Removing), refused) => removal_toast(&name, refused),
+            (Some(Busy::Removing), refused) => removal_toast(&name, refused, warned),
             (_, None) => Toast::success(format!("Preparing {name} again"))
                 .detail("Its place on the project page lists the steps."),
             (_, Some(why)) => {
@@ -628,7 +641,12 @@ impl PlaceBlock {
         };
         let project = self.project.clone();
         let command = match busy {
-            Busy::Removing => Command::RemoveWorkspace { project, name },
+            Busy::Removing => Command::RemoveWorkspace {
+                project,
+                name,
+                steps: (!self.data.teardown.is_empty())
+                    .then(|| crate::teardown::chosen(&self.data.teardown, &self.teardown_checked)),
+            },
             Busy::Preparing => Command::PrepareWorkspace { project, name },
         };
         self.busy = Some(busy);
@@ -1503,6 +1521,19 @@ impl Render for PlaceBlock {
             )
             .action("Remove workspace")
             .refused(self.removal_refused())
+            .when(!self.data.teardown.is_empty(), |confirm| {
+                let this = cx.entity().downgrade();
+                confirm.child(crate::teardown::boxes(
+                    &format!("place-{name}"),
+                    &self.data.teardown,
+                    &self.teardown_checked,
+                    0,
+                    move |index, _, cx| {
+                        this.update(cx, |this, cx| this.toggle_teardown(index, cx)).ok();
+                    },
+                    cx,
+                ))
+            })
             .on_confirm(move |_, cx| {
                 this.update(cx, |this, cx| this.perform(Busy::Removing, cx))
                     .ok();

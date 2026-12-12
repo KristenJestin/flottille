@@ -5654,20 +5654,37 @@ impl Shell {
             Outcome::Setup { project, listed } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).setup().clone();
-                    section.update(cx, |section, cx| section.listed(listed, cx));
+                    let teardown = page.read(cx).teardown().clone();
+                    let (steps, steps_of_teardown) = match listed {
+                        Ok((steps, teardown)) => (Ok(steps), Ok(teardown)),
+                        Err(why) => (Err(why.clone()), Err(why)),
+                    };
+                    section.update(cx, |section, cx| section.listed(steps, cx));
+                    teardown.update(cx, |section, cx| {
+                        section.listed_teardown(steps_of_teardown, cx)
+                    });
                 }
             }
-            Outcome::SetupWritten { project, refused } => {
+            Outcome::SetupWritten {
+                project,
+                teardown,
+                refused,
+            } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
-                    let section = page.read(cx).setup().clone();
+                    let section = match teardown {
+                        true => page.read(cx).teardown().clone(),
+                        false => page.read(cx).setup().clone(),
+                    };
                     section.update(cx, |section, cx| section.written(refused, cx));
                 }
             }
-            Outcome::WorkspaceDone { project, name } => {
-                self.workspace_answered(&project, &name, None, window, cx)
-            }
+            Outcome::WorkspaceDone {
+                project,
+                name,
+                warned,
+            } => self.workspace_answered(&project, &name, None, warned.as_deref(), window, cx),
             Outcome::WorkspaceRefused { project, name, why } => {
-                self.workspace_answered(&project, &name, Some(&why), window, cx)
+                self.workspace_answered(&project, &name, Some(&why), None, window, cx)
             }
         }
     }
@@ -5735,6 +5752,7 @@ impl Shell {
         project: &str,
         name: &str,
         refused: Option<&str>,
+        warned: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -5751,11 +5769,11 @@ impl Shell {
             && page.read(cx).name() == project
             && let Some(block) = page.read(cx).block(&Some(name.to_owned()), cx)
         {
-            block.update(cx, |block, cx| block.answered(refused, cx));
+            block.update(cx, |block, cx| block.answered(refused, warned, cx));
         } else if let Some(page) = self.session_page.clone() {
             // A removal asked from the session's rail.
             page.update(cx, |page, cx| {
-                page.removal_answered(project, name, refused, cx)
+                page.removal_answered(project, name, refused, warned, cx)
             });
         }
     }
@@ -5849,6 +5867,7 @@ impl Shell {
             total_ms: None,
             made: Vec::new(),
             preparation: Preparation::Ready,
+            teardown: Vec::new(),
             sessions: read
                 .sessions_in(&name, &None)
                 .filter(|s| !s.ended)
@@ -5879,6 +5898,7 @@ impl Shell {
                 total_ms: workspace.total_ms,
                 made: workspace.made.clone(),
                 preparation: workspace.preparation.clone(),
+                teardown: workspace.teardown.clone(),
                 sessions: read
                     .sessions_in(&name, &place)
                     .filter(|s| !s.ended)
@@ -7061,6 +7081,7 @@ impl Shell {
                                 session: session.clone(),
                                 number,
                                 answer,
+                                steps: None,
                             })
                         })
                         .ok();

@@ -1199,6 +1199,10 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     -- The features the upgrade is done for: a key removed afterwards is never made again.
     CREATE TABLE features_upgraded (feature TEXT PRIMARY KEY) STRICT;
+",    "
+    -- A workspace's teardown as the project's was when it was made (#1841), as JSON: run, as
+    -- chosen, when it is removed. A workspace made before has none.
+    ALTER TABLE workspaces ADD COLUMN teardown TEXT NOT NULL DEFAULT '[]';
 ",
 ];
 
@@ -1535,7 +1539,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let inserted = transaction.execute(
             "INSERT INTO workspaces (project, name, branch, folder, project_folder, created_at, \
-             variables, repositories, ticket) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             variables, repositories, ticket, teardown) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 workspace.project,
                 workspace.name,
@@ -1546,6 +1551,7 @@ impl Store {
                 serde_json::to_string(&workspace.variables)?,
                 serde_json::to_string(&workspace.repositories)?,
                 workspace.ticket,
+                serde_json::to_string(&workspace.teardown)?,
             ],
         );
         match inserted {
@@ -1613,9 +1619,10 @@ impl Store {
             variables,
             repositories,
             ticket,
+            teardown,
         ) = self.connection.query_row(
             "SELECT project, name, branch, folder, project_folder, created_at, variables, \
-             repositories, ticket FROM workspaces WHERE id = ?1",
+             repositories, ticket, teardown FROM workspaces WHERE id = ?1",
             params![id],
             |row| {
                 Ok((
@@ -1628,6 +1635,7 @@ impl Store {
                     row.get::<_, String>(6)?,
                     row.get::<_, String>(7)?,
                     row.get::<_, Option<String>>(8)?,
+                    row.get::<_, String>(9)?,
                 ))
             },
         )?;
@@ -1691,6 +1699,7 @@ impl Store {
             variables: serde_json::from_str(&variables)?,
             repositories: serde_json::from_str(&repositories)?,
             steps,
+            teardown: serde_json::from_str(&teardown)?,
             ticket,
         })
     }
@@ -7779,6 +7788,7 @@ mod tests {
                     duration_ms: None,
                 },
             ],
+            teardown: Vec::new(),
             ticket: None,
         }
     }

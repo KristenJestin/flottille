@@ -223,6 +223,9 @@ pub struct Waiting {
     runs: HashMap<RequestKey, Run>,
     /// The cards allowed with their files, which show their marks a moment before they fold away.
     lingering: HashSet<RequestKey>,
+    /// The boxes of a removal's teardown steps the user changed, by card: the card's own
+    /// otherwise.
+    teardown: HashMap<RequestKey, Vec<bool>>,
     /// The pulsing dot of a request to judge.
     dot: Entity<StateIcon>,
     scroll: ScrollHandle,
@@ -252,6 +255,7 @@ impl Waiting {
             open_asks: HashSet::new(),
             runs: HashMap::new(),
             lingering: HashSet::new(),
+            teardown: HashMap::new(),
             dot: cx.new(|cx| StateIcon::new(status, cx)),
             scroll: ScrollHandle::new(),
             section_open: true,
@@ -453,10 +457,48 @@ impl Waiting {
         cx.notify();
     }
 
+    /// A box of a removal card's teardown clicked.
+    fn toggle_teardown(&mut self, key: &RequestKey, index: usize, cx: &mut Context<Self>) {
+        let steps = self.teardown_of(key);
+        let checked = self
+            .teardown
+            .entry(key.clone())
+            .or_insert_with(|| steps.iter().map(|step| step.checked).collect());
+        if let Some(checked) = checked.get_mut(index) {
+            *checked = !*checked;
+            cx.notify();
+        }
+    }
+
+    /// The teardown steps a removal's card names, each at the box the request gave it.
+    fn teardown_of(&self, key: &RequestKey) -> Vec<crate::teardown::TeardownBox> {
+        self.cards
+            .iter()
+            .find(|card| &card.key == key)
+            .map(|card| {
+                card.says
+                    .iter()
+                    .filter_map(|said| crate::teardown::TeardownBox::of_said(said))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The teardown steps the user left checked on a removal's card, once they changed one; the
+    /// request's own otherwise.
+    fn chosen_steps(&self, key: &RequestKey) -> Option<Vec<String>> {
+        let checked = self.teardown.get(key)?;
+        Some(crate::teardown::chosen(&self.teardown_of(key), checked))
+    }
+
     fn answer(&mut self, key: RequestKey, answer: Answer, cx: &mut Context<Self>) {
         if !self.busy.insert(key.clone()) {
             return;
         }
+        let steps = match answer {
+            Answer::Once => self.chosen_steps(&key),
+            Answer::Deny => None,
+        };
         self.errors.remove(&key);
         let shares = self
             .cards
@@ -467,7 +509,7 @@ impl Waiting {
         self.page
             .update(cx, |page, cx| match shares {
                 Some(fields) => page.allow_about(key, fields, cx),
-                None => page.answer(key, answer, cx),
+                None => page.answer(key, answer, steps, cx),
             })
             .ok();
         cx.notify();
@@ -600,6 +642,8 @@ impl Waiting {
                     .iter()
                     .enumerate()
                     .skip(usize::from(from_says))
+                    // A teardown step is a box of the card, not a line of its details.
+                    .filter(|(_, said)| crate::teardown::TeardownBox::of_said(said).is_none())
                     .map(|(i, said)| {
                         div()
                             .id(ElementId::Name(format!("approval-says-{key}-{i}").into()))
@@ -749,6 +793,27 @@ impl Waiting {
                         .space(space::XS)
                     }),
             )
+            .children({
+                let steps = self.teardown_of(&key);
+                (!steps.is_empty()).then(|| {
+                    let checked: Vec<bool> = match self.teardown.get(&key) {
+                        Some(checked) => checked.clone(),
+                        None => steps.iter().map(|step| step.checked).collect(),
+                    };
+                    let (this, toggled) = (cx.entity().downgrade(), key.clone());
+                    div().pt(space::SM).child(crate::teardown::boxes(
+                        &format!("approval-{key}"),
+                        &steps,
+                        &checked,
+                        0,
+                        move |index, _, cx| {
+                            this.update(cx, |this, cx| this.toggle_teardown(&toggled, index, cx))
+                                .ok();
+                        },
+                        cx,
+                    ))
+                })
+            })
             .child(presence(id("approval-more-block"), open, details).space(space::XS))
             // The error unfolds and fades in under the card's lines and folds away with its gap.
             .child({

@@ -250,6 +250,8 @@ pub struct Workspace {
     /// What its making took, for a ready workspace to unfold: the reach of each repository's
     /// remote, then every step with its time, the checkouts the setup's list drops included.
     pub made: Vec<SetupLine>,
+    /// Its teardown steps, which its removal's confirmation offers.
+    pub teardown: Vec<crate::teardown::TeardownBox>,
 }
 
 /// One step of a workspace's preparation, as its place lists it: "Run `pnpm install`".
@@ -413,6 +415,7 @@ impl Workspace {
             created_at: record.created_at,
             total_ms,
             made: if ready { made(record) } else { Vec::new() },
+            teardown: crate::teardown::TeardownBox::of(&record.teardown),
         }
     }
 }

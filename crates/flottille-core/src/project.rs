@@ -325,6 +325,100 @@ impl SetupStep {
     }
 }
 
+/// One step of the teardown, run when a workspace is removed, before anything is touched: one
+/// `run` line or one `task`, where a setup step would run it (`docs/projects.md`, "The
+/// teardown"). Chosen at each removal: `checked` is its default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeardownStep {
+    /// What the removal's confirmation calls it, and what a removal names it by. Required.
+    #[serde(default)]
+    pub label: String,
+    /// Whether it runs when the removal names no steps, and its box in the confirmation.
+    #[serde(default = "checked_by_default", skip_serializing_if = "Clone::clone")]
+    pub checked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_each_repository: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "OnFailure::is_warn")]
+    pub on_failure: OnFailure,
+    // A setup step's kinds that undo nothing: read only to be refused in their own words.
+    #[serde(default, skip_serializing)]
+    copy: Option<de::IgnoredAny>,
+    #[serde(default, skip_serializing)]
+    link: Option<de::IgnoredAny>,
+    #[serde(default, skip_serializing)]
+    root_entries: Option<de::IgnoredAny>,
+}
+
+fn checked_by_default() -> bool {
+    true
+}
+
+/// What a teardown step that fails does to the removal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnFailure {
+    /// Said, and the removal goes on.
+    #[default]
+    Warn,
+    /// The removal stops before any worktree is touched, unless it is forced.
+    Block,
+}
+
+impl OnFailure {
+    pub fn is_warn(&self) -> bool {
+        *self == OnFailure::Warn
+    }
+}
+
+impl TeardownStep {
+    /// A step running `line`, checked, warning on a failure.
+    pub fn run(label: &str, line: &str) -> TeardownStep {
+        TeardownStep {
+            label: label.into(),
+            checked: true,
+            run: Some(line.into()),
+            task: None,
+            repository: None,
+            for_each_repository: false,
+            time_limit: None,
+            on_failure: OnFailure::Warn,
+            copy: None,
+            link: None,
+            root_entries: None,
+        }
+    }
+
+    /// The setup step that would run the same line or task in the same places.
+    pub fn as_setup(&self) -> SetupStep {
+        SetupStep {
+            run: self.run.clone(),
+            task: self.task.clone(),
+            repository: self.repository.clone(),
+            for_each_repository: self.for_each_repository,
+            time_limit: self.time_limit,
+            ..SetupStep::default()
+        }
+    }
+
+    /// What the step does: its line or its task. A step of a checked project holds one.
+    pub fn kind(&self) -> StepKind<'_> {
+        match (&self.run, &self.task) {
+            (Some(line), _) => StepKind::Run(line),
+            (None, Some(name)) => StepKind::Task(name),
+            (None, None) => panic!("a checked teardown step holds run or task"),
+        }
+    }
+}
+
 /// The repositories a new workspace takes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RepositorySet {
@@ -416,6 +510,9 @@ pub struct Project {
     /// The steps that prepare a new workspace, in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<SetupStep>,
+    /// The steps that undo what the setup made outside a workspace, run when it is removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub teardown: Vec<TeardownStep>,
     /// Texts an agent reads with `skill_read`, by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub skills: BTreeMap<String, Skill>,
@@ -500,6 +597,8 @@ struct File {
     tasks: BTreeMap<String, Task>,
     #[serde(default)]
     setup: Vec<SetupStep>,
+    #[serde(default)]
+    teardown: Vec<TeardownStep>,
     #[serde(default)]
     skills: BTreeMap<String, Skill>,
     /// Former names, read for one release (`Former`): the setup, the skills, the commands.
@@ -602,6 +701,7 @@ impl Project {
             variables: BTreeMap::new(),
             tasks: BTreeMap::new(),
             setup: Vec::new(),
+            teardown: Vec::new(),
             skills: BTreeMap::new(),
             commands: BTreeMap::new(),
             pull_requests: PullRequests::default(),
@@ -886,6 +986,16 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
     for (index, step) in setup.iter().enumerate() {
         check_step(&format!("setup[{index}]"), step, &known, &tasks)?;
     }
+    for (index, step) in file.teardown.iter().enumerate() {
+        check_teardown_step(&format!("teardown[{index}]"), step, &known, &tasks)?;
+        if file.teardown[..index].iter().any(|s| s.label == step.label) {
+            return Err(format!(
+                "teardown[{index}].label: another step is labelled \"{}\": a removal names a \
+                 step by its label",
+                step.label
+            ));
+        }
+    }
     for (name, command) in &commands {
         command.check(name)?;
     }
@@ -982,6 +1092,7 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
         variables: file.variables,
         tasks,
         setup,
+        teardown: file.teardown,
         skills,
         commands,
         pull_requests: file.pull_requests,
@@ -1250,6 +1361,37 @@ pub fn check_step(
     Ok(())
 }
 
+/// One step of the teardown, `key` being `teardown[i]`: a setup's `run` or `task` step, with
+/// a label, and none of the kinds that undo nothing.
+pub fn check_teardown_step(
+    key: &str,
+    step: &TeardownStep,
+    known: &dyn Fn(&str) -> bool,
+    tasks: &BTreeMap<String, Task>,
+) -> Result<(), String> {
+    for (name, there) in [
+        ("copy", step.copy.is_some()),
+        ("link", step.link.is_some()),
+        ("root_entries", step.root_entries.is_some()),
+    ] {
+        if there {
+            return Err(format!(
+                "{key}.{name}: means nothing in a teardown, which runs a line or a task"
+            ));
+        }
+    }
+    if step.label.trim().is_empty() {
+        return Err(format!(
+            "{key}.label: required: the removal's confirmation shows it and a removal names the \
+             step by it"
+        ));
+    }
+    if step.run.is_some() == step.task.is_some() {
+        return Err(format!("{key}: must hold exactly one of run, task"));
+    }
+    check_step(key, &step.as_setup(), known, tasks)
+}
+
 /// What stands for the file holding the message in a message check.
 pub const MESSAGE: &str = "{message}";
 
@@ -1483,12 +1625,13 @@ pub fn slug(text: &str) -> String {
 /// rules, its branch and commit conventions. Its folder, its workspaces' folder, its caps, its
 /// provider, its forges, its tracker, its variables (whose values may be secrets) and every other
 /// key are the machine's own.
-pub const TRAVELLING: [&str; 9] = [
+pub const TRAVELLING: [&str; 10] = [
     "branch_prefix",
     "branch_format",
     "never",
     "tasks",
     "setup",
+    "teardown",
     "message_checks",
     "pull_requests",
     "rules",
@@ -2505,6 +2648,94 @@ line = \"serve\"
         );
         assert!(project.setup[0].for_each_repository);
         assert_eq!(parse(&project.to_toml().unwrap()).unwrap(), project);
+    }
+
+    #[test]
+    fn a_teardown_is_read_in_order_with_its_labels_defaults_and_failures() {
+        let text = format!(
+            r#"{TWO}
+            [[teardown]]
+            label = "Drop the database"
+            run = "tools/db own --drop"
+            [[teardown]]
+            label = "Free the port"
+            task = "install"
+            checked = false
+            on_failure = "block"
+            time_limit = 20
+            [[teardown]]
+            label = "Each"
+            run = "make clean"
+            for_each_repository = true
+            "#
+        );
+
+        let project = parse(&text).unwrap();
+
+        let first = &project.teardown[0];
+        assert_eq!(first.label, "Drop the database");
+        assert!(first.checked, "checked when left out");
+        assert_eq!(first.on_failure, OnFailure::Warn, "warn when left out");
+        assert_eq!(first.kind(), StepKind::Run("tools/db own --drop"));
+        let second = &project.teardown[1];
+        assert!(!second.checked);
+        assert_eq!(second.on_failure, OnFailure::Block);
+        assert_eq!(second.kind(), StepKind::Task("install"));
+        assert_eq!(second.time_limit, Some(20));
+        assert!(project.teardown[2].for_each_repository);
+    }
+
+    #[test]
+    fn a_teardown_step_needs_a_label_and_one_line_or_task() {
+        let refused = |step: &str| {
+            parse(&format!("{TWO}\n[[teardown]]\n{step}\n"))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            refused("run = \"make\""),
+            "projects/app.toml: teardown[0].label: required: the removal's confirmation shows \
+             it and a removal names the step by it"
+        );
+        assert_eq!(
+            refused("label = \"x\"\nrun = \"make\"\ntask = \"install\""),
+            "projects/app.toml: teardown[0]: must hold exactly one of run, task"
+        );
+        assert_eq!(
+            refused("label = \"x\"\nrun = \"make\"\nrepository = \"web\""),
+            r#"projects/app.toml: teardown[0].repository: unknown repository "web""#
+        );
+        assert_eq!(
+            refused("label = \"x\"\nrun = \"make\"\non_failure = \"stop\""),
+            "projects/app.toml: teardown[0].on_failure: unknown variant `stop`, expected `warn` \
+             or `block`"
+        );
+        let twice = format!(
+            "{TWO}\n[[teardown]]\nlabel = \"x\"\nrun = \"a\"\n[[teardown]]\nlabel = \"x\"\nrun = \"b\"\n"
+        );
+        assert_eq!(
+            parse(&twice).unwrap_err().to_string(),
+            "projects/app.toml: teardown[1].label: another step is labelled \"x\": a removal \
+             names a step by its label"
+        );
+    }
+
+    #[test]
+    fn a_teardown_step_refuses_copy_link_and_root_entries() {
+        for (step, key) in [
+            ("copy = [\".env\"]", "copy"),
+            ("link = \"x\"", "link"),
+            ("root_entries = true", "root_entries"),
+        ] {
+            let text = format!("{TWO}\n[[teardown]]\nlabel = \"x\"\nrun = \"make\"\n{step}\n");
+            assert_eq!(
+                parse(&text).unwrap_err().to_string(),
+                format!(
+                    "projects/app.toml: teardown[0].{key}: means nothing in a teardown, which \
+                     runs a line or a task"
+                )
+            );
+        }
     }
 
     #[test]
