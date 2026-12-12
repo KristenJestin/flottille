@@ -883,3 +883,201 @@ fn the_dialog_adds_and_removes_a_url_each_checked(cx: &mut TestAppContext) {
     });
     assert_eq!(listed(&user)[0]["urls"], json!([DEV]));
 }
+
+/// The top of `id` in the window, once drawn.
+fn top_of(id: &str, cx: &mut VisualTestContext) -> f32 {
+    let id = id.to_owned();
+    cx.update(|window, _| f32::from(window.find(id).bounds().origin.y))
+}
+
+fn set_entry(user: &User, name: &str, group: Option<&str>, project: Option<&str>) {
+    user.call(
+        "vault.set",
+        json!({"name": name, "secret": SECRET, "group": group, "project": project}),
+    )
+    .unwrap();
+}
+
+/// #1762: one fold per project the entries are seen by, every project's first, each the kit's
+/// `Group` with its count; a click on its header folds its rows away.
+#[gpui_kit::test]
+fn the_vault_lists_its_entries_under_a_fold_per_project(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    project(&user, "web");
+    set_entry(&user, "web-login", None, Some("web"));
+    set_entry(&user, "app-login", None, Some("app"));
+    set_entry(&user, "app-admin", None, Some("app"));
+    set_entry(&user, "tools-key", None, None);
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+
+    assert_eq!(
+        label_of("vault-fold-every-title", cx).as_deref(),
+        Some("Every project")
+    );
+    assert_eq!(label_of("vault-fold-every-count", cx).as_deref(), Some("1"));
+    assert_eq!(label_of("vault-fold-app-title", cx).as_deref(), Some("app"));
+    assert_eq!(label_of("vault-fold-app-count", cx).as_deref(), Some("2"));
+    assert_eq!(label_of("vault-fold-web-count", cx).as_deref(), Some("1"));
+    // Every project's first, then each project, each entry under its own.
+    let every = top_of("vault-fold-every", cx);
+    let app = top_of("vault-fold-app", cx);
+    let web = top_of("vault-fold-web", cx);
+    assert!(every < top_of("vault-tools-key", cx));
+    assert!(top_of("vault-tools-key", cx) < app);
+    assert!(app < top_of("vault-app-admin", cx));
+    assert!(top_of("vault-app-admin", cx) < top_of("vault-app-login", cx));
+    assert!(top_of("vault-app-login", cx) < web);
+    assert!(web < top_of("vault-web-login", cx));
+
+    // Folded: its rows go, the others stay.
+    click("vault-fold-app", cx);
+    settle(cx);
+    assert!(!shown("vault-app-login", cx), "the fold's rows went");
+    assert!(shown("vault-tools-key", cx));
+    assert!(shown("vault-web-login", cx));
+    click("vault-fold-app", cx);
+    settle(cx);
+    assert!(shown("vault-app-login", cx), "unfolded again");
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "nothing moves at rest"
+    );
+}
+
+/// #1762: within a project, the entries under their group's heading, the groups in alphabetical
+/// order, the entries with none after them.
+#[gpui_kit::test]
+fn an_entry_with_a_group_is_listed_under_it_entries_with_none_last(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    set_entry(&user, "a-plain", None, Some("app"));
+    set_entry(
+        &user,
+        "acme-preview-admin",
+        Some("Preview accounts"),
+        Some("app"),
+    );
+    set_entry(&user, "acme-dev-sso", Some("Dev SSO"), Some("app"));
+    set_entry(
+        &user,
+        "acme-preview-sales-1",
+        Some("Preview accounts"),
+        Some("app"),
+    );
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+
+    assert_eq!(
+        label_of("vault-fold-app-group-Dev SSO-title", cx).as_deref(),
+        Some("Dev SSO")
+    );
+    assert_eq!(
+        label_of("vault-fold-app-group-Preview accounts-count", cx).as_deref(),
+        Some("2")
+    );
+    let dev = top_of("vault-fold-app-group-Dev SSO", cx);
+    let preview = top_of("vault-fold-app-group-Preview accounts", cx);
+    assert!(dev < top_of("vault-acme-dev-sso", cx));
+    assert!(top_of("vault-acme-dev-sso", cx) < preview);
+    assert!(preview < top_of("vault-acme-preview-admin", cx));
+    assert!(top_of("vault-acme-preview-admin", cx) < top_of("vault-acme-preview-sales-1", cx));
+    assert!(
+        top_of("vault-acme-preview-sales-1", cx) < top_of("vault-a-plain", cx),
+        "an entry with no group is last, whatever its name"
+    );
+
+    // A group renamed is its entries edited: the entry moves under the new heading.
+    section.update_in(cx, |s, window, cx| s.replace("acme-dev-sso", window, cx));
+    settle(cx);
+    type_in(&section, VaultSection::group_field, "Preview accounts", cx);
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry moves to its new group", |cx| {
+        label_of("vault-fold-app-group-Preview accounts-count", cx).as_deref() == Some("3")
+    });
+    settle(cx);
+    assert!(
+        !shown("vault-fold-app-group-Dev SSO", cx),
+        "the empty group folded away"
+    );
+    let moved = listed(&user)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "acme-dev-sso")
+        .cloned()
+        .unwrap();
+    assert_eq!(moved["group"], "Preview accounts", "{moved}");
+}
+
+/// #1762: the dialog's Group field offers the groups that exist, a click on one fills it in.
+#[gpui_kit::test]
+fn the_dialog_suggests_the_existing_groups(cx: &mut TestAppContext) {
+    let user = User::new();
+    set_entry(&user, "acme-dev-sso", Some("Dev SSO"), None);
+    set_entry(&user, "acme-preview-admin", Some("Preview accounts"), None);
+    set_entry(&user, "tools-key", None, None);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+
+    click("add-vault-entry", cx);
+    settle(cx);
+    assert_eq!(
+        label_of("vault-group-field-label", cx).as_deref(),
+        Some("Group")
+    );
+    assert!(
+        shown("vault-groups", cx),
+        "the groups that exist are offered"
+    );
+    click("vault-groups", cx);
+    settle(cx);
+    assert!(shown("vault-groups-menu", cx));
+    assert!(shown("vault-groups-item-Dev SSO", cx));
+    click("vault-groups-item-Preview accounts", cx);
+    settle(cx);
+    assert!(
+        !shown("vault-groups-menu", cx),
+        "the menu closed with the pick"
+    );
+    let group = section.read_with(cx, |s, cx| {
+        s.group_field().unwrap().read(cx).value().to_string()
+    });
+    assert_eq!(group, "Preview accounts");
+
+    type_in(
+        &section,
+        VaultSection::name_field,
+        "acme-preview-sales-1",
+        cx,
+    );
+    type_in(&section, VaultSection::secret_field, SECRET, cx);
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is added", |_| {
+        listed(&user).as_array().unwrap().len() == 4
+    });
+    let added = listed(&user)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "acme-preview-sales-1")
+        .cloned()
+        .unwrap();
+    assert_eq!(added["group"], "Preview accounts", "{added}");
+}
+
+/// #1762: a vault with no group offers none to pick.
+#[gpui_kit::test]
+fn the_dialog_offers_no_group_while_none_exists(cx: &mut TestAppContext) {
+    let user = User::new();
+    set_entry(&user, "tools-key", None, None);
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+
+    click("add-vault-entry", cx);
+    settle(cx);
+    assert!(label_of("vault-group-field-label", cx).is_some());
+    assert!(!shown("vault-groups", cx));
+}

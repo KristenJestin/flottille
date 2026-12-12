@@ -4,11 +4,12 @@
 //! and never shown again: editing an entry keeps its secret unless a new one is typed. The window
 //! writes nothing itself, and shows the list the daemon gives next.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Modal,
-    Section, Select, SelectOption, Toast, icon, palette, presence, presence_of, space, toast,
+    Button, Confirm, Dropdown, EmptyLine, Field, Group, Grouped, Icon, Item, ListCard, ListRow,
+    Listing, Menu, MenuItem, Modal, Section, Select, SelectOption, Toast, icon, palette, presence,
+    presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -80,6 +81,37 @@ pub struct VaultEntry {
     pub every_project_only: bool,
     /// The machine of the user's it was shared from: a copy of that machine's entry.
     pub shared_from: Option<String>,
+    /// The user's group it is listed under.
+    pub group: Option<String>,
+}
+
+/// Where an entry is listed: the project whose agents see it (every project's when `None`), then
+/// the user's group (none when `None`).
+type Place = (Option<String>, Option<String>);
+
+/// A row as the list draws it: its item's id, where it is in its motion, its entry.
+type DrawnRow = (ElementId, gpui_design_system::Placement, VaultEntry);
+
+/// A group of a project's fold, its count and its rows.
+type PlaceRows = (Option<String>, usize, Vec<DrawnRow>);
+
+/// The order of the places, as the daemon orders its list (`vault::listed_order`): every
+/// project's first, then each project by name; within one, its groups alphabetically, the entries
+/// with none last.
+fn place_order(place: &Place) -> (Option<String>, bool, Option<String>) {
+    (
+        place.0.clone(),
+        place.1.is_none(),
+        place.1.as_ref().map(|group| group.to_lowercase()),
+    )
+}
+
+/// How the id of a project's fold names it: `vault-fold-every` or `vault-fold-<name>`.
+fn project_key(project: &Option<String>) -> String {
+    match project {
+        None => "every".to_owned(),
+        Some(project) => project.clone(),
+    }
 }
 
 impl VaultEntry {
@@ -107,6 +139,7 @@ impl VaultEntry {
             },
             every_project_only: value["every_project_only"] == true,
             shared_from: text("shared_from"),
+            group: text("group"),
         }
     }
 }
@@ -213,6 +246,7 @@ struct Fields {
     description: Entity<InputState>,
     url: Entity<InputState>,
     username: Entity<InputState>,
+    group: Entity<InputState>,
 }
 
 /// What a write was, for the toast its answer says.
@@ -242,8 +276,13 @@ pub struct VaultSection {
     /// The window's host of dialogs: the entry's form opens through it, over any page.
     modals: Entity<Modals>,
     listed: Option<Vec<VaultEntry>>,
-    /// The rows as drawn: a removed entry folds away before it is gone.
-    rows: Listing<VaultEntry>,
+    /// The rows as drawn, under their project and group: a removed entry folds away before it is
+    /// gone, one whose group changes folds away under the one and unfolds under the other.
+    rows: Grouped<Place, VaultEntry>,
+    /// The folds the user closed, by the id of their header.
+    folded: HashSet<String>,
+    /// Whether the dialog's menu of the groups that exist is open.
+    groups_open: bool,
     menus: HashMap<String, Entity<Menu>>,
     /// Why the list cannot be read.
     problem: Option<SharedString>,
@@ -329,8 +368,9 @@ fn line(
 }
 
 /// An entry's row, as Settings' Vault and a project's Vault tab draw it: its name, its project
-/// (or every project's), and one line of what it is for, never a value.
-pub fn entry_row(id: ElementId, entry: &VaultEntry, cx: &App) -> ListRow {
+/// (or every project's) when `tagged` (Settings' list says it in the fold the row is in), and one
+/// line of what it is for, never a value.
+pub fn entry_row(id: ElementId, entry: &VaultEntry, tagged: bool, cx: &App) -> ListRow {
     let p = palette(cx);
     // The first URL, and how many more.
     let url = entry.url.clone().map(|url| match entry.more_urls.len() {
@@ -369,17 +409,19 @@ pub fn entry_row(id: ElementId, entry: &VaultEntry, cx: &App) -> ListRow {
             }
         },
     );
-    ListRow::new(id, SharedString::from(entry.name.clone()))
+    let row = ListRow::new(id, SharedString::from(entry.name.clone()))
         .mono()
-        .leading(icon(Icon::Key).size(px(14.)).text_color(p.faint))
-        .tag(SharedString::from(
+        .leading(icon(Icon::Key).size(px(14.)).text_color(p.faint));
+    let row = match tagged {
+        true => row.tag(SharedString::from(
             entry
                 .project
                 .clone()
                 .unwrap_or_else(|| EVERY_PROJECT.to_owned()),
-        ))
-        .line(SharedString::from(line))
-        .below(shared)
+        )),
+        false => row,
+    };
+    row.line(SharedString::from(line)).below(shared)
 }
 
 impl VaultSection {
@@ -389,7 +431,9 @@ impl VaultSection {
             shell,
             modals,
             listed: None,
-            rows: Listing::default(),
+            rows: Grouped::new("vault-rows"),
+            folded: HashSet::new(),
+            groups_open: false,
             menus: HashMap::new(),
             problem: None,
             form: Form::Closed,
@@ -564,6 +608,28 @@ impl VaultSection {
         self.fields.as_ref().map(|f| &f.username)
     }
 
+    pub fn group_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.group)
+    }
+
+    /// The groups the entries are listed under, each once, alphabetically: what the dialog's
+    /// Group field offers.
+    pub fn groups(&self) -> Vec<String> {
+        let mut groups: Vec<String> = Vec::new();
+        for group in self
+            .listed
+            .iter()
+            .flatten()
+            .filter_map(|e| e.group.as_ref())
+        {
+            if !groups.iter().any(|kept| kept == group) {
+                groups.push(group.clone());
+            }
+        }
+        groups.sort_by_key(|group| group.to_lowercase());
+        groups
+    }
+
     /// Asks the daemon for the list.
     pub fn read(&self, cx: &mut Context<Self>) {
         perform_later(&self.shell, Command::Vault, cx);
@@ -595,8 +661,9 @@ impl VaultSection {
             let description = line_field("Logs time on Jira", window, cx);
             let url = line_field("https://tracker.example.com", window, cx);
             let username = line_field("me@example.com", window, cx);
+            let group = line_field("Preview accounts", window, cx);
             // Typing clears what a refusal said.
-            for input in [&name, &secret, &description, &url, &username] {
+            for input in [&name, &secret, &description, &url, &username, &group] {
                 self._subscriptions
                     .push(cx.subscribe(input, |this, _, event, cx| {
                         if matches!(event, InputEvent::Change) && this.form_error.take().is_some() {
@@ -617,6 +684,7 @@ impl VaultSection {
                 description,
                 url,
                 username,
+                group,
             });
         }
         self.fields.as_ref().expect("made above")
@@ -779,6 +847,7 @@ impl VaultSection {
                     .collect()
             })
             .unwrap_or_default();
+        let listed_group = listed.and_then(|listed| listed.group.clone());
         self.more_urls.clear();
         self.url_rows = Listing::default().at_rest();
         for url in entry
@@ -792,13 +861,21 @@ impl VaultSection {
         self.host = None;
         self.connection = None;
         self.sent_secret = None;
+        self.groups_open = false;
+        // A form opened on an entry that exists from what a request says of it keeps the entry's
+        // group: a request proposes none for it.
+        let group = entry
+            .and_then(|entry| entry.group.clone())
+            .or(listed_group)
+            .unwrap_or_default();
         let fields = self.fields(window, cx);
-        let (name, secret, description, url, username) = (
+        let (name, secret, description, url, username, group_field) = (
             fields.name.clone(),
             fields.secret.clone(),
             fields.description.clone(),
             fields.url.clone(),
             fields.username.clone(),
+            fields.group.clone(),
         );
         let text =
             |f: fn(&VaultEntry) -> Option<&String>| entry.and_then(f).cloned().unwrap_or_default();
@@ -808,6 +885,7 @@ impl VaultSection {
             (&description, text(|e| e.description.as_ref())),
             (&url, text(|e| e.url.as_ref())),
             (&username, text(|e| e.username.as_ref())),
+            (&group_field, group),
         ] {
             field.update(cx, |f, cx| f.set_value(value, window, cx));
         }
@@ -908,6 +986,7 @@ impl VaultSection {
             username: value(&fields.username),
             project: self.project.clone(),
             bound: self.bound.clone(),
+            group: value(&fields.group),
         };
         let writing = match original {
             Some(_) => Writing::Saved(name),
@@ -1165,7 +1244,7 @@ impl VaultSection {
         let name = entry.name.clone();
         let menu = self.menu(&name, cx);
         let id = ElementId::Name(format!("vault-{name}").into());
-        entry_row(id, entry, cx)
+        entry_row(id, entry, false, cx)
             .more(menu)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !this.saving {
@@ -1274,6 +1353,60 @@ impl VaultSection {
                 })
                 .ok();
             })
+    }
+
+    /// The groups that exist, offered under the Group field in a menu: a pick fills the field.
+    /// Shown while the vault has one.
+    fn groups_offered(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let groups = self.groups();
+        let typed = self
+            .fields
+            .as_ref()
+            .map(|fields| fields.group.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let field = self.fields.as_ref().map(|fields| fields.group.clone());
+        let this = cx.entity().downgrade();
+        let items: Vec<MenuItem> = groups
+            .iter()
+            .map(|group| {
+                let (this, field, group) = (this.clone(), field.clone(), group.clone());
+                MenuItem::new(
+                    SharedString::from(format!("vault-groups-item-{group}")),
+                    SharedString::from(group.clone()),
+                )
+                .checked(group == typed)
+                .on_click(move |window, cx| {
+                    if let Some(field) = &field {
+                        let group = group.clone();
+                        field.update(cx, |f, cx| f.set_value(group, window, cx));
+                    }
+                    this.update(cx, |this, cx| {
+                        this.groups_open = false;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+            })
+            .collect();
+        let toggle = cx.entity().downgrade();
+        let dropdown = Dropdown::new("vault-groups", "Existing groups")
+            .leading(Icon::Lucide("folder"))
+            .open(self.groups_open && !groups.is_empty())
+            .on_toggle(move |_, cx| {
+                toggle
+                    .update(cx, |this, cx| {
+                        this.groups_open = !this.groups_open;
+                        cx.notify();
+                    })
+                    .ok();
+            })
+            .items(items);
+        presence(
+            "vault-groups-block",
+            !groups.is_empty(),
+            div().flex().child(dropdown),
+        )
+        .space(space::XS)
     }
 
     /// The URLs after the first, one row each with its field and its Remove (a row folds away,
@@ -1585,6 +1718,7 @@ impl VaultSection {
         let binding = self.binding(cx);
         let more_urls = self.more_urls_block(cx);
         let goes_to = self.goes_to(cx);
+        let groups = self.groups_offered(cx);
         let error = problem_line("vault-error", self.form_error.clone(), space::LG, cx);
         let fields = self.fields.as_ref().expect("made when the form opens");
         let description = Field::new(
@@ -1646,14 +1780,38 @@ impl VaultSection {
                     .child(goes_to)
                     .child(more_urls),
             ))
+            // The username and the group side by side: the form keeps its height.
             .child(spaced(
                 space::LG,
-                Field::new(
-                    "vault-username-field",
-                    "Username",
-                    boxed_short("vault-username", Input::new(&fields.username), cx),
-                )
-                .optional(),
+                div()
+                    .flex()
+                    .gap(space::LG)
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Field::new(
+                                "vault-username-field",
+                                "Username",
+                                boxed_short("vault-username", Input::new(&fields.username), cx),
+                            )
+                            .optional(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Field::new(
+                                    "vault-group-field",
+                                    "Group",
+                                    boxed_short("vault-group", Input::new(&fields.group), cx),
+                                )
+                                .optional(),
+                            )
+                            .child(groups),
+                    ),
             ))
             .child(spaced(
                 space::LG,
@@ -1823,30 +1981,127 @@ impl VaultSection {
     }
 }
 
+impl VaultSection {
+    /// The entries, one fold per project they are seen by (every project's first), each holding
+    /// its groups' folds in alphabetical order, then its entries with no group.
+    fn folds(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // Where each entry is now: its row there is `vault-item-<name>`, as it was in one list; the
+        // copy that folds away from the place it left has the id of its place.
+        let now: HashMap<&str, Place> = self
+            .listed
+            .iter()
+            .flatten()
+            .map(|e| (e.name.as_str(), (e.project.clone(), e.group.clone())))
+            .collect();
+        // Each place's rows as drawn, read before the rows are built (`row` takes `self`).
+        let places: Vec<(Place, usize, Vec<DrawnRow>)> = self
+            .rows
+            .groups()
+            .map(|g| {
+                let rows = g
+                    .rows()
+                    .map(|row| {
+                        let id = match now.get(row.key) {
+                            Some(place) if place != g.group => row.id(),
+                            _ => ElementId::Name(format!("vault-item-{}", row.key).into()),
+                        };
+                        (id, row.placement, row.value.clone())
+                    })
+                    .collect();
+                (g.group.clone(), g.len(), rows)
+            })
+            .collect();
+        let mut projects: Vec<(Option<String>, Vec<PlaceRows>)> = Vec::new();
+        for ((project, group), count, rows) in places {
+            match projects.last_mut() {
+                Some((last, groups)) if *last == project => groups.push((group, count, rows)),
+                _ => projects.push((project, vec![(group, count, rows)])),
+            }
+        }
+        let mut column = div().id("vault-list").flex().flex_col();
+        for (project, groups) in projects {
+            let key = project_key(&project);
+            let id = format!("vault-fold-{key}");
+            let count = groups.iter().map(|(_, count, _)| count).sum();
+            let mut children: Vec<gpui_kit::AnyElement> = Vec::new();
+            for (group, group_count, rows) in groups {
+                let mut list = ListCard::new(SharedString::from(match &group {
+                    Some(group) => format!("vault-list-{key}-{group}"),
+                    None => format!("vault-list-{key}"),
+                }));
+                for (row_id, placement, entry) in rows {
+                    let row = self.row(&entry, cx);
+                    list = list.item(row_id, placement, row);
+                }
+                children.push(match group {
+                    Some(group) => {
+                        let group_id = format!("vault-fold-{key}-group-{group}");
+                        self.fold(group_id, group, group_count, cx)
+                            .child(list)
+                            .into_any_element()
+                    }
+                    None => list.into_any_element(),
+                });
+            }
+            let title = project.unwrap_or_else(|| EVERY_PROJECT.to_owned());
+            column = column.child(self.fold(id, title, count, cx).children(children));
+        }
+        column
+    }
+
+    /// A fold of the list, the kit's `Group`: a click on its header folds or unfolds its rows.
+    fn fold(&self, id: String, title: String, count: usize, cx: &mut Context<Self>) -> Group {
+        let this = cx.entity().downgrade();
+        let open = !self.folded.contains(&id);
+        let key = id.clone();
+        Group::new(ElementId::Name(id.into()), title, count)
+            .open(open)
+            .on_toggle(move |open, _, cx| {
+                let key = key.clone();
+                this.update(cx, |this, cx| {
+                    if open {
+                        this.folded.remove(&key);
+                    } else {
+                        this.folded.insert(key);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+    }
+}
+
 impl Render for VaultSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         if let Some(listed) = self.listed.clone() {
             let now = cx.background_executor().now();
             let reduce = cx.reduce_motion();
-            self.rows
-                .sync(listed.into_iter().map(|e| (e.name.clone(), e)), now, reduce);
-        }
-        let drawn: Vec<_> = self
-            .rows
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        let mut list = ListCard::new("vault-list");
-        for (key, placement, entry) in drawn {
-            let row = self.row(&entry, cx);
-            list = list.item(
-                ElementId::Name(format!("vault-item-{key}").into()),
-                placement,
-                row,
+            // The places shown before stay while their last rows fold away.
+            let mut places: Vec<Place> = self
+                .rows
+                .groups()
+                .filter(|g| g.rows().next().is_some())
+                .map(|g| g.group.clone())
+                .collect();
+            for entry in &listed {
+                let place = (entry.project.clone(), entry.group.clone());
+                if !places.contains(&place) {
+                    places.push(place);
+                }
+            }
+            places.sort_by_key(place_order);
+            self.rows.sync(
+                places,
+                listed
+                    .into_iter()
+                    .map(|e| (e.name.clone(), (e.project.clone(), e.group.clone()), e)),
+                now,
+                reduce,
             );
         }
-        let count = self.rows.len();
+        let list = self.folds(cx);
+        let count: usize = self.rows.groups().map(|g| g.len()).sum();
         let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
         let section = crate::all_settings::scoped(
             Section::new("vault", "Vault"),
