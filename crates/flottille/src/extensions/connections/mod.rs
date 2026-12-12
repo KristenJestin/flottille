@@ -15,6 +15,7 @@ pub mod network;
 mod oauth;
 pub mod requests;
 mod schema;
+mod system_browser;
 pub mod views;
 
 pub use oauth::Waiting as SignInWaiting;
@@ -2719,6 +2720,7 @@ fn connection_json(daemon: &Daemon, declaration: &Declaration, on: bool) -> Valu
     // Apart from `failing`: a form leaves a faulty URL to be typed again, never saves it cleaned.
     entry["url_fault"] = json!(declaration.url_fault());
     entry["headless"] = json!(client::headless(daemon, &declaration.name));
+    entry["browser_warning"] = json!(client::browser_said(daemon, &declaration.name));
     entry["server"] = row
         .pin
         .as_ref()
