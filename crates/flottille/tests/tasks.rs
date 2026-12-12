@@ -754,6 +754,42 @@ fn an_agent_marking_a_task_a_check_or_read_only_is_base() {
 }
 
 #[test]
+fn a_task_s_down_is_kept_by_an_edit_and_dropped_with_its_ready() {
+    let user = user();
+    project(&user);
+    let path = user.project_file("app");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(
+        "\n[tasks.web]\nline = \"npm run dev\"\nserve = true\nready = { line = \"up\" }\n\
+         down = { line = \"crashed\" }\n",
+    );
+    std::fs::write(&path, text).unwrap();
+
+    let shown = user
+        .call("task.show", json!({"project": "app", "name": "web"}))
+        .unwrap();
+    let edited = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "web", "line": "npm run serve"}),
+        )
+        .unwrap();
+    let kept = file(&user);
+    let dropped = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "web", "ready": null}),
+        )
+        .unwrap();
+
+    assert_eq!(shown["down"], json!({"line": "crashed"}));
+    assert_eq!(edited["down"], json!({"line": "crashed"}));
+    assert!(kept.contains(r#"down = { line = "crashed" }"#), "{kept}");
+    assert_eq!(dropped["down"], Value::Null);
+    assert!(!file(&user).contains("down ="), "{}", file(&user));
+}
+
+#[test]
 fn a_task_s_ready_and_url_are_read_and_written_by_the_user_and_the_agent() {
     let user = user();
     project(&user);

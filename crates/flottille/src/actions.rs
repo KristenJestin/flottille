@@ -260,6 +260,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                     read_only: false,
                     ask_before_running: false,
                     added_by: None,
+                    down: None,
                     needs: Box::default(),
                     ready: None,
                     url: None,
@@ -285,6 +286,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                         read_only: false,
                         ask_before_running: false,
                         added_by: None,
+                        down: None,
                         needs: Box::default(),
                         ready: None,
                         url: None,
@@ -969,6 +971,9 @@ fn task_said(task: &Task) -> String {
     if let Some(ready) = &task.ready {
         notes.push(ready.said());
     }
+    if let Some(down) = &task.down {
+        notes.push(format!("down once a line says “{}”", down.line));
+    }
     if let Some(url) = &task.url {
         notes.push(url.said());
     }
@@ -1023,6 +1028,7 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                down: None,
                 needs: Box::default(),
                 ready: None,
                 url: None,
@@ -1094,6 +1100,10 @@ fn edited(task: &Task, call: &TasksCall) -> Task {
     }
     if let Some(ready) = &call.ready {
         task.ready = ready.clone();
+    }
+    // A task that no longer says when it is ready cannot say when it is down.
+    if task.ready.is_none() {
+        task.down = None;
     }
     if let Some(url) = &call.url {
         task.url = url.clone();

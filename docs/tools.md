@@ -571,7 +571,11 @@ pending requests.
   With `notify`, a `command-ready` delivery, urgent, says `run <id>: <name> is ready at <url>`
   once it is; a run that ends before is told by its `command-ended` delivery, which then says
   `It ended before it was ready.`, never by a second one. The end of a run is told as before,
-  without asking.
+  without asking. A ready run that is down (its task's `down` line, or two failed probes) says
+  `it is down since <time>: <why>`, and with `notify` an urgent `command-down` delivery says `run
+  <id>: <name> stopped answering at <url> (it still runs): <why>. Its last lines: run_status
+  {"run": "<id>"}`; ready again, its `command-ready` says `… is ready again at <url>`. A run that
+  ends while down is told by its `command-ended` delivery alone.
 - **A task's runs**: what one session runs may change what every workspace of the project shares
   (a database a seed resets), so an agent that reads or runs a task is told of its runs there,
   whoever started them. They are the runs of the project on the machine of the agent's place, a

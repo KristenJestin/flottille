@@ -133,6 +133,10 @@ impl Edit {
         if let Some(ready) = &self.ready {
             edited.ready = ready.clone();
         }
+        // A task that no longer says when it is ready cannot say when it is down.
+        if edited.ready.is_none() {
+            edited.down = None;
+        }
         if let Some(url) = &self.url {
             edited.url = url.clone();
         }
@@ -171,6 +175,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                 read_only: asked.read_only,
                 ask_before_running: asked.ask_before_running,
                 added_by: None,
+                down: None,
                 needs: asked.needs.into(),
                 ready: asked.ready.flatten(),
                 url: asked.url.flatten(),
@@ -356,6 +361,14 @@ fn write(
             entry.remove("ready");
         }
     }
+    match task.down.as_deref() {
+        Some(down) => {
+            entry.insert("down", inline("line", &down.line));
+        }
+        None => {
+            entry.remove("down");
+        }
+    }
     match task.url.as_deref() {
         Some(TaskUrl::Address(url)) => {
             entry.insert("url", toml_edit::value(url));
@@ -396,6 +409,7 @@ pub fn to_json(name: &str, task: &Task) -> Value {
         "read_only": task.read_only,
         "ask_before_running": task.ask_before_running,
         "ready": task.ready,
+        "down": task.down,
         "url": task.url,
         "needs": task.needs,
     })

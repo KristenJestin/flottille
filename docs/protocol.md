@@ -2299,8 +2299,8 @@ matter's or the first line of its text).
 
 A project's tasks (`docs/projects.md`, "Tasks"), as its Settings edit them. A task in a result is
 `{"name", "line", "repository", "serve", "check", "read_only", "ask_before_running", "ready",
-"url", "needs"}`, `repository` `null` for the place's top, `needs` the services it needs (none: `[]`), `ready` `null` or `{"line"}`, `{"url"}` or
-`{"command"}`, `url` `null`, an address or `{"command"}` (`docs/projects.md`, "Tasks"). Each write is checked as the file is, and written under
+"down", "url", "needs"}`, `repository` `null` for the place's top, `needs` the services it needs (none: `[]`), `ready` `null` or `{"line"}`, `{"url"}` or
+`{"command"}`, `down` `null` or `{"line"}` (written in the project's file; kept by an edit, dropped with `ready`), `url` `null`, an address or `{"command"}` (`docs/projects.md`, "Tasks"). Each write is checked as the file is, and written under
 `[tasks.<name>]` where it stands, what is around it kept, a flag that is off left out.
 `not-found` for a project or a task that does not exist, `refused` for a task the file would
 refuse, `invalid-config` when the project's file cannot be used.
@@ -2993,8 +2993,9 @@ user ran, the one it runs in (`null` in the project folder). `state` is `running
 `exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"), and `stopped_by`
 who stopped one stopped or interrupted, as that event says it (`null` for any other end, and for a
 run stopped before it was kept). `ready` is
-`null` for a run of a task that says no ready, else `starting`, `ready` or `missed` (it ended before
-it was ready); `url` its address, `url_error` why it has none when its task's line for it failed
+`null` for a run of a task that says no ready, else `starting`, `ready`, `missed` (it ended before
+it was ready) or `down` (it was ready and stopped answering, its process still running; it stays
+`down` once it ended so); `url` its address, `url_error` why it has none when its task's line for it failed
 (`docs/projects.md`, "Tasks"). `last_line` is the
 last line of its output with something on it, masked of secrets and as the program wrote it
 (colours included), cut at 300 characters. `needs_stopped` lists the services its task needs that

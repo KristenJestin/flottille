@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use flottille_core::ansi;
 use gpui_design_system::color::mix;
-use gpui_design_system::motion::{MODAL, Motion, PANEL};
+use gpui_design_system::motion::{MODAL, Motion, PANEL, SWAP_FROM};
 use gpui_design_system::{
     Button, Group, Icon, Item, Listing, Menu, Palette, Skeleton, Toast, Type, awaiting, changing,
     fade, fold_frame, hoverable, icon, palette, presence, space, tipped, tipped_when_cut, toast,
@@ -285,11 +285,11 @@ impl CommandRow {
         self.name.is_some()
     }
 
-    /// `starting` or `ready` while it runs, for a task that says when it is ready.
+    /// `starting`, `ready` or `down` while it runs, for a task that says when it is ready.
     pub fn readiness(&self) -> Option<&str> {
         self.ready
             .as_deref()
-            .filter(|ready| self.running() && matches!(*ready, "starting" | "ready"))
+            .filter(|ready| self.running() && matches!(*ready, "starting" | "ready" | "down"))
     }
 
     /// Its address while it runs: a server's, which is shown in place of its last line.
@@ -640,7 +640,15 @@ fn run_mark(
                 .text_color(p.run)
                 .into_any_element()
         });
-        return ready_mark(id, dot, readiness == "ready", Some(spinner), p, window, cx);
+        return ready_mark(
+            id,
+            dot,
+            Readied::of(readiness),
+            Some(spinner),
+            p,
+            window,
+            cx,
+        );
     }
     div()
         .id(id)
@@ -659,13 +667,35 @@ fn run_mark(
         .into_any_element()
 }
 
+/// Where a server that says when it is ready is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Readied {
+    Starting,
+    Ready,
+    /// It was ready and stopped answering, its process still running.
+    Down,
+}
+
+impl Readied {
+    /// From a run's `ready`: `starting`, `ready` or `down`.
+    pub fn of(readiness: &str) -> Readied {
+        match readiness {
+            "ready" => Readied::Ready,
+            "down" => Readied::Down,
+            _ => Readied::Starting,
+        }
+    }
+}
+
 /// The mark of a server that says when it is ready: its spinner while it starts, then a solid dot
-/// of the ok colour, the one fading into the other over `PANEL`. Its label says which; the dot is
-/// the element `dot` once it shows.
+/// of the ok colour, the one fading into the other over `PANEL`; a server that is down has the
+/// error dot of a run that failed, which grows and fades in over the ok one, and away when it is
+/// ready again. Its label says which; the dot is the element `dot` once it shows, the error dot
+/// `<dot>-down`.
 pub fn ready_mark(
     id: ElementId,
     dot: ElementId,
-    ready: bool,
+    readied: Readied,
     spinner: Option<AnyElement>,
     p: &Palette,
     window: &mut Window,
@@ -673,11 +703,22 @@ pub fn ready_mark(
 ) -> AnyElement {
     let t = fade(
         ElementId::NamedChild(Arc::new(id.clone()), "ready".into()),
-        ready,
+        readied != Readied::Starting,
         PANEL,
         window,
         cx,
     );
+    let down = fade(
+        ElementId::NamedChild(Arc::new(id.clone()), "down".into()),
+        readied == Readied::Down,
+        PANEL,
+        window,
+        cx,
+    );
+    let down_dot = match &dot {
+        ElementId::Name(name) => ElementId::Name(format!("{name}-down").into()),
+        other => ElementId::NamedChild(Arc::new(other.clone()), "down".into()),
+    };
     let layer = || {
         div()
             .absolute()
@@ -692,7 +733,11 @@ pub fn ready_mark(
         .flex_none()
         .w(px(16.))
         .h(px(18.))
-        .aria_label(if ready { "ready" } else { "starting" })
+        .aria_label(match readied {
+            Readied::Starting => "starting",
+            Readied::Ready => "ready",
+            Readied::Down => "down",
+        })
         .when(t < 1.0, |d| {
             d.children(spinner.map(|spinner| layer().opacity(1.0 - t).child(spinner)))
         })
@@ -704,6 +749,19 @@ pub fn ready_mark(
                         .size(px(8.))
                         .rounded_full()
                         .bg(p.ok)
+                        .test_support(),
+                ),
+            )
+        })
+        // GPUI cannot scale an element: the error dot grows inside the box of the ok one.
+        .when(t > 0.0 && down > 0.0, |d| {
+            d.child(
+                layer().opacity(t * down).child(
+                    div()
+                        .id(down_dot)
+                        .size(px(8. * (SWAP_FROM + (1.0 - SWAP_FROM) * down)))
+                        .rounded_full()
+                        .bg(p.fail)
                         .test_support(),
                 ),
             )

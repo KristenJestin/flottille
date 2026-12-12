@@ -644,27 +644,36 @@ A task may also say when a run of it is ready and where it answers; nothing is g
 | `ready = { line = "<text>" }` | Ready once a line of its output holds the text (plain text, no pattern). |
 | `ready = { url = "<url>" }` | Ready once a request to the address is answered, whatever the status, tried every second. |
 | `ready = { command = "<line>" }` | Ready once that line exits with 0, run every second in the task's folder with the run's environment, its output dropped. |
+| `down = { line = "<text>" }` | Down once a line of its output holds the text (plain text, no pattern), while it is ready: a reloader that stays when the server it restarts crashes. Only with a `ready`. |
 | `url = "<url>"` | Where it answers: an `http://` or `https://` address. |
 | `url = { command = "<line>" }` | A line that prints the address, run once in the task's folder with the run's environment as the run starts: its first line with something on it, which must be an `http(s)://` address. For a tool that gives each worktree its own address (`portless get api`). |
 
 Each is a template: the names of the variables (`{workspace}`, `{workspace.path}`, `{branch}`,
-`{project}`, `{repository}`) and, in `ready`'s `url` and `line`, `{url}`, the run's address. A
+`{project}`, `{repository}`) and, in `ready`'s `url` and `line` and in `down`'s `line`, `{url}`, the run's address. A
 line (`ready`'s `command`, `url`'s `command`) never takes `{url}`: the address is known only once
 the run starts, after the line was judged, and the line would run what nobody judged. A
 line is a task's line: split and refused as one, never run by a shell. A probe takes 5 seconds at
-most and never two run at once for one run; probing stops once the run is ready or ended. An
+most and never two run at once for one run. A run of a task whose `ready` is a `url` or a
+`command` is still probed once it is ready, every 10 seconds, to tell when it is down; probing
+stops once it ended (a service's run is probed until it is ready only). An
 HTTP probe of a host of this machine (`localhost`, a name under `.localhost`, a loopback address)
 takes its certificate as it is, since a local development server serves one of its own
 authority; any other host's is checked against the system's.
 
 Without `ready`, a run has no ready state: it runs, as before. With it, a run is `starting`, then
-`ready` (`run.ready`), or ends before it was ready, which it says. A line for the address that
+`ready` (`run.ready`), or ends before it was ready, which it says. A ready run is `down`
+(`run.down`), its process still running, once a line holds its task's `down` text or two probes
+in a row fail, with what said it (the line, or the probe's failure, masked); it is `ready` again
+once the ready line comes again or a probe answers, probed meanwhile every second. Without `down`,
+a run ready by a line is never down. A line for the address that
 fails, or prints anything but an `http(s)://` address with a host, leaves the run without one and
 says why on it (`url_error`, masked, as the address itself is); a `ready` that asks for `{url}`
 then cannot be told, and the run says so and keeps running without a ready state. The lines a
 probe or the address start are killed with every process they started once they end, pass their
 limit or the run ends. The window draws a starting
-run with its spinner, a ready one with a solid dot, and its address as a link.
+run with its spinner, a ready one with a solid dot, a down one with the error dot of a run that
+failed, which grows and fades in over it and away when it is ready again, and its address as a
+link.
 
 In a monorepo, one task per server reads best, each with its own `ready` and `url`:
 

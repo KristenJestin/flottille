@@ -5386,6 +5386,7 @@ mod tests {
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                down: None,
                 needs: Box::default(),
                 ready: None,
                 url: None,
@@ -5418,7 +5419,7 @@ mod tests {
                     Some(sets) => (
                         flottille_core::command::split_line(&sets.task.line).unwrap_or_default(),
                         crate::actions::folders(place, &sets),
-                        sets.name.map(|name| Err((name, sets.task))),
+                        sets.name.map(|name| Err(Box::new((name, sets.task)))),
                     ),
                     None => match args["path"].as_str() {
                         Some(path) => (Vec::new(), vec![place.resolve(&self.root, path)], None),
@@ -5429,8 +5430,8 @@ mod tests {
             let owned;
             let command = match command {
                 Some(Ok(command)) => Some(command),
-                Some(Err((name, task))) => {
-                    owned = (name, task);
+                Some(Err(named)) => {
+                    owned = *named;
                     Some((owned.0.as_str(), &owned.1))
                 }
                 None => None,
