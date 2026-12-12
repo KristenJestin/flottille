@@ -1,6 +1,9 @@
 # Reference: a daemon that stops answering
 
-The daemon's runtime has **one thread** (`daemon::run`, a current-thread tokio runtime). Every
+The daemon's runtime has **one thread** (`daemon::run`, a current-thread tokio runtime), not the
+process's main thread but one of its own, whose stack the daemon sets (64 MB): the main thread's
+is whatever the user's `ulimit -s` says, and a debug build answering a held request needs about
+13.5 MB of it (#1838). Every
 request, every agent's task, every subscriber runs on it, the methods "answered by a task of their
 own" included: a task of its own lets the connection read the next request, it does not give the
 work another thread. So anything that blocks that thread (a `std::sync::Mutex` taken while it is
