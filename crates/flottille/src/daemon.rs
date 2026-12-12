@@ -111,6 +111,10 @@ fn naming(data: Value, device: &str) -> Value {
     }
 }
 
+/// The stack of the thread the daemon's runtime runs on: several times the deepest it was measured
+/// to reach.
+const STACK: usize = 64 * 1024 * 1024;
+
 pub fn run(paths: &Paths) -> Result<()> {
     // What the daemon's descendants leave behind when their parent ends is taken in by the
     // daemon, not by init: a process an agent started stays its descendant, however it detached,
@@ -188,12 +192,29 @@ pub fn run(paths: &Paths) -> Result<()> {
         &work_folders(&projects, Some(&store)),
         Some(&paths.runtime.join("git-settings")),
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let served = runtime.block_on(serve(paths, store, projects, machine_key));
-    // Everything it held is let go before another daemon takes its place.
-    drop(runtime);
+    // The runtime runs on a thread of the daemon's own, whose stack it sets: the main thread's is
+    // whatever the user's `ulimit -s` says. Answering a held request reaches about 13.5 MB of
+    // stack in a debug build and less than 3 MB in a release one (#1838).
+    let served = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("flottille-daemon".into())
+            .stack_size(STACK)
+            .spawn_scoped(scope, || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?;
+                let served = runtime.block_on(serve(paths, store, projects, machine_key));
+                // Everything it held is let go before another daemon takes its place.
+                drop(runtime);
+                // What failed is only said: its text crosses back to this thread.
+                served.map_err(|error| error.to_string())
+            })
+            .map_err(|error| error.to_string())?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+    .map_err(Into::into);
     // What the user's git settings held, which may say a token (`http.extraHeader`): nothing a
     // daemon that no longer runs needs, the next one copies them again.
     let _ = std::fs::remove_dir_all(paths.runtime.join("git-settings"));

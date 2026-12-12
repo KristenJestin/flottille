@@ -262,6 +262,7 @@ fn left_by_a_former_version(
             updated_at: now_ms(),
             bound: uses.iter().map(|u| u.to_string()).collect(),
             shared_from: None,
+            group: None,
         })
         .unwrap();
         keyring.push_str(&format!("\"{name}\" = \"{secret}\"\n"));
@@ -559,6 +560,7 @@ fn a_key_moved_before_its_row_was_written_works_at_the_next_start() {
         updated_at: now_ms(),
         bound: vec!["worklog:app".into()],
         shared_from: None,
+        group: None,
     })
     .unwrap();
     drop(kept);

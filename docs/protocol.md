@@ -1653,14 +1653,18 @@ for an entry.
   "project", "for", "shared_from"}]}`, by name, `for` the use it is bound to or `null` (`docs/vault.md`, "Bound to
   one use"), `shared_from` the machine of the user's it was shared from, `null` for this machine's
   own; with `project`, the entries its agents see (its own and every project's).
-- `vault.set {name, secret, description?, url?, username?, project?, for?}` keeps the secret in
+- `vault.set {name, secret, description?, url?, username?, project?, for?, unlock?}` keeps the secret in
   the keyring and the rest in the store, in place of the entry of that name if there is one, and
   answers the entry as listed. `for` binds it to one use (`connection:<name>`); left out, the
   entry keeps the use it has. `refused` for another use, a feature's own (`worklog:<project>`: the
   tracker's key is set in its settings), a connection's entry one project alone sees, or a bound entry given another use (naming the one it has). `invalid-params` for a secret that is not a text; `refused` for a
   name that is not letters, digits, `.`, `_` and `-` (64 at most) or a secret under 6 characters;
   `not-found` for an unknown project; `unavailable` when the keyring cannot be reached, with its
-  reason. An empty `description`, `url`, `username` or `project` is left out.
+  reason, and when it is locked, in Flottille's words (`the keyring is locked: …`). With
+  `unlock` (the window's Save, the user in front of it), a locked keyring is asked to unlock,
+  which shows its own prompt, and the secret is written again once; left out, the locked keyring
+  is answered at once, never waited for. An empty `description`, `url`, `username` or `project`
+  is left out.
 - `vault.remove {name, confirmed?}` deletes the secret from the keyring, then the entry, and
   answers `{"removed": <entry>}`; `refused`, naming the feature and what stops working, for an
   entry bound to a feature that names it, unless `confirmed`; `not-found` when there is none; `unavailable` when the keyring refuses

@@ -1112,6 +1112,12 @@ fn the_window_draws_no_frame_at_rest_on_the_vault(cx: &mut TestAppContext) {
         json!({"name": "jira", "secret": "at-rest-s3cret", "description": "Logs time"}),
     )
     .unwrap();
+    // #1762: an entry under a group of the user's, in its fold.
+    user.call(
+        "vault.set",
+        json!({"name": "acme-dev-sso", "secret": "at-rest-s3cret", "group": "Dev SSO"}),
+    )
+    .unwrap();
     let (shell, cx) = window(&user, cx);
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the settings page is shown", |cx| {

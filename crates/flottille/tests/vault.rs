@@ -93,7 +93,7 @@ fn vault_list_shows_metadata_only() {
         json!([{"name": "jira", "description": "Logs time on Jira",
             "url": "https://tracker.example.com", "urls": ["https://tracker.example.com"],
             "username": "dev@example.com", "project": null, "for": null, "uses": [],
-            "shared_from": null, "every_project_only": false}]),
+            "shared_from": null, "group": null, "every_project_only": false}]),
         "{listed}"
     );
 
@@ -392,6 +392,105 @@ fn a_remove_the_locked_keyring_refuses_keeps_the_entry_to_try_again() {
     std::fs::write(&keyring, "backend = \"memory\"\n").unwrap();
     user.call("vault.remove", json!({"name": "jira"})).unwrap();
     assert!(listed_names(&user).is_empty());
+}
+
+/// The keyring's file, locked; `unlock` what its fake `Unlock` does: `"accepted"` plays the user
+/// who unlocks it at the keyring's prompt, left out the user who dismisses it.
+fn lock_the_keyring(user: &User, unlock: Option<&str>) -> std::path::PathBuf {
+    let keyring = user.path("config/flottille/keyring.toml");
+    let unlock = unlock
+        .map(|said| format!("unlock = \"{said}\"\n"))
+        .unwrap_or_default();
+    std::fs::write(
+        &keyring,
+        format!("backend = \"memory\"\nlocked = true\n{unlock}"),
+    )
+    .unwrap();
+    keyring
+}
+
+/// How many times the keyring was asked to unlock, as its file counts them.
+fn unlocks_asked(keyring: &Path) -> i64 {
+    std::fs::read_to_string(keyring)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("unlocks_asked = "))
+        .map_or(0, |count| count.parse().unwrap())
+}
+
+#[test]
+fn a_save_to_a_locked_keyring_says_the_locked_sentence_not_the_dbus_error() {
+    let user = User::new();
+    let keyring = lock_the_keyring(&user, None);
+
+    let (code, message) = user
+        .call(
+            "vault.set",
+            json!({"name": "jira", "secret": SECRET, "unlock": true}),
+        )
+        .unwrap_err();
+    assert_eq!(code, "unavailable");
+    assert_eq!(
+        message,
+        "the keyring is locked: the user must unlock it in their session, then try again"
+    );
+    assert_eq!(unlocks_asked(&keyring), 1, "the user was asked once");
+    assert!(listed_names(&user).is_empty(), "nothing is stored");
+}
+
+#[test]
+fn a_save_from_the_window_asks_the_keyring_to_unlock_and_goes_through_once_unlocked() {
+    let user = User::new();
+    let keyring = lock_the_keyring(&user, Some("accepted"));
+
+    let saved = user
+        .call(
+            "vault.set",
+            json!({"name": "jira", "secret": SECRET, "unlock": true}),
+        )
+        .unwrap();
+    assert_eq!(saved["name"], "jira");
+    assert_eq!(unlocks_asked(&keyring), 1, "asked once, then written once");
+    assert_eq!(listed_names(&user), ["jira"]);
+    // The secret is the keyring's now: the entry removes as any other.
+    user.call("vault.remove", json!({"name": "jira"})).unwrap();
+}
+
+#[test]
+fn an_agents_write_to_a_locked_keyring_is_answered_at_once_with_the_locked_sentence() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "start", "do": [{"say": "ready"}]}]}));
+    project(&user, "app");
+    // An entry the vault has: its tool is the agent's.
+    set_jira(&user);
+    let keyring = lock_the_keyring(&user, Some("accepted"));
+    agent(&user, "app", "start");
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    // The agent's ask is held for the user, at once: it prompts no one.
+    let asked = Instant::now();
+    let answer = mcp.call(
+        "vault",
+        json!({"action": "ask", "name": "staging-login", "why": "to sign in to staging"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    // A write no user is in front of (a connection's sign-in keeping its tokens, a feature's
+    // key, a share): it does not ask to unlock, and is answered the locked sentence at once.
+    let (code, message) = user
+        .call(
+            "vault.set",
+            json!({"name": "staging-login", "secret": SECRET}),
+        )
+        .unwrap_err();
+    assert!(asked.elapsed() < Duration::from_secs(3), "answered at once");
+    assert_eq!(code, "unavailable");
+    assert_eq!(
+        message,
+        "the keyring is locked: the user must unlock it in their session, then try again"
+    );
+    assert_eq!(unlocks_asked(&keyring), 0, "no one was asked to unlock");
+    assert_eq!(listed_names(&user), ["jira"]);
 }
 
 fn listed_names(user: &User) -> Vec<String> {

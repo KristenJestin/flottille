@@ -541,7 +541,7 @@ fn a_stuck_daemon_is_reported_by_its_watchdog() {
     // The lock, the line that took it, the thread that holds it, and since when.
     let held = line("watchdog: held: store at ");
     assert!(held.contains("src/daemon.rs:"), "{held}");
-    assert!(held.contains("by the thread main"), "{held}");
+    assert!(held.contains("by the thread flottille-daemon"), "{held}");
     assert!(held.contains(", for "), "{held}");
     line(&format!("`sudo eu-stack -p {pid}`"));
     // Once for the whole time it was stuck.
