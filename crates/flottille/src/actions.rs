@@ -12,7 +12,7 @@ use std::sync::Arc;
 use flottille_core::commands::{self, Command};
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
 use flottille_core::project::{
-    Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, check_skill, check_task,
+    Down, Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, check_skill, check_task,
 };
 use flottille_core::protocol;
 use flottille_core::workspace::{Action, State, Step, StepState, Workspace};
@@ -66,6 +66,9 @@ struct TasksCall {
     /// Left out: unchanged; `null`: removed.
     #[serde(default, deserialize_with = "present")]
     ready: Option<Option<Box<Ready>>>,
+    /// Left out: unchanged; `null`: removed.
+    #[serde(default, deserialize_with = "present")]
+    down: Option<Option<Box<Down>>>,
     #[serde(default, deserialize_with = "present")]
     url: Option<Option<Box<TaskUrl>>>,
     /// The services it needs, all of them; left out: unchanged.
@@ -260,6 +263,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                     read_only: false,
                     ask_before_running: false,
                     added_by: None,
+                    down: None,
                     needs: Box::default(),
                     ready: None,
                     url: None,
@@ -285,6 +289,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                         read_only: false,
                         ask_before_running: false,
                         added_by: None,
+                        down: None,
                         needs: Box::default(),
                         ready: None,
                         url: None,
@@ -969,6 +974,9 @@ fn task_said(task: &Task) -> String {
     if let Some(ready) = &task.ready {
         notes.push(ready.said());
     }
+    if let Some(down) = &task.down {
+        notes.push(format!("down once a line says “{}”", down.line));
+    }
     if let Some(url) = &task.url {
         notes.push(url.said());
     }
@@ -1023,6 +1031,7 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                down: None,
                 needs: Box::default(),
                 ready: None,
                 url: None,
@@ -1094,6 +1103,13 @@ fn edited(task: &Task, call: &TasksCall) -> Task {
     }
     if let Some(ready) = &call.ready {
         task.ready = ready.clone();
+    }
+    if let Some(down) = &call.down {
+        task.down = down.clone();
+    }
+    // A task that no longer says when it is ready cannot say when it is down.
+    if task.ready.is_none() {
+        task.down = None;
     }
     if let Some(url) = &call.url {
         task.url = url.clone();
@@ -1651,6 +1667,9 @@ async fn performed(
                     }
                     if let Some(ready) = &call.ready {
                         params["ready"] = json!(ready);
+                    }
+                    if let Some(down) = &call.down {
+                        params["down"] = json!(down);
                     }
                     if let Some(url) = &call.url {
                         params["url"] = json!(url);

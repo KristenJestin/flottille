@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use flottille_core::project::{Project, Ready, Task, TaskUrl};
+use flottille_core::project::{Down, Project, Ready, Task, TaskUrl};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
@@ -61,6 +61,9 @@ struct Add {
     /// `null` or `""`: none.
     #[serde(default, deserialize_with = "present_or_empty")]
     ready: Option<Option<Box<Ready>>>,
+    /// `null` or `""`: none.
+    #[serde(default, deserialize_with = "present_or_empty")]
+    down: Option<Option<Box<Down>>>,
     #[serde(default, deserialize_with = "present_or_empty")]
     url: Option<Option<Box<TaskUrl>>>,
     #[serde(default)]
@@ -84,6 +87,9 @@ struct Edit {
     /// removed.
     #[serde(default, deserialize_with = "present_or_empty")]
     ready: Option<Option<Box<Ready>>>,
+    /// Left out: unchanged; `null` or `""`: removed.
+    #[serde(default, deserialize_with = "present_or_empty")]
+    down: Option<Option<Box<Down>>>,
     #[serde(default, deserialize_with = "present_or_empty")]
     url: Option<Option<Box<TaskUrl>>>,
     /// The services it needs, all of them; left out: unchanged.
@@ -133,6 +139,13 @@ impl Edit {
         if let Some(ready) = &self.ready {
             edited.ready = ready.clone();
         }
+        if let Some(down) = &self.down {
+            edited.down = down.clone();
+        }
+        // A task that no longer says when it is ready cannot say when it is down.
+        if edited.ready.is_none() {
+            edited.down = None;
+        }
         if let Some(url) = &self.url {
             edited.url = url.clone();
         }
@@ -171,6 +184,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                 read_only: asked.read_only,
                 ask_before_running: asked.ask_before_running,
                 added_by: None,
+                down: asked.down.flatten(),
                 needs: asked.needs.into(),
                 ready: asked.ready.flatten(),
                 url: asked.url.flatten(),
@@ -356,6 +370,14 @@ fn write(
             entry.remove("ready");
         }
     }
+    match task.down.as_deref() {
+        Some(down) => {
+            entry.insert("down", inline("line", &down.line));
+        }
+        None => {
+            entry.remove("down");
+        }
+    }
     match task.url.as_deref() {
         Some(TaskUrl::Address(url)) => {
             entry.insert("url", toml_edit::value(url));
@@ -396,6 +418,7 @@ pub fn to_json(name: &str, task: &Task) -> Value {
         "read_only": task.read_only,
         "ask_before_running": task.ask_before_running,
         "ready": task.ready,
+        "down": task.down,
         "url": task.url,
         "needs": task.needs,
     })

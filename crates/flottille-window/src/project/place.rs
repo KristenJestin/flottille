@@ -35,7 +35,7 @@ use crate::actions::{Changes, Command, RepositoryStatus};
 use crate::composer::Choice;
 use crate::model::{Preparation, SetupLine, ago};
 use crate::project_settings::Reveal;
-use crate::runs::{CommandRow, address_link, ready_mark};
+use crate::runs::{CommandRow, Readied, address_link, ready_mark};
 use crate::session::{WorkspaceActions, removal_toast, seconds, workspace_menu};
 use crate::session_link::{PullRequest, TicketFacts};
 use crate::shell::{Selection, now_ms};
@@ -1295,7 +1295,7 @@ impl PlaceBlock {
                     Some(ready) => ready_mark(
                         ElementId::Name(format!("place-run-mark-{}", row.run).into()),
                         ElementId::Name(format!("place-run-dot-{}", row.run).into()),
-                        ready == "ready",
+                        Readied::of(ready),
                         Some(spinner.into_any_element()),
                         &p,
                         window,
