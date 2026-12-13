@@ -1765,6 +1765,38 @@ fn a_ticket_shown_twice_within_its_freshness_asks_the_tracker_once() {
 }
 
 #[test]
+fn a_ticket_that_fails_for_two_calls_at_once_is_asked_of_the_tracker_once() {
+    let user = User::new().with_fake_acli();
+    fixture(&user);
+    track(&user, jira_abc());
+    user.acli_script(json!({
+        "items": {"ABC-123": work_item("ABC-123", "Add the login page")},
+        "delay_ms": 500,
+        "view_delay_ms": 500,
+        "fail": {"ABC-123": "Error: the request timed out"}
+    }));
+    second_on_abc(&user);
+
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| ticket_of_second(&user));
+        let second = scope.spawn(|| ticket_of_second(&user));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+
+    for shown in [&first, &second] {
+        let problem = shown["problem"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{shown}"));
+        assert!(problem.contains("timed out"), "{shown}");
+    }
+    assert_eq!(views_of_abc(&user), 1, "{:?}", calls(user.acli_received()));
+    // A failure is never kept: the next call asks again.
+    let third = ticket_of_second(&user);
+    assert!(third["problem"].is_string(), "{third}");
+    assert_eq!(views_of_abc(&user), 2, "{:?}", calls(user.acli_received()));
+}
+
+#[test]
 fn the_tracker_s_time_is_in_the_request_s_forge_time() {
     let user = User::new().with_fake_acli();
     slow_jira(&user, 400);
