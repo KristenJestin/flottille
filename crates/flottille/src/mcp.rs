@@ -614,17 +614,13 @@ const SERVED: [Definition; 35] = [
     Definition {
         name: "workspace",
         title: "The project's workspaces",
-        description: "The project's workspaces. list and show read them. A root's writes, \
-            judged: create makes one (worktrees, then setup, judged as a run of each step; to \
-            resume a branch, name it; name new ones by the repository's naming convention; one \
-            outside the project's branch format is refused), prepare resumes a failed setup, link_ticket links a \
-            ticket (null unlinks), rename_branch {branch, repository?} renames the workspace's \
-            branch in each of its repositories (or the one named), only while no remote nor pull \
-            request has it and the workspace did not resume it; remove, always held for the user, its request saying what \
-            would be lost and the teardown steps it runs (steps: their labels): yours too once its work is done, your commands in it stopped, and you \
-            go on in main. name: yours when left out, but for create. To work on another branch in this workspace, switch with git: the \
-            workspace follows the branch its worktrees are on. {\"action\": \"create\", \
-            \"name\": \"login\"}",
+        description: "The project's workspaces. list and show read them; a root's create, \
+            prepare, link_ticket, rename_branch and remove are judged, remove always held for the \
+            user. name: yours when left out, but for create. create: name a new branch by the \
+            repository's naming convention (its AGENTS.md, CONTRIBUTING, or the branches it \
+            already has), with the ticket's key; <branch prefix>/<name> is the fallback, and an \
+            existing branch is resumed. To work on another branch here, switch with git. \
+            {\"action\": \"create\", \"name\": \"login\"}, {\"action\": \"remove\"}",
         read_only: false,
         idempotent: false,
         destructive: true,
@@ -637,7 +633,7 @@ const SERVED: [Definition; 35] = [
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "create: the branch it starts from in place of the base rule, on the remote: one for every repository, or {path: branch}. Its pull requests target it."},
                 "repository": {"type": "string", "description": "rename_branch: by path; every repository of the workspace when left out."},
                 "ticket": {"type": ["string", "null"], "description": "#123 or ABC-123."},
-                "steps": {"type": "array", "items": {"type": "string"}},
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "remove: the labels of the teardown steps to run; those checked by default when left out, none when empty."},
                 "machine": {"type": "string", "description": "remove: the machine of a session or child you started on another machine, whose workspace there it removes, judged there; left out, this machine."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -1143,10 +1139,29 @@ const ROUTINE_WHOLE: &str = "This project's routines: work the daemon starts by 
     {\"action\": \"create\", \"name\": \"Tickets to review\", \"prompt\": \
     \"List the tickets waiting for my review\", \"schedule\": \"weekdays 08:30\"}.";
 
+/// The whole description of `workspace`, its guide (`docs/tools.md`, "Guides read on demand").
+const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them. A root's writes, \
+    judged: create makes one (worktrees, then setup, judged as a run of each step; to resume a \
+    branch, name it; name new ones by the repository's naming convention; one outside the \
+    project's branch format is refused), prepare resumes a failed setup, link_ticket links a \
+    ticket (null unlinks), rename_branch {branch, repository?} renames the workspace's branch in \
+    each of its repositories (or the one named), only while no remote nor pull request has it \
+    and the workspace did not resume it; remove, always held for the user, its request saying \
+    what would be lost and each of its teardown steps, checked or not: steps, their labels, \
+    chooses those that run (those checked by default when left out, none when empty; an unknown \
+    label is refused before the request is held), and the user's answer may choose again. A \
+    removal refuses, nothing touched, while something would be lost (unless the user's answer \
+    says to discard it) or another agent or command works in the workspace. It removes yours \
+    too once its work is done, your commands in it stopped, and you go on in main. name: yours \
+    when left out, but for create. To work on another branch in this workspace, switch with \
+    git: the workspace follows the branch its worktrees are on. {\"action\": \"create\", \
+    \"name\": \"login\"}";
+
 /// The families an agent rarely calls, listed short: their whole description, with each
 /// argument's sentence, is their guide, read on demand (`docs/tools.md`, "Guides read on demand").
-const ON_DEMAND: [(&str, &str); 7] = [
+const ON_DEMAND: [(&str, &str); 8] = [
     ("services", SERVICES_WHOLE),
+    ("workspace", WORKSPACE_WHOLE),
     ("setup", SETUP_WHOLE),
     ("project", PROJECT_WHOLE),
     ("connections", CONNECTIONS_WHOLE),
@@ -4577,11 +4592,14 @@ mod tests {
 
     #[test]
     fn the_workspace_create_description_says_to_follow_the_repository_s_naming() {
+        // Listed short, the guide read on demand: what a first create needs stays listed.
         let workspace = definition("workspace").unwrap();
         let tool = serde_json::to_value(tool_of(workspace, true)).unwrap();
-        let branch = tool["inputSchema"]["properties"]["branch"]["description"]
+        let listed = tool["description"].as_str().unwrap();
+        let branch = (workspace.schema)()["properties"]["branch"]["description"]
             .as_str()
-            .unwrap();
+            .unwrap()
+            .to_owned();
         for said in [
             "repository's naming convention",
             "AGENTS.md",
@@ -4590,18 +4608,14 @@ mod tests {
             "ticket's key",
             "fallback",
         ] {
+            assert!(listed.contains(said), "{said:?} listed: {listed}");
             assert!(
-                workspace.description.contains(said) || branch.contains(said),
-                "{said:?} in {} / {branch}",
-                workspace.description
+                WORKSPACE_WHOLE.contains(said) || branch.contains(said),
+                "{said:?} in its guide"
             );
         }
         // The limit every description stays under.
-        assert!(
-            workspace.description.len() < 1000,
-            "{}",
-            workspace.description.len()
-        );
+        assert!(listed.len() < 1000, "{}", listed.len());
     }
 
     #[test]
@@ -4900,7 +4914,9 @@ mod tests {
         // allowance made before it joined the list. Round 2 left 130, and `workspace` took 190
         // with its `machine` argument (#1371), which made 60,060; `agent_launch` is listed short,
         // which gave 2,023 back, and the `propose` action of `vault` (listed short too) took
-        // 118. The limits are not raised, and no tool is trimmed.
+        // 118. The limits are not raised, and no tool is trimmed. The teardown of a workspace's
+        // removal (#1841) brought it to 60,116; `workspace` is listed short since, which made
+        // 58,770 (2026-12-13).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
