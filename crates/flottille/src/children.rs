@@ -116,7 +116,7 @@ pub fn in_own_session(command: &mut tokio::process::Command) -> &mut tokio::proc
 /// Kills every process of the session `leader` started (`in_own_session`), whatever its group,
 /// off the async workers: `end_session_now` reads all of `/proc`, more than once, and pauses.
 pub async fn end_session(leader: u32) {
-    let _ = tokio::task::spawn_blocking(move || end_session_now(leader)).await;
+    let _ = crate::timings::spawn_blocking(move || end_session_now(leader)).await;
 }
 
 /// The variable the daemon sets, to the run's id, in the environment of each run, service and

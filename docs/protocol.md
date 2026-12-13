@@ -3716,7 +3716,8 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
   "project": null, "since": 1793000000000, "until": 1795592000000, "by": "tuning",
   "weights": {"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0},
   "total": {"weighted": 1350.0, "input": 300, "output": 20, "cache_read": 1000,
-            "cache_write": 40, "missing": 0, "cache_read_share": 0.074},
+            "cache_write": 40, "missing": 0, "cache_read_share": 0.074,
+            "cache_hit": 0.746},
   "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
             "cost_per_merged_task": 1250.0},
   "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
@@ -3730,7 +3731,9 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
 
 `total` sums every turn, those in `main` included: `weighted`, the counts it is made of, `missing`
 (the rows that lacked one of them, counted 0) and `cache_read_share`, the part of `weighted` that
-was cache reads (`null` with nothing used). `tasks` counts the workspaces the turns were in by
+was cache reads (`null` with nothing used), and `cache_hit`, the part of the context (`input`,
+`cache_read` and `cache_write`) read from the cache (`null` with no context; `docs/usage.md`, "The
+cache"). `tasks` counts the workspaces the turns were in by
 outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
 cost of the finished ones and the cost per merged task (`null` when none was merged). `reviews`
 is the cost of a review (`docs/usage.md`, "The cost of a review"): the turns of `review`, their
@@ -3740,7 +3743,10 @@ the cost per merged task (`share_of_task`, `null` with none merged too); `effort
 its agents ran at, sorted. Each of `groups`, in the order of its `key` (an empty key is a model
 not said, no tuning on, or no effort; `unknown` an effort or a purpose a turn recorded before them
 does not say), has the same parts as `total` and its own `tasks`. Split by `purpose`, a key is one
-of `session`, `review`, `judge`, `compaction`, `routine` and `spec`. Split by `session`, the key is
+of `session`, `review`, `judge`, `compaction`, `routine` and `spec`. Split by `model`, a row of
+Claude recorded with an alias is counted under the model it stood for when its agent's rows say it, and
+a group of an alias whose model is not known has `"alias": true` (`docs/usage.md`, "The
+model"). Split by `session`, the key is
 the session's id, with its `title` (`null` when it has none); the groups come the costliest first,
 the first 20, and one last group with an empty key and `others`, how many sessions it sums, when
 there are more. Split by two, each group has `split`, its own groups by the second. `also`, `{}`

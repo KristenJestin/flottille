@@ -958,12 +958,12 @@ async fn serve(
     projects::migrate_files(&daemon);
     // The drafts whose session or project went while no daemon ran, and their pictures.
     let sweeping = daemon.clone();
-    let _ = tokio::task::spawn_blocking(move || crate::drafts::sweep_orphans(&sweeping)).await;
+    let _ = crate::timings::spawn_blocking(move || crate::drafts::sweep_orphans(&sweeping)).await;
     // Before the agents' tools are served: a call would start a connection's server.
     extensions::close_left_at_start(&daemon).await;
     let picking = daemon.clone();
     // Files written: off the daemon's workers.
-    let _ = tokio::task::spawn_blocking(move || providers::pick_judge(&picking)).await;
+    let _ = crate::timings::spawn_blocking(move || providers::pick_judge(&picking)).await;
     tokio::spawn(mcp::serve(
         daemon.clone(),
         tools,

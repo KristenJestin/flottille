@@ -300,7 +300,7 @@ async fn check(daemon: &Arc<Daemon>) {
     loop {
         let paths = daemon.paths.clone();
         let followed = update::followed_now(&paths);
-        let found = tokio::task::spawn_blocking(move || {
+        let found = crate::timings::spawn_blocking(move || {
             update::checked(&paths).map_err(|error| error.to_string())
         })
         .await
@@ -389,7 +389,7 @@ async fn download(daemon: Arc<Daemon>) {
     let paths = daemon.paths.clone();
     let telling = daemon.clone();
     let told = Mutex::new(std::time::Instant::now());
-    let staged = tokio::task::spawn_blocking(move || {
+    let staged = crate::timings::spawn_blocking(move || {
         update::stage(
             &paths,
             &|done, total| {

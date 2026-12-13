@@ -75,7 +75,18 @@ words), or none, empty, when the agent had no such setting. The judge runs with 
 compactor with the effort its settings give.
 
 Rows recorded before the purpose and the effort were read as `unknown`, in both splits: never as
-none, nor as a session.
+none, nor as a session. The window names that part **Not recorded**, and says that its turns come
+from before Flottille recorded what a turn was for; a period that starts after has none.
+
+## The model
+
+A turn records the model the provider answered with: the id an alias resolved to
+(`claude-opus-5-5`), never the alias the session was started on (`opus`). Claude's rows recorded before
+may hold an alias: a model id of one word that is a word of another one of Claude's rows
+(`opus` of `claude-opus-5-5`; Claude's own ids are never one word). Another provider's rows hold
+none: Codex's `o3` beside its `o3-mini` is two models. Such a row is counted under the one model of its agent's turns the alias is a
+word of; with none, or several, it is kept apart under the alias, and the split by model says it
+is one whose model is not known.
 
 ## The cost of a review
 
@@ -98,6 +109,13 @@ unchanged and the agent's provider can be told so (Claude only, `docs/tools.md`)
 read when the turn ends. The statistics split by it, so that the same period can be compared with
 and without each optimisation on real use, without spending quota on replayed tasks. Rows recorded
 before the list existed read as empty.
+
+## The cache
+
+Two shares say the cache, each named for what it is: **read from the cache**, the part of the
+context (`input + cache_read + cache_write`) that was read from it, the hit rate; and **cache
+reads**, the part of the weighted tokens that were cache reads, what the reads cost. The first is
+high when the cache works; the second says how much of the bill it still is.
 
 ## Reading them
 

@@ -2145,6 +2145,16 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The agents of `ids` that are this machine's, the oldest first, in one query.
+    pub fn agents_of(&self, ids: &[String]) -> Result<Vec<Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT value FROM json_each(?1)) \
+             AND id NOT LIKE '%@%' ORDER BY created_at, id"
+        ))?;
+        let rows = statement.query_map(params![serde_json::to_string(ids)?], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// The agents of the tree of `root` (`root` included), the oldest first, in one query: its
     /// descendants, and the sessions an agent of it launched and leads (no parent here), theirs
     /// with them.
@@ -5608,6 +5618,17 @@ impl Store {
     /// Every row of the turns' usage, in the order they were recorded.
     pub fn turn_usage(&self) -> Result<Vec<TurnUsage>> {
         self.turn_usage_where("1", params![])
+    }
+
+    /// The models of each agent of `provider`, as its turns recorded them: what an alias it
+    /// recorded stood for is read from them (`docs/usage.md`, "The model").
+    pub fn turn_models(&self, provider: &str) -> Result<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT DISTINCT agent, model FROM turn_usage \
+             WHERE provider = ?1 AND model IS NOT NULL",
+        )?;
+        let rows = statement.query_map([provider], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The rows of the turns that started in `[since, until)`, of `project` or of every project,

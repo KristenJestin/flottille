@@ -1395,7 +1395,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 .map(|name| projects::load_project(&daemon, &name))
                 .transpose()?;
             // `--version` may take seconds: off the daemon's workers.
-            tokio::task::spawn_blocking(move || list(&daemon, project.as_ref()))
+            crate::timings::spawn_blocking(move || list(&daemon, project.as_ref()))
                 .await
                 .map_err(|e| Failure::new("unavailable", e.to_string()))?
         }

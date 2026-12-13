@@ -254,7 +254,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let (images, written) = {
                 let (daemon, agent) = (daemon.clone(), agent.clone());
                 let (uploads, texts) = (asked.images, asked.texts);
-                tokio::task::spawn_blocking(move || {
+                crate::timings::spawn_blocking(move || {
                     let written = keep_texts(&daemon, &agent.id, &texts)?;
                     match keep_images(&daemon, &agent, &uploads) {
                         Ok(images) => Ok((images, written)),
@@ -946,7 +946,7 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
     let images = {
         let (daemon, id) = (daemon.clone(), id.clone());
         let (uploads, texts) = (asked.images, asked.texts);
-        tokio::task::spawn_blocking(move || {
+        crate::timings::spawn_blocking(move || {
             let stored = keep_texts(&daemon, &id, &texts).and_then(|written| {
                 store_images(&daemon, &id, check_images(&uploads)?).map(|images| (images, written))
             });
@@ -1584,7 +1584,7 @@ pub fn forget_kept_sessions(daemon: &Daemon) {
         };
         crate::drafts::forget_session(daemon, &agent.id);
         let paths = daemon.paths.clone();
-        tokio::task::spawn_blocking(move || {
+        crate::timings::spawn_blocking(move || {
             (provider.forget_session)(&paths, &native);
             (provider.forget_agent)(&paths, &agent.id);
             deliveries::forget_images(&paths, &agent.id);
@@ -1737,7 +1737,7 @@ async fn process(
     // since the agent was made.
     // Its version may be asked, which can take seconds: off the daemon's thread.
     let paths = daemon.paths.clone();
-    tokio::task::spawn_blocking(move || providers::startable(&paths, provider))
+    crate::timings::spawn_blocking(move || providers::startable(&paths, provider))
         .await
         .map_err(|e| e.to_string())??;
     // A session made by an older version, or before its project gained a forge or a tracker,
