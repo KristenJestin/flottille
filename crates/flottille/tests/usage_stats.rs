@@ -785,6 +785,81 @@ fn older_turns_count_as_unknown_effort_and_purpose() {
 }
 
 #[test]
+fn an_alias_row_already_recorded_is_counted_under_its_model() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            // An agent started on the alias `opus` recorded it on one turn, the model it stood for
+            // on the others.
+            Row {
+                agent: "a1",
+                model: "claude-opus-5-5",
+                input: Some(100),
+                ..Row::default()
+            },
+            Row {
+                agent: "a1",
+                model: "claude-haiku-5-5",
+                input: Some(5),
+                ..Row::default()
+            },
+            Row {
+                agent: "a1",
+                model: "opus",
+                input: Some(10),
+                ..Row::default()
+            },
+            // An agent whose rows never say what `opus` stood for: kept apart, and said.
+            Row {
+                agent: "a2",
+                session: "a2",
+                model: "opus",
+                input: Some(1),
+                ..Row::default()
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "model");
+    assert_eq!(
+        parts(&stats["groups"]),
+        owned(&[
+            ("claude-haiku-5-5", 5.0),
+            ("claude-opus-5-5", 110.0),
+            ("opus", 1.0)
+        ]),
+        "{stats}"
+    );
+    let groups = stats["groups"].as_array().unwrap();
+    assert_eq!(groups[2]["alias"], true, "{stats}");
+    assert!(groups[1].get("alias").is_none(), "{stats}");
+}
+
+#[test]
+fn the_cache_is_said_as_the_context_read_from_it_and_as_its_share_of_the_cost() {
+    let user = User::new();
+    write(
+        &user,
+        &[Row {
+            // Weighted: 100 + 1.25 × 100 + 0.1 × 800 = 305; the context: 100 + 100 + 800.
+            input: Some(100),
+            cache_write: Some(100),
+            cache_read: Some(800),
+            ..Row::default()
+        }],
+    );
+
+    let total = &stats(&user, None, "model")["total"];
+    assert_eq!(total["cache_hit"].as_f64(), Some(0.8), "{total}");
+    assert_eq!(
+        total["cache_read_share"].as_f64(),
+        Some(80.0 / 305.0),
+        "{total}"
+    );
+}
+
+#[test]
 fn a_review_s_judgements_and_compactions_are_in_its_cost() {
     let user = User::new();
     write(
