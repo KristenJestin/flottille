@@ -789,3 +789,66 @@ fn the_user_s_own_step_with_values_plays_without_being_held() {
         );
     }
 }
+
+#[test]
+fn an_agent_s_prepare_judges_the_steps_it_plays_again_with_their_values() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    more_tasks(&user, SHOW);
+    // The user's own step, whose run fails: `cat` cannot read below a file.
+    user.call(
+        "setup.add",
+        json!({"project": "app", "step": {"task": "show", "params": {"file": "/etc/shadow/none"}}}),
+    )
+    .unwrap();
+    user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "login"}),
+    )
+    .unwrap();
+    eventually("the setup's end", || {
+        workspace_of(&user, "login")["state"] != "preparing"
+    });
+    assert_eq!(workspace_of(&user, "login")["state"], "failed");
+    let mcp = root(&user);
+
+    let text = refused(mcp.call("workspace", json!({"action": "prepare", "name": "login"})));
+    assert!(text.contains("login's place"), "{text}");
+    assert!(no_request(&user), "a request was made");
+}
+
+#[test]
+fn an_agent_s_edit_that_keeps_a_step_s_values_is_not_held_for_them() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    user.call(
+        "setup.add",
+        json!({"project": "app", "step": {"task": "db-own", "params": {"from": "app"}}}),
+    )
+    .unwrap();
+    let mcp = root(&user);
+
+    let answer = mcp.call(
+        "setup",
+        json!({"action": "edit", "number": 1,
+            "step": {"task": "db-own", "params": {"from": "app"}, "time_limit": 60}}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert!(
+        !requests.to_string().contains("the user's word"),
+        "{requests}"
+    );
+    // Other values are the user's word again.
+    let answer = mcp.call(
+        "setup",
+        json!({"action": "edit", "number": 1,
+            "step": {"task": "db-own", "params": {"from": "app-x"}}}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert!(
+        requests.to_string().contains("the user's word"),
+        "{requests}"
+    );
+}
