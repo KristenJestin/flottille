@@ -427,23 +427,30 @@ fn compactor_table(compactor: &Compactor) -> toml_edit::Item {
 /// is, `providers::smallest_ready`): written once, marked `picked` until the user saw the notice,
 /// and said once with `compaction.changed`.
 pub fn settings(daemon: &Daemon) -> Result<Settings, Failure> {
-    let mut settings =
+    let loaded =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
+    picked(daemon, loaded).map(|(settings, _)| settings)
+}
+
+/// [`settings`] from the settings `loaded` read, and whether `compaction.toml` changed since
+/// (a compactor picked): `compaction.show` reads it again only then.
+fn picked(daemon: &Daemon, loaded: Settings) -> Result<(Settings, bool), Failure> {
+    let invalid = |error: String| Failure::new("invalid-config", error);
+    let mut settings = loaded;
     // All machines' compactor this machine lacks is ignored here: its own pick compacts.
     if settings.compactor_from_all
         && settings.compactor.as_ref().is_some_and(|compactor| {
             providers::lacks(daemon, &compactor.provider, compactor.model.as_deref()).is_some()
         })
     {
-        settings =
-            Settings::own(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
+        settings = Settings::own(&daemon.paths).map_err(invalid)?;
     }
     if settings.compactor_set {
-        return Ok(settings);
+        return Ok((settings, false));
     }
     let providers = flottille_core::provider::Settings::load(&daemon.paths).unwrap_or_default();
     let Some((provider, model)) = providers::smallest_ready(&providers) else {
-        return Ok(settings);
+        return Ok((settings, false));
     };
     let compactor = Compactor {
         provider: provider.to_owned(),
@@ -466,9 +473,10 @@ pub fn settings(daemon: &Daemon) -> Result<Settings, Failure> {
     if written {
         announce(daemon)?;
         // The pick just written: all machines' compactor, ignored here, would stand over it.
-        return Settings::own(&daemon.paths).map_err(|error| Failure::new("invalid-config", error));
+        return Ok((Settings::own(&daemon.paths).map_err(invalid)?, true));
     }
-    Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))
+    // Another request wrote it meanwhile.
+    Ok((Settings::load(&daemon.paths).map_err(invalid)?, true))
 }
 
 /// Drops this machine's own compactor, or its choice of none: all machines' applies again.
@@ -553,6 +561,11 @@ pub(crate) fn announce(daemon: &Daemon) -> Result<(), Failure> {
 fn show(daemon: &Daemon) -> Result<Value, Failure> {
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
+    Ok(shown(daemon, &settings))
+}
+
+/// `compaction.show`'s answer, of the settings `Settings::load` read.
+fn shown(daemon: &Daemon, settings: &Settings) -> Value {
     let (text, source, error) = match own(&daemon.paths) {
         Ok(Some(text)) => (text, "global", None),
         Ok(None) => match crate::all_settings::text(&daemon.paths, SHARED_GUIDANCE) {
@@ -561,7 +574,7 @@ fn show(daemon: &Daemon) -> Result<Value, Failure> {
         },
         Err((text, why)) => (text, "global", Some(why)),
     };
-    Ok(json!({
+    json!({
         "compactor": settings.compactor,
         "summary": if settings.by_agent { "agent" } else { "compactor" },
         "automatic": settings.automatic,
@@ -578,7 +591,7 @@ fn show(daemon: &Daemon) -> Result<Value, Failure> {
             .map(|provider| (provider.name.to_owned(), json!((provider.cache_lifetime)())))
             .collect::<serde_json::Map<_, _>>(),
         "guidance": {"text": text, "source": source, "error": error, "default": DEFAULT},
-    }))
+    })
 }
 
 /// Answers a `compaction.*` request of the user. No tool of an agent reaches them.
@@ -586,7 +599,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
     let paths = &daemon.paths;
     let changed = match method {
         "compaction.show" => {
-            settings(daemon)?;
+            // Read once: shown as they are, unless a compactor was just picked.
+            let loaded = Settings::load(paths).map_err(|e| Failure::new("invalid-config", e))?;
+            if !picked(daemon, loaded.clone())?.1 {
+                return Ok(shown(daemon, &loaded));
+            }
             false
         }
         "compaction.set" => {
@@ -2072,6 +2089,54 @@ fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1745: `compaction.show`, a third of the wait to open Settings, answers while another
+    /// request holds the store, all machines' compactor and this machine's installed provider
+    /// included (whose models it checks).
+    #[test]
+    fn settings_opens_without_waiting_for_a_request_holding_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let paths = &daemon.paths;
+        let remote = paths.state.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&paths.config).unwrap();
+        std::fs::write(remote.join("hub.json"), "{}").unwrap();
+        std::fs::write(paths.config.join("daemon.toml"), "[remote]\non = true\n").unwrap();
+        let compactor = json!({"provider": "claude", "model": "haiku"}).to_string();
+        std::fs::write(
+            remote.join("shared.json"),
+            json!({SHARED: {"value": compactor}}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            paths.config.join("providers.toml"),
+            "[claude]\nenabled = true\n",
+        )
+        .unwrap();
+
+        let (held, holding) = std::sync::mpsc::channel();
+        let holder = {
+            let daemon = daemon.clone();
+            std::thread::spawn(move || {
+                daemon
+                    .read(|_| {
+                        held.send(()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        Ok(())
+                    })
+                    .unwrap()
+            })
+        };
+        holding.recv().unwrap();
+        let began = std::time::Instant::now();
+        let shown = call(&daemon, "compaction.show", json!({})).ok().unwrap();
+        let took = began.elapsed();
+        holder.join().unwrap();
+
+        assert_eq!(shown["compactor"]["provider"], "claude", "{shown}");
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
 
     #[test]
     fn a_provider_whose_lifetime_is_unknown_gets_neither_trigger() {

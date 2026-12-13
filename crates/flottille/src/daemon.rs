@@ -394,6 +394,10 @@ pub struct Daemon {
     pub judge_chose_none: Lock<Option<bool>>,
     /// Where each agent's compaction by Flottille stands.
     pub compactions: crate::compaction::Live,
+    /// The models each provider's agents listed last, with the version they were read from: the
+    /// store's `provider_models`, read once at the start and kept with each list written since
+    /// (`providers::learn`), so that naming a model never waits for the store.
+    pub provider_models: Lock<HashMap<String, (Option<String>, Value)>>,
     /// The connections of all machines as last given to agents
     /// (`extensions::shared_connections_changed`).
     pub shared_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,
@@ -558,6 +562,10 @@ impl Daemon {
         port: u16,
         bus: Option<broadcast::Sender<Event>>,
     ) -> Daemon {
+        let provider_models = store.all_provider_models().unwrap_or_else(|error| {
+            eprintln!("flottille daemon: reading the providers' models: {error}");
+            HashMap::new()
+        });
         Daemon {
             paths: paths.clone(),
             started: Instant::now(),
@@ -586,6 +594,7 @@ impl Daemon {
             incidents: crate::incidents::Incidents::default(),
             judge_chose_none: Lock::named("judge_chose_none", None),
             compactions: crate::compaction::Live::default(),
+            provider_models: Lock::named("provider_models", provider_models),
             shared_connections: std::sync::Mutex::new(extensions::shared_connection_names(paths)),
             launching: Lock::named("launching", HashMap::new()),
             opening: Lock::named("opening", HashSet::new()),

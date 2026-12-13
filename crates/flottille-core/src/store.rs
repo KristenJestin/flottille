@@ -5830,6 +5830,25 @@ impl Store {
             .transpose()
     }
 
+    /// What [`Store::provider_models`] answers, of every provider that listed its models.
+    pub fn all_provider_models(&self) -> Result<HashMap<String, (Option<String>, Value)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT provider, version, models FROM provider_models")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (provider, version, models) = row?;
+            Ok((provider, (version, serde_json::from_str(&models)?)))
+        })
+        .collect()
+    }
+
     /// Keeps what a provider's agent offered, in place of what was kept.
     pub fn set_provider_models(
         &self,
