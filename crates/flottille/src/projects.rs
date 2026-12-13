@@ -2032,12 +2032,18 @@ pub fn unmake_travelled(
 
 /// Every project whose file can be used, as the files say now.
 pub fn all(daemon: &Daemon) -> Vec<Project> {
+    usable(daemon).unwrap_or_default()
+}
+
+/// Every project whose file can be used, as the files say now; `None` when the folder of the
+/// files cannot be read, which says nothing of any project.
+pub fn usable(daemon: &Daemon) -> Option<Vec<Project>> {
     let projects = daemon.projects.lock().unwrap();
     match projects.registry.load_all() {
-        Ok(loaded) => loaded.projects,
+        Ok(loaded) => Some(loaded.projects),
         Err(error) => {
             eprintln!("flottille daemon: the projects: {error}");
-            Vec::new()
+            None
         }
     }
 }
@@ -2065,20 +2071,7 @@ pub fn exists(daemon: &Daemon, name: &str) -> bool {
 /// The names of the projects whose file can be used, as the files say now; `None` when the
 /// folder of the files cannot be read, which says nothing of any project.
 pub fn usable_names(daemon: &Daemon) -> Option<HashSet<String>> {
-    let projects = daemon.projects.lock().unwrap();
-    match projects.registry.load_all() {
-        Ok(loaded) => Some(
-            loaded
-                .projects
-                .into_iter()
-                .map(|project| project.name)
-                .collect(),
-        ),
-        Err(error) => {
-            eprintln!("flottille daemon: the projects: {error}");
-            None
-        }
-    }
+    usable(daemon).map(|projects| projects.into_iter().map(|project| project.name).collect())
 }
 
 /// The project as its file says now.

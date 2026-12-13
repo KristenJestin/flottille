@@ -211,6 +211,11 @@ pub struct Remote {
     /// The launches sent to another machine whose session is not recorded here yet
     /// (`launches.rs`).
     pub(crate) placing: crate::launches::Placings,
+    /// The runners whose lists the store was last cut to (`unlist`): it is cut again only when
+    /// they change.
+    unlisted: Mutex<Option<Vec<String>>>,
+    /// The addresses of the projects' repositories, kept until a project changes (`projects_of`).
+    addresses: Addresses,
     /// The tunnels this machine carries and serves (`tunnel.rs`).
     pub(crate) tunnels: crate::tunnel::Tunnels,
     /// Becomes true when this link stops, for its own tasks: the daemon's stop, or remote turned
@@ -393,6 +398,8 @@ impl Remote {
             receiving: Default::default(),
             calling: Default::default(),
             placing: Default::default(),
+            unlisted: Mutex::new(None),
+            addresses: Addresses::default(),
         }
     }
 
@@ -919,7 +926,7 @@ impl Remote {
             .iter()
             .any(|member| member.name == *name && member.role == Role::Runner);
         let daemon = self.daemon.get().and_then(std::sync::Weak::upgrade)?;
-        runner.then(|| projects_of(&daemon))
+        runner.then(|| projects_of(crate::projects::all(&daemon), &self.addresses))
     }
 
     /// Whether a machine is linked to this one now.
@@ -1181,18 +1188,40 @@ pub(crate) fn offered(daemon: &Daemon) -> Capabilities {
 /// This machine's live root sessions, light (`docs/remote.md`, "One list of every machine"):
 /// each one's id, title, project, state and last exchange, and the session of the agent that
 /// leads it here; never its conversation. Those of the latest exchange when there are more than
-/// a list holds.
-pub(crate) fn sessions_of(daemon: &Daemon) -> flottille_link::SessionList {
-    try_sessions_of(daemon).unwrap_or_default()
-}
-
-/// `sessions_of`, or why the agents could not be read: an empty list is no answer of a store that
+/// a list holds. Or why the agents could not be read: an empty list is no answer of a store that
 /// failed, since the machines that follow this list would drop every session they keep of it.
 pub(crate) fn try_sessions_of(
     daemon: &Daemon,
 ) -> flottille_core::Result<flottille_link::SessionList> {
+    sessions_among(daemon, crate::projects::usable_names(daemon).as_ref())
+}
+
+/// [`try_sessions_of`], of the projects `projects` (all of them when the files could not be read).
+/// The live agents are read, the whole history only when a live agent's parent or pilot ended,
+/// and the launches of the sessions in one query.
+fn sessions_among(
+    daemon: &Daemon,
+    projects: Option<&HashSet<String>>,
+) -> flottille_core::Result<flottille_link::SessionList> {
     use flottille_core::agent::AgentState;
-    let agents = daemon.read(|store| store.agents())?;
+    let live = daemon.read(|store| store.live_agents())?;
+    let ids: HashSet<&str> = live.iter().map(|agent| agent.id.as_str()).collect();
+    let ended_above = live.iter().any(|agent| {
+        agent
+            .parent_here()
+            .is_some_and(|parent| !ids.contains(parent))
+            || agent
+                .launched_by
+                .as_deref()
+                .filter(|pilot| agent.led && !crate::across::is_stand_in(pilot))
+                .is_some_and(|pilot| !ids.contains(pilot))
+    });
+    drop(ids);
+    let agents = if ended_above {
+        daemon.read(|store| store.agents())?
+    } else {
+        live
+    };
     let parents: HashMap<&str, Option<&str>> = agents
         .iter()
         .map(|agent| (agent.id.as_str(), agent.parent_here()))
@@ -1230,18 +1259,19 @@ pub(crate) fn try_sessions_of(
     // of a project whose file is gone or has a typo is shown by no window here, and the machine
     // it is listed on could not act on it. It is listed again once the file is back. A folder
     // that cannot be read says nothing of any project: then none is left out.
-    let projects = crate::projects::usable_names(daemon);
-    let mut sessions: Vec<flottille_link::LightSession> = agents
+    let roots: Vec<&flottille_core::agent::Agent> = agents
         .iter()
-        // A child an agent of another machine launched here is that agent's, no session to list.
         .filter(|agent| {
             agent.parent_here().is_none()
                 && !agent.state.is_final()
-                && projects
-                    .as_ref()
-                    .is_none_or(|known| known.contains(&agent.project))
-                && !crate::across::remote_child(daemon, agent)
+                && projects.is_none_or(|known| known.contains(&agent.project))
         })
+        .collect();
+    // A child an agent of another machine launched here is that agent's, no session to list.
+    let children = remote_children(daemon, &roots)?;
+    let mut sessions: Vec<flottille_link::LightSession> = roots
+        .into_iter()
+        .filter(|agent| !children.contains(&agent.id))
         .map(|agent| {
             let title = agent
                 .title
@@ -1284,6 +1314,40 @@ pub(crate) fn try_sessions_of(
     sessions.sort_by(|a, b| b.exchanged_at.cmp(&a.exchanged_at).then(a.id.cmp(&b.id)));
     sessions.truncate(flottille_link::MOST_SESSIONS);
     Ok(flottille_link::SessionList { sessions })
+}
+
+/// Those of `roots` an agent of another machine launched here as its child, as
+/// `across::remote_child` says it of one: their launches read in one query.
+fn remote_children(
+    daemon: &Daemon,
+    roots: &[&flottille_core::agent::Agent],
+) -> flottille_core::Result<HashSet<String>> {
+    let ids: Vec<String> = roots.iter().map(|agent| agent.id.clone()).collect();
+    let launches = daemon.read(|store| {
+        store.launches(
+            "in",
+            None,
+            flottille_core::store::LaunchFilter::Agents(&ids),
+        )
+    })?;
+    Ok(first_launches(launches)
+        .into_iter()
+        .filter(|(_, launch)| launch.kind == "child")
+        .map(|(agent, _)| agent)
+        .collect())
+}
+
+/// The first of `launches` of each agent, as a launch of one agent alone reads it.
+fn first_launches(
+    launches: Vec<flottille_core::store::Launch>,
+) -> HashMap<String, flottille_core::store::Launch> {
+    let mut first = HashMap::new();
+    for launch in launches {
+        if let Some(agent) = launch.agent.clone() {
+            first.entry(agent).or_insert(launch);
+        }
+    }
+    first
 }
 
 /// The most subscriptions a listed session carries of its tree, the first as `subscription.list`
@@ -1383,13 +1447,45 @@ pub(crate) fn pilots_of(
     daemon: &Daemon,
     list: &flottille_link::SessionList,
 ) -> flottille_link::PilotList {
+    // The sessions and their launches read in one query each, not one of each per session.
+    let ids: Vec<String> = list
+        .sessions
+        .iter()
+        .map(|session| session.id.clone())
+        .collect();
+    let (agents, launches) = daemon
+        .read(|store| {
+            Ok((
+                store.agents_of(&ids)?,
+                store.launches(
+                    "in",
+                    None,
+                    flottille_core::store::LaunchFilter::Agents(&ids),
+                )?,
+            ))
+        })
+        .unwrap_or_default();
+    let agents: HashMap<String, flottille_core::agent::Agent> = agents
+        .into_iter()
+        .map(|agent| (agent.id.clone(), agent))
+        .collect();
+    let launches = first_launches(launches);
     let pilots = list
         .sessions
         .iter()
         .filter_map(|session| {
-            let agent = daemon.read(|store| store.agent(&session.id)).ok()??;
+            let agent = agents.get(&session.id)?;
             let stand_in = agent.launched_by.as_deref().filter(|_| agent.led)?;
-            let (caller, machine, kind) = crate::launches::launched_from(daemon, &agent.id)?;
+            // As `launches::launched_from` says it of one agent.
+            let launch = launches.get(&agent.id)?;
+            let (caller, machine, kind) = (
+                launch.caller.clone(),
+                launch.asked["from"]
+                    .as_str()
+                    .unwrap_or("another machine")
+                    .to_owned(),
+                launch.kind.clone(),
+            );
             // Still led, by that agent: a session detached is the user's, under no row.
             (kind == "led" && stand_in.split_once('@').map(|(id, _)| id) == Some(caller.as_str()))
                 .then_some(flottille_link::LightPilot {
@@ -1434,10 +1530,15 @@ fn with_pilots(
 /// This machine's projects as a list shows them: each one's name and the remotes of its
 /// repositories, normalised, so that another machine can tell it holds the same project
 /// (`docs/remote.md`, "One list of every machine"). A repository with no remote says nothing, and
-/// its project then matches none. It runs `git remote get-url` for each repository: called on a
-/// blocking thread.
-fn projects_of(daemon: &Daemon) -> flottille_link::ProjectList {
-    let mut projects: Vec<flottille_link::LightProject> = crate::projects::all(daemon)
+/// its project then matches none. It runs `git remote get-url` for each repository whose address
+/// is not kept: called on a blocking thread.
+fn projects_of(
+    projects: Vec<flottille_core::project::Project>,
+    addresses: &Addresses,
+) -> flottille_link::ProjectList {
+    let mut kept = addresses.kept.lock().unwrap();
+    let mut asked = HashMap::new();
+    let mut projects: Vec<flottille_link::LightProject> = projects
         .into_iter()
         .map(|project| {
             let remotes: Vec<Option<String>> = project
@@ -1448,7 +1549,18 @@ fn projects_of(daemon: &Daemon) -> flottille_link::ProjectList {
                         "." => project.folder.clone(),
                         path => project.folder.join(path),
                     };
-                    repository_url(&folder, &repository.remote)
+                    let key = (git_config_stamp(&folder), repository.remote.clone(), folder);
+                    let address = match kept.remove(&key).or_else(|| asked.get(&key).cloned()) {
+                        Some(address) => address,
+                        None => {
+                            addresses
+                                .asked
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            repository_url(&key.2, &key.1)
+                        }
+                    };
+                    asked.insert(key, address.clone());
+                    address
                 })
                 .collect();
             flottille_link::LightProject {
@@ -1460,9 +1572,37 @@ fn projects_of(daemon: &Daemon) -> flottille_link::ProjectList {
             }
         })
         .collect();
+    // Only the repositories asked now are kept: a project removed or changed leaves its own.
+    *kept = asked;
     projects.sort_by(|a, b| a.name.cmp(&b.name));
     projects.truncate(flottille_link::MOST_PROJECTS);
     flottille_link::ProjectList { projects }
+}
+
+/// The addresses of the projects' repositories as `git remote get-url` last said them (#1742): a
+/// list asked every few seconds spawns no git while no project, and no repository's remotes,
+/// changed.
+#[derive(Default)]
+struct Addresses {
+    /// Each repository's address, by what asks it.
+    kept: Mutex<HashMap<Asked, Option<String>>>,
+    /// How many times git was asked.
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+/// A repository's address as git is asked it: the stamp of the file the repository keeps its
+/// remotes in, the remote's name and the repository's folder.
+type Asked = (Option<Stamp>, String, PathBuf);
+
+/// The stamp of the file the repository in `folder` keeps its remotes in: its `.git/config`, or
+/// the `.git` file of a worktree, which says where its own is.
+fn git_config_stamp(folder: &Path) -> Option<Stamp> {
+    let git = folder.join(".git");
+    if git.is_dir() {
+        stamp(&git.join("config"))
+    } else {
+        stamp(&git)
+    }
 }
 
 /// The address the remote `remote` of the repository in `folder` leads to, when it has one; never
@@ -2033,11 +2173,24 @@ impl Remote {
             .filter(|member| member.role == Role::Runner)
             .filter_map(|member| member.machine.as_ref().map(hex_of))
             .collect();
-        let _ = daemon.write(|store| {
+        self.unlist_but(daemon, runners);
+    }
+
+    /// Forgets the list of each machine but `runners`, once for the same runners: a list is kept
+    /// only of a runner (`took_sessions`), so nothing is left to forget until they change.
+    fn unlist_but(&self, daemon: &Daemon, runners: Vec<String>) {
+        let mut unlisted = self.unlisted.lock().unwrap();
+        if unlisted.as_ref() == Some(&runners) {
+            return;
+        }
+        let cut = daemon.write(|store| {
             store
                 .forget_machine_sessions_except(&runners)
                 .map(|()| ((), None))
         });
+        if cut.is_ok() {
+            *unlisted = Some(runners);
+        }
     }
 
     /// The keys of the other machines the member list trusts; none while the list was never read
@@ -2116,13 +2269,22 @@ impl Remote {
                 })
             })
             .collect();
-        let listed = sessions_of(daemon);
+        // The projects' files read once, for the sessions and the projects alike.
+        let usable = crate::projects::usable(daemon);
+        let names = usable.as_ref().map(|projects| {
+            projects
+                .iter()
+                .map(|project| project.name.clone())
+                .collect()
+        });
+        let listed = sessions_among(daemon, names.as_ref()).unwrap_or_default();
         let mut this = serde_json::to_value(&listed.sessions).map_err(|error| error.to_string())?;
         if let (Some(sessions), Ok((_, own))) = (this.as_array_mut(), self.listed()) {
             with_pilots(sessions, &pilots_of(daemon, &listed).pilots, &own, &members);
         }
-        let projects = serde_json::to_value(projects_of(daemon).projects)
-            .map_err(|error| error.to_string())?;
+        let projects =
+            serde_json::to_value(projects_of(usable.unwrap_or_default(), &self.addresses).projects)
+                .map_err(|error| error.to_string())?;
         Ok(json!({"this": this, "projects": projects, "machines": machines}))
     }
 
@@ -4429,5 +4591,95 @@ mod tests {
         assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
         let kept = daemon.read(|store| store.outgoing(Some(&machine))).unwrap();
         assert_eq!(kept.len(), 0);
+    }
+
+    fn git_in(folder: &Path, args: &[&str]) {
+        let status = crate::git::blocking(crate::git::own(), folder, args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn remote_sessions_spawns_no_git_when_no_project_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(&dir.path().join("home"), false);
+        let link = dir.path().join("link");
+        std::fs::create_dir_all(&link).unwrap();
+        let (remote, _) = remote_in(&link, 0);
+        let mut addresses = Vec::new();
+        for name in ["api", "app"] {
+            let folder = dir.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            git_in(&folder, &["init", "--quiet"]);
+            let address = format!("https://forge.example/team/{name}.git");
+            git_in(&folder, &["remote", "add", "origin", &address]);
+            let project = flottille_core::project::Project::new(
+                name,
+                folder.clone(),
+                vec![".".to_owned()],
+                &daemon.paths.data,
+            );
+            daemon
+                .projects
+                .lock()
+                .unwrap()
+                .registry()
+                .create(&project)
+                .unwrap();
+            addresses.push(folder);
+        }
+        let asked = || {
+            remote
+                .addresses
+                .asked
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let listed = |remote: &Remote| remote.lists(&daemon).unwrap()["projects"].clone();
+
+        let first = listed(&remote);
+        assert_eq!(first.as_array().unwrap().len(), 2, "{first}");
+        assert_ne!(first[0]["remotes"], json!(""), "{first}");
+        assert_eq!(asked(), 2);
+        // Nothing changed: the addresses kept are said again, no git asked.
+        assert_eq!(listed(&remote), first);
+        assert_eq!(asked(), 2);
+
+        // A remote of one repository changed: that one alone is asked again.
+        git_in(
+            &addresses[1],
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://forge.example/team/web.git",
+            ],
+        );
+        let changed = listed(&remote);
+        assert_eq!(asked(), 3);
+        assert_eq!(changed[0], first[0]);
+        assert_ne!(changed[1], first[1], "{changed}");
+    }
+
+    #[test]
+    fn remote_sessions_writes_nothing_to_the_store_when_the_members_did_not_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(&dir.path().join("home"), false);
+        let link = dir.path().join("link");
+        std::fs::create_dir_all(&link).unwrap();
+        let (remote, _) = remote_in(&link, 0);
+        let unlisted = |runners: &[&str]| {
+            let runners = runners.iter().map(|runner| (*runner).to_owned()).collect();
+            crate::tree::tests::store_accesses(&daemon, || remote.unlist_but(&daemon, runners)).1
+        };
+
+        assert_eq!(unlisted(&["aa", "bb"]), 1, "the first list is cut");
+        assert_eq!(
+            unlisted(&["aa", "bb"]),
+            0,
+            "the same members: nothing written"
+        );
+        assert_eq!(unlisted(&["aa"]), 1, "a runner removed: cut again");
+        assert_eq!(unlisted(&["aa"]), 0);
     }
 }
