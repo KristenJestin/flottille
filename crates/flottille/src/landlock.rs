@@ -78,7 +78,7 @@ fn rights(abi: i64) -> u64 {
 }
 
 /// The user's runtime folders: the daemon's `XDG_RUNTIME_DIR` and `/run/user/<uid>`.
-fn runtime_folders() -> Vec<PathBuf> {
+pub(crate) fn runtime_folders() -> Vec<PathBuf> {
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
     let mut folders: Vec<PathBuf> = std::env::var_os("XDG_RUNTIME_DIR")

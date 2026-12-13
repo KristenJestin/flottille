@@ -118,6 +118,7 @@ fn walk<'a>(system: &Path, account: Option<&'a Path>, owner: u32, scan_outside: 
         examined: 0,
         copies: Vec::new(),
         gaps: Vec::new(),
+        found: Vec::new(),
     };
     // `ssh` reads a relative `Include` of the machine's configuration in its folder, of the
     // user's in `~/.ssh`.
@@ -153,6 +154,8 @@ struct Walk<'a> {
     examined: usize,
     copies: Vec<Copied>,
     gaps: Vec<String>,
+    /// The real path of each file the walk read.
+    found: Vec<PathBuf>,
 }
 
 impl Walk<'_> {
@@ -197,6 +200,9 @@ impl Walk<'_> {
             }
             return;
         };
+        if !self.found.contains(&path) {
+            self.found.push(path.clone());
+        }
         // As `ssh` judges an included file, and the user's own configuration: owned by root or
         // the user, written by no one else. The machine's own is not judged.
         let read_by_ssh = meta.mode() & 0o022 == 0;
@@ -383,12 +389,14 @@ fn read(path: &Path) -> Option<(std::fs::Metadata, Vec<u8>)> {
     (text.len() as u64 <= CONFIG_MAX).then_some((meta, text))
 }
 
-/// What `ssh` refused in `output`: the file of its first "Bad owner or permissions on" (#1750).
+/// What `ssh` refused in `output`: the file of the first "Bad owner or permissions on" that names
+/// an absolute path (#1750).
 pub fn refused(output: &str) -> Option<PathBuf> {
     const SAID: &str = "Bad owner or permissions on ";
-    let (_, rest) = output.split_once(SAID)?;
-    let file = rest.lines().next()?.trim();
-    file.starts_with('/').then(|| PathBuf::from(file))
+    output.split(SAID).skip(1).find_map(|rest| {
+        let file = rest.lines().next()?.trim();
+        file.starts_with('/').then(|| PathBuf::from(file))
+    })
 }
 
 /// The last refusal a run's `ssh` met, as [`said`] said it, for `flottille doctor`.
@@ -397,26 +405,61 @@ static LAST: Mutex<Option<String>> = Mutex::new(None);
 /// What the run whose `ssh` refused `file` is told of it, in the user's words, and kept for
 /// `flottille doctor`: who owns the file and its mode on the machine and, for a `confined` run,
 /// as a run started now sees it, why `ssh` refused it and what to fix. The cause of a refusal in
-/// a run was not always found (#1750): what is said makes the next one plain.
-pub async fn said(file: &Path, confined: bool) -> String {
-    let machine = std::fs::metadata(file)
-        .ok()
-        .map(|meta| (meta.uid(), meta.mode()));
+/// a run was not always found (#1750): what is said makes the next one plain. None for a file
+/// `ssh` cannot refuse here ([`refusable`]): the line is the run's own output, which it can write,
+/// and the daemon reads the machine for it.
+pub async fn said(file: &Path, confined: bool) -> Option<String> {
+    let looked = file.to_owned();
+    let (machine, gap) = tokio::task::spawn_blocking(move || {
+        let found = walk(&system(), crate::pushed::account(), 0, false).found;
+        let hidden = crate::landlock::runtime_folders();
+        if !refusable(&looked, crate::pushed::account(), &hidden, &found) {
+            return None;
+        }
+        let machine = std::fs::metadata(&looked)
+            .ok()
+            .map(|meta| (meta.uid(), meta.mode()));
+        let named = looked.display().to_string();
+        let gap = match confined {
+            true => gaps().into_iter().find(|gap| gap.contains(&named)),
+            false => None,
+        };
+        Some((machine, gap))
+    })
+    .await
+    .ok()??;
     let in_run = match confined {
         true => Some(seen_in_a_run(file).await),
         false => None,
     };
-    let failed = crate::mounts::copies_failed();
-    let file_said = file.display().to_string();
-    let gap = match confined {
-        true => gaps().into_iter().find(|gap| gap.contains(&file_said)),
-        false => None,
-    };
-    let said = said_of(file, machine, in_run, failed, gap);
+    let said = said_of(file, machine, in_run, crate::mounts::copies_failed(), gap);
     if let Ok(mut last) = LAST.lock() {
         *last = Some(said.clone());
     }
-    said
+    Some(said)
+}
+
+/// Whether a run's `ssh` may refuse `file` here: a path with no `.` nor `..` in it, under
+/// `/etc/ssh` or the `account`'s `~/.ssh`, or a file the walk of what `ssh` includes `found`, and
+/// neither it nor where it leads in a `hidden` folder (the runtime folders a run is kept from).
+/// Any other is a line a run wrote: the daemon tells nothing of what is there.
+fn refusable(file: &Path, account: Option<&Path>, hidden: &[PathBuf], found: &[PathBuf]) -> bool {
+    let plain = file.is_absolute()
+        && file
+            .components()
+            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)));
+    let Some(real) = plain.then(|| file.canonicalize().ok()).flatten() else {
+        return false;
+    };
+    if hidden
+        .iter()
+        .any(|folder| file.starts_with(folder) || real.starts_with(folder))
+    {
+        return false;
+    }
+    file.starts_with("/etc/ssh")
+        || account.is_some_and(|account| real.starts_with(account.join(".ssh")))
+        || found.contains(&real)
 }
 
 /// The last refusal a run's `ssh` met, for `flottille doctor`.
@@ -554,6 +597,49 @@ mod tests {
             refused("fatal: Could not read from remote repository.\n"),
             None
         );
+    }
+
+    #[test]
+    fn the_first_refusal_naming_an_absolute_path_is_the_one_read() {
+        let output = "Bad owner or permissions on relative.conf\n\
+                      Bad owner or permissions on /etc/ssh/ssh_config.d/50-a.conf\n";
+
+        assert_eq!(
+            refused(output),
+            Some(PathBuf::from("/etc/ssh/ssh_config.d/50-a.conf"))
+        );
+    }
+
+    #[test]
+    fn only_a_file_ssh_can_refuse_here_is_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let account = root.join("home");
+        let included = root.join("included.conf");
+        let elsewhere = root.join("elsewhere.conf");
+        let runtime = root.join("runtime");
+        file(&account.join(".ssh/config"), "", 0o600);
+        file(&included, "", 0o644);
+        file(&elsewhere, "", 0o644);
+        file(&runtime.join("secret"), "", 0o600);
+        std::os::unix::fs::symlink(runtime.join("secret"), account.join(".ssh/linked")).unwrap();
+        let hidden = [runtime.clone()];
+        let found = [included.clone()];
+        let looked = |path: &Path| refusable(path, Some(&account), &hidden, &found);
+
+        assert!(looked(&account.join(".ssh/config")));
+        assert!(looked(&included));
+        assert!(!looked(&elsewhere), "a file ssh does not read");
+        assert!(!looked(&runtime.join("secret")), "a runtime folder");
+        assert!(
+            !looked(&account.join(".ssh/linked")),
+            "a link into a runtime folder"
+        );
+        assert!(
+            !looked(&account.join(".ssh/../../elsewhere.conf")),
+            "a way out of ~/.ssh"
+        );
+        assert!(!looked(&account.join(".ssh/gone.conf")), "no file there");
     }
 
     #[test]

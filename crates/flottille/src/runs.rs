@@ -1907,8 +1907,10 @@ async fn follow(
         }
     }
     // A file its `ssh` refused, said with what it is and what to fix (#1750).
-    if let Some(file) = crate::ssh_owned::refused(&masked_output(&going)) {
-        let said = crate::ssh_owned::said(&file, going.confined).await;
+    let refused = crate::ssh_owned::refused(&masked_output(&going));
+    if let Some(file) = refused
+        && let Some(said) = crate::ssh_owned::said(&file, going.confined).await
+    {
         let said = format!("\nflottille: {said}\n");
         going.output.lock().unwrap().push(said.as_bytes());
     }
