@@ -220,7 +220,8 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
 - **The models**: what a session of the provider's agent offers in its config options (the
   `model` option's values and their names, and the `thought_level` option's for the model the
   session has, and the efforts each value says for itself in its `_meta.flottille.efforts`, as
-  the Claude bridge does for every model, `[]` for one without), kept by the daemon per provider (`provider_models` in the store), read as soon as
+  the Claude bridge does for every model, `[]` for one without), kept by the daemon per provider (`provider_models` in the store, and in its memory from its
+  start, so that naming a model never waits for the store), read as soon as
   the provider is enabled and its program is there (below), and learned again from every session
   that opens. They are kept with the program they came from (its path and modification
   time) and the names of the provider's API keys set (never their values): with another version

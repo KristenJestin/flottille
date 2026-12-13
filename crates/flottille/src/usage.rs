@@ -137,9 +137,14 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             "the period starts after it ends",
         ));
     }
-    let mut rows =
-        daemon.read(|store| store.turn_usage_between(asked.project.as_deref(), since, until))?;
-    let aliases = resolve_aliases(&daemon.read(|store| store.turn_models(ALIASED))?, &mut rows);
+    // The turns and the models their agents recorded, in one access.
+    let (mut rows, models) = daemon.read(|store| {
+        Ok((
+            store.turn_usage_between(asked.project.as_deref(), since, until)?,
+            store.turn_models(ALIASED)?,
+        ))
+    })?;
+    let aliases = resolve_aliases(&models, &mut rows);
     // The workspaces' branches and the merged pull requests are read once for the whole answer.
     let (branches, merged) = daemon.read(|store| {
         Ok((
@@ -188,13 +193,11 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
                 *title = row.title.as_deref();
             }
         }
+        let sessions: Vec<String> = then.keys().map(|session| (*session).to_owned()).collect();
+        let now = daemon.read(|store| store.agent_titles(&sessions))?;
         then.into_iter()
             .map(|(session, then)| {
-                let now = daemon
-                    .read(|store| store.agent(session))
-                    .ok()
-                    .flatten()
-                    .and_then(|agent| agent.title);
+                let now = now.get(session).cloned();
                 (session.to_owned(), now.or(then.map(str::to_owned)))
             })
             .collect()
@@ -491,4 +494,89 @@ fn tasks(rows: &[&TurnUsage], outcomes: &HashMap<(String, String), Outcome>) -> 
         "finished_cost": finished,
         "cost_per_merged_task": (merged > 0).then(|| finished / merged as f64),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flottille_core::agent::{Agent, Used};
+    use flottille_core::protocol::Event;
+
+    /// #1745: a month asked of 10,000 tool calls, a tenth refused or failed, beside the turns of
+    /// 200 sessions. `usage.stats` reads no event's payload and the sessions' titles at once: a
+    /// bounded number of store accesses (its time is printed, not asserted: a debug build).
+    #[test]
+    fn usage_stats_over_a_month_of_10000_calls_answers_within_a_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let session = |n: usize| format!("s{n:03}");
+        let began_at = now_ms();
+        daemon
+            .write(|store| {
+                for n in 0..200 {
+                    let agent = Agent {
+                        title: Some(format!("Session {n}")),
+                        ..crate::daemon::tests::an_agent(&session(n))
+                    };
+                    store.create_agent(&agent, ("agent.created", json!({})))?;
+                }
+                let calls: Vec<(String, String, Value, bool)> = (0..10_000)
+                    .map(|n| {
+                        let outcome = match n % 20 {
+                            0 => "refused",
+                            1 => "failed",
+                            _ => "ok",
+                        };
+                        let agent = session(n % 200);
+                        let data = json!({"agent": agent, "tool": "fs_read", "outcome": outcome});
+                        (agent, "agent.tool_served".to_owned(), data, false)
+                    })
+                    .collect();
+                store.append_agent_events(&calls)?;
+                let rows: Vec<TurnUsage> = (0..200)
+                    .map(|n| TurnUsage {
+                        agent: session(n),
+                        session: session(n),
+                        project: "app".into(),
+                        provider: "claude".into(),
+                        role: "lead".into(),
+                        started_at: began_at,
+                        ended_at: began_at + 1,
+                        stop_reason: "end_turn".into(),
+                        used: Used {
+                            input: Some(100 + n as u64),
+                            ..Used::default()
+                        },
+                        ..TurnUsage::default()
+                    })
+                    .collect();
+                store.record_turn_usage(&rows)?;
+                Ok(((), None::<Event>))
+            })
+            .unwrap();
+        let until = now_ms() + 60_000;
+        let asked: Asked = serde_json::from_value(
+            json!({"since": until - 30 * 24 * 3_600_000, "until": until, "by": "session"}),
+        )
+        .unwrap();
+
+        let began = std::time::Instant::now();
+        let (answer, accesses) =
+            crate::tree::tests::store_accesses(&daemon, || stats(&daemon, asked).ok().unwrap());
+        let took = began.elapsed();
+        println!("usage.stats: {accesses} store accesses, {took:?}");
+        let unserved: u64 = answer["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|week| week["refused"].as_u64().unwrap() + week["failed"].as_u64().unwrap())
+            .sum();
+        assert_eq!(unserved, 1_000, "{}", answer["calls"]);
+        assert_eq!(
+            answer["groups"][0]["title"], "Session 199",
+            "{}",
+            answer["groups"]
+        );
+        assert!(accesses <= 4, "{accesses} store accesses");
+    }
 }
