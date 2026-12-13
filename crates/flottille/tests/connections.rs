@@ -10494,6 +10494,30 @@ fn a_browser_with_no_call_for_its_idle_time_stops_while_other_agents_run() {
 }
 
 #[test]
+fn a_short_call_between_two_looks_counts_the_idle_time_again_from_it() {
+    // Ten minutes are three seconds: the call comes at 0.7 of them, between two of the
+    // daemon's looks at its server.
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", "300");
+    let (_, mcp) = idle_browser_ready(&user, json!({}));
+    open_page(&mcp, None);
+    let opened = Instant::now();
+    std::thread::sleep(Duration::from_millis(2_100));
+    click_buy(&mcp);
+    let called = Instant::now();
+    std::thread::sleep(Duration::from_millis(3_600) - opened.elapsed());
+    assert_eq!(
+        connection(&user, "browser")["running"],
+        true,
+        "stopped {:?} after the call",
+        called.elapsed()
+    );
+    eventually("the idle browser stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert!(called.elapsed() >= Duration::from_millis(2_900));
+}
+
+#[test]
 fn a_shown_browser_is_not_stopped_while_shown() {
     let user = user_with_display()
         .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000")
@@ -10567,6 +10591,20 @@ fn the_next_call_after_an_idle_stop_starts_it_again_signed_in_and_says_it_was_st
     assert_eq!(last["signed_in"], true, "{last}");
     // Said once.
     assert!(!click_buy(&mcp).contains("was stopped after"));
+}
+
+#[test]
+fn a_login_that_starts_an_idle_stopped_browser_again_leaves_no_notice() {
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", MINUTE_MS);
+    let (_, mcp) = idle_browser_ready(&user, json!({}));
+    open_page(&mcp, None);
+    eventually("the idle browser stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    // The login starts it again, and is no call to be told so.
+    done(login(&mcp));
+    let said = open_page(&mcp, None);
+    assert!(!said.contains("was stopped after"), "{said}");
 }
 
 #[test]

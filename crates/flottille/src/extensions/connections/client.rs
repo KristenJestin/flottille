@@ -61,10 +61,11 @@ fn linger() -> Duration {
 }
 
 /// How long a minute of a browser's idle time is (#1765): a minute, but where
-/// `FLOTTILLE_CONNECTION_MINUTE_MS` makes it shorter, for tests.
+/// `FLOTTILLE_CONNECTION_MINUTE_MS` makes it shorter, in a build for tests alone.
 fn minute() -> Duration {
     std::env::var("FLOTTILLE_CONNECTION_MINUTE_MS")
         .ok()
+        .filter(|_| cfg!(debug_assertions))
         .and_then(|ms| ms.parse().ok())
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_secs(60))
@@ -119,6 +120,18 @@ struct Server {
     /// The idle time, in minutes, after which its browser was last stopped with no call (#1765):
     /// said to the next call, which starts it again.
     idled: Mutex<Option<u64>>,
+    /// When a call, a login or a show last let go of its turn: its idle time counts from then
+    /// (#1765), however short the call was.
+    last_call: Mutex<Option<Instant>>,
+}
+
+/// Held while a call, a login or a show uses the server: when it is let go, the server was used.
+struct Using(Arc<Server>);
+
+impl Drop for Using {
+    fn drop(&mut self) {
+        *self.0.last_call.lock().unwrap() = Some(Instant::now());
+    }
 }
 
 /// The tabs of a browser and the agents that acted in each (#1846): by the daemon's marks on its
@@ -1510,6 +1523,9 @@ fn keep(
     running: Running,
 ) {
     let start = running.start;
+    // Started again by anything but the call that says so (a show, a login, a review): no call
+    // is told it was stopped.
+    server.idled.lock().unwrap().take();
     *server.leader.lock().unwrap() = running.leader;
     *server.failing.lock().unwrap() = None;
     *server.headless.lock().unwrap() = running.headless.clone();
@@ -1565,7 +1581,12 @@ fn keep(
                 }
                 Some((_, _, _, Some(minutes))) => {
                     let idle = minute().saturating_mul(minutes as u32);
-                    let past = idle_since.get_or_insert_with(Instant::now).elapsed() >= idle;
+                    // A call short enough to fall between two looks still counts.
+                    let since = idle_since.get_or_insert_with(Instant::now);
+                    if let Some(called) = *server.last_call.lock().unwrap() {
+                        *since = (*since).max(called);
+                    }
+                    let past = since.elapsed() >= idle;
                     idled = past.then_some(minutes);
                     past
                 }
@@ -1812,6 +1833,7 @@ pub async fn call(
     let key = super::adapters::browser_key(name, session);
     let server = server_of(daemon, &key);
     let mut turn = server.turn.clone().lock_owned().await;
+    let _using = Using(server.clone());
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Outcome::Refused(format!("refused: there is no connection {name}"));
     };
@@ -2374,6 +2396,7 @@ pub(super) async fn login(
     let key = super::adapters::browser_key(name, session);
     let server = server_of(daemon, &key);
     let mut turn = LoginTurn::of(&server).await;
+    let _using = Using(server.clone());
     // Read again under the connection's turn: the user may have changed a setting since the
     // gate let the call through.
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
@@ -2736,6 +2759,7 @@ pub async fn show(
         return Err(format!("the connection {name} has no browser open"));
     };
     let mut turn = server.turn.clone().lock_owned().await;
+    let _using = Using(server.clone());
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Err(format!("there is no connection {name}"));
     };
