@@ -3718,7 +3718,7 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
   "weights": {"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0},
   "total": {"weighted": 1350.0, "input": 300, "output": 20, "cache_read": 1000,
             "cache_write": 40, "missing": 0, "cache_read_share": 0.074,
-            "cache_hit": 0.746},
+            "cache_hit": 0.746, "too_short_to_cache": false},
   "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
             "cost_per_merged_task": 1250.0},
   "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
@@ -3731,10 +3731,12 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
 ```
 
 `total` sums every turn, those in `main` included: `weighted`, the counts it is made of, `missing`
-(the rows that lacked one of them, counted 0) and `cache_read_share`, the part of `weighted` that
-was cache reads (`null` with nothing used), and `cache_hit`, the part of the context (`input`,
+(the rows that lacked one of them, counted 0), `cache_read_share`, the part of `weighted` that
+was cache reads (`null` with nothing used), `cache_hit`, the part of the context (`input`,
 `cache_read` and `cache_write`) read from the cache (`null` with no context; `docs/usage.md`, "The
-cache"). `tasks` counts the workspaces the turns were in by
+cache"), and `too_short_to_cache`, true when tokens were used and every turn was Claude's and said
+its cache writes and reads, all 0: its prompts were under what the model caches (`docs/usage.md`,
+"The small model and the cache"). `tasks` counts the workspaces the turns were in by
 outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
 cost of the finished ones and the cost per merged task (`null` when none was merged). `reviews`
 is the cost of a review (`docs/usage.md`, "The cost of a review"): the turns of `review`, their

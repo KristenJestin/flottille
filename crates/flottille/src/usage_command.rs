@@ -62,6 +62,9 @@ fn tokens(value: &Value) -> String {
 }
 
 fn share(value: &Value) -> String {
+    if value["too_short_to_cache"] == true {
+        return " (too short to cache)".to_owned();
+    }
     match value["cache_read_share"].as_f64() {
         Some(share) => format!(" (cache reads {:.0}%)", share * 100.0),
         None => String::new(),
@@ -202,6 +205,22 @@ mod tests {
         assert!(said.contains("1 task of projects with no forge"), "{said}");
         assert!(
             said.contains("By tuning:\n  (none)  1,000\n  outline  11,345 (cache reads 50%)\n"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_model_whose_prompts_are_too_short_to_cache_is_said_so() {
+        let stats = json!({"project": null, "since": 0, "until": 0, "by": "model",
+            "total": {"weighted": 1100.0, "cache_read_share": 0.09},
+            "tasks": {"merged": 0, "failed": 0, "in_progress": 0, "unknown": 0},
+            "groups": [{"key": "fable", "weighted": 600.0, "cache_read_share": 0.17,
+                    "too_short_to_cache": false},
+                {"key": "haiku", "weighted": 500.0, "cache_read_share": 0.0,
+                    "too_short_to_cache": true}]});
+        let said = text(&stats);
+        assert!(
+            said.contains("  fable  600 (cache reads 17%)\n  haiku  500 (too short to cache)\n"),
             "{said}"
         );
     }

@@ -74,6 +74,8 @@ struct Part {
     cache_read_share: Option<f64>,
     /// The share of the context read from the cache.
     cache_hit: Option<f64>,
+    /// None of its prompts was long enough to cache.
+    too_short: bool,
     /// A model recorded by an alias whose model is not known.
     alias: bool,
     /// A session's title.
@@ -347,6 +349,7 @@ impl UsageSection {
                         weighted: group["weighted"].as_f64().unwrap_or_default(),
                         cache_read_share: group["cache_read_share"].as_f64(),
                         cache_hit: group["cache_hit"].as_f64(),
+                        too_short: group["too_short_to_cache"] == true,
                         alias: group["alias"] == true,
                         title: group["title"].as_str().map(str::to_owned),
                         others,
@@ -434,12 +437,15 @@ impl UsageSection {
                     "{:.0}% of the total, from before Flottille recorded what a turn was for",
                     share * 100.0
                 ),
-                "purpose" => format!("{:.0}% of the total", share * 100.0),
-                "model" if part.alias => format!(
-                    "An alias; its model is not known · {}",
-                    share_line(part.cache_hit, part.cache_read_share)
+                "purpose" if part.too_short => format!(
+                    "{:.0}% of the total · its prompts are too short to cache",
+                    share * 100.0
                 ),
-                _ => share_line(part.cache_hit, part.cache_read_share),
+                "purpose" => format!("{:.0}% of the total", share * 100.0),
+                "model" if part.alias => {
+                    format!("An alias; its model is not known · {}", cache_line(&part))
+                }
+                _ => cache_line(&part),
             };
             let mut row = ListRow::new(ElementId::Name(id.clone().into()), name)
                 .line(line)
@@ -698,6 +704,15 @@ fn review_line(reviews: &Value) -> String {
 /// A count of weighted tokens, rounded, its thousands apart.
 pub fn tokens(weighted: f64) -> String {
     crate::settings::grouped(weighted.max(0.0).round() as usize)
+}
+
+/// What the cache did for a part: that its prompts were all too short to cache, rather than a 0 %
+/// that reads as a fault (`docs/usage.md`, "The small model and the cache"), else its shares.
+fn cache_line(part: &Part) -> String {
+    match part.too_short {
+        true => "No cache reads: its prompts are too short to cache".to_owned(),
+        false => share_line(part.cache_hit, part.cache_read_share),
+    }
 }
 
 /// What the cache did, named for what each share is: the context read from it, and the part of
