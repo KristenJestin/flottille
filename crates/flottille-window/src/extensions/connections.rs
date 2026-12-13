@@ -200,6 +200,8 @@ pub struct Server {
     pub only: BTreeMap<String, Vec<String>>,
     /// The OAuth client id registered with the authorization server of its URL.
     pub client_id: Option<String>,
+    /// How long each of its browsers is kept with no call, in minutes, when it is set.
+    pub idle_minutes: Option<u64>,
     /// `off`, `awaiting review`, `cut off` or `ready`.
     pub state: String,
     /// What changed when it was cut off.
@@ -263,6 +265,7 @@ impl Server {
                 })
                 .collect(),
             client_id: value["client_id"].as_str().map(str::to_owned),
+            idle_minutes: value["idle_minutes"].as_u64(),
             state: text(&value["state"]),
             cut_off: value["cut_off"].as_str().map(str::to_owned),
             failing: value["failing"].as_str().map(str::to_owned),
@@ -695,6 +698,8 @@ pub struct FormFields {
     pub url: Entity<InputState>,
     /// The OAuth client id, for a URL.
     pub client_id: Entity<InputState>,
+    /// How long each of its browsers is kept with no call, in minutes, for a program.
+    pub idle_minutes: Entity<InputState>,
 }
 
 /// A variable of the form (a header, for a URL): its name typed, its entry picked.
@@ -1681,6 +1686,7 @@ impl ConnectionsSection {
                 command: line_field("almanac mcp", window, cx),
                 url: line_field("https://notes.example.com/mcp", window, cx),
                 client_id: line_field("the id the server gave you", window, cx),
+                idle_minutes: line_field("10", window, cx),
             };
             for input in [
                 &fields.name,
@@ -1688,9 +1694,17 @@ impl ConnectionsSection {
                 &fields.command,
                 &fields.url,
                 &fields.client_id,
+                &fields.idle_minutes,
             ] {
                 self.watch(input, cx);
             }
+            // The program typed decides whether the browser idle time is asked.
+            self._subscriptions
+                .push(cx.subscribe(&fields.command, |_, _, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }));
             self.fields = Some(fields);
         }
         self.fields.clone().expect("made above")
@@ -1746,6 +1760,13 @@ impl ConnectionsSection {
             (
                 &fields.client_id,
                 server.and_then(|s| s.client_id.clone()).unwrap_or_default(),
+            ),
+            (
+                &fields.idle_minutes,
+                server
+                    .and_then(|s| s.idle_minutes)
+                    .map(|minutes| minutes.to_string())
+                    .unwrap_or_default(),
             ),
         ] {
             field.update(cx, |f, cx| f.set_value(value, window, cx));
@@ -2007,6 +2028,19 @@ impl ConnectionsSection {
                 }
                 params["command"] = json!(words);
                 params["env"] = Value::Object(entries);
+                let idle = value(&fields.idle_minutes);
+                if !idle.is_empty() && runs_playwright(&line) {
+                    let minutes = idle
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|minutes| (1..=120).contains(minutes))
+                        .ok_or("The browser idle time is a number of minutes, 1 to 120.")?;
+                    params["idle_minutes"] = json!(minutes);
+                } else if editing {
+                    // An empty time in an edit gives the default back, as does a program that
+                    // drives no browser of Playwright's.
+                    params["idle_minutes"] = json!("");
+                }
                 if editing {
                     params["headers"] = json!({});
                     params["secrets"] = json!([]);
@@ -2831,6 +2865,20 @@ impl ConnectionsSection {
             "The id you registered with the server's authorization server, when it takes no \
              registration of its own.",
         );
+        let idle_minutes = Field::new(
+            "connection-idle-minutes-field",
+            "Browser idle time, in minutes",
+            boxed(
+                "connection-idle-minutes",
+                Input::new(&fields.idle_minutes),
+                cx,
+            ),
+        )
+        .optional()
+        .hint(
+            "How long a browser it drives is kept with no call, 1 to 120; 10 when empty. A \
+             browser shown on screen is kept while it is shown.",
+        );
         let offered = self.offered(original.as_deref().unwrap_or_default(), cx);
         let mut variables = div().flex().flex_col();
         for row in self
@@ -3001,6 +3049,15 @@ impl ConnectionsSection {
                     "connection-secrets-block",
                     self.reach == Reach::Url,
                     secrets_field,
+                )
+                .space(space::LG),
+            )
+            .child(
+                presence(
+                    "connection-idle-minutes-block",
+                    self.reach == Reach::Command
+                        && runs_playwright(&fields.command.read(cx).value()),
+                    idle_minutes,
                 )
                 .space(space::LG),
             )
@@ -4254,6 +4311,20 @@ impl Render for ConnectionsSection {
             .child(section)
             .child(self.confirm(cx))
     }
+}
+
+/// Whether the command line runs Playwright MCP, its program or its package through a runner:
+/// the browser whose idle time a connection sets (#1765). It only decides whether the field is
+/// asked; the daemon decides what applies.
+fn runs_playwright(line: &str) -> bool {
+    flottille_core::command::split_line(line)
+        .unwrap_or_default()
+        .iter()
+        .any(|word| {
+            word.rsplit('/').next() == Some("playwright-mcp")
+                || word == "@playwright/mcp"
+                || word.starts_with("@playwright/mcp@")
+        })
 }
 
 #[cfg(test)]

@@ -4357,6 +4357,98 @@ fn a_connection_s_client_id_is_set_in_its_dialog(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn a_connection_s_browser_idle_time_is_set_in_its_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    write_script(
+        &user,
+        "browser",
+        &json!({"server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
+            "tools": [{"name": "browser_navigate",
+                "description": "browser_navigate of the browser.",
+                "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}]}),
+    );
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    click(cx, "new-connection");
+    until(&shell, cx, "the form opens", |cx| {
+        visible(cx, "connection-modal")
+    });
+    let section = section(&shell, cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    // Only a browser of Playwright MCP's idles: another program's dialog has no such field.
+    assert!(!visible(cx, "connection-idle-minutes"));
+    type_in(&fields.command, "almanac mcp", cx);
+    settle(cx);
+    assert!(!visible(cx, "connection-idle-minutes"));
+    type_in(&fields.command, "playwright-mcp", cx);
+    until(&shell, cx, "the idle time's field unfolds", |cx| {
+        visible(cx, "connection-idle-minutes")
+    });
+    assert_eq!(
+        label(cx, "connection-idle-minutes-field-label").as_deref(),
+        Some("Browser idle time, in minutes")
+    );
+    // A URL has no browser of its own.
+    click(cx, "connection-reach-url");
+    until(&shell, cx, "the idle time's field folds away", |cx| {
+        !visible(cx, "connection-idle-minutes")
+    });
+    click(cx, "connection-reach-command");
+    until(&shell, cx, "the idle time's field unfolds again", |cx| {
+        visible(cx, "connection-idle-minutes")
+    });
+    type_in(&fields.name, "browser", cx);
+    type_in(&fields.about, "The browser of the user.", cx);
+    // Out of its range, it is refused before anything is sent.
+    type_in(&fields.idle_minutes, "0", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the refusal is said", |cx| {
+        visible(cx, "connection-error")
+    });
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error()).as_deref(),
+        Some("The browser idle time is a number of minutes, 1 to 120.")
+    );
+    assert!(connection(&user, "browser").is_none());
+    type_in(&fields.idle_minutes, "25", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the dialog closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    // The daemon holds what the command line's `--idle-minutes` writes.
+    assert_eq!(connection(&user, "browser").unwrap()["idle_minutes"], 25);
+
+    // Edited: the field holds what is saved, and emptying it gives the default back.
+    until(&shell, cx, "its row", |cx| {
+        visible(cx, "connection-browser")
+    });
+    click(cx, "connection-more-browser");
+    click(cx, "edit-connection-browser");
+    until(&shell, cx, "the form opens on it", |cx| {
+        visible(cx, "connection-modal")
+    });
+    settle(cx);
+    assert!(visible(cx, "connection-idle-minutes"));
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    assert_eq!(
+        fields
+            .idle_minutes
+            .read_with(cx, |f, _| f.value().to_string()),
+        "25"
+    );
+    type_in(&fields.idle_minutes, "", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the dialog closes again", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    assert_eq!(
+        connection(&user, "browser").unwrap()["idle_minutes"],
+        Value::Null
+    );
+}
+
 /// What `update.show` says of the holds on this machine's update.
 fn update_holds(user: &User) -> u64 {
     user.call("update.show", json!({})).unwrap()["holds"]
@@ -4421,10 +4513,11 @@ fn a_browser_far_from_playwrights_version_says_so_under_its_row(cx: &mut TestApp
         "entry": entry});
     turn_on(&user);
     write_script(&user, "browser", &script);
+    // Added on, it starts at once; given no system browser, its start finds none to say.
     user.call(
         "connection.add",
         json!({"name": "browser", "about": "The browser of the user.",
-            "command": ["playwright-mcp", "--executable-path", browser]}),
+            "command": ["playwright-mcp"]}),
     )
     .unwrap();
     let (shell, cx) = window(&user, cx);
@@ -4436,7 +4529,14 @@ fn a_browser_far_from_playwrights_version_says_so_under_its_row(cx: &mut TestApp
     let said = "connection-browser-version-browser";
     assert!(!present(cx, said));
 
-    // Its review starts it: the line comes under the row, unfolding.
+    // Given the system's Chromium, then reviewed: its review starts it, and the line comes under
+    // the row, unfolding.
+    user.call(
+        "connection.edit",
+        json!({"name": "browser",
+            "command": ["playwright-mcp", "--executable-path", browser]}),
+    )
+    .unwrap();
     user.call("connection.review", json!({"name": "browser"}))
         .unwrap();
     let block = "connection-browser-version-block-browser";

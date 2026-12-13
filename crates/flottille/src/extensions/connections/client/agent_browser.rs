@@ -99,7 +99,7 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
     // A browser whose server stopped while it idled: its server started again to save its visit.
     if turn.is_none() {
         let running = start(daemon, &declaration, SERVER_SESSION, current).await?;
-        keep(daemon, name, &server, &mut turn, running);
+        keep(daemon, (name, SERVER_SESSION), &server, &mut turn, running);
     }
     let saved = match turn.as_ref() {
         Some(running) => Some(saved_state(daemon, name, running).await),
@@ -136,7 +136,7 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
             ));
         }
     };
-    keep(daemon, name, &server, &mut turn, running);
+    keep(daemon, (name, SERVER_SESSION), &server, &mut turn, running);
     connections::changed_event(daemon, name, None);
     let running = turn.as_ref().expect("kept");
     let url = saved.as_ref().and_then(|saved| saved.url.clone());

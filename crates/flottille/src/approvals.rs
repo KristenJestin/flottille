@@ -764,25 +764,28 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
 /// roots whose question waits for the user's answer (a child waits on its parent, never on the
 /// user).
 pub fn waiting_for_user(daemon: &Daemon) -> flottille_core::Result<usize> {
-    let mut agents: Vec<String> = daemon
-        .read(|store| store.pending_requests(approval::USER))?
-        .into_iter()
-        .map(|request| tree::root_of(daemon, &request.agent))
-        .collect();
-    agents.extend(
-        daemon
-            .read(|store| store.agents())?
+    // One access, over the live agents only: the window asks it with `daemon.status` every 15 s.
+    daemon.read(|store| {
+        let mut agents: Vec<String> = store
+            .pending_requests(approval::USER)?
             .into_iter()
-            .filter(|agent| tree::asks_the_user(daemon, agent))
-            .map(|agent| agent.id),
-    );
-    agents.sort();
-    agents.dedup();
-    Ok(agents.len())
+            .map(|request| tree::root_in(store, &request.agent))
+            .collect();
+        agents.extend(
+            store
+                .live_agents()?
+                .into_iter()
+                .filter(|agent| tree::asks_the_user_in(store, agent))
+                .map(|agent| agent.id),
+        );
+        agents.sort();
+        agents.dedup();
+        Ok(agents.len())
+    })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 
@@ -829,7 +832,7 @@ mod tests {
         }
     }
 
-    fn a_first_message(writer: &str, session: &str, key: &str) -> Request {
+    pub(crate) fn a_first_message(writer: &str, session: &str, key: &str) -> Request {
         Request {
             number: 0,
             agent: writer.into(),

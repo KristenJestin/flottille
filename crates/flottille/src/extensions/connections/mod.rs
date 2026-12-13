@@ -189,7 +189,15 @@ pub struct Declaration {
     pub except: Vec<String>,
     /// The OAuth client id the user registered with the server's authorization server, for a URL.
     pub client_id: Option<String>,
+    /// How long each of its browsers is kept with no call, in minutes (#1765): `IDLE_MINUTES`
+    /// when it is not set.
+    pub idle_minutes: Option<u64>,
 }
+
+/// How long a browser is kept with no call when its connection sets nothing, in minutes.
+pub const IDLE_MINUTES: u64 = 10;
+/// The longest a connection may keep a browser with no call, in minutes.
+const IDLE_MINUTES_MOST: u64 = 120;
 
 /// A vault entry a URL connection's requests carry, and where.
 #[derive(Clone, Debug, PartialEq)]
@@ -527,6 +535,7 @@ const KEYS: &[&str] = &[
     "only",
     "except",
     "client_id",
+    "idle_minutes",
     // Read and ignored: it added hosts to a list of the browser's sites that is gone (#1041), and
     // a declaration written while it existed still loads.
     "sites",
@@ -718,6 +727,20 @@ impl Declaration {
                 return Err(format!("{at}.client_id: must be a client id, on one line"));
             }
         }
+        let idle_minutes = match table.get("idle_minutes") {
+            None => None,
+            Some(minutes) => Some(
+                minutes
+                    .as_u64()
+                    .filter(|minutes| (1..=IDLE_MINUTES_MOST).contains(minutes))
+                    .ok_or_else(|| {
+                        format!(
+                            "{at}.idle_minutes: a number of minutes, 1 to {IDLE_MINUTES_MOST}, \
+                             not {minutes}"
+                        )
+                    })?,
+            ),
+        };
         Ok(Declaration {
             name,
             about,
@@ -728,6 +751,7 @@ impl Declaration {
             only,
             except,
             client_id,
+            idle_minutes,
         })
     }
 
@@ -774,6 +798,9 @@ impl Declaration {
         }
         if let Some(id) = &self.client_id {
             table["client_id"] = json!(id);
+        }
+        if let Some(minutes) = self.idle_minutes {
+            table["idle_minutes"] = json!(minutes);
         }
         table
     }
@@ -3094,6 +3121,10 @@ fn edited(old: &Declaration, params: &Value) -> std::result::Result<Declaration,
             }
             // The window cannot send a `null`: an empty client id takes the saved one away.
             Value::String(id) if key == "client_id" && id.is_empty() => {
+                table.remove(key);
+            }
+            // The same: an empty idle time gives the default back.
+            Value::String(minutes) if key == "idle_minutes" && minutes.is_empty() => {
                 table.remove(key);
             }
             value => {
