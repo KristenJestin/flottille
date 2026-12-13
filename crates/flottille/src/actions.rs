@@ -2204,7 +2204,16 @@ pub const CHILD_WORKSPACES: &str = "refused: the agent the user talks to manages
 /// (`workspace create`, `agent_launch` with `new_workspace`) plays the project's setup, resuming
 /// one (`workspace prepare`) the steps it does again. `None` for any other call, and for one that
 /// does not fit (the tool refuses it).
-pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option<Vec<SetupStep>> {
+///
+/// Each with the arguments its task's values froze when the workspace was made (`prepare`), which
+/// the step's line runs with: the gate judges it with them. A step of the project's setup (a new
+/// workspace) gives its values in its `params`.
+pub fn plays(
+    daemon: &Daemon,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+) -> Option<Vec<(SetupStep, Vec<String>)>> {
     let creates = match tool {
         "workspace" => match args["action"].as_str()? {
             "create" => true,
@@ -2217,10 +2226,41 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
     };
     let project = own(daemon, grant).ok()?;
     if creates {
-        return Some(project.setup);
+        return Some(
+            project
+                .setup
+                .into_iter()
+                .map(|step| (step, Vec::new()))
+                .collect(),
+        );
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
-    Some(again(&workspace).into_iter().filter_map(step_of).collect())
+    Some(
+        again(&workspace)
+            .into_iter()
+            .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+            .collect(),
+    )
+}
+
+/// The arguments a step's task's values froze after its line.
+fn frozen_args(step: &Step) -> Vec<String> {
+    match &step.action {
+        Action::Run { args, .. } => args.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// A step of a workspace in words, its line with the arguments it runs with.
+pub fn played_said(step: &SetupStep, args: &[String]) -> String {
+    match (&step.run, args.is_empty()) {
+        (Some(line), false) => {
+            let mut shown = step.clone();
+            shown.run = Some(flottille_core::params::shown(line, args));
+            step_said(&shown)
+        }
+        _ => step_said(step),
+    }
 }
 
 /// The steps a call plays, in words, numbered: what the judge reads of them.
@@ -2230,11 +2270,11 @@ pub fn plays_said(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> V
         .unwrap_or_default()
 }
 
-fn numbered(steps: &[SetupStep]) -> Vec<String> {
+fn numbered(steps: &[(SetupStep, Vec<String>)]) -> Vec<String> {
     steps
         .iter()
         .enumerate()
-        .map(|(at, step)| format!("{}. {}", at + 1, step_said(step)))
+        .map(|(at, (step, args))| format!("{}. {}", at + 1, played_said(step, args)))
         .collect()
 }
 
@@ -2369,8 +2409,10 @@ async fn workspace_says(
                              it"
                         )));
                     }
-                    let again: Vec<SetupStep> =
-                        again(&workspace).into_iter().filter_map(step_of).collect();
+                    let again: Vec<(SetupStep, Vec<String>)> = again(&workspace)
+                        .into_iter()
+                        .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+                        .collect();
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });
@@ -2521,7 +2563,12 @@ async fn create_says(
         true => says.push("The project has no setup: nothing else runs.".into()),
         false => {
             says.push("Its setup then runs, without the gate:".into());
-            says.extend(numbered(&project.setup));
+            let steps: Vec<_> = project
+                .setup
+                .iter()
+                .map(|step| (step.clone(), Vec::new()))
+                .collect();
+            says.extend(numbered(&steps));
             for (at, step) in project.setup.iter().enumerate() {
                 if let StepKind::Task(task) = step.kind() {
                     let run = json!({"task": task});
@@ -2803,7 +2850,7 @@ fn workspace_text(workspace: &Workspace, ready_at: Option<u64>) -> String {
     );
     for (at, step) in workspace.steps.iter().enumerate() {
         let what = match step_of(step) {
-            Some(set) => step_said(&set),
+            Some(set) => played_said(&set, &frozen_args(step)),
             None => format!("the copy of {}", step.repository.as_deref().unwrap_or(".")),
         };
         let took = step

@@ -3408,18 +3408,18 @@ fn verdict_of(
     let mut base = Vec::new();
     let mut judge = Vec::new();
     let set = crate::actions::asked("setup");
-    for (at, step) in steps.iter().enumerate() {
+    for (at, (step, frozen)) in steps.iter().enumerate() {
         let said = format!(
             "step {} of the setup, {}",
             at + 1,
-            crate::actions::step_said(step)
+            crate::actions::played_said(step, frozen)
         );
-        let verdict = classified(
-            daemon,
-            grant,
-            "setup",
-            &json!({"action": "add", "step": step}),
-        );
+        // A step played again runs with the arguments its values froze: judged with them.
+        let mut write = json!({"action": "add", "step": step});
+        if !frozen.is_empty() {
+            write["frozen"] = json!(frozen);
+        }
+        let verdict = classified(daemon, grant, "setup", &write);
         let verdict = match step.kind() {
             flottille_core::project::StepKind::Task(task) => {
                 let run = json!({"task": task});
@@ -3576,6 +3576,12 @@ pub(crate) fn classified_in(
         (&words, &paths, command),
         sets.is_some(),
     );
+    // An edit that keeps the values the step already gives sets none: the user's word on them
+    // was given when they were written.
+    let verdict = match keeps_step_values(project, tool, args) {
+        true => without(verdict, gate::STEP_VALUES),
+        false => verdict,
+    };
     // A task is judged as it is declared, but what the gate refuses whatever its class (a
     // launcher, a login's place, a forbidden path) and what the project never allows are read
     // on the line as it runs, its parameters' values after it: a value never makes a line the
@@ -3584,6 +3590,13 @@ pub(crate) fn classified_in(
         ("run", _) => runs::values_of(daemon, &grant.place, args),
         // A setup or a teardown step that runs a task with values, as an agent writes it or as a
         // new workspace plays it (`agent_launch`, `workspace create` judge each as a write).
+        // A step a workspace plays again, with the arguments its values froze (`prepare`).
+        ("setup", Some(_)) if args["frozen"].is_array() => args["frozen"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|word| word.as_str().map(str::to_owned))
+            .collect(),
         (
             "setup",
             Some(Sets {
@@ -3645,6 +3658,45 @@ pub(crate) fn classified_in(
             kind: flottille_core::approval::Kind::Call,
             pin: None,
         }),
+    }
+}
+
+/// Whether a `setup` edit gives the step it changes the values that step already gives.
+fn keeps_step_values(project: Option<&Project>, tool: &str, args: &Value) -> bool {
+    if tool != "setup" || args["action"] != "edit" {
+        return false;
+    }
+    let (Some(project), Some(number)) = (project, args["number"].as_u64()) else {
+        return false;
+    };
+    let Some(at) = (number as usize).checked_sub(1) else {
+        return false;
+    };
+    let stored = match args["teardown"].as_bool().unwrap_or(false) {
+        true => project.teardown.get(at).map(|step| &step.params),
+        false => project.setup.get(at).map(|step| &step.params),
+    };
+    stored.is_some_and(|stored| Some(stored) == args["step"]["params"].as_object())
+}
+
+/// The verdict without `reason`: a base reason less, and no ask once none is left.
+fn without(verdict: gate::Verdict, reason: &str) -> gate::Verdict {
+    let gate::Verdict::Ask(mut ask) = verdict else {
+        return verdict;
+    };
+    let Some(at) = ask.reasons.iter().position(|said| said == reason) else {
+        return gate::Verdict::Ask(ask);
+    };
+    ask.reasons.remove(at);
+    if at < ask.base {
+        ask.base -= 1;
+        if ask.base == 0 {
+            ask.class = gate::Class::Judge;
+        }
+    }
+    match ask.reasons.is_empty() {
+        true => gate::Verdict::Allow,
+        false => gate::Verdict::Ask(ask),
     }
 }
 
