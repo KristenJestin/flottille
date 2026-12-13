@@ -138,6 +138,26 @@ fn a_request_records_its_lock_wait_and_store_time() {
     );
 }
 
+/// `remote.ghost` reads the store on a blocking thread, away from the task that serves it (#1742).
+#[test]
+fn a_requests_store_time_on_a_blocking_thread_is_in_its_timings() {
+    let user = User::new();
+    record(&user, true);
+
+    let asked = user.call(
+        "remote.ghost",
+        json!({"machine": "server", "session": "s1"}),
+    );
+    assert!(asked.is_err(), "no machine lists s1 here: {asked:?}");
+
+    eventually("remote.ghost is written", || {
+        !requests_of(&lines(&user), "remote.ghost").is_empty()
+    });
+    let lines = lines(&user);
+    let line = requests_of(&lines, "remote.ghost")[0];
+    assert!(line["store_accesses"].as_u64().unwrap() >= 1, "{line}");
+}
+
 #[test]
 fn timings_are_off_by_default_and_stop_when_turned_off() {
     let user = User::new();

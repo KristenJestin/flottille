@@ -3577,7 +3577,7 @@ pub async fn settle_at_start(daemon: &Daemon) {
         });
     let ending = recorded.clone();
     // Outside the store: ending a session reads all of `/proc`.
-    let _ = tokio::task::spawn_blocking(move || {
+    let _ = crate::timings::spawn_blocking(move || {
         let boot = crate::children::boot();
         for process in ending {
             if boot.is_empty() || process.boot != boot {

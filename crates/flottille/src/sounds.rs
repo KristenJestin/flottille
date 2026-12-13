@@ -226,7 +226,7 @@ async fn play_on_the_system(
     let pcm = Pcm::of(sound.wav()).ok_or("a sound of Flottille's is not a WAV file")?;
     let samples = pcm.at(volume);
     if client.is_none() {
-        let made = tokio::task::spawn_blocking(|| Client::from_env(c"Flottille"))
+        let made = crate::timings::spawn_blocking(|| Client::from_env(c"Flottille"))
             .await
             .map_err(|error| format!("no audio device: {error}"))?
             .map_err(|error| format!("no audio device: no sound server answers ({error})"))?;

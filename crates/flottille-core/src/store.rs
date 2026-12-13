@@ -2084,6 +2084,16 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The agents of `ids` that are this machine's, the oldest first, in one query.
+    pub fn agents_of(&self, ids: &[String]) -> Result<Vec<Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT value FROM json_each(?1)) \
+             AND id NOT LIKE '%@%' ORDER BY created_at, id"
+        ))?;
+        let rows = statement.query_map(params![serde_json::to_string(ids)?], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// The agents of the tree of `root` (`root` included), the oldest first, in one query: its
     /// descendants, and the sessions an agent of it launched and leads (no parent here), theirs
     /// with them.

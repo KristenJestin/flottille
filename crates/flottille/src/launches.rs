@@ -112,7 +112,7 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         .map_err(|_| refused("refused: this machine is linked to no other: remote is off"))?;
     let (members, this) = {
         let remote = remote.clone();
-        tokio::task::spawn_blocking(move || remote.members())
+        crate::timings::spawn_blocking(move || remote.members())
             .await
             .unwrap_or_else(|_| Err("the member list could not be read".to_owned()))
             .map_err(|why| refused(format!("refused: {why}")))?
@@ -652,7 +652,7 @@ async fn judged(
 ) -> Result<Value, String> {
     let names = {
         let (remote, from) = (remote.clone(), *from);
-        tokio::task::spawn_blocking(move || names(&remote, &from))
+        crate::timings::spawn_blocking(move || names(&remote, &from))
             .await
             .map_err(|_| "the member list could not be read".to_owned())??
     };
@@ -764,7 +764,7 @@ async fn judged(
     };
     let offered = {
         let daemon = daemon.clone();
-        tokio::task::spawn_blocking(move || crate::link::offered(&daemon))
+        crate::timings::spawn_blocking(move || crate::link::offered(&daemon))
             .await
             .unwrap_or_default()
     };

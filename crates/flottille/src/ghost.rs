@@ -519,7 +519,7 @@ pub(crate) async fn follow(remote: Arc<Remote>, link: Link, name: String, genera
     // Only a runner lists sessions: only a runner's have a ghost.
     let (asking, cursors_of) = (remote.clone(), daemon.clone());
     let at = machine.clone();
-    let after = tokio::task::spawn_blocking(move || {
+    let after = crate::timings::spawn_blocking(move || {
         let (members, _) = asking.listed().ok()?;
         let member = members.by_machine(&key)?;
         (member.role == Role::Runner).then_some(())?;
@@ -570,7 +570,7 @@ pub(crate) async fn follow(remote: Arc<Remote>, link: Link, name: String, genera
             continue;
         }
         let (keeping, daemon, machine) = (remote.clone(), daemon.clone(), machine.clone());
-        let kept = tokio::task::spawn_blocking(move || {
+        let kept = crate::timings::spawn_blocking(move || {
             keep(&keeping, &daemon, &key, generation, &machine, &news)
         })
         .await
@@ -628,6 +628,8 @@ fn keep(
             .keep_ghost(machine, &part, now(), MOST_SESSIONS, GHOST_EVENTS)
             .map(|kept| (kept, None))
     });
+    // Its role may have changed since it was checked: then the next list cuts it again.
+    remote.kept_for(key);
     match kept {
         // What its row shows of it (its line, what its tree follows) is in that machine's list
         // here: the clients that watch read it again, as for a list that machine sent.

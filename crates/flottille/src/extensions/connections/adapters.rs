@@ -1952,7 +1952,7 @@ pub async fn close(daemon: &Daemon, browser: &Browser) {
         }
     };
     let profile = browser.profile.clone();
-    let _ = tokio::task::spawn_blocking(move || {
+    let _ = crate::timings::spawn_blocking(move || {
         let deadline = std::time::Instant::now() + CLOSE_LIMIT;
         let mut signal = libc::SIGTERM;
         loop {
@@ -2039,7 +2039,7 @@ pub enum Session {
 /// command lines say (`--headless`, `--ozone-platform=headless`): what the card says, whatever was
 /// asked (#1798). `None` when none of it runs or `/proc` cannot be read.
 pub(super) async fn headless_of(profile: PathBuf, leader: Option<u32>) -> Option<bool> {
-    tokio::task::spawn_blocking(move || {
+    crate::timings::spawn_blocking(move || {
         let found = chromes(&profile, leader).ok()?;
         let headless = found.iter().any(|pid| {
             std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| {
@@ -2060,7 +2060,7 @@ pub(super) async fn headless_of(profile: PathBuf, leader: Option<u32>) -> Option
 /// The browser on `profile`, its server's processes led by `leader` (`None` when no server runs):
 /// read from `/proc`, on a thread of its own.
 pub(super) async fn state_of(profile: PathBuf, leader: Option<u32>) -> Session {
-    tokio::task::spawn_blocking(move || match chromes(&profile, leader) {
+    crate::timings::spawn_blocking(move || match chromes(&profile, leader) {
         Err(_) => Session::Unknown,
         Ok(found) if !found.is_empty() => Session::Open,
         Ok(_) if leader.is_some_and(alive) => Session::Closed,
