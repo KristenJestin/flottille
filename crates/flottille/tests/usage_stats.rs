@@ -1034,3 +1034,172 @@ fn a_part_that_wrote_and_read_nothing_is_too_short_to_cache_only_where_writes_ar
     // Their sum holds a turn whose writes say nothing.
     assert_eq!(stats["total"]["too_short_to_cache"], false, "{stats}");
 }
+
+/// A call of `tool` by the agent `id` (the child of `parent` when one is said), an hour ago,
+/// refused with `answer` as its agent was told it: the daemon's `agent.tool_served`, then the
+/// agent's own report of the call with that answer (`docs/events.md`, `agent.tool_call`).
+fn refused(user: &User, id: &str, parent: Option<&str>, tool: &str, key: &str, answer: &str) {
+    user.call("daemon.status", json!({})).unwrap();
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let at = now() - HOUR;
+    store
+        .execute(
+            "INSERT OR IGNORE INTO agents (id, provider, role, project, folder, state, created_at, \
+             updated_at, instructions, tools, parent) \
+             VALUES (?1, 'claude', 'lead', 'app', '/work', 'ended', ?2, ?2, '', '[]', ?3)",
+            rusqlite::params![id, at, parent],
+        )
+        .unwrap();
+    let events = [
+        (
+            "agent.tool_served",
+            json!({"agent": id, "tool": tool, "call_key": key, "outcome": "refused"}),
+        ),
+        (
+            "agent.tool_call",
+            json!({"agent": id, "id": key, "update": true, "status": "failed",
+                "content": [{"type": "content", "content": {"type": "text", "text": answer}}]}),
+        ),
+    ];
+    for (name, data) in events {
+        store
+            .execute(
+                "INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)",
+                rusqlite::params![at, name, data.to_string()],
+            )
+            .unwrap();
+        store
+            .execute(
+                "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, ?2)",
+                rusqlite::params![id, name],
+            )
+            .unwrap();
+    }
+}
+
+/// The reasons of the period's only week.
+fn reasons(user: &User) -> Vec<Value> {
+    let stats = stats(user, None, "day");
+    let weeks = stats["calls"].as_array().unwrap();
+    assert_eq!(weeks.len(), 1, "{weeks:?}");
+    weeks[0]["reasons"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_week_lists_its_most_frequent_refusal_reasons_with_their_counts() {
+    let user = User::new();
+    // Three refusals of the same rule, of two calls, whatever follows their first sentence; one
+    // of another tool; then eleven others, once each.
+    for (n, then) in ["Use `args`.", "Pass the words alone.", "Use `args`."]
+        .iter()
+        .enumerate()
+    {
+        refused(
+            &user,
+            "s1",
+            None,
+            "run",
+            &format!("k{n}"),
+            &format!("refused: shell syntax is not allowed: `|`. {then}"),
+        );
+    }
+    for n in 0..2 {
+        refused(
+            &user,
+            "s1",
+            None,
+            "fs_read",
+            &format!("r{n}"),
+            "refused: the path is outside the workspace.\nRead it from the project.",
+        );
+    }
+    for n in 0..11 {
+        refused(
+            &user,
+            "s1",
+            None,
+            "web",
+            &format!("w{n}"),
+            &format!("refused: site{n:02}.example is not allowed. Ask the user."),
+        );
+    }
+
+    let reasons = reasons(&user);
+
+    // The ten most frequent, the most frequent first, the ties by tool and reason.
+    assert_eq!(reasons.len(), 10, "{reasons:?}");
+    let said: Vec<(&str, &str, u64)> = reasons
+        .iter()
+        .map(|reason| {
+            (
+                reason["tool"].as_str().unwrap(),
+                reason["reason"].as_str().unwrap(),
+                reason["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said[..3],
+        [
+            ("run", "refused: shell syntax is not allowed: `|`.", 3),
+            ("fs_read", "refused: the path is outside the workspace.", 2),
+            ("web", "refused: site00.example is not allowed.", 1),
+        ]
+    );
+    assert_eq!(
+        said[9],
+        ("web", "refused: site07.example is not allowed.", 1)
+    );
+}
+
+#[test]
+fn a_reason_links_to_an_example_session() {
+    let user = User::new();
+    // The refusal came to a child of the session `s1`: its example opens `s1`, where the child is.
+    refused(&user, "s1", None, "run", "k0", "refused: no such task.");
+    refused(
+        &user,
+        "c1",
+        Some("s1"),
+        "fs_write",
+        "k1",
+        "refused: the file is read-only.",
+    );
+
+    let reasons = reasons(&user);
+
+    let of = |tool: &str| {
+        reasons
+            .iter()
+            .find(|reason| reason["tool"] == tool)
+            .unwrap_or_else(|| panic!("no reason of {tool}: {reasons:?}"))
+    };
+    assert_eq!(of("fs_write")["session"], "s1", "{reasons:?}");
+    assert_eq!(of("fs_write")["agent"], "c1", "{reasons:?}");
+    assert_eq!(of("run")["session"], "s1", "{reasons:?}");
+}
+
+#[test]
+fn the_reasons_hold_no_secret() {
+    let user = User::new();
+    let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+    refused(
+        &user,
+        "s1",
+        None,
+        "run",
+        "k0",
+        &format!("refused: curl -H 'Authorization: token {token}' is not allowed. Use `web`."),
+    );
+
+    let reasons = reasons(&user);
+
+    let said = serde_json::to_string(&reasons).unwrap();
+    assert!(!said.contains(&token), "{said}");
+    assert!(!said.contains("a1B2c3D4e5"), "{said}");
+    assert_eq!(
+        reasons[0]["reason"], "refused: curl -H 'Authorization: token [masked]' is not allowed.",
+        "{said}"
+    );
+}

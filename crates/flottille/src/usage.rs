@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use flottille_core::agent::TurnUsage;
-use flottille_core::store::now_ms;
+use flottille_core::secrets::Secrets;
+use flottille_core::store::{UnservedCall, now_ms};
 use flottille_core::usage::{self, CACHE_READ, CACHE_WRITE, INPUT, OUTPUT, UNKNOWN};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -179,8 +180,16 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         };
         outcomes.insert(task, outcome);
     }
-    let unserved = daemon
-        .read(|store| store.unserved_calls_between(asked.project.as_deref(), since, until))?;
+    // The calls and the session each of their agents is in, in one access.
+    let (unserved, roots) = daemon.read(|store| {
+        let calls = store.unserved_calls_between(asked.project.as_deref(), since, until)?;
+        let agents: BTreeSet<&str> = calls.iter().filter_map(|c| c.agent.as_deref()).collect();
+        let roots: HashMap<String, String> = agents
+            .into_iter()
+            .map(|agent| (agent.to_owned(), crate::tree::root_in(store, agent)))
+            .collect();
+        Ok((calls, roots))
+    })?;
     let all: Vec<&TurnUsage> = rows.iter().collect();
     let tasks = tasks(&all, &outcomes);
     // A session is named by its root's title now, or the title its turns were recorded under.
@@ -221,16 +230,40 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         "groups": groups(&all, asked.by, &read),
         "also": asked.also.iter().map(|by| (by.name(), json!(groups(&all, *by, &read))))
             .collect::<serde_json::Map<_, _>>(),
-        "calls": calls(&unserved, &read.zone),
+        "calls": calls(&unserved, &roots, &read.zone),
     }))
 }
 
+/// The most frequent reasons a week lists.
+const REASONS: usize = 10;
+
+/// The longest reason said, in characters: the rest of a long first sentence is left out.
+const REASON_CHARS: usize = 200;
+
+/// A reason calls were refused or failed for: their tool and the first sentence of the answer.
+type ReasonKey<'a> = (Option<&'a str>, Option<String>);
+
+/// A week of calls refused and failed: their counts, and each reason by its tool and its first
+/// sentence, with how many calls it was and the last of them.
+#[derive(Default)]
+struct Week<'a> {
+    refused: u64,
+    failed: u64,
+    reasons: HashMap<ReasonKey<'a>, (u64, &'a UnservedCall)>,
+}
+
 /// The tool calls refused and failed, by week, the oldest first: a week is the Monday it starts
-/// on, in the machine's time zone (`docs/protocol.md`, `usage.stats`).
-fn calls(unserved: &[(u64, String)], zone: &TimeZone) -> Vec<Value> {
-    let mut weeks: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    for (at, outcome) in unserved {
-        let Ok(at) = Timestamp::from_millisecond(*at as i64) else {
+/// on, in the machine's time zone (`docs/protocol.md`, `usage.stats`), with its most frequent
+/// reasons, each with the session of its last call (`roots`, by agent).
+fn calls(
+    unserved: &[UnservedCall],
+    roots: &HashMap<String, String>,
+    zone: &TimeZone,
+) -> Vec<Value> {
+    let secrets = Secrets::new(&std::env::vars_os().collect(), &[]);
+    let mut weeks: BTreeMap<String, Week> = BTreeMap::new();
+    for call in unserved {
+        let Ok(at) = Timestamp::from_millisecond(call.at as i64) else {
             continue;
         };
         let day = at.to_zoned(zone.clone()).date();
@@ -238,17 +271,87 @@ fn calls(unserved: &[(u64, String)], zone: &TimeZone) -> Vec<Value> {
             .checked_sub(jiff::Span::new().days(day.weekday().to_monday_zero_offset()))
             .unwrap_or(day);
         let week = weeks.entry(monday.to_string()).or_default();
-        match outcome.as_str() {
-            "refused" => week.0 += 1,
-            _ => week.1 += 1,
+        match call.outcome.as_str() {
+            "refused" => week.refused += 1,
+            _ => week.failed += 1,
+        }
+        let reason = call
+            .answer
+            .as_ref()
+            .and_then(|answer| reason(answer, &secrets));
+        let (count, last) = week
+            .reasons
+            .entry((call.tool.as_deref(), reason))
+            .or_insert((0, call));
+        *count += 1;
+        if call.at >= last.at {
+            *last = call;
         }
     }
     weeks
         .into_iter()
-        .map(
-            |(week, (refused, failed))| json!({"week": week, "refused": refused, "failed": failed}),
-        )
+        .map(|(monday, week)| {
+            let mut reasons: Vec<_> = week.reasons.into_iter().collect();
+            reasons.sort_by(|((tool_a, a), (count_a, _)), ((tool_b, b), (count_b, _))| {
+                count_b.cmp(count_a).then(tool_a.cmp(tool_b)).then(a.cmp(b))
+            });
+            let reasons: Vec<Value> = reasons
+                .into_iter()
+                .take(REASONS)
+                .map(|((tool, reason), (count, last))| {
+                    let session = last
+                        .agent
+                        .as_ref()
+                        .map(|agent| roots.get(agent).cloned().unwrap_or_else(|| agent.clone()));
+                    json!({"tool": tool, "reason": reason, "count": count,
+                        "session": session, "agent": last.agent})
+                })
+                .collect();
+            json!({"week": monday, "refused": week.refused, "failed": week.failed,
+                "reasons": reasons})
+        })
         .collect()
+}
+
+/// What the agent was told of a call, as its report holds it (the text of its content, else its
+/// output when that is a text), masked, its first sentence: what calls refused by the same rule
+/// share, whatever the rest says of each.
+fn reason(answer: &Value, secrets: &Secrets) -> Option<String> {
+    let mut texts: Vec<&str> = answer["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["content"]["text"].as_str())
+        .collect();
+    if texts.is_empty() {
+        texts.extend(answer["raw_output"].as_str());
+    }
+    // Masked whole, before it is cut: a cut would leave a part of a secret too short to be known.
+    let text = secrets.mask(&texts.join("\n"));
+    let text = text.trim();
+    let mut end = text.len();
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|(_, next)| *next);
+        if c == '\n' {
+            end = at;
+            break;
+        }
+        if matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace) {
+            end = at + c.len_utf8();
+            break;
+        }
+    }
+    let sentence = text[..end].trim_end();
+    let sentence: String = match sentence.chars().count() > REASON_CHARS {
+        true => sentence
+            .chars()
+            .take(REASON_CHARS - 1)
+            .chain(['…'])
+            .collect(),
+        false => sentence.to_owned(),
+    };
+    (!sentence.is_empty()).then_some(sentence)
 }
 
 /// What a split reads beside the rows: the machine's time zone, the tasks' outcomes, the

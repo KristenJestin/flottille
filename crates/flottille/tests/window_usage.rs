@@ -455,8 +455,10 @@ fn the_usage_tab_counts_refused_calls_per_week(cx: &mut TestAppContext) {
     let said = user.call("usage.stats", json!({"by": "model"})).unwrap();
     assert_eq!(
         said["calls"],
-        json!([{"week": old, "refused": 1, "failed": 0},
-            {"week": new, "refused": 2, "failed": 1}])
+        json!([{"week": old, "refused": 1, "failed": 0, "reasons": [
+                {"tool": "run", "reason": null, "count": 1, "session": "a1", "agent": "a1"}]},
+            {"week": new, "refused": 2, "failed": 1, "reasons": [
+                {"tool": "run", "reason": null, "count": 3, "session": "a1", "agent": "a1"}]}])
     );
 
     let (_shell, cx) = on_usage(&user, cx);
@@ -613,5 +615,148 @@ fn the_cache_is_said_as_the_context_read_and_as_its_share_of_the_cost(cx: &mut T
     assert_eq!(
         label(cx, "usage-summary-weighted-line").as_deref(),
         Some("Read from the cache: 90% of the context · Cache reads: 47% of the cost")
+    );
+}
+
+/// A call of `tool` by the agent `agent` at `at`, refused with `answer` as its agent was told it:
+/// the daemon's `agent.tool_served`, then the agent's report of the call (`docs/events.md`).
+fn refused_with(user: &User, agent: &str, tool: &str, key: &str, answer: &str, at: u64) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    store
+        .execute(
+            "INSERT OR IGNORE INTO agents (id, provider, role, project, folder, state, created_at, \
+             updated_at, instructions, tools) \
+             VALUES (?1, 'claude', 'lead', 'app', '/work', 'ended', ?2, ?2, '', '[]')",
+            rusqlite::params![agent, at],
+        )
+        .unwrap();
+    let events = [
+        (
+            "agent.tool_served",
+            json!({"agent": agent, "tool": tool, "call_key": key, "outcome": "refused"}),
+        ),
+        (
+            "agent.tool_call",
+            json!({"agent": agent, "id": key, "update": true, "status": "failed",
+                "content": [{"type": "content", "content": {"type": "text", "text": answer}}]}),
+        ),
+    ];
+    for (name, data) in events {
+        store
+            .execute(
+                "INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)",
+                rusqlite::params![at, name, data.to_string()],
+            )
+            .unwrap();
+        store
+            .execute(
+                "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, ?2)",
+                rusqlite::params![agent, name],
+            )
+            .unwrap();
+    }
+}
+
+const SHELL: &str = "refused: shell syntax is not allowed: `|`.";
+const OUTSIDE: &str = "refused: the path is outside the workspace.";
+
+/// Last week: the same rule refused twice in `s1`, another once in `s2`.
+fn refusals(user: &User) -> String {
+    let (week, at) = week_ago(1);
+    refused_with(user, "s1", "run", "k0", &format!("{SHELL} Use `args`."), at);
+    refused_with(
+        user,
+        "s1",
+        "run",
+        "k1",
+        &format!("{SHELL} Pass the words."),
+        at + 1,
+    );
+    refused_with(user, "s2", "fs_read", "k2", OUTSIDE, at + 2);
+    week
+}
+
+#[gpui_kit::test]
+fn a_week_lists_its_most_frequent_refusal_reasons_with_their_counts(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let week = refusals(&user);
+    let (_shell, cx) = on_usage(&user, cx);
+    let shell_id = flottille_window::usage::reason_id(&week, "run", Some(SHELL));
+    let outside_id = flottille_window::usage::reason_id(&week, "fs_read", Some(OUTSIDE));
+
+    // Folded under the week's row, saying how many there are.
+    let fold = format!("usage-calls-{week}-reasons");
+    assert_eq!(label(cx, &fold).as_deref(), Some("Most frequent reasons"));
+    assert_eq!(
+        label(cx, &format!("{fold}-summary")).as_deref(),
+        Some("2 reasons")
+    );
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .find(format!("usage-calls-{week}-item"))
+                .bounds()
+                .size
+                .height
+        })
+    };
+    let folded = height(cx);
+
+    cx.update(|window, cx| window.click(fold.clone(), cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(PANEL / 3);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let part = height(cx);
+    settle(cx);
+    let whole = height(cx);
+    assert!(
+        folded < part && part < whole,
+        "the reasons do not unfold: {folded:?}, {part:?}, {whole:?}"
+    );
+
+    // Each reason with its tool and its count, the most frequent first.
+    assert_eq!(label(cx, &shell_id).as_deref(), Some(SHELL));
+    assert_eq!(
+        label(cx, &format!("{shell_id}-line")).as_deref(),
+        Some("Tool: run")
+    );
+    assert_eq!(
+        label(cx, &format!("{shell_id}-value")).as_deref(),
+        Some("2")
+    );
+    assert_eq!(label(cx, &outside_id).as_deref(), Some(OUTSIDE));
+    assert_eq!(
+        label(cx, &format!("{outside_id}-value")).as_deref(),
+        Some("1")
+    );
+    let top = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| window.find(id.to_owned()).bounds().origin.y)
+    };
+    assert!(
+        top(cx, &shell_id) < top(cx, &outside_id),
+        "the most frequent is not first"
+    );
+}
+
+#[gpui_kit::test]
+fn a_reason_links_to_an_example_session(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let week = refusals(&user);
+    let (shell, cx) = on_usage(&user, cx);
+    cx.update(|window, cx| window.click(format!("usage-calls-{week}-reasons"), cx));
+    settle(cx);
+
+    let outside_id = flottille_window::usage::reason_id(&week, "fs_read", Some(OUTSIDE));
+    cx.update(|window, cx| window.click(outside_id, cx));
+    settle(cx);
+
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Session("s2".to_owned()))
     );
 }
