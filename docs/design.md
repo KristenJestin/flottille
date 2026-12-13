@@ -1679,7 +1679,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   describes it, its pull request (`#118` and its checks' mark), its ticket (`SHOP-42`), the lines
   it changed (`+120 −14`), or `no session` for a workspace where none works. On hover, three icon
   buttons fade in: ▶ "Run a task here", which lists the project's tasks (each with its tag,
-  `server` or `check`) and runs the one picked in that place (`task.run` with its `workspace`);
+  `server` or `check`) and runs the one picked in that place (`task.run` with its `workspace`),
+  a task with parameters once their values are given in its dialog (`docs/projects.md`,
+  "Parameters");
   + "New session here", which sets the composer's place; and "⋯", with Open in editor, Link a
   ticket… (Change the ticket… once one is linked), Prepare again and Remove workspace…, which asks
   first and refuses, naming them, while sessions not ended work there. A workspace's second line,

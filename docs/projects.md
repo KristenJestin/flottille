@@ -262,6 +262,13 @@ read_only = false                     # changes nothing
 ask_before_running = false            # held for approval each time an agent runs it
 needs = ["mongo"]                     # services of the machine started first ("Services")
 
+[tasks.db-own]
+line = "tools/db own"
+params = [                            # typed, bounded values, each whole arguments after the line ("Parameters")
+  { name = "from", kind = "string", pattern = "^app(-[a-z0-9-]+)?$", flag = "--from", optional = true },
+  { name = "no_seed", kind = "boolean", flag = "--no-seed" },
+]
+
 [[setup]]                             # the steps that prepare a new workspace, in order
 copy = [".env", ".env.*"]             # globs, copied from the main checkout, never over a file
 for_each_repository = true            # in each repository of the workspace, leaves first
@@ -631,7 +638,8 @@ regular file, not a link nor a FIFO, of 256 KiB at most.
 (tests, lint, servers), and the user with a place's ▶ on the project page, "Run a task here". Each holds `line` (one line, never run by a shell) and, when they apply,
 `repository` (where it runs; the workspace folder when left out), `serve` (it keeps running),
 `check` (tests, lint), `read_only` (it changes nothing), `ask_before_running` (held for
-approval each time an agent runs it) and `needs` (the services of the machine it needs, below). A setup step runs one with `task = "<name>"`; a task a step
+approval each time an agent runs it), `needs` (the services of the machine it needs, below) and
+`params` (the values a run gives it, "Parameters"). A setup step runs one with `task = "<name>"`; a task a step
 runs cannot be removed. The project's Settings, Tasks tab, adds, edits and removes them
 (`task.*`, `docs/protocol.md`), and so does a root agent with `tasks`, each write judged
 (`docs/tools.md`). A task's menu there has "Copy to…", which adds the task to another project
@@ -680,6 +688,58 @@ limit or the run ends. The window draws a starting
 run with its spinner, a ready one with a solid dot, a down one with the error dot of a run that
 failed, which grows and fades in over it and away when it is ready again, and its address as a
 link.
+
+### Parameters
+
+Many project commands take a few bounded choices: a database made by seeding it, or copied from
+another with `--from <database>`, or left empty with `--no-seed`; a migration's name; an
+end-to-end suite's scenario. Rather than a task per variant, or a free `line` the gate judges
+each time, a task declares its **parameters**, typed and bounded, and each value a run gives
+becomes whole arguments after its line, never through a shell:
+
+```toml
+[tasks.db-own]
+line = "tools/db own"
+params = [
+  { name = "name",    kind = "string",  pattern = "^[a-z0-9-]{1,40}$", position = 1, optional = true },
+  { name = "from",    kind = "string",  pattern = "^app(-[a-z0-9-]+)?$", flag = "--from", optional = true },
+  { name = "no_seed", kind = "boolean", flag = "--no-seed" },
+]
+```
+
+| Key | |
+|---|---|
+| `name` | Required: 1 to 40 letters, digits, dashes or underscores, starting with a letter, no other parameter's. A run gives the value by it. |
+| `kind` | `string`, with a required `pattern`: a regular expression the whole value matches (it is anchored, `^…$` or not); `boolean`: a flag present or not; `choice`, with `values = ["…", …]`: one of them. |
+| `position = N` | The value is the Nth argument after the line. The positions of a task are 1 to N, none twice, and a required one never comes after an optional one. |
+| `flag = "--x"` | The value follows the flag, `--x <value>`; a boolean is the flag alone, when it is `true`. One word starting with a dash, no other parameter's. |
+| `optional = true` | It may be left out; a boolean always may, as `false`. |
+
+A parameter has exactly one of `position` and `flag`, but a boolean, which has `flag`. The values
+come after the line in that order: the positional ones by position, then the flags in the order
+they are declared. `run {"task": "db-own", "params": {"from": "app"}}` runs `tools/db own --from
+app`; `{"name": "login", "no_seed": true}` runs `tools/db own login --no-seed`. A value is never
+templated nor split: `{workspace}` in one stays as it is.
+
+A value outside its pattern or its list, a parameter the task does not have, a required one left
+out, a positional value given while one before it is not, or `params` on a task with none, is
+refused before anything runs or is asked, naming the parameter and its bounds (`refused: from must
+match ^app(-[a-z0-9-]+)?$`). The task is judged as it is declared, its line without the values,
+once, whatever value within its bounds is given: a task the gate lets through runs with any of
+them, one marked `ask_before_running` is held as it always is.
+
+`tasks {"action": "list"}` and `show` say each parameter with its bounds and where its value
+goes (`from: a string matching ^app(-[a-z0-9-]+)?$, as --from <value>, optional`). A setup or a
+teardown step that runs a task gives its values the same way, `task = "db-own"` and `params = {
+from = "app" }`, checked against the task's bounds when the file is read; a step that gives
+`params` with `run` is refused. A run the user restarts runs with the values it was given.
+
+In the window, a place's ▶ "Run a task here", the Tasks tab's Run and a session's Run a task ask
+the values of a task that has parameters first, in a dialog: a field per string, a list per
+choice, a box per boolean, each with its name and its bounds; a value outside them is said under
+its field and nothing runs. The Tasks tab's form edits the parameters: each a row, a click opens
+its form under the list (its name, its kind and pattern or values, where its value goes, whether it
+may be left out), checked as the file would be before it is kept.
 
 In a monorepo, one task per server reads best, each with its own `ready` and `url`:
 
@@ -830,7 +890,7 @@ a `.claude` folder"); nothing is written in the project's folder.
 | `link = "<path>"` | Links one entry of the main checkout into the workspace, unless something is there already. |
 | `root_entries = true` | Links into the workspace folder every top-level entry of the project folder that is neither a repository (nor holds one), nor `.git`, nor `.gitignore`, nor already there. |
 | `run = "<line>"` | Runs one command line, without a shell (the same rules as the agents' commands: a line holding shell syntax is refused). Each word is a template. |
-| `task = "<name>"` | Runs one of the project's tasks. |
+| `task = "<name>"` | Runs one of the project's tasks; `params = { <name> = <value>, … }` gives the values of its parameters ("Parameters"). |
 
 And, for every kind but `root_entries`, where it is done:
 
