@@ -12,7 +12,8 @@ use std::sync::Arc;
 use flottille_core::commands::{self, Command};
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
 use flottille_core::project::{
-    Down, Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, check_skill, check_task,
+    Down, OnFailure, Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, TeardownStep,
+    check_skill, check_task,
 };
 use flottille_core::protocol;
 use flottille_core::workspace::{Action, State, Step, StepState, Workspace};
@@ -81,7 +82,11 @@ struct SetupCall {
     action: String,
     number: Option<usize>,
     to: Option<usize>,
-    step: Option<SetupStep>,
+    /// A setup step, or a teardown step with `teardown`.
+    step: Option<Value>,
+    /// The call is about the teardown, the steps run when a workspace is removed.
+    #[serde(default)]
+    teardown: bool,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +138,8 @@ struct WorkspaceCall {
     /// create: the branch the repositories start from in place of their base rule, one for every
     /// repository taken or one by path.
     base: Option<crate::workspaces::BaseChoice>,
+    /// remove: the labels of the teardown steps to run; those checked by default when left out.
+    steps: Option<Vec<String>>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -277,7 +284,12 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
             })
         }
         ("setup", "add" | "edit") => {
-            let step: SetupStep = serde_json::from_value(args["step"].clone()).ok()?;
+            let step: SetupStep = match args["teardown"].as_bool().unwrap_or(false) {
+                true => serde_json::from_value::<TeardownStep>(args["step"].clone())
+                    .ok()?
+                    .as_setup(),
+                false => serde_json::from_value(args["step"].clone()).ok()?,
+            };
             let (name, mut task) = match (&step.run, &step.task) {
                 (Some(line), _) => (
                     None,
@@ -614,6 +626,8 @@ struct Removal {
     name: String,
     losses: Vec<String>,
     own: Option<Vec<String>>,
+    /// Its teardown steps, each with whether it runs (`TEARDOWN_STEP`).
+    teardown: Vec<(String, String, bool)>,
 }
 
 async fn removal_losses(
@@ -626,12 +640,22 @@ async fn removal_losses(
     let losses = crate::workspaces::losses(daemon, &place.project, &name)
         .await
         .map_err(refusal)?;
+    let workspace = daemon
+        .read(|store| store.workspace(&place.project, &name))
+        .map_err(|error| Outcome::Failed(error.to_string()))?
+        .ok_or_else(|| Outcome::Failed(format!("no workspace {name}")))?;
+    let chosen =
+        crate::workspaces::chosen_teardown(&workspace, call.steps.as_deref()).map_err(refusal)?;
+    let teardown = workspace
+        .teardown
+        .iter()
+        .map(|step| {
+            let runs = chosen.iter().any(|chosen| chosen.label == step.label);
+            (step.label.clone(), step.line.clone(), runs)
+        })
+        .collect();
     let own = match place.workspace.as_deref() == Some(name.as_str()) {
         true => {
-            let workspace = daemon
-                .read(|store| store.workspace(&place.project, &name))
-                .map_err(|error| Outcome::Failed(error.to_string()))?
-                .ok_or_else(|| Outcome::Failed(format!("no workspace {name}")))?;
             let ours = crate::tree::root_of(daemon, &grant.agent);
             let runs =
                 crate::workspaces::runs_of_tree(daemon, &workspace, &ours).map_err(refusal)?;
@@ -639,7 +663,12 @@ async fn removal_losses(
         }
         false => None,
     };
-    Ok(Removal { name, losses, own })
+    Ok(Removal {
+        name,
+        losses,
+        own,
+        teardown,
+    })
 }
 
 /// What removing a workspace does, in words: what would be lost, which the user's answer says to
@@ -655,12 +684,21 @@ async fn removal_says(
 /// The line of a removal's card naming the session's commands it stops.
 const STOPPED: &str = "Stop the commands of this session running in it: ";
 
+/// The lines of a removal's card naming its teardown steps, one each, with whether it runs:
+/// `Teardown step, checked: “<label>”: <line>`. The user's answer chooses them again.
+pub const TEARDOWN_CHECKED: &str = "Teardown step, checked: ";
+pub const TEARDOWN_UNCHECKED: &str = "Teardown step, unchecked: ";
+
 /// What of a card the user's answer holds to: all of it but the commands a removal of the
 /// agent's own workspace stops, which may end or start between the card and the answer, and
-/// lose nothing either way.
+/// lose nothing either way, and the teardown steps it runs, which the answer chooses.
 pub fn compared(says: &[String]) -> Vec<&String> {
     says.iter()
-        .filter(|said| !said.starts_with(STOPPED))
+        .filter(|said| {
+            !said.starts_with(STOPPED)
+                && !said.starts_with(TEARDOWN_CHECKED)
+                && !said.starts_with(TEARDOWN_UNCHECKED)
+        })
         .collect()
 }
 
@@ -673,7 +711,12 @@ pub fn removal_loses(says: &[String]) -> bool {
 }
 
 fn removal_words(removal: Removal) -> Vec<String> {
-    let Removal { name, losses, own } = removal;
+    let Removal {
+        name,
+        losses,
+        own,
+        teardown,
+    } = removal;
     let mut says = vec![format!(
         "Remove the workspace {name}: its copies of the repositories and its folder, and its branch in each \
          repository where it holds no commit of its own"
@@ -682,6 +725,13 @@ fn removal_words(removal: Removal) -> Vec<String> {
         && !lines.is_empty()
     {
         says.push(format!("{STOPPED}{}", lines.join(", ")));
+    }
+    for (label, line, runs) in teardown {
+        let checked = match runs {
+            true => TEARDOWN_CHECKED,
+            false => TEARDOWN_UNCHECKED,
+        };
+        says.push(format!("{checked}“{label}”: {line}"));
     }
     if losses.is_empty() {
         says.push(NOTHING_LOST.into());
@@ -1153,6 +1203,9 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
     if action == "list" {
         return Ok(Vec::new());
     }
+    if call.teardown {
+        return teardown_says(project, call);
+    }
     let len = project.setup.len();
     let step_at = |number: Option<usize>| -> Result<(usize, &SetupStep), Outcome> {
         let number = number.ok_or_else(|| {
@@ -1165,7 +1218,7 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             .map(|step| (number, step))
             .map_err(|failure| Outcome::Refused(format!("refused: {}", failure.message)))
     };
-    let checked = |number: usize| -> Result<&SetupStep, Outcome> {
+    let checked = |number: usize| -> Result<SetupStep, Outcome> {
         let step = call.step.as_ref().ok_or_else(|| {
             Outcome::Refused(
                 "refused: give step, the step whole: {\"copy\": [\".env\"], \
@@ -1174,10 +1227,13 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
                     .into(),
             )
         })?;
+        let step: SetupStep = serde_json::from_value(step.clone()).map_err(|error| {
+            Outcome::Refused(format!("refused: setup[{}]: {error}", number - 1))
+        })?;
         let known = |path: &str| project.repositories.iter().any(|r| r.path == path);
         flottille_core::project::check_step(
             &format!("setup[{}]", number - 1),
-            step,
+            &step,
             &known,
             &project.tasks,
         )
@@ -1196,19 +1252,19 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             let step = checked(number)?;
             Ok(vec![format!(
                 "Add setup step {number}: {}",
-                step_said(step)
+                step_said(&step)
             )])
         }
         "edit" => {
             let (number, was) = step_at(call.number)?;
             let step = checked(number)?;
-            if step == was {
+            if &step == was {
                 return Err(Outcome::Refused(format!(
                     "refused: this edit changes nothing of setup step {number}"
                 )));
             }
             Ok(vec![
-                format!("Change setup step {number} to: {}", step_said(step)),
+                format!("Change setup step {number} to: {}", step_said(&step)),
                 format!("It was: {}", step_said(was)),
             ])
         }
@@ -1237,6 +1293,132 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             Ok(vec![format!(
                 "Move setup step {number} ({}) to {to}",
                 step_said(was)
+            )])
+        }
+    }
+}
+
+/// A teardown step in words: its label, what it runs and where, whether it runs by default and
+/// what its failure does.
+pub fn teardown_step_said(step: &TeardownStep) -> String {
+    let mut said = format!("“{}”: {}", step.label, step_said(&step.as_setup()));
+    if !step.checked {
+        said.push_str(", unchecked by default");
+    }
+    if step.on_failure == OnFailure::Block {
+        said.push_str(", blocking the removal when it fails");
+    }
+    said
+}
+
+/// What a call of `setup` with `teardown` changes, in words, once it can be done.
+fn teardown_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcome> {
+    let action = call.action.as_str();
+    let len = project.teardown.len();
+    let refused = |why: String| Outcome::Refused(format!("refused: {why}"));
+    let step_at = |number: Option<usize>| -> Result<(usize, &TeardownStep), Outcome> {
+        let number = number.ok_or_else(|| {
+            refused(format!(
+                "setup {action} needs number, the step's: {{\"action\": \"{action}\", \
+                 \"teardown\": true, \"number\": 1}}; list numbers them"
+            ))
+        })?;
+        number
+            .checked_sub(1)
+            .and_then(|index| project.teardown.get(index))
+            .map(|step| (number, step))
+            .ok_or_else(|| {
+                refused(match len {
+                    0 => format!("project {} has no teardown step", project.name),
+                    len => format!(
+                        "project {} has no teardown step {number}: its steps are 1 to {len}",
+                        project.name
+                    ),
+                })
+            })
+    };
+    let checked = |number: usize, replacing: Option<usize>| -> Result<TeardownStep, Outcome> {
+        let step = call.step.as_ref().ok_or_else(|| {
+            refused(
+                "give step, the step whole: {\"label\": \"Drop the database\", \"run\": \
+                 \"tools/db own --drop\"}"
+                    .into(),
+            )
+        })?;
+        let key = format!("teardown[{}]", number - 1);
+        let step: TeardownStep = serde_json::from_value(step.clone())
+            .map_err(|error| refused(format!("{key}: {error}")))?;
+        let known = |path: &str| project.repositories.iter().any(|r| r.path == path);
+        flottille_core::project::check_teardown_step(&key, &step, &known, &project.tasks)
+            .map_err(refused)?;
+        let twice = project
+            .teardown
+            .iter()
+            .enumerate()
+            .any(|(index, other)| Some(index + 1) != replacing && other.label == step.label);
+        if twice {
+            return Err(refused(format!(
+                "{key}.label: another step is labelled \"{}\": a removal names a step by its \
+                 label",
+                step.label
+            )));
+        }
+        Ok(step)
+    };
+    match action {
+        "add" => {
+            let number = call.number.unwrap_or(len + 1);
+            if !(1..=len + 1).contains(&number) {
+                return Err(refused(format!(
+                    "number must be 1 to {}: the teardown has {len} steps",
+                    len + 1
+                )));
+            }
+            let step = checked(number, None)?;
+            Ok(vec![format!(
+                "Add teardown step {number}: {}",
+                teardown_step_said(&step)
+            )])
+        }
+        "edit" => {
+            let (number, was) = step_at(call.number)?;
+            let step = checked(number, Some(number))?;
+            if &step == was {
+                return Err(refused(format!(
+                    "this edit changes nothing of teardown step {number}"
+                )));
+            }
+            Ok(vec![
+                format!(
+                    "Change teardown step {number} to: {}",
+                    teardown_step_said(&step)
+                ),
+                format!("It was: {}", teardown_step_said(was)),
+            ])
+        }
+        "remove" => {
+            let (number, was) = step_at(call.number)?;
+            Ok(vec![format!(
+                "Remove teardown step {number}: {}",
+                teardown_step_said(was)
+            )])
+        }
+        _ => {
+            let (number, was) = step_at(call.number)?;
+            let to = call.to.ok_or_else(|| {
+                refused(
+                    "move needs to, the step's new number: {\"action\": \"move\", \
+                     \"teardown\": true, \"number\": 3, \"to\": 1}"
+                        .into(),
+                )
+            })?;
+            step_at(Some(to))?;
+            if to == number {
+                return Err(refused(format!("teardown step {number} is already there")));
+            }
+            Ok(vec![format!(
+                "Move teardown step {number} ({}) to {to}",
+                teardown_step_said(was)
             )])
         }
     }
@@ -1528,6 +1710,7 @@ pub async fn remove_discarding(
         call.name.as_deref(),
         Some(approved),
         Some(digest),
+        call.steps.as_deref(),
     )
     .await
 }
@@ -1554,6 +1737,7 @@ pub async fn remove_losing(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> 
         call.name.as_deref(),
         Some(&losses),
         None,
+        call.steps.as_deref(),
     )
     .await
 }
@@ -1707,23 +1891,33 @@ async fn performed(
                 "list" => return Ok(setup_text(&project)),
                 "add" => answer(
                     "setup.add",
-                    json!({"project": name, "step": call.step, "at": number}),
+                    json!({"project": name, "step": call.step, "at": number,
+                        "teardown": call.teardown}),
                 )?,
                 "edit" => answer(
                     "setup.edit",
-                    json!({"project": name, "number": number, "step": call.step}),
+                    json!({"project": name, "number": number, "step": call.step,
+                        "teardown": call.teardown}),
                 )?,
-                "remove" => answer("setup.remove", json!({"project": name, "number": number}))?,
+                "remove" => answer(
+                    "setup.remove",
+                    json!({"project": name, "number": number, "teardown": call.teardown}),
+                )?,
                 "move" => answer(
                     "setup.move",
-                    json!({"project": name, "number": number, "to": call.to}),
+                    json!({"project": name, "number": number, "to": call.to,
+                        "teardown": call.teardown}),
                 )?,
                 other => return Err(unknown("setup", other, SETUP_ACTIONS)),
             };
             let saved = projects::load_project(daemon, &name).map_err(refusal)?;
+            let by = match call.teardown {
+                true => "torn down by it when removed",
+                false => "prepared by it",
+            };
             Ok(format!(
-                "Saved: the workspaces created from now on are prepared by it; those that exist \
-                 keep theirs.\n{}",
+                "Saved: the workspaces created from now on are {by}; those that exist keep \
+                 theirs.\n{}",
                 setup_text(&saved)
             ))
         }
@@ -1880,6 +2074,7 @@ async fn performed(
                         call.name.as_deref(),
                         None,
                         None,
+                        call.steps.as_deref(),
                     )
                     .await;
                     match removed {
@@ -3072,8 +3267,9 @@ fn setup_text(project: &Project) -> String {
     if project.setup.is_empty() {
         return format!(
             "Project {} has no setup: a new workspace is its worktrees alone. setup {{\"action\": \
-             \"add\", \"step\": …}} adds a step.",
-            project.name
+             \"add\", \"step\": …}} adds a step.\n{}",
+            project.name,
+            teardown_text(project)
         );
     }
     let mut text = format!(
@@ -3082,6 +3278,22 @@ fn setup_text(project: &Project) -> String {
     );
     for (index, step) in project.setup.iter().enumerate() {
         text.push_str(&format!("{}. {}\n", index + 1, step_said(step)));
+    }
+    text + &teardown_text(project)
+}
+
+/// The project's teardown, after its setup.
+fn teardown_text(project: &Project) -> String {
+    if project.teardown.is_empty() {
+        return "It has no teardown: removing a workspace runs nothing first. setup {\"action\": \
+                \"add\", \"teardown\": true, \"step\": {\"label\": …, \"run\": …}} adds a step.\n"
+            .into();
+    }
+    let mut text = "Its teardown, run in order when a workspace is removed, each step chosen at \
+                    the removal:\n"
+        .to_owned();
+    for (index, step) in project.teardown.iter().enumerate() {
+        text.push_str(&format!("{}. {}\n", index + 1, teardown_step_said(step)));
     }
     text
 }
