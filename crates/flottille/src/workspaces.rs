@@ -1625,6 +1625,7 @@ fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
                 StepKind::Run(line) => (line.to_owned(), None),
                 _ => unreachable!("a teardown step runs a line or a task"),
             };
+            let args = task_args(project, task.as_deref(), &step.params);
             let places = if step.for_each_repository {
                 in_order.iter().cloned().map(Some).collect()
             } else {
@@ -1639,6 +1640,7 @@ fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
                 checked: step.checked,
                 places,
                 line,
+                args,
                 task,
                 time_limit: step.time_limit.unwrap_or(project.run_time_limit),
                 on_failure: step.on_failure,
@@ -1664,15 +1666,30 @@ fn action_of(project: &Project, step: &SetupStep) -> Action {
         },
         StepKind::Run(line) => Action::Run {
             line: line.into(),
+            args: Vec::new(),
             task: None,
             time_limit,
         },
         StepKind::Task(name) => Action::Run {
             line: project.tasks[name].line.clone(),
+            args: task_args(project, Some(name), &step.params),
             task: Some(name.into()),
             time_limit,
         },
     }
+}
+
+/// The arguments a step's values put after its task's line, as they are now: a checked project's
+/// step gives values within its task's bounds.
+fn task_args(
+    project: &Project,
+    task: Option<&str>,
+    params: &serde_json::Map<String, Value>,
+) -> Vec<String> {
+    task.and_then(|name| {
+        flottille_core::params::arguments(name, &project.tasks[name].params, Some(params)).ok()
+    })
+    .unwrap_or_default()
 }
 
 // Preparation.
@@ -1961,10 +1978,22 @@ async fn run_step(
             .map_err(fail)?
         }
         Action::Run {
-            line, time_limit, ..
-        } => run_line(daemon, workspace, &place, line, &target, *time_limit, live)
-            .await
-            .map_err(fail)?,
+            line,
+            args,
+            time_limit,
+            ..
+        } => run_line(
+            daemon,
+            workspace,
+            &place,
+            line,
+            args,
+            &target,
+            *time_limit,
+            live,
+        )
+        .await
+        .map_err(fail)?,
     }
     Ok(StepState::Done)
 }
@@ -2259,11 +2288,13 @@ fn root_entries(folder: &Path, root: &Path, except: &[String]) -> Result<Vec<Str
 /// Runs one line in `dir`, in the environment of a run in the workspace and kept from what a run
 /// is kept from (an agent may have written what it runs), for at most `time_limit` seconds. The
 /// error is the last lines of its output, masked.
+#[allow(clippy::too_many_arguments)]
 async fn run_line(
     daemon: &Daemon,
     workspace: &Workspace,
     repository: &str,
     line: &str,
+    args: &[String],
     dir: &Path,
     time_limit: u64,
     live: &StepLive,
@@ -2279,6 +2310,8 @@ async fn run_line(
     for word in split_line(line)? {
         words.push(variables::fill(&word, &names)?);
     }
+    // A parameter's value is a whole argument as it was given: never split nor templated.
+    words.extend_from_slice(args);
     let place = Place::of_workspace(workspace, workspace.folder.clone());
     let env = crate::runs::environment(daemon, &place, repository)?;
     live.env.lock().unwrap().clone_from(&env);
@@ -3350,6 +3383,7 @@ async fn tear_down(
                         workspace,
                         place,
                         &step.line,
+                        &step.args,
                         &dir,
                         step.time_limit,
                         &live,

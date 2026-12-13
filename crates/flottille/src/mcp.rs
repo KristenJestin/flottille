@@ -227,11 +227,9 @@ const SERVED: [Definition; 35] = [
         title: "The project's tasks",
         description: "The project's tasks: named lines (tests, lint, servers…) that run runs by \
             name; prefer them to a line of your own, they are what the project means. list and \
-            show read them; a root's add, edit and remove change them once the session's judge \
-            or the user allows it, judged as a run of the line (check and read_only are the \
-            user's word: setting them is held for the user): you are answered at once, the \
-            result may come later. {\"action\": \"add\", \"name\": \"test\", \"line\": \
-            \"cargo test\"}.",
+            show read them, each parameter with its bounds: run gives their values in params. \
+            A root's add, edit and remove are judged as a run of the line. {\"action\": \
+            \"list\"}.",
         read_only: false,
         idempotent: false,
         destructive: true,
@@ -253,7 +251,16 @@ const SERVED: [Definition; 35] = [
                 "url": {"description": "add, edit: where a run of it answers: an address (templated, \"https://{workspace}.app.localhost\") or {\"command\": a line that prints it}; null removes it.", "anyOf": [
                     {"type": "string"}, {"type": "null"},
                     {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"], "additionalProperties": false}
-                ]}
+                ]},
+                "params": {"type": "array", "description": "add, edit: its parameters, all of them ([] removes them), each value whole arguments after the line, never through a shell.", "items": {"type": "object", "properties": {
+                    "name": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["string", "boolean", "choice"], "description": "string: with pattern, a regular expression the whole value matches; boolean: a flag present or not; choice: one of values."},
+                    "pattern": {"type": "string"},
+                    "values": {"type": "array", "items": {"type": "string"}},
+                    "position": {"type": "integer", "minimum": 1, "description": "The value is the Nth argument after the line; positions are 1 to N."},
+                    "flag": {"type": "string", "description": "The value follows the flag (--from <value>); a boolean is the flag alone. Exactly one of position and flag; a boolean takes flag."},
+                    "optional": {"type": "boolean", "description": "It may be left out."}
+                }, "required": ["name", "kind"], "additionalProperties": false}}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -276,6 +283,7 @@ const SERVED: [Definition; 35] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "task": {"type": "string", "description": "A task of the project (tasks lists them)."},
+                "params": {"type": "object", "description": "The task's parameters by name, within the bounds tasks lists."},
                 "line": {"type": "string", "description": "One command line, split on spaces, quotes kept whole."},
                 "repository": {"type": "string", "description": "A repository of the project, by its path (\".\" is the project folder itself), never a folder inside one: a program takes its folder as an argument. The place's top by default."},
                 "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
@@ -1045,12 +1053,27 @@ const SERVICES_WHOLE: &str = "The services of the machine: programs every projec
     \"mongo\"}. A root's add, edit and remove are judged as a task's write: \
     {\"action\": \"add\", \"name\": \"redis\", \"line\": \"redis-server\", \
     \"folder\": \"~/tools/redis\"}.";
+/// The whole description of `tasks`, its guide (`docs/tools.md`, "Guides read on demand").
+const TASKS_WHOLE: &str = "The project's tasks: named lines (tests, lint, servers…) that run runs by \
+    name; prefer them to a line of your own, they are what the project means. list and show read \
+    them, each parameter with its bounds and where its value goes. A task with parameters takes \
+    their values in run's params, by name: a string within its pattern, a boolean true or \
+    false, a choice one of its values; each value becomes whole arguments after the line, never \
+    through a shell. A value outside its bounds, an unknown parameter, a required one missing, \
+    or params on a task with none, is refused before anything runs or is asked: {\"task\": \
+    \"db-own\", \"params\": {\"from\": \"app\"}}. A root's add, edit and remove change \
+    them once the session's judge or the user allows it, judged as a run of the line (check and \
+    read_only are the user's word: setting them is held for the user): you are answered at \
+    once, the result may come later. {\"action\": \"add\", \"name\": \"test\", \"line\": \
+    \"cargo test\"}; {\"action\": \"add\", \"name\": \"e2e\", \"line\": \"pnpm e2e\", \
+    \"params\": [{\"name\": \"scenario\", \"kind\": \"choice\", \"values\": [\"login\", \
+    \"checkout\"], \"flag\": \"--scenario\"}]}.";
 /// The whole description of `setup`, its guide (`docs/tools.md`, "Guides read on demand").
 const SETUP_WHOLE: &str = "The steps that prepare each new workspace, in order, by number. list reads \
     them; add (at a number, the last by default), edit, remove and move (to) change them, \
     judged as for tasks, a run step as a run of its line. A step is one of copy (globs), \
-    link, root_entries, run (a line) and task, in a repository, for_each_repository or \
-    the workspace folder. With teardown: true, the same actions change the teardown, the \
+    link, root_entries, run (a line) and task (with params, its parameters' values, as run \
+    takes them), in a repository, for_each_repository or the workspace folder. With teardown: true, the same actions change the teardown, the \
     steps run when a workspace is removed, each chosen at the removal: label, run or task, \
     repository or for_each_repository, time_limit, checked (its default, true), on_failure \
     (warn or block). {\"action\": \"add\", \"step\": {\"copy\": [\".env\"], \
@@ -1159,7 +1182,8 @@ const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them
 
 /// The families an agent rarely calls, listed short: their whole description, with each
 /// argument's sentence, is their guide, read on demand (`docs/tools.md`, "Guides read on demand").
-const ON_DEMAND: [(&str, &str); 8] = [
+const ON_DEMAND: [(&str, &str); 9] = [
+    ("tasks", TASKS_WHOLE),
     ("services", SERVICES_WHOLE),
     ("workspace", WORKSPACE_WHOLE),
     ("setup", SETUP_WHOLE),
@@ -3282,6 +3306,13 @@ pub fn judged(
     if let Some(why) = crate::routine_tool::refuses_a_run(daemon, &grant.agent, tool, args) {
         return (gate::Verdict::Deny(why), Vec::new());
     }
+    // A task is judged as it is declared: a value outside its parameter's bounds is refused
+    // before anything is asked.
+    if tool == "run"
+        && let Some(why) = runs::params_refused(daemon, &grant.place, args)
+    {
+        return (gate::Verdict::Deny(why), Vec::new());
+    }
     let first = match tool {
         "run" | "services" => crate::services::started_first(daemon, &grant.place, tool, args),
         _ => Vec::new(),
@@ -4916,7 +4947,8 @@ mod tests {
         // which gave 2,023 back, and the `propose` action of `vault` (listed short too) took
         // 118. The limits are not raised, and no tool is trimmed. The teardown of a workspace's
         // removal (#1841) brought it to 60,116; `workspace` is listed short since, which made
-        // 58,770 (2026-12-13).
+        // 58,770 (2026-12-13). A task's parameters (#1842) gave `run` its `params` and `tasks` its
+        // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),

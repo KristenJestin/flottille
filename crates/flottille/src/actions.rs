@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use flottille_core::commands::{self, Command};
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
+use flottille_core::params::TaskParam;
 use flottille_core::project::{
     Down, OnFailure, Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, TeardownStep,
     check_skill, check_task,
@@ -74,6 +75,8 @@ struct TasksCall {
     url: Option<Option<Box<TaskUrl>>>,
     /// The services it needs, all of them; left out: unchanged.
     needs: Option<Vec<String>>,
+    /// Its parameters, all of them; left out: unchanged.
+    params: Option<Vec<TaskParam>>,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +273,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                     read_only: false,
                     ask_before_running: false,
                     added_by: None,
+                    params: Box::default(),
                     down: None,
                     needs: Box::default(),
                     ready: None,
@@ -301,6 +305,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                         read_only: false,
                         ask_before_running: false,
                         added_by: None,
+                        params: Box::default(),
                         down: None,
                         needs: Box::default(),
                         ready: None,
@@ -1033,9 +1038,16 @@ fn task_said(task: &Task) -> String {
     if !task.needs.is_empty() {
         notes.push(format!("needs the services {}", task.needs.join(", ")));
     }
-    match notes.is_empty() {
+    let said = match notes.is_empty() {
         true => format!("`{}`", task.line),
         false => format!("`{}` ({})", task.line, notes.join(", ")),
+    };
+    match task.params.is_empty() {
+        true => said,
+        false => {
+            let params: Vec<String> = task.params.iter().map(TaskParam::said).collect();
+            format!("{said}; its parameters: {}", params.join("; "))
+        }
     }
 }
 
@@ -1081,6 +1093,7 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                params: Box::default(),
                 down: None,
                 needs: Box::default(),
                 ready: None,
@@ -1167,6 +1180,9 @@ fn edited(task: &Task, call: &TasksCall) -> Task {
     if let Some(needs) = &call.needs {
         task.needs = needs.clone().into();
     }
+    if let Some(params) = &call.params {
+        task.params = params.clone().into();
+    }
     task
 }
 
@@ -1179,6 +1195,10 @@ pub fn step_said(step: &SetupStep) -> String {
         StepKind::Link(path) => format!("link {path}"),
         StepKind::RootEntries => "link the project folder's other entries".to_owned(),
         StepKind::Run(line) => format!("run `{line}`"),
+        StepKind::Task(name) if !step.params.is_empty() => format!(
+            "run the task {name} with {}",
+            Value::Object(step.params.clone())
+        ),
         StepKind::Task(name) => format!("run the task {name}"),
     };
     let place = match (&step.repository, step.for_each_repository, step.kind()) {
@@ -1826,8 +1846,15 @@ async fn performed(
                     let history =
                         crate::runs::history_said(daemon, &grant.agent, &grant.place, &task)
                             .map_err(unread)?;
+                    let example = match shown.params.is_empty() {
+                        true => format!("{{\"task\": \"{task}\"}}"),
+                        false => format!(
+                            "{{\"task\": \"{task}\", \"params\": {}}}",
+                            Value::Object(flottille_core::params::example(&shown.params))
+                        ),
+                    };
                     Ok(format!(
-                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.{history}",
+                        "Task {task}: {}\nRun it with run {example}.{history}",
                         task_said(shown)
                     ))
                 }
@@ -1860,6 +1887,9 @@ async fn performed(
                     }
                     if let Some(needs) = &call.needs {
                         params["needs"] = json!(needs);
+                    }
+                    if let Some(given) = &call.params {
+                        params["params"] = json!(given);
                     }
                     answer(&format!("task.{action}"), params)?;
                     let written = projects::load_project(daemon, &name)
