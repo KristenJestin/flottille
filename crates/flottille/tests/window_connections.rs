@@ -4361,37 +4361,46 @@ fn a_connection_s_client_id_is_set_in_its_dialog(cx: &mut TestAppContext) {
 fn a_connection_s_browser_idle_time_is_set_in_its_dialog(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
-    write_script(&user, "almanac", &almanac());
+    write_script(
+        &user,
+        "browser",
+        &json!({"server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
+            "tools": [{"name": "browser_navigate",
+                "description": "browser_navigate of the browser.",
+                "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}]}),
+    );
     let (shell, cx) = window(&user, cx);
     open_page(&shell, cx);
     click(cx, "new-connection");
     until(&shell, cx, "the form opens", |cx| {
         visible(cx, "connection-modal")
     });
-    // A program's browser idles: a URL has none, and its dialog no such field.
-    assert!(visible(cx, "connection-idle-minutes"));
+    let section = section(&shell, cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    // Only a browser of Playwright MCP's idles: another program's dialog has no such field.
+    assert!(!visible(cx, "connection-idle-minutes"));
+    type_in(&fields.command, "almanac mcp", cx);
+    settle(cx);
+    assert!(!visible(cx, "connection-idle-minutes"));
+    type_in(&fields.command, "playwright-mcp", cx);
+    until(&shell, cx, "the idle time's field unfolds", |cx| {
+        visible(cx, "connection-idle-minutes")
+    });
     assert_eq!(
         label(cx, "connection-idle-minutes-field-label").as_deref(),
         Some("Browser idle time, in minutes")
     );
+    // A URL has no browser of its own.
     click(cx, "connection-reach-url");
     until(&shell, cx, "the idle time's field folds away", |cx| {
         !visible(cx, "connection-idle-minutes")
     });
     click(cx, "connection-reach-command");
-    until(&shell, cx, "the idle time's field unfolds", |cx| {
+    until(&shell, cx, "the idle time's field unfolds again", |cx| {
         visible(cx, "connection-idle-minutes")
     });
-    let section = section(&shell, cx);
-    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
-    type_in(&fields.name, "almanac", cx);
-    type_in(&fields.about, "Notes.", cx);
-    let line = command_of(&user, "almanac")
-        .iter()
-        .map(|word| format!("'{word}'"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    type_in(&fields.command, &line, cx);
+    type_in(&fields.name, "browser", cx);
+    type_in(&fields.about, "The browser of the user.", cx);
     // Out of its range, it is refused before anything is sent.
     type_in(&fields.idle_minutes, "0", cx);
     click(cx, "save-connection");
@@ -4402,25 +4411,26 @@ fn a_connection_s_browser_idle_time_is_set_in_its_dialog(cx: &mut TestAppContext
         section.read_with(cx, |s, _| s.form_error()).as_deref(),
         Some("The browser idle time is a number of minutes, 1 to 120.")
     );
-    assert!(connection(&user, "almanac").is_none());
+    assert!(connection(&user, "browser").is_none());
     type_in(&fields.idle_minutes, "25", cx);
     click(cx, "save-connection");
     until(&shell, cx, "the dialog closes", |cx| {
         !visible(cx, "connection-modal")
     });
     // The daemon holds what the command line's `--idle-minutes` writes.
-    assert_eq!(connection(&user, "almanac").unwrap()["idle_minutes"], 25);
+    assert_eq!(connection(&user, "browser").unwrap()["idle_minutes"], 25);
 
     // Edited: the field holds what is saved, and emptying it gives the default back.
     until(&shell, cx, "its row", |cx| {
-        visible(cx, "connection-almanac")
+        visible(cx, "connection-browser")
     });
-    click(cx, "connection-more-almanac");
-    click(cx, "edit-connection-almanac");
+    click(cx, "connection-more-browser");
+    click(cx, "edit-connection-browser");
     until(&shell, cx, "the form opens on it", |cx| {
         visible(cx, "connection-modal")
     });
     settle(cx);
+    assert!(visible(cx, "connection-idle-minutes"));
     let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
     assert_eq!(
         fields
@@ -4434,7 +4444,7 @@ fn a_connection_s_browser_idle_time_is_set_in_its_dialog(cx: &mut TestAppContext
         !visible(cx, "connection-modal")
     });
     assert_eq!(
-        connection(&user, "almanac").unwrap()["idle_minutes"],
+        connection(&user, "browser").unwrap()["idle_minutes"],
         Value::Null
     );
 }
@@ -4503,11 +4513,11 @@ fn a_browser_far_from_playwrights_version_says_so_under_its_row(cx: &mut TestApp
         "entry": entry});
     turn_on(&user);
     write_script(&user, "browser", &script);
-    // Added off, it starts nothing: a start is what finds the browser's version.
+    // Added on, it starts at once; given no system browser, its start finds none to say.
     user.call(
         "connection.add",
         json!({"name": "browser", "about": "The browser of the user.",
-            "command": ["playwright-mcp", "--executable-path", browser], "enabled": false}),
+            "command": ["playwright-mcp"]}),
     )
     .unwrap();
     let (shell, cx) = window(&user, cx);
@@ -4519,12 +4529,16 @@ fn a_browser_far_from_playwrights_version_says_so_under_its_row(cx: &mut TestApp
     let said = "connection-browser-version-browser";
     assert!(!present(cx, said));
 
-    // Turned on, it is pinned and its server starts: the line comes under the row, unfolding.
+    // Given the system's Chromium, then reviewed: its review starts it, and the line comes under
+    // the row, unfolding.
     user.call(
         "connection.edit",
-        json!({"name": "browser", "enabled": true}),
+        json!({"name": "browser",
+            "command": ["playwright-mcp", "--executable-path", browser]}),
     )
     .unwrap();
+    user.call("connection.review", json!({"name": "browser"}))
+        .unwrap();
     let block = "connection-browser-version-block-browser";
     let mut heights = Vec::new();
     let mut after = 0;

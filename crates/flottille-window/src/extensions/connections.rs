@@ -1698,6 +1698,13 @@ impl ConnectionsSection {
             ] {
                 self.watch(input, cx);
             }
+            // The program typed decides whether the browser idle time is asked.
+            self._subscriptions
+                .push(cx.subscribe(&fields.command, |_, _, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }));
             self.fields = Some(fields);
         }
         self.fields.clone().expect("made above")
@@ -2022,7 +2029,7 @@ impl ConnectionsSection {
                 params["command"] = json!(words);
                 params["env"] = Value::Object(entries);
                 let idle = value(&fields.idle_minutes);
-                if !idle.is_empty() {
+                if !idle.is_empty() && runs_playwright(&line) {
                     let minutes = idle
                         .parse::<u64>()
                         .ok()
@@ -2030,7 +2037,8 @@ impl ConnectionsSection {
                         .ok_or("The browser idle time is a number of minutes, 1 to 120.")?;
                     params["idle_minutes"] = json!(minutes);
                 } else if editing {
-                    // An empty time in an edit gives the default back.
+                    // An empty time in an edit gives the default back, as does a program that
+                    // drives no browser of Playwright's.
                     params["idle_minutes"] = json!("");
                 }
                 if editing {
@@ -3047,7 +3055,8 @@ impl ConnectionsSection {
             .child(
                 presence(
                     "connection-idle-minutes-block",
-                    self.reach == Reach::Command,
+                    self.reach == Reach::Command
+                        && runs_playwright(&fields.command.read(cx).value()),
                     idle_minutes,
                 )
                 .space(space::LG),
@@ -4302,6 +4311,20 @@ impl Render for ConnectionsSection {
             .child(section)
             .child(self.confirm(cx))
     }
+}
+
+/// Whether the command line runs Playwright MCP, its program or its package through a runner:
+/// the browser whose idle time a connection sets (#1765). It only decides whether the field is
+/// asked; the daemon decides what applies.
+fn runs_playwright(line: &str) -> bool {
+    flottille_core::command::split_line(line)
+        .unwrap_or_default()
+        .iter()
+        .any(|word| {
+            word.rsplit('/').next() == Some("playwright-mcp")
+                || word == "@playwright/mcp"
+                || word.starts_with("@playwright/mcp@")
+        })
 }
 
 #[cfg(test)]
