@@ -49,6 +49,9 @@ pub enum Readiness {
     Ready,
     /// It ended before it was ready.
     Missed,
+    /// It was ready and is down, its process still running: its task's `down` line, or its
+    /// probe failed twice in a row. Ready again once it is.
+    Down,
 }
 
 impl Readiness {
@@ -57,13 +60,19 @@ impl Readiness {
             Readiness::Starting => "starting",
             Readiness::Ready => "ready",
             Readiness::Missed => "missed",
+            Readiness::Down => "down",
         }
     }
 
     pub fn parse(text: &str) -> Option<Readiness> {
-        [Readiness::Starting, Readiness::Ready, Readiness::Missed]
-            .into_iter()
-            .find(|ready| ready.as_str() == text)
+        [
+            Readiness::Starting,
+            Readiness::Ready,
+            Readiness::Missed,
+            Readiness::Down,
+        ]
+        .into_iter()
+        .find(|ready| ready.as_str() == text)
     }
 }
 

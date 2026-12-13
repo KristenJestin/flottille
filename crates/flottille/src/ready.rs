@@ -1,6 +1,7 @@
 //! When a task's run is ready and where it answers (`docs/projects.md`, "Tasks"): the address its
 //! task gives, or prints with a line run once as the run starts, and the probes that say it is
-//! ready, an address answered or a line that exits with 0, tried once a second. Nothing here runs
+//! ready, an address answered or a line that exits with 0, tried once a second, then every 10
+//! seconds once it is, to tell when it is down. Nothing here runs
 //! a shell, and nothing loads the machine: one probe at a time per run, each with a short limit.
 
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use flottille_core::command::split_line;
-use flottille_core::project::{Ready, TaskUrl};
+use flottille_core::project::{Down, Ready, TaskUrl};
 use flottille_core::secrets;
 use flottille_core::variables::{self, Names};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -25,8 +26,13 @@ use crate::daemon::Daemon;
 
 /// How long a probe, or the line that prints an address, may take.
 pub const PROBE_LIMIT: Duration = Duration::from_secs(5);
-/// How often a starting run is probed.
+/// How often a starting run, or a run that is down, is probed.
 pub const PROBE_EVERY: Duration = Duration::from_secs(1);
+
+/// How often a ready run is probed, to tell when it is down: less often than while it starts.
+pub fn ready_probe_every() -> Duration {
+    crate::test_time::tuned("FLOTTILLE_TEST_READY_PROBE_MS", Duration::from_secs(10))
+}
 
 /// What says a run is ready, its templates filled.
 pub enum Probe {
@@ -54,6 +60,11 @@ pub fn probe(ready: &Ready, names: &Names, url: Option<&str>) -> Result<Probe, S
         }
         Ready::Command(line) => Probe::Command(words(line, names, &extra)?),
     })
+}
+
+/// The task's `down` text, filled for this run, `{url}` being its address (empty without one).
+pub fn down_text(down: &Down, names: &Names, url: Option<&str>) -> Result<String, String> {
+    variables::fill_also(&down.line, names, &[("url", url.unwrap_or_default())])
 }
 
 /// A line split without a shell, each word a template.

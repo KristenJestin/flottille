@@ -17,12 +17,13 @@ use flottille_window::conversation::{Block, Ending, Stopper};
 use flottille_window::runs::CommandRow;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::{project_commands_id, session_commands_id, session_id};
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
-const SCRIPTS: [(&str, &str); 8] = [
+const SCRIPTS: [(&str, &str); 9] = [
     // A server: prints a line a second.
     (
         "server.sh",
@@ -54,6 +55,13 @@ const SCRIPTS: [(&str, &str); 8] = [
         "booting.sh",
         "#!/bin/sh\necho booting\nwhile [ ! -e go ]; do sleep 0.1; done\necho 'ready in 12 ms'\nexec sleep 300\n",
     ),
+    // A server whose reloader stays when it crashes: up, then crashed once the test created
+    // `crash`, then up again once it created `again`.
+    (
+        "flaky.sh",
+        "#!/bin/sh\necho up\nwhile [ ! -e crash ]; do sleep 0.1; done\necho crashed\n\
+         while [ ! -e again ]; do sleep 0.1; done\necho up\nexec sleep 300\n",
+    ),
 ];
 
 const CATALOGUE: &str = "\n[commands.server]\nline = \"./server.sh\"\nserve = true\n\
@@ -63,7 +71,9 @@ const CATALOGUE: &str = "\n[commands.server]\nline = \"./server.sh\"\nserve = tr
     [commands.blip]\nline = \"./blip.sh\"\n\
     [commands.many]\nline = \"./many.sh\"\n\
     [tasks.web]\nline = \"./booting.sh\"\nserve = true\nready = { line = \"ready in\" }\n\
-    url = \"https://{workspace}.app.localhost/login\"\n";
+    url = \"https://{workspace}.app.localhost/login\"\n\
+    [tasks.flaky]\nline = \"./flaky.sh\"\nserve = true\nready = { line = \"up\" }\n\
+    down = { line = \"crashed\" }\nurl = \"https://{workspace}.app.localhost/login\"\n";
 
 fn user() -> User {
     let user = User::with_fake_agent();
@@ -1496,6 +1506,77 @@ fn a_starting_server_shows_its_spinner_then_a_live_dot_once_ready(cx: &mut TestA
     settle(cx);
 
     assert_eq!(label(cx, &format!("command-mark-{run}")).unwrap(), "ready");
+    assert!(
+        cx.update(|window, _| window.try_find(format!("command-dot-{run}")).is_some()),
+        "the live dot"
+    );
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
+/// Moves the window's clock on by `by`, drawing a frame.
+fn advance(cx: &mut VisualTestContext, by: Duration) {
+    cx.executor().advance_clock(by);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+/// The height of the element `id` as drawn, `None` when it is not.
+fn height(cx: &mut VisualTestContext, id: &str) -> Option<f32> {
+    cx.update(|window, _| {
+        window
+            .try_find(id.to_owned())
+            .map(|found| f32::from(found.bounds().size.height))
+    })
+}
+
+// A ready server that stops answering, its process still running (#1840).
+
+#[gpui_kit::test]
+fn a_ready_server_that_goes_down_shows_its_error_dot_and_back_animated(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, mcp, workspace) = lead(&user);
+    let run = start(&mcp, "flaky");
+    let (shell, cx) = open_session(&user, &lead, cx);
+    let (mark, down, link) = (
+        format!("command-mark-{run}"),
+        format!("command-dot-{run}-down"),
+        format!("command-link-{run}"),
+    );
+    until(&shell, cx, "the row shows its ready dot", |cx| {
+        label(cx, &mark).as_deref() == Some("ready")
+    });
+    settle(cx);
+    assert!(
+        height(cx, &down).is_none(),
+        "no error dot while it is ready"
+    );
+
+    std::fs::write(workspace.join("crash"), "").unwrap();
+    until(&shell, cx, "the row says it is down", |cx| {
+        label(cx, &mark).as_deref() == Some("down")
+    });
+    advance(cx, PANEL / 3);
+
+    let coming = height(cx, &down).expect("the error dot comes");
+    assert!(0. < coming && coming < 8., "it grows in: {coming}");
+    settle(cx);
+    assert_eq!(height(cx, &down), Some(8.), "the error dot, whole");
+    assert!(label(cx, &link).is_some(), "its address is kept");
+    assert_eq!(
+        label(cx, &format!("command-who-{run}")).unwrap(),
+        "task flaky · down"
+    );
+
+    std::fs::write(workspace.join("again"), "").unwrap();
+    until(&shell, cx, "the row says it is ready again", |cx| {
+        label(cx, &mark).as_deref() == Some("ready")
+    });
+    advance(cx, PANEL / 3);
+
+    let going = height(cx, &down).expect("the error dot is still leaving");
+    assert!(0. < going && going < 8., "it shrinks away: {going}");
+    settle(cx);
+    assert!(height(cx, &down).is_none(), "the solid dot again");
     assert!(
         cx.update(|window, _| window.try_find(format!("command-dot-{run}")).is_some()),
         "the live dot"

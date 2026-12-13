@@ -2679,13 +2679,30 @@ impl Store {
         Ok(by.flatten())
     }
 
-    /// Marks a starting run ready, with its event, in one transaction; `None` when it was not
-    /// starting (ready already, ended, or with no ready state).
+    /// Marks a starting or down run ready, with its event, in one transaction; `None` when it was
+    /// neither (ready already, ended, or with no ready state).
     pub fn ready_run(&mut self, id: &str, event: (&str, Value)) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
             "UPDATE runs SET ready = 'ready' WHERE id = ?1 AND state = 'running' \
-             AND ready = 'starting'",
+             AND ready IN ('starting', 'down')",
+            params![id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let event = append_event(&transaction, event.0, event.1)?;
+        transaction.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Marks a ready run down, its process still running, and appends `event`: nothing for a run
+    /// that is not ready, or ended.
+    pub fn down_run(&mut self, id: &str, event: (&str, Value)) -> Result<Option<Event>> {
+        let transaction = self.connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE runs SET ready = 'down' WHERE id = ?1 AND state = 'running' \
+             AND ready = 'ready'",
             params![id],
         )?;
         if changed == 0 {
@@ -10455,6 +10472,60 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_ready_run_goes_down_and_ready_again_and_stays_down_once_ended() {
+        let mut store = Store::open_in_memory().unwrap();
+        let run = Run {
+            id: "r1".into(),
+            agent: None,
+            name: Some("web".into()),
+            line: "npm run dev".into(),
+            folder: "/w".into(),
+            state: RunState::Running,
+            exit_code: None,
+            signal: None,
+            started_at: 5,
+            ended_at: None,
+            output: String::new(),
+            dismissed: false,
+            project: "app".into(),
+            ready: Some(Readiness::Starting),
+            url: None,
+            url_error: None,
+            workspace: None,
+        };
+        store.create_run(&run, ("run.started", json!({}))).unwrap();
+        let down = |store: &mut Store| store.down_run("r1", ("run.down", json!({}))).unwrap();
+        let ready = |store: &mut Store| store.ready_run("r1", ("run.ready", json!({}))).unwrap();
+        let ready_of = |store: &Store| store.run("r1").unwrap().unwrap().ready;
+
+        assert!(down(&mut store).is_none(), "a starting run is not down");
+        assert!(ready(&mut store).is_some());
+        assert!(down(&mut store).is_some());
+        assert_eq!(ready_of(&store), Some(Readiness::Down));
+        assert!(down(&mut store).is_none(), "down once");
+        assert!(ready(&mut store).is_some(), "ready again");
+        assert_eq!(ready_of(&store), Some(Readiness::Ready));
+        assert!(down(&mut store).is_some());
+        store
+            .end_run(
+                "r1",
+                RunState::Exited,
+                Some(3),
+                None,
+                "",
+                ("run.ended", json!({})),
+            )
+            .unwrap();
+
+        assert_eq!(
+            ready_of(&store),
+            Some(Readiness::Down),
+            "down stays once ended"
+        );
+        assert!(ready(&mut store).is_none());
     }
 
     #[test]

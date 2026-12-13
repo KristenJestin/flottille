@@ -48,6 +48,8 @@ pub struct TaskInfo {
     pub ask_before_running: bool,
     /// When a run of it is ready, and the text, address or line that says it.
     pub ready: Option<(ReadyKind, String)>,
+    /// The text a line of a ready run's output holds once it is down, its process still running.
+    pub down: Option<String>,
     /// Where a run of it answers: an address, or a line that prints it.
     pub url: Option<(AddressKind, String)>,
     /// The services of the machine it needs, started first.
@@ -183,6 +185,7 @@ impl TaskInfo {
                     .as_str()
                     .map(|text| (kind, text.to_owned()))
             }),
+            down: value["down"]["line"].as_str().map(str::to_owned),
             url: match &value["url"] {
                 Value::String(url) => Some((AddressKind::Address, url.clone())),
                 url => url["command"]
@@ -302,6 +305,8 @@ struct Fields {
     /// What the picker of needs searches the services with.
     needs: Entity<InputState>,
     ready: ReadyFields,
+    /// The text that says a ready run is down: offered while it says when it is ready.
+    down: Entity<InputState>,
 }
 
 /// The fields of when a run is ready and where it answers, one for each kind of ready and of
@@ -486,6 +491,11 @@ impl TasksSection {
         self.fields.as_ref().map(|f| &f.ready.ready[ready_at(kind)])
     }
 
+    /// The field of the text that says a ready run is down.
+    pub fn down_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.down)
+    }
+
     /// The field of a kind of address.
     pub fn url_field(&self, kind: AddressKind) -> Option<&Entity<InputState>> {
         self.fields.as_ref().map(|f| &f.ready.url[url_at(kind)])
@@ -587,8 +597,9 @@ impl TasksSection {
             let line = line_field("pnpm test", window, cx);
             let needs = line_field("Add a service…", window, cx);
             let ready = ReadyFields::new(false, window, cx);
+            let down = line_field(DOWN_FIELD.1, window, cx);
             // Typing clears what a refusal said.
-            for input in [&name, &line].into_iter().chain(ready.inputs()) {
+            for input in [&name, &line, &down].into_iter().chain(ready.inputs()) {
                 self._subscriptions
                     .push(cx.subscribe(input, |this, _, event, cx| {
                         if matches!(event, InputEvent::Change) && this.form_error.take().is_some() {
@@ -601,6 +612,7 @@ impl TasksSection {
                 line,
                 needs,
                 ready,
+                down,
             });
         }
         self.fields.as_ref().expect("made above")
@@ -615,6 +627,10 @@ impl TasksSection {
         name.update(cx, |f, cx| f.set_value(shown.name.clone(), window, cx));
         line.update(cx, |f, cx| f.set_value(shown.line.clone(), window, cx));
         fields.ready.fill(&shown.ready, &shown.url, window, cx);
+        let down = shown.down.clone().unwrap_or_default();
+        fields
+            .down
+            .update(cx, |f, cx| f.set_value(down, window, cx));
         fields.needs.update(cx, |f, cx| f.set_value("", window, cx));
         // The services a task may need: the file is the user's to edit by hand too.
         perform_later(&self.shell, Command::Services, cx);
@@ -689,6 +705,12 @@ impl TasksSection {
         }
         let url = self.flags.url.as_ref().map(|(kind, _)| *kind);
         (params["ready"], params["url"]) = fields.ready.params(self.ready_kind(), url, cx);
+        // Only beside a ready; none is `""`, as for `ready`.
+        let down = value(&fields.down);
+        params["down"] = match self.ready_kind().is_some() && !down.is_empty() {
+            true => json!({"line": down}),
+            false => "".into(),
+        };
         params["needs"] = json!(self.flags.needs);
         let (method, writing) = match original {
             Some(_) => ("task.edit", Writing::Saved(name)),
@@ -1117,6 +1139,7 @@ impl TasksSection {
                         "task",
                         false,
                         &fields.ready,
+                        Some(&fields.down),
                         self.ready_kind(),
                         self.flags.url.as_ref().map(|(kind, _)| *kind),
                         |this: &mut Self, kind, cx| this.choose_ready(kind, cx),
@@ -1212,15 +1235,25 @@ pub(crate) fn needs_field<V: 'static>(
         .into_any_element()
 }
 
+/// The label, placeholder and hint of the field that says when a ready run is down.
+const DOWN_FIELD: (&str, &str, &str) = (
+    "Down once a line holds",
+    "Waiting for file changes",
+    "Optional. Plain text, no pattern: a ready run whose output holds it stopped answering, its \
+     process still running (a reloader that waits after a crash).",
+);
+
 /// When a run is ready, and where it answers: two sections of a form, each a switch ("Wait until
 /// it is ready", "Link to it on its run") and, once it is on, the kinds to choose from and under
 /// the chosen one the field it needs, which unfold with it. A switch off says nothing. A task's
-/// form (`prefix` `task`) and a service's draw them.
+/// form (`prefix` `task`) and a service's draw them; a task's also has `down`, the text that says
+/// a ready run is down (`<prefix>-down`), which unfolds while the ready switch is on.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ready_and_url<V: 'static>(
     prefix: &'static str,
     service: bool,
     fields: &ReadyFields,
+    down: Option<&Entity<InputState>>,
     ready_kind: Option<ReadyKind>,
     url_kind: Option<AddressKind>,
     choose_ready: fn(&mut V, Option<ReadyKind>, &mut Context<V>),
@@ -1320,6 +1353,14 @@ pub(crate) fn ready_and_url<V: 'static>(
             )
         })
         .collect();
+    let down_block = down.map(|input| {
+        block(
+            format!("{prefix}-down"),
+            ready_kind.is_some(),
+            DOWN_FIELD,
+            input,
+        )
+    });
     let ready_sentence = match service {
         true => "Services and tasks that need it start once this is true.",
         false => "Tasks and services that need it start once this is true.",
@@ -1342,7 +1383,8 @@ pub(crate) fn ready_and_url<V: 'static>(
                             )
                             .space(space::MD),
                         )
-                        .children(ready_blocks),
+                        .children(ready_blocks)
+                        .children(down_block),
                 ),
         )
         .child(

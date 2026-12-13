@@ -165,6 +165,10 @@ pub struct Task {
     /// Boxed, as `url`: a task is carried by value in the gate's answers, which stay small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<Box<Ready>>,
+    /// When a ready run of it is down, its process still running. Without it, a run ready by a
+    /// line is never down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<Box<Down>>,
     /// Where a run of it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<Box<TaskUrl>>,
@@ -211,6 +215,15 @@ impl Ready {
             _ => None,
         }
     }
+}
+
+/// When a ready run of a task is down (`docs/projects.md`, "Tasks"): a template, `{url}` standing
+/// for the run's address.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Down {
+    /// Once a line of its output holds this text.
+    pub line: String,
 }
 
 /// Where a run of a task answers: an address, a template, or a line that prints it.
@@ -1229,6 +1242,20 @@ pub fn check_task(name: &str, task: &Task, known: &dyn Fn(&str) -> bool) -> Resu
         }
         None => {}
     }
+    match (task.down.as_deref(), &task.ready) {
+        (Some(_), None) => {
+            return Err(
+                ".down: only a task that says when it is ready can say when it is down".into(),
+            );
+        }
+        (Some(Down { line }), Some(_)) if line.trim().is_empty() => {
+            return Err(".down: the text must not be empty".into());
+        }
+        (Some(Down { line }), Some(_)) => {
+            names(line, true).map_err(|why| format!(".down: {why}"))?;
+        }
+        (None, _) => {}
+    }
     match task.url.as_deref() {
         Some(TaskUrl::Address(template)) => address(template, false)
             .and_then(|()| names(template, false))
@@ -1991,6 +2018,59 @@ mod tests {
         );
         assert_eq!(db.url, None);
         assert_eq!(project.tasks["web"].clone(), *web);
+    }
+
+    #[test]
+    fn a_task_says_when_a_ready_run_is_down() {
+        let project = parse(&format!(
+            r#"{MINIMAL}
+            [tasks.web]
+            line = "npm run dev"
+            serve = true
+            ready = {{ line = "Listening on" }}
+            down = {{ line = "Waiting for file changes before restarting" }}
+            "#
+        ))
+        .unwrap();
+
+        assert_eq!(
+            project.tasks["web"].down.as_deref(),
+            Some(&Down {
+                line: "Waiting for file changes before restarting".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_task_s_down_is_refused_when_it_cannot_be_used() {
+        for (task, says) in [
+            (
+                r#"down = { line = "crashed" }"#,
+                "tasks.web.down: only a task that says when it is ready can say when it is down",
+            ),
+            (
+                "ready = { line = \"up\" }\ndown = { line = \" \" }",
+                "tasks.web.down: the text must not be empty",
+            ),
+            (
+                "ready = { line = \"up\" }\ndown = { line = \"{nope}\" }",
+                "{nope}",
+            ),
+            (
+                "ready = { line = \"up\" }\ndown = { url = \"http://x\" }",
+                "tasks.web.down",
+            ),
+        ] {
+            let text = format!(
+                "{MINIMAL}
+[tasks.web]
+line = \"serve\"
+{task}
+"
+            );
+            let refusal = refusal(&text);
+            assert!(refusal.contains(says), "{task}: {refusal}");
+        }
     }
 
     #[test]
