@@ -1112,7 +1112,7 @@ door alone reaches these methods: no tool of an agent does.
 
 Connections' own (`docs/extensions.md`, "Connections"), the user's door alone: no tool of an agent
 reaches them. A connection is answered as its declaration (`name`, `about`, `enabled`, `command`
-or `url`, `env`, `headers`, `only`, `except`, `client_id`) with `tool`, `state` (`off`, `awaiting
+or `url`, `env`, `headers`, `only`, `except`, `client_id`, `idle_minutes`) with `tool`, `state` (`off`, `awaiting
 review`, `cut off`, `signed out` or `ready`), `review_due`, `cut_off` (what changed, or `null`),
 `signed_out` (why it must sign in again, or `null`), `running`, `failing` (why its
 server did not start, or `null`), `server` (`{name, version}` as accepted) and `actions` (`[{name,
@@ -1125,7 +1125,7 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   `connection.edit` of one of all machines declares it here, as this machine's own;
   `connection.remove` of a `from_all` one is `refused`.
 - `connection.add {name, about, command | url, env?, headers?, only?, except?, client_id?,
-  enabled?}` declares
+  idle_minutes?, enabled?}` declares
   one under `[[connections.server]]` of `extensions.toml`, checked key by key as the file is; `env`
   and `headers` name vault entries (`{"TOKEN": {"vault": "<entry>"}}`), each of every project
   (an entry tied to one project is `refused`); a `url` is `https://`, or `http://` on this machine.
@@ -1139,13 +1139,14 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   `given`, the names of the connections it pinned) or by `connection.edit {enabled: true}`; so is
   one whose sign-in (`connection.login`) ends well.
 - `connection.edit {name, …}` replaces the keys given (`null` removes one, and so does an empty
-  `client_id`, which a client that cannot send a `null` uses; a command drops the URL
+  `client_id` or `idle_minutes`, which a client that cannot send a `null` uses; a command drops the URL
   and the other way round). An edit of the command, the URL, `env`, `headers` or `only` is pinned
   again as `connection.add` pins, the settings of the actions that did not change kept, with
   `given` in the answer; but not when the connection is cut off (its diff is read first) or off,
   and not when it has a pin and its server now announces more than another version (instructions
   or an action changed): it then waits `awaiting review` with the diff, and `given` is false.
-  `about`, `except` and `client_id` change nothing of the pin; `enabled: true` pins one that was
+  `about`, `except`, `client_id` and `idle_minutes` (how long a browser it drives is kept with no
+  call, 1 to 120 minutes) change nothing of the pin; `enabled: true` pins one that was
   off the same way.
 - `connection.remove {name}` removes it, stops its server and forgets what was accepted, and its
   sign-in's tokens.

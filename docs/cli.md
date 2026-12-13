@@ -527,21 +527,23 @@ back as it was.
 Your connections (`docs/extensions.md`, "Connections"): whether Connections is on, and each
 connection with its tool, its state, why it is cut off or failing, and the setting of each action.
 
-### `flottille connection add <name> --about S (--command W... | --url U) [--env V=E]... [--header H=E]... [--only A=v1,v2]... [--except P]... [--client-id ID]`
+### `flottille connection add <name> --about S (--command W... | --url U) [--env V=E]... [--header H=E]... [--only A=v1,v2]... [--except P]... [--client-id ID] [--idle-minutes N]`
 
 Declares a connection under `[[connections.server]]` of `extensions.toml`: a command spawned
 without a shell (its words given after `--command`), or an `https://` URL (`http://` on this
 machine alone). `--env` and `--header` name vault entries of every project, `--only` limits the
 values of an argument, `--except` leaves a project out, `--client-id` is the OAuth client id you
 registered with the server's authorization server, when it takes neither Flottille's client
-metadata document nor a registration by itself (`connection login`). With Connections on, the daemon starts the server, lists what it announces and pins it at
+metadata document nor a registration by itself (`connection login`), `--idle-minutes` how long a
+browser it drives is kept with no call (1 to 120, 10 when not set; `docs/extensions.md`, "A browser
+stops when unused"). With Connections on, the daemon starts the server, lists what it announces and pins it at
 once, every action judged: the connection is given to agents as `add` returns (`state` is `ready`),
 and `connection review` is there to turn actions off or set them. A server that does not start
 leaves it waiting for its first review, `failing` saying why; one added while Connections or the
 connection is off is given when it is turned on (`flottille connection edit <name> --on`, or the
 extension's switch).
 
-### `flottille connection edit <name> [--about S] [--command W... | --url U] [--env…] [--header…] [--only…] [--except…] [--client-id ID] [--on | --off]`
+### `flottille connection edit <name> [--about S] [--command W... | --url U] [--env…] [--header…] [--only…] [--except…] [--client-id ID] [--idle-minutes N] [--on | --off]`
 
 Replaces what is given. A change of the command, the URL, the variables, the headers, the
 limits is another server as far as trust goes: the daemon lists what it announces

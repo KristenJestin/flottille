@@ -1,6 +1,7 @@
 //! The daemon as the MCP client of a connection's server: started at the first call (or a
 //! review), one call at a time whatever the project, 120 seconds each, kept while a session of any
-//! project runs and ten minutes after, then stopped with its whole session of processes. It
+//! project runs and ten minutes after (a browser of Playwright's: until it has had no call for its
+//! idle time, unless it is shown), then stopped with its whole session of processes. It
 //! declares no capability: a request for sampling, elicitation or roots is answered with an
 //! error, and the server is offered nothing but its tools.
 
@@ -49,13 +50,25 @@ const LIST_TOOLS: usize = 1_000;
 /// How often a running server is looked at: off, cut off, idle.
 const TICK: Duration = Duration::from_millis(500);
 
-/// How long a server is kept once no session of any project runs.
+/// How long a server is kept once no session of any project runs: one with no browser, or
+/// agent-browser's, whose browser outlives it.
 fn linger() -> Duration {
     std::env::var("FLOTTILLE_CONNECTION_LINGER_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_secs(600))
+}
+
+/// How long a minute of a browser's idle time is (#1765): a minute, but where
+/// `FLOTTILLE_CONNECTION_MINUTE_MS` makes it shorter, in a build for tests alone.
+fn minute() -> Duration {
+    std::env::var("FLOTTILLE_CONNECTION_MINUTE_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(60))
 }
 
 /// The servers of the connections, by name.
@@ -104,6 +117,21 @@ struct Server {
     live_with: Mutex<Option<LiveWith>>,
     /// The tabs of its browser each agent opened (#1846): closed when that agent ends.
     owners: Mutex<Owners>,
+    /// The idle time, in minutes, after which its browser was last stopped with no call (#1765):
+    /// said to the next call, which starts it again.
+    idled: Mutex<Option<u64>>,
+    /// When a call, a login or a show last let go of its turn: its idle time counts from then
+    /// (#1765), however short the call was.
+    last_call: Mutex<Option<Instant>>,
+}
+
+/// Held while a call, a login or a show uses the server: when it is let go, the server was used.
+struct Using(Arc<Server>);
+
+impl Drop for Using {
+    fn drop(&mut self) {
+        *self.0.last_call.lock().unwrap() = Some(Instant::now());
+    }
 }
 
 /// The tabs of a browser and the agents that acted in each (#1846): by the daemon's marks on its
@@ -569,11 +597,18 @@ fn check_the_browser(daemon: &Arc<Daemon>, name: &str, words: &[String], leader:
         let Some(daemon) = daemon.upgrade() else {
             return;
         };
-        let mut said = daemon.extensions.connections.browser_said.lock().unwrap();
-        match far {
-            Some(far) => said.insert(name, far),
-            None => said.remove(&name),
+        let changed = {
+            let mut said = daemon.extensions.connections.browser_said.lock().unwrap();
+            let before = match far {
+                Some(far) => said.insert(name.clone(), far),
+                None => said.remove(&name),
+            };
+            before != said.get(&name).cloned()
         };
+        // Read after the start's own events: a client that showed the connection reads it again.
+        if changed {
+            super::changed_event(&daemon, &name, None);
+        }
     });
 }
 
@@ -1485,20 +1520,29 @@ async fn stop_running(running: Running) {
     }
 }
 
-/// Holds `running` as the server's own, and looks after it until it stops.
+/// Holds `running` as the server's own, the browser `session` of the connection `name`, and looks
+/// after it until it stops.
 fn keep(
     daemon: &Arc<Daemon>,
-    name: &str,
+    (name, session): (&str, &str),
     server: &Arc<Server>,
     turn: &mut Option<Running>,
     running: Running,
 ) {
     let start = running.start;
+    // Started again by anything but the call that says so (a show, a login, a review): no call
+    // is told it was stopped.
+    server.idled.lock().unwrap().take();
     *server.leader.lock().unwrap() = running.leader;
     *server.failing.lock().unwrap() = None;
     *server.headless.lock().unwrap() = running.headless.clone();
     *turn = Some(running);
-    let (daemon, name, server) = (Arc::downgrade(daemon), name.to_owned(), server.clone());
+    let (daemon, name, session, server) = (
+        Arc::downgrade(daemon),
+        name.to_owned(),
+        session.to_owned(),
+        server.clone(),
+    );
     tokio::spawn(async move {
         let mut idle_since: Option<Instant> = None;
         loop {
@@ -1517,11 +1561,42 @@ fn keep(
             let state = super::now_of(&daemon, &name).map(|(declaration, row, state)| {
                 let started_for = turn.as_ref().map(|running| running.digest.clone());
                 let same = started_for.as_deref() == Some(&declaration.digest());
-                (state, same, row.cut_off.is_some())
+                // A browser of Playwright's, which ends with its server, has its own idle time,
+                // whatever other agents do (#1765).
+                let browser = row
+                    .pin
+                    .as_ref()
+                    .and_then(super::adapters::applying)
+                    .is_some_and(|adapter| adapter.kind == Kind::Playwright)
+                    .then(|| declaration.idle_minutes.unwrap_or(super::IDLE_MINUTES));
+                (state, same, row.cut_off.is_some(), browser)
             });
+            let shown = turn
+                .as_ref()
+                .is_some_and(|running| running.display.is_some());
+            let mut idled = None;
             let stop = match state {
                 // Turned off or removed, declared again or cut off: no call may reach it.
-                None | Some((State::Off, _, _)) | Some((_, false, _)) | Some((_, _, true)) => true,
+                None
+                | Some((State::Off, _, _, _))
+                | Some((_, false, _, _))
+                | Some((_, _, true, _)) => true,
+                // Shown, it is the user's to see: its idle time counts from when it is hidden.
+                Some((_, _, _, Some(_))) if shown => {
+                    idle_since = None;
+                    false
+                }
+                Some((_, _, _, Some(minutes))) => {
+                    let idle = minute().saturating_mul(minutes as u32);
+                    // A call short enough to fall between two looks still counts.
+                    let since = idle_since.get_or_insert_with(Instant::now);
+                    if let Some(called) = *server.last_call.lock().unwrap() {
+                        *since = (*since).max(called);
+                    }
+                    let past = since.elapsed() >= idle;
+                    idled = past.then_some(minutes);
+                    past
+                }
                 _ if daemon.agents.any_process() => {
                     idle_since = None;
                     false
@@ -1529,11 +1604,21 @@ fn keep(
                 _ => idle_since.get_or_insert_with(Instant::now).elapsed() >= linger(),
             };
             if stop {
+                *server.idled.lock().unwrap() = idled;
                 if let Some(running) = turn.take() {
                     *server.leader.lock().unwrap() = None;
                     stop_running(running).await;
                     // Its browser ended with it, but agent-browser's, which outlives it.
                     ended_with_server(&daemon, &server).await;
+                }
+                // Stopped for its idle time, its browser ended: its card folds away. The watch
+                // cannot tell, as no server is left to find its Chrome under.
+                if idled.is_some() {
+                    unwatched(&server);
+                    let views = &daemon.extensions.connections.views;
+                    if let Some(card) = views.removed(&name, &session) {
+                        super::views::changed(&daemon, &name, &card, false);
+                    }
                 }
                 drop(turn);
                 super::changed_event(&daemon, &name, None);
@@ -1563,6 +1648,7 @@ pub async fn stop(daemon: &Arc<Daemon>, name: &str) {
         // Under the turn, so no login nor start meets the browser as it closes.
         browser_closed(daemon, &server).await;
         unwatched(&server);
+        server.idled.lock().unwrap().take();
     }
     super::views::all_closed(daemon, name);
     // A visit's state an agent-browser switch left, were there one: it held the session's
@@ -1714,7 +1800,13 @@ pub async fn review(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<L
     let pin = super::row(daemon, &declaration.name).pin;
     match pin.is_some_and(|pin| !super::changes(&pin, &listing).is_empty()) {
         true => stop_running(running).await,
-        false => keep(daemon, &declaration.name, &server, &mut turn, running),
+        false => keep(
+            daemon,
+            (&declaration.name, super::adapters::FIRST_SESSION),
+            &server,
+            &mut turn,
+            running,
+        ),
     }
     Ok(listing)
 }
@@ -1748,6 +1840,7 @@ pub async fn call(
     let key = super::adapters::browser_key(name, session);
     let server = server_of(daemon, &key);
     let mut turn = server.turn.clone().lock_owned().await;
+    let _using = Using(server.clone());
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Outcome::Refused(format!("refused: there is no connection {name}"));
     };
@@ -1835,6 +1928,11 @@ pub async fn call(
     // Started by this call: Playwright's browser, which ends with its server, is a new one, whose
     // first tab is the one the action uses (the daemon's own checks below may open it first).
     let started = turn.is_none();
+    // Stopped for its idle time: this call starts it again, and says so.
+    let idled = match started {
+        true => server.idled.lock().unwrap().take(),
+        false => None,
+    };
     if turn.is_none() {
         let running = match start(daemon, &declaration, session, headed).await {
             Ok(running) => running,
@@ -1893,7 +1991,7 @@ pub async fn call(
                 changed.join("; ")
             ));
         }
-        keep(daemon, name, &server, &mut turn, running);
+        keep(daemon, (name, session), &server, &mut turn, running);
         super::changed_event(daemon, name, None);
         // What the adapter relies on, checked before the first call reaches the page.
         if let Some(adapter) = adapter.filter(|_| !agent_browser)
@@ -2095,6 +2193,16 @@ pub async fn call(
             output.as_deref(),
         ),
     };
+    if let (Outcome::Done(text), Some(minutes)) = (&mut outcome, idled) {
+        let minutes = match minutes {
+            1 => "1 minute".to_owned(),
+            minutes => format!("{minutes} minutes"),
+        };
+        text.push_str(&format!(
+            "\nFlottille: the browser was stopped after {minutes} with no call; it started again \
+             on its profile, which keeps its sign-ins"
+        ));
+    }
     if let (Outcome::Done(text), Some(why)) = (&mut outcome, not_shown) {
         text.push_str(&format!(
             "\nFlottille: the browser is not shown, it runs headless: {}",
@@ -2295,6 +2403,7 @@ pub(super) async fn login(
     let key = super::adapters::browser_key(name, session);
     let server = server_of(daemon, &key);
     let mut turn = LoginTurn::of(&server).await;
+    let _using = Using(server.clone());
     // Read again under the connection's turn: the user may have changed a setting since the
     // gate let the call through.
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
@@ -2337,7 +2446,7 @@ pub(super) async fn login(
     }
     let result = match started {
         Ok(running) if super::changes(&pin, &running.listing).is_empty() => {
-            keep(daemon, name, &server, &mut turn, running);
+            keep(daemon, (name, session), &server, &mut turn, running);
             let running = turn.as_ref().expect("kept");
             // What the adapter relies on, checked before the secret is typed: a version that
             // changed it never gets a signed-in browser.
@@ -2391,7 +2500,7 @@ pub(super) async fn login(
     browser_closed(daemon, &server).await;
     let result = match start(daemon, &declaration, session, headed).await {
         Ok(running) if super::changes(&pin, &running.listing).is_empty() => {
-            keep(daemon, name, &server, &mut turn, running);
+            keep(daemon, (name, session), &server, &mut turn, running);
             let running = turn.as_ref().expect("kept");
             loaded_state(running, &after).await;
             if let Some(url) = after.url.as_deref().and_then(super::adapters::web_address) {
@@ -2657,6 +2766,7 @@ pub async fn show(
         return Err(format!("the connection {name} has no browser open"));
     };
     let mut turn = server.turn.clone().lock_owned().await;
+    let _using = Using(server.clone());
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Err(format!("there is no connection {name}"));
     };
@@ -2747,7 +2857,7 @@ pub async fn show(
             ));
         }
     };
-    keep(daemon, name, &server, &mut turn, running);
+    keep(daemon, (name, session), &server, &mut turn, running);
     super::changed_event(daemon, name, None);
     let running = turn.as_ref().expect("kept");
     let loaded = loaded_state(running, &saved).await;

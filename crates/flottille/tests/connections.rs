@@ -8902,34 +8902,6 @@ fn the_agent_closing_its_shown_browser_leaves_nothing_looking_at_it() {
 }
 
 #[test]
-fn a_shown_browser_whose_server_idled_ends_for_the_agent() {
-    // Chrome is the server's child: the server stopped for idling, its browser ends with it.
-    let user = user_with_display()
-        .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "200")
-        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
-    let _wayland = wayland_socket(&user);
-    let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
-    open_page(&mcp, Some(true));
-    eventually("the card says shown", || {
-        server_card(&user, &id)["shown"] == true
-    });
-    a_tab_of_no_one_s(&user);
-    user.call("agent.stop", json!({"agent": id})).unwrap();
-    eventually("the idle server stops", || {
-        connection(&user, "browser")["running"] == false
-    });
-    eventually("the browser ends for the agent too", || {
-        browsers_of(&user, &id).is_empty()
-    });
-    eventually("said closed", || {
-        shown_events(&user, &id)
-            .last()
-            .is_some_and(|said| said["closed"] == true)
-    });
-    assert!(display_folder(&user).is_none());
-}
-
-#[test]
 fn a_browser_that_closed_on_its_own_timeout_loses_its_card() {
     let user = user().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "100");
     let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
@@ -9142,38 +9114,6 @@ fn hiding_a_browser_whose_window_was_closed_starts_nothing() {
     assert!(display_folder(&user).is_none());
     let told = told_of_the_browser(&user, &id);
     assert!(told[0].contains("closed for you too"), "{told:?}");
-}
-
-#[test]
-fn hiding_a_shown_browser_after_its_server_idled_starts_no_server() {
-    let user = user_with_display()
-        .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000")
-        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
-    let _wayland = wayland_socket(&user);
-    let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
-    open_page(&mcp, Some(true));
-    eventually("the card says shown", || {
-        server_card(&user, &id)["shown"] == true
-    });
-    a_tab_of_no_one_s(&user);
-    user.call("agent.stop", json!({"agent": id})).unwrap();
-    eventually("the idle server stops", || {
-        connection(&user, "browser")["running"] == false
-    });
-    let starts = logged(&user, "browser", "start").len();
-    let refused = user
-        .call(
-            "connection.show_browser",
-            json!({"name": "browser", "shown": false}),
-        )
-        .unwrap_err();
-    assert!(
-        refused.1.contains("its browser was closed"),
-        "{}",
-        refused.1
-    );
-    assert_eq!(logged(&user, "browser", "start").len(), starts);
-    assert!(browsers_of(&user, &id).is_empty());
 }
 
 // ── The real Playwright MCP ──────────────────────────────────────────────────────────────────
@@ -10244,7 +10184,8 @@ fn a_session_that_fails_has_its_tabs_closed() {
 fn a_tab_with_no_recorded_owner_is_left_open_and_the_idle_rule_still_stops_the_server() {
     let user = User::with_fake_agent()
         .with_fake_playwright(&fake_mcp())
-        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "3000");
+        // Its ten minutes are three seconds (#1765).
+        .with_env("FLOTTILLE_CONNECTION_MINUTE_MS", "300");
     user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
     let (a, mcp_a) = tabs_ready(&user);
     // Once the look after the action wrote what it does: the picture is its last.
@@ -10262,7 +10203,7 @@ fn a_tab_with_no_recorded_owner_is_left_open_and_the_idle_rule_still_stops_the_s
     });
     assert_eq!(tabs_closed(&user), [vec![1]]);
     assert_eq!(connection(&user, "browser")["running"], true);
-    // The fallback: no agent runs, and the server stops once it idled.
+    // The fallback: the server stops once it idled.
     eventually("the idle server stops", || {
         connection(&user, "browser")["running"] == false
     });
@@ -10505,4 +10446,216 @@ fn a_tab_of_no_one_s_never_takes_a_session_whose_look_failed() {
     assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
     assert!(open_tabs(&user).contains(&"https://shop.example.com/basket".to_owned()));
     assert_eq!(connection(&user, "browser")["running"], true);
+}
+
+// ── A browser stops when unused (#1765) ──────────────────────────────────────────────────────
+
+/// How long a minute of a browser's idle time lasts in these tests: its ten minutes are a second.
+const MINUTE_MS: &str = "100";
+
+/// The connection `browser` as `browser_ready` makes it, its declaration given `more`.
+fn idle_browser_ready(user: &User, more: Value) -> (String, Mcp) {
+    browser_declared(
+        user,
+        "browser",
+        &playwright(PLAYWRIGHT_VERSION),
+        json!({}),
+        &[],
+        more,
+    );
+    let (id, mcp) = signed_up(user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_click": "passes",
+            "browser_navigate": "passes", "browser_close": "passes",
+            "browser_snapshot": "passes", "browser_type": "passes"}}),
+    )
+    .unwrap();
+    restart(user, "browser");
+    (id, mcp)
+}
+
+#[test]
+fn a_browser_with_no_call_for_its_idle_time_stops_while_other_agents_run() {
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", MINUTE_MS);
+    let (id, mcp) = idle_browser_ready(&user, json!({}));
+    // Another session of another project runs all along, as the browser's own does.
+    project(&user, "site");
+    let (other, _other_mcp) = session(&user, "site");
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    eventually("the idle browser stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    eventually("its card folds away", || browsers_of(&user, &id).is_empty());
+    assert!(browser_running(&user).is_none());
+    assert_ne!(agent_state(&user, &id), "ended");
+    assert_ne!(agent_state(&user, &other), "ended");
+}
+
+#[test]
+fn a_short_call_between_two_looks_counts_the_idle_time_again_from_it() {
+    // Ten minutes are three seconds: the call comes at 0.7 of them, between two of the
+    // daemon's looks at its server.
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", "300");
+    let (_, mcp) = idle_browser_ready(&user, json!({}));
+    open_page(&mcp, None);
+    let opened = Instant::now();
+    std::thread::sleep(Duration::from_millis(2_100));
+    click_buy(&mcp);
+    let called = Instant::now();
+    std::thread::sleep(Duration::from_millis(3_600) - opened.elapsed());
+    assert_eq!(
+        connection(&user, "browser")["running"],
+        true,
+        "stopped {:?} after the call",
+        called.elapsed()
+    );
+    eventually("the idle browser stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert!(called.elapsed() >= Duration::from_millis(2_900));
+}
+
+#[test]
+fn a_shown_browser_is_not_stopped_while_shown() {
+    let user = user_with_display()
+        .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000")
+        .with_env("FLOTTILLE_CONNECTION_MINUTE_MS", MINUTE_MS);
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = idle_browser_ready(&user, json!({}));
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    // Twice its idle time with no call: shown, it stays.
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(connection(&user, "browser")["running"], true);
+    assert!(browser_running(&user).is_some());
+    // Hidden, it counts from then.
+    user.call(
+        "connection.show_browser",
+        json!({"name": "browser", "shown": false}),
+    )
+    .unwrap();
+    let hidden = Instant::now();
+    eventually("the hidden browser stops once idle", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert!(hidden.elapsed() >= Duration::from_millis(900));
+}
+
+#[test]
+fn a_browser_stops_when_the_sessions_that_used_it_have_ended() {
+    // The idle time is the default's ten real minutes: only the end stops it.
+    let user = user();
+    let (id, mcp) = idle_browser_ready(&user, json!({}));
+    let (other, other_mcp) = other_session(&user);
+    open_page(&mcp, None);
+    click_buy(&other_mcp);
+    project(&user, "site");
+    let (bystander, _bystander_mcp) = session(&user, "site");
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert_eq!(
+        connection(&user, "browser")["running"],
+        true,
+        "a session that used it still runs"
+    );
+    user.call("agent.stop", json!({"agent": other})).unwrap();
+    eventually("the browser stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert!(browser_running(&user).is_none());
+    assert_ne!(agent_state(&user, &bystander), "ended");
+}
+
+#[test]
+fn the_next_call_after_an_idle_stop_starts_it_again_signed_in_and_says_it_was_stopped() {
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", MINUTE_MS);
+    let (_, mcp) = idle_browser_ready(&user, json!({}));
+    done(login(&mcp));
+    open_page(&mcp, None);
+    eventually("the idle browser stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    let said = open_page(&mcp, None);
+    assert!(
+        said.contains(
+            "Flottille: the browser was stopped after 10 minutes with no call; it started again \
+             on its profile, which keeps its sign-ins"
+        ),
+        "{said}"
+    );
+    let last = last_browser(&user).unwrap();
+    assert_eq!(last["signed_in"], true, "{last}");
+    // Said once.
+    assert!(!click_buy(&mcp).contains("was stopped after"));
+}
+
+#[test]
+fn a_login_that_starts_an_idle_stopped_browser_again_leaves_no_notice() {
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", MINUTE_MS);
+    let (_, mcp) = idle_browser_ready(&user, json!({}));
+    open_page(&mcp, None);
+    eventually("the idle browser stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    // The login starts it again, and is no call to be told so.
+    done(login(&mcp));
+    let said = open_page(&mcp, None);
+    assert!(!said.contains("was stopped after"), "{said}");
+}
+
+#[test]
+fn the_idle_time_set_on_the_connection_is_the_one_used() {
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", MINUTE_MS);
+    let (_, mcp) = idle_browser_ready(&user, json!({"idle_minutes": 30}));
+    assert_eq!(connection(&user, "browser")["idle_minutes"], 30);
+    open_page(&mcp, None);
+    let opened = Instant::now();
+    // Past the default's ten minutes, short of its thirty.
+    std::thread::sleep(Duration::from_millis(1_800));
+    assert_eq!(connection(&user, "browser")["running"], true);
+    eventually("the idle browser stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert!(opened.elapsed() >= Duration::from_millis(2_900));
+    assert!(
+        open_page(&mcp, None).contains("stopped after 30 minutes with no call"),
+        "the time said is the one set"
+    );
+    // Changed, it applies to the browser that runs, which it does not restart.
+    let starts = logged(&user, "browser", "start").len();
+    user.call(
+        "connection.edit",
+        json!({"name": "browser", "idle_minutes": 120}),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(3_500));
+    assert_eq!(connection(&user, "browser")["running"], true);
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    for wrong in [json!(0), json!(121), json!(2.5), json!("ten")] {
+        let refused = user
+            .call(
+                "connection.edit",
+                json!({"name": "browser", "idle_minutes": wrong}),
+            )
+            .unwrap_err();
+        assert!(
+            refused
+                .1
+                .contains("idle_minutes: a number of minutes, 1 to 120"),
+            "{}",
+            refused.1
+        );
+    }
+    // The command line sets it too.
+    let edited = user.run(&["connection", "edit", "browser", "--idle-minutes", "45"]);
+    assert!(
+        edited.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    assert_eq!(connection(&user, "browser")["idle_minutes"], 45);
 }

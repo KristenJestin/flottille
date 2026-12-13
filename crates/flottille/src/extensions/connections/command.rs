@@ -121,6 +121,9 @@ pub struct Given {
     /// The OAuth client id you registered with the server's authorization server, for a URL
     #[arg(long = "client-id", value_name = "ID")]
     client_id: Option<String>,
+    /// How long each of its browsers is kept with no call, in minutes (1 to 120; 10 when not set)
+    #[arg(long = "idle-minutes", value_name = "MINUTES")]
+    idle_minutes: Option<u64>,
 }
 
 fn pairs(given: &[String], what: &str) -> Result<Vec<(String, String)>> {
@@ -198,6 +201,9 @@ fn declared(params: &mut Map<String, Value>, reach: Reach, given: Given) -> Resu
     }
     if let Some(id) = given.client_id {
         params.insert("client_id".into(), json!(id));
+    }
+    if let Some(minutes) = given.idle_minutes {
+        params.insert("idle_minutes".into(), json!(minutes));
     }
     Ok(())
 }
