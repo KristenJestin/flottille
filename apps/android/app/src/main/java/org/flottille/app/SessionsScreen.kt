@@ -70,7 +70,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.ZoneId
+import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Entrance
+import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
@@ -280,13 +282,41 @@ fun SessionsScreen(
     zone: ZoneId,
     now: () -> Long,
     onOpen: (machine: String, agent: String) -> Unit,
+    /** New session; none for a `viewer`, which starts nothing (#1768). */
+    onNew: (() -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     val context = LocalContext.current
     val folds = remember(context) { Folds(context) }
     val tree = tree(view, folds, zone)
     val at = now()
-    Entrance(0, Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
+        if (onNew != null) {
+            Entrance(0) {
+                FButton(
+                    "New session",
+                    onNew,
+                    kind = ButtonKind.Primary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.Lg, vertical = Space.Sm).testTag("new-session"),
+                )
+            }
+        }
+        SessionList(view, zone, at, tree, folds, onOpen, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SessionList(
+    view: PhoneView,
+    zone: ZoneId,
+    at: Long,
+    tree: Tree,
+    folds: Folds,
+    onOpen: (String, String) -> Unit,
+    modifier: Modifier,
+) {
+    val palette = LocalPalette.current
+    Entrance(1, modifier.fillMaxSize()) {
         if (tree.lines.isEmpty() && tree.endedCount == 0) {
             Column(Modifier.fillMaxSize().padding(Space.Xl), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
                 Label("No sessions yet", style = Type.Heading)

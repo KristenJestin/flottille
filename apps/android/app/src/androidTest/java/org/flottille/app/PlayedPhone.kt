@@ -7,12 +7,14 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.flottille.core.HubCard
+import org.flottille.core.NewSession
 import org.flottille.core.OpenedTunnel
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
 import org.flottille.core.Picture
 import org.flottille.core.Reply
+import org.flottille.core.StartChoices
 import org.flottille.core.Tunnel
 import org.flottille.core.TunnelEnd
 
@@ -101,6 +103,11 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
     }
 
     override suspend fun setMode(machine: String, agent: String, mode: String) = Unit
+
+    override suspend fun startChoices(machine: String, project: String): StartChoices =
+        throw PhoneException("no session starts on the played phone")
+
+    override suspend fun start(session: NewSession): String = throw PhoneException("no session starts on the played phone")
 
     override suspend fun stop(machine: String, agent: String) = Unit
 

@@ -113,18 +113,29 @@ fun FButton(
     }
 }
 
-/** A choice among a few (one is chosen): its fill and ring move over [Motion.PANEL] when the choice changes. */
+/**
+ * A choice among a few (one is chosen): its fill and ring move over [Motion.PANEL] when the choice
+ * changes. One that cannot be chosen now fades over [Motion.HOVER] and takes no tap.
+ */
 @Composable
-fun Choice(text: String, chosen: Boolean, onChoose: () -> Unit, modifier: Modifier = Modifier) {
+fun Choice(text: String, chosen: Boolean, onChoose: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val palette = LocalPalette.current
     val fill by animateColorAsState(if (chosen) palette.sel else palette.card, Motion.spec(Motion.PANEL), label = "choice fill")
     val ring by animateColorAsState(if (chosen) palette.acc else palette.line, Motion.spec(Motion.PANEL), label = "choice ring")
+    val enabledAlpha by animateFloatAsState(if (enabled) 1f else 0.45f, Motion.spec(Motion.HOVER), label = "choice enabled")
     Box(
         modifier
+            .alpha(enabledAlpha)
             .background(fill, RoundedCornerShape(10.dp))
             .border(BorderStroke(1.dp, ring), RoundedCornerShape(10.dp))
             .semantics { selected = chosen }
-            .clickable(role = Role.RadioButton, indication = null, interactionSource = remember { MutableInteractionSource() }, onClick = onChoose)
+            .clickable(
+                role = Role.RadioButton,
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+                enabled = enabled,
+                onClick = onChoose,
+            )
             .padding(horizontal = Space.Lg, vertical = Space.Md),
         contentAlignment = Alignment.Center,
     ) {
