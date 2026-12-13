@@ -137,9 +137,14 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             "the period starts after it ends",
         ));
     }
-    let mut rows =
-        daemon.read(|store| store.turn_usage_between(asked.project.as_deref(), since, until))?;
-    let aliases = resolve_aliases(&daemon.read(|store| store.turn_models(ALIASED))?, &mut rows);
+    // The turns and the models their agents recorded, in one access.
+    let (mut rows, models) = daemon.read(|store| {
+        Ok((
+            store.turn_usage_between(asked.project.as_deref(), since, until)?,
+            store.turn_models(ALIASED)?,
+        ))
+    })?;
+    let aliases = resolve_aliases(&models, &mut rows);
     // The workspaces' branches and the merged pull requests are read once for the whole answer.
     let (branches, merged) = daemon.read(|store| {
         Ok((
