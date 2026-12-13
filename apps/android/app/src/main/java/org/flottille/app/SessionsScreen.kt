@@ -85,7 +85,6 @@ import org.flottille.core.SessionRow
 /** A session's mark: the state is the row's mark, so a row never moves when it changes. */
 private enum class Mark(val said: String) { Needs("Needs you"), Running("Running"), Blocked("Blocked"), Rest("Idle"), Ended("Ended") }
 
-private fun SessionRow.ended() = state == "ended" || state == "failed"
 
 private fun SessionRow.mark(): Mark =
     when {
@@ -469,12 +468,14 @@ private fun SessionLine(
     // A folded pilot shows the most urgent of its own state and its led sessions'.
     val mark = if (pilot && !line.open) strongest(listOf(session.mark()) + line.leads.map { it.mark() }) else session.mark()
     // The row says what the session is about, as the window's (#1450); a title the user gave
-    // keeps the first line, and so does a pilot that leads, whose second line sums them up.
-    val said = session.aboutLine(leads = pilot)
+    // keeps the first line, and so does a pilot that leads a live session, whose second line sums
+    // them up. A led session is a line of its pilot's Agents in the window: its own title alone.
+    val ownTitle = line.led || view.leads(session)
+    val said = session.aboutLine(leads = ownTitle)
     val first = FirstLine(said?.line ?: session.title.ifEmpty { "Untitled session" }, said?.free == true)
     // The key never goes on the first line, where it would push the words (#1513): it is the
-    // mono word of the second line, as the window's; a pilot that leads has none.
-    val key = session.subject?.key.orEmpty().takeUnless { pilot }.orEmpty()
+    // mono word of the second line, as the window's; a row that keeps its own title has none.
+    val key = session.subject?.key.orEmpty().takeUnless { ownTitle }.orEmpty()
     val id = "${session.machine}:${session.agent}"
     val connector = palette.line2
     val indent: Dp = if (line.led) 40.dp else 0.dp

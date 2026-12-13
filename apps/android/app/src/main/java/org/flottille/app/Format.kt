@@ -73,8 +73,16 @@ fun SessionRow.aboutLine(leads: Boolean): Subject? = subject?.takeUnless { renam
  */
 fun SessionRow.headerLine(leads: Boolean): String = aboutLine(leads)?.takeUnless { it.free }?.line ?: title
 
-/** Whether [session] leads any other session, on any machine. */
-fun PhoneView.leads(session: SessionRow): Boolean =
-    projects.any { project ->
-        project.sessions.any { it.pilot == session.agent && it.pilotMachine == session.machine && it.agent != session.agent }
-    }
+/** Whether a session has ended: it leaves the live list for the ended group. */
+fun SessionRow.ended() = state == "ended" || state == "failed"
+
+/**
+ * Whether [pilot] leads any session, as the window's `led_by` counts them: a live one, of the
+ * pilot's own project (one of another project sits among that project's rows), on any machine,
+ * never the pilot itself, by its machine and its agent.
+ */
+fun PhoneView.leads(pilot: SessionRow): Boolean {
+    fun same(a: SessionRow, b: SessionRow) = a.machine == b.machine && a.agent == b.agent
+    val home = projects.firstOrNull { project -> project.sessions.any { same(it, pilot) } } ?: return false
+    return home.sessions.any { it.pilot == pilot.agent && it.pilotMachine == pilot.machine && !same(it, pilot) && !it.ended() }
+}
