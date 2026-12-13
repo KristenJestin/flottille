@@ -148,6 +148,31 @@ class SessionsTabTest {
     }
 
     @Test
+    fun the_sessions_keep_their_order_across_refreshes() {
+        // Two sessions started in the same millisecond, on two machines and on one: what breaks
+        // their tie never changes, whatever order the view lists them in.
+        fun view(sessions: List<SessionRow>) = joinedTwo(Project("alpha", sessions))
+        val sessions = listOf(
+            session("a2", 200, machine = "server"),
+            session("a1", 200, machine = "server"),
+            session("b1", 200, machine = "laptop"),
+            session("a0", 100, machine = "server"),
+        )
+        val phone = FakePhone(view(sessions))
+        start(phone)
+        rule.waitForIdle()
+        val first = rows()
+        assertEquals(4, first.size)
+
+        // The view comes again as the sessions report, its rows in another order each time.
+        listOf(sessions.reversed(), sessions.drop(1) + sessions.take(1), sessions.drop(2) + sessions.take(2)).forEachIndexed { refresh, listed ->
+            phone.state.value = view(listed.map { it.copy(last = it.created + refresh + 1) })
+            rule.waitForIdle()
+            assertEquals(first, rows())
+        }
+    }
+
+    @Test
     fun a_project_folds_and_stays_folded() {
         val phone = FakePhone(
             joined(
