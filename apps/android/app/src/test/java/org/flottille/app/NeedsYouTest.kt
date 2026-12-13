@@ -465,6 +465,10 @@ class NeedsYouTest {
         rule.onAllNodesWithText("Show all").assertCountEquals(0)
     }
 
+    private companion object {
+        const val TALL = "w360dp-h2400dp-xhdpi"
+    }
+
     /** The cards of three requests and a question, each held at its own time. */
     private val four = joined(
         requests = listOf(
@@ -477,6 +481,8 @@ class NeedsYouTest {
 
     private val fourInOrder = listOf("needs:request:laptop:2", "needs:request:server:5", "needs:ask:laptop:7", "needs:request:server:4")
 
+    // Tall enough for every card at once: the list composes only what is on screen.
+    @Config(qualifiers = TALL)
     @Test
     fun the_needs_you_cards_keep_their_order_across_refreshes_with_nothing_new() {
         val phone = FakePhone(four)
@@ -497,6 +503,8 @@ class NeedsYouTest {
         }
     }
 
+    // Tall enough for every card at once: the list composes only what is on screen.
+    @Config(qualifiers = TALL)
     @Test
     fun a_new_request_comes_in_at_its_place_the_others_do_not_move() {
         val phone = FakePhone(four)
@@ -517,6 +525,8 @@ class NeedsYouTest {
         )
     }
 
+    // Tall enough for every card at once: the list composes only what is on screen.
+    @Config(qualifiers = TALL)
     @Test
     fun a_refresh_with_nothing_new_rebuilds_no_card() {
         val phone = FakePhone(four)
