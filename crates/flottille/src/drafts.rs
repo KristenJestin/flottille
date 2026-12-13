@@ -289,7 +289,7 @@ pub async fn answer(
     params: Value,
 ) -> Result<Value, Failure> {
     let method = method.to_owned();
-    tokio::task::spawn_blocking(move || call(&daemon, &method, params))
+    crate::timings::spawn_blocking(move || call(&daemon, &method, params))
         .await
         .map_err(|e| Failure::new("unavailable", format!("a draft was not answered: {e}")))?
 }

@@ -1041,6 +1041,24 @@ fn desktop_update(user: &User, from: &str, to: &str) {
     std::fs::remove_dir_all(user.path(&format!("home/.local/share/desk/versions/{from}"))).unwrap();
 }
 
+/// What a desktop's update that changes the git settings does: [`desktop_update`], the new
+/// version's settings saying another name.
+fn desktop_update_saying(user: &User, from: &str, to: &str, name: &str) {
+    desktop_update(user, from, to);
+    std::fs::write(
+        desktop_version_file(user, to),
+        format!("[user]\n\tname = {name}\n"),
+    )
+    .unwrap();
+}
+
+/// Where the desktop's version `hash` holds the git settings.
+fn desktop_version_file(user: &User, hash: &str) -> PathBuf {
+    user.path(&format!(
+        "home/.local/share/desk/versions/{hash}/config/.config/git/config"
+    ))
+}
+
 #[test]
 fn a_git_config_symlink_retargeted_by_an_update_does_not_refuse_the_push() {
     if skipped_without_user_namespaces() {
@@ -1074,6 +1092,70 @@ fn the_daemon_s_restart_reads_the_git_config_again() {
 
     // The next update is read again too: the restart started from the version of then.
     desktop_update(&user, "bbb", "ccc");
+    let (lent, warnings) = lent(&user);
+    assert!(lent, "{warnings}");
+}
+
+#[test]
+fn a_git_config_that_is_a_link_moved_to_a_new_version_folder_lets_the_push_go() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    assert!(lent(&user).0, "{}", lent(&user).1);
+
+    // The update changes the settings: no copy taken at the start holds the same.
+    desktop_update_saying(&user, "aaa", "bbb", "Changed");
+
+    let (lent, warnings) = lent(&user);
+    assert!(lent, "{warnings}");
+}
+
+#[test]
+fn a_git_config_replaced_by_another_file_is_still_refused() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    assert!(lent(&user).0, "{}", lent(&user).1);
+
+    // The link moved to a file out of the desktop's folder, which a run can write.
+    let planted = user.path("home/planted/config");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    std::fs::write(&planted, "[core]\n\tsshCommand = ./run-me\n").unwrap();
+    let link = user.path("home/.config/git/config");
+    let new = user.path("home/.config/git/config.new");
+    std::os::unix::fs::symlink(&planted, &new).unwrap();
+    std::fs::rename(&new, &link).unwrap();
+    let (lent_to_a_planted_file, warnings) = lent(&user);
+    assert!(!lent_to_a_planted_file, "{warnings}");
+    assert!(warnings.contains(".config/git/config"), "{warnings}");
+
+    // The link replaced by a file of its own, saying another thing.
+    std::fs::remove_file(&link).unwrap();
+    std::fs::write(&link, "[core]\n\tsshCommand = ./run-me\n").unwrap();
+    let (lent_to_a_file, warnings) = lent(&user);
+    assert!(!lent_to_a_file, "{warnings}");
+}
+
+#[test]
+fn after_a_daemon_restart_the_push_goes() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    desktop_update_saying(&user, "aaa", "bbb", "Second");
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    started(&user);
+    let (lent_after_restart, warnings) = lent(&user);
+    assert!(lent_after_restart, "{warnings}");
+
+    // And the next update that changes the settings, after the restart.
+    desktop_update_saying(&user, "bbb", "ccc", "Third");
     let (lent, warnings) = lent(&user);
     assert!(lent, "{warnings}");
 }
@@ -1139,4 +1221,143 @@ fn a_moved_config_with_an_include_changed_since_the_start_is_refused_by_the_daem
     let (lent, warnings) = lent(&user);
     assert!(!lent, "{warnings}");
     assert!(warnings.contains("included.gitconfig"), "{warnings}");
+}
+
+/// What the run of `python3 fetch.py` answers: a `git fetch` over SSH from the workspace, through
+/// [`FAKE_SSH`] judging `judged` as `ssh` judges a file its settings include.
+fn fetch_judging(mcp: &Mcp, place: &Path, judged: &Path) -> String {
+    std::fs::write(place.join("fake_ssh.py"), FAKE_SSH).unwrap();
+    std::fs::write(
+        place.join("fetch.py"),
+        format!(
+            "import os, shlex, subprocess, sys\n\
+             ssh = 'python3 ' + shlex.quote(os.path.abspath('fake_ssh.py')) + ' -- ' + \
+             shlex.quote({judged})\n\
+             env = dict(os.environ, GIT_SSH_COMMAND=ssh, GIT_SSH_VARIANT='simple')\n\
+             sys.exit(subprocess.run(['git', 'fetch', 'ssh://example.test/nowhere.git',\n\
+             \x20   'refs/heads/shared'], env=env).returncode)\n",
+            judged = py(judged),
+        ),
+    )
+    .unwrap();
+    mcp.call("run", json!({"line": "python3 fetch.py", "timeout": 60}))
+        .text
+}
+
+/// A file the user's ssh settings include that its group may write: `ssh` refuses it, in a run
+/// as outside.
+fn group_writable_include(user: &User) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = user.path("home/.ssh/extra.conf");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664)).unwrap();
+    file
+}
+
+#[test]
+fn a_fetch_over_ssh_refused_in_a_run_names_the_file_its_owner_and_mode() {
+    // ssh's own words name the file and no more: the run's result says who owns it, its mode and
+    // what to fix (#1750).
+    let user = User::with_fake_agent().with_allowing_judge();
+    let file = group_writable_include(&user);
+    let (mcp, place) = session(&user);
+
+    let said = fetch_judging(&mcp, &place, &file);
+
+    assert!(said.contains("Bad owner or permissions"), "{said}");
+    assert!(
+        said.contains(&format!("flottille: ssh refused {}", file.display())),
+        "{said}"
+    );
+    assert!(said.contains("owned by you (uid"), "{said}");
+    assert!(said.contains("mode 664"), "{said}");
+    assert!(
+        said.contains(&format!("chmod go-w {}", file.display())),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_root_owned_file_a_run_s_ssh_refuses_is_said_as_the_run_sees_it() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    // The machine's own configuration is root's and given to no run (ssh never judges it): a
+    // file a run sees as nobody's, said so, with root's on the machine, and what to do (#1750).
+    let config = Path::new("/etc/ssh/ssh_config");
+    if !std::fs::metadata(config).is_ok_and(|m| m.is_file()) {
+        eprintln!("skipped: no /etc/ssh/ssh_config on this machine");
+        return;
+    }
+    let user = User::with_fake_agent().with_allowing_judge();
+    let (mcp, place) = session(&user);
+
+    let said = fetch_judging(&mcp, &place, config);
+
+    assert!(
+        said.contains("flottille: ssh refused /etc/ssh/ssh_config"),
+        "{said}"
+    );
+    assert!(
+        said.contains("On this machine it is owned by root"),
+        "{said}"
+    );
+    assert!(said.contains("sees it owned by nobody (uid"), "{said}");
+    assert!(said.contains("include it from one of them"), "{said}");
+}
+
+#[test]
+fn a_refusal_a_run_writes_of_a_file_ssh_does_not_read_says_nothing_of_it() {
+    // The run's output is the run's: a line in ssh's words naming a file ssh reads nowhere, or
+    // one in a runtime folder the run is kept from, is not looked at, and leaves doctor's last
+    // refusal as it was (#1750).
+    let user = User::with_fake_agent().with_allowing_judge();
+    let file = group_writable_include(&user);
+    let (mcp, place) = session(&user);
+    fetch_judging(&mcp, &place, &file);
+    let runtime = user.path("runtime");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(runtime.join("secret"), "").unwrap();
+    std::fs::write(
+        place.join("spoof.py"),
+        format!(
+            "print('Bad owner or permissions on /etc/hostname')\n\
+             print('Bad owner or permissions on ' + {runtime} + '/secret')\n",
+            runtime = py(&runtime),
+        ),
+    )
+    .unwrap();
+
+    let said = mcp
+        .call("run", json!({"line": "python3 spoof.py", "timeout": 60}))
+        .text;
+    let (_, warnings) = lent(&user);
+
+    assert!(
+        said.contains("Bad owner or permissions on /etc/hostname"),
+        "{said}"
+    );
+    assert!(!said.contains("flottille: ssh refused"), "{said}");
+    assert!(
+        warnings.contains(&format!("a run's ssh refused {}", file.display())),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("/etc/hostname"), "{warnings}");
+}
+
+#[test]
+fn doctor_names_the_file_a_run_s_ssh_refused() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    let file = group_writable_include(&user);
+    let (mcp, place) = session(&user);
+    fetch_judging(&mcp, &place, &file);
+
+    let (_, warnings) = lent(&user);
+
+    assert!(
+        warnings.contains(&format!("a run's ssh refused {}", file.display())),
+        "{warnings}"
+    );
+    assert!(warnings.contains("mode 664"), "{warnings}");
 }

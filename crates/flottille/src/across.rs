@@ -2994,7 +2994,7 @@ async fn session_call(
         .ok_or_else(|| "the call's arguments are not a JSON object".to_owned())?;
     let members = {
         let remote = remote.clone();
-        tokio::task::spawn_blocking(move || remote.members())
+        crate::timings::spawn_blocking(move || remote.members())
             .await
             .map_err(|_| Refused::Now("the member list could not be read".to_owned()))?
             .map_err(Refused::Now)?

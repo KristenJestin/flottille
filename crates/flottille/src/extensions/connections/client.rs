@@ -1025,7 +1025,7 @@ impl SecretsPipe {
         let path = self.0.clone();
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = done.clone();
-        tokio::task::spawn_blocking(move || {
+        crate::timings::spawn_blocking(move || {
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
             let deadline = Instant::now() + START_LIMIT;
@@ -3346,7 +3346,7 @@ async fn refreshed(
     }
     // A tab's place among the pages, and its picture made small with its size.
     type Shot = (usize, (String, (u32, u32)));
-    let shots: Vec<Shot> = tokio::task::spawn_blocking(move || {
+    let shots: Vec<Shot> = crate::timings::spawn_blocking(move || {
         use base64::Engine as _;
         shots
             .into_iter()
@@ -3373,7 +3373,7 @@ async fn refreshed(
     });
     // Decoded and made small off the daemon's threads: 20 to 35 ms for a real page.
     let picture = match picture {
-        Some(bytes) => tokio::task::spawn_blocking(move || thumbnail(&bytes))
+        Some(bytes) => crate::timings::spawn_blocking(move || thumbnail(&bytes))
             .await
             .ok()
             .flatten(),

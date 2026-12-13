@@ -578,7 +578,7 @@ pub struct Judged {
 
 /// Judges a push from the repository at `folder`, the files as they are now.
 pub async fn judged(folder: &Path) -> Judged {
-    let unlent = tokio::task::spawn_blocking(unlent)
+    let unlent = crate::timings::spawn_blocking(unlent)
         .await
         .unwrap_or_else(|_| Some("the judgement of what ssh reads failed".into()));
     let ssh = match unlent {
@@ -861,17 +861,17 @@ fn shared_folders(
 
 /// The folders kept read-only at the daemon's start for `setting`, which a settings file that
 /// leads elsewhere later is judged by: **the folders that hold a link on the way to it**, so no
-/// run re-points one, and **the folder that holds the versions**: the one above the folder of the
-/// file it leads to (`versions/` of `versions/<n>/git-config`), the nearest that holds the versions
-/// a dotfiles manager makes beside the one in use, so a new one is under a folder no run could
-/// write since the daemon's start; and the one above that (`dots/` of `dots/versions/`) when it
-/// can be kept, where a manager stages a version before moving it in: a version a run made there,
-/// and still holds open, would be moved in as the manager's. Not one higher: the less is
-/// read-only to the runs, the less is taken from them. Where the folder above cannot be kept, the
-/// folder of the versions is the manager's own. Nothing is kept for settings with a link no
-/// folder can hold. Where the folder of the versions cannot be kept ([`keepable`]: the home, a
-/// shared folder, a project's or its workspaces', or one holding them), nothing is kept and the
-/// error says why, which a relink is refused with; a file root's alone needs no folder kept.
+/// run re-points one, and **the dotfiles manager's own folder**: the highest that can be kept
+/// over the one above the folder of the file it leads to (`dots/` of `dots/versions/<n>/git-config`,
+/// `desk/` of `desk/versions/<hash>/config/.config/git/config`, below a folder every program
+/// shares or the home). It holds the versions the manager makes beside the one in use, however
+/// deep it puts the file in each, so a new one is under a folder no run could write since the
+/// daemon's start; and where it stages a version before moving it in: a version a run made there,
+/// and still holds open, would be moved in as the manager's. Nothing is kept for settings with a
+/// link no folder can hold. Where the folder above the file's cannot be kept ([`keepable`]: the
+/// home, a shared folder, a project's or its workspaces', or one holding them), nothing is kept
+/// and the error says why, which a relink is refused with; a file root's alone needs no folder
+/// kept.
 fn keep_for(setting: &Setting, shared: &Shared) -> Result<Vec<PathBuf>, String> {
     let links = links_on_the_way(&setting.named)?;
     // A link in a folder that cannot be kept (the home, a shared folder) is one a run can replace:
@@ -890,12 +890,14 @@ fn keep_for(setting: &Setting, shared: &Shared) -> Result<Vec<PathBuf>, String> 
         .collect();
     match setting.file.parent().and_then(Path::parent) {
         Some(versions) if root_only(versions) => {}
-        // The folder above too where it can be kept: the manager's own, where it may stage a
-        // version before moving it in among the others, so that no run made the file it moves.
+        // Up to the highest folder that can be kept: the manager's own, which holds its versions
+        // however deep it puts the file in one, and where it may stage a version before moving it
+        // in among the others, so that no run made the file it moves.
         Some(versions) if keepable(versions, shared) => kept.push(
             versions
-                .parent()
-                .filter(|above| keepable(above, shared))
+                .ancestors()
+                .take_while(|folder| keepable(folder, shared))
+                .last()
                 .unwrap_or(versions)
                 .to_owned(),
         ),
@@ -958,7 +960,7 @@ fn linked_elsewhere(file: &Path) -> Option<String> {
 /// leads somewhere else than where it did (a dotfiles update moved its link to a new version
 /// folder) is accepted only if **both** hold: every link on the way to it is in a folder kept
 /// read-only since the start (or root's), and **the file itself lies under a folder kept since the
-/// start** (`keep_for`: the one above the version in use) or root's, with no other hard link, so no
+/// start** (`keep_for`: the manager's own folder) or root's, with no other hard link, so no
 /// command has been able to write it since it was made. It is then kept read-only for the commands
 /// started from now on, its identity the one recorded. Not so (no link at all: a file replaced in
 /// its own folder, which a run can write; a link or a file where a run can write): refused, saying
@@ -2123,6 +2125,20 @@ mod tests {
         let mut kept = keep_for(&setting, &shared).unwrap();
         kept.sort();
         assert_eq!(kept, [home.join("gitlink"), home.join("projects/dotfiles")]);
+    }
+
+    #[test]
+    fn the_folder_of_a_manager_that_copies_the_home_in_each_version_is_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let shared = shared_folders(&home, Some(&home), &no_vars, &[]);
+        // A manager that keeps a copy of the home in each version, `~/.config/git/config` a link
+        // into the one in use: the next version is in the manager's folder, not in this one's.
+        let desk = home.join(".local/share/desk");
+        let setting = linked(&home, &desk.join("versions/aaa/config/.config/git/config"));
+        let mut kept = keep_for(&setting, &shared).unwrap();
+        kept.sort();
+        assert_eq!(kept, [home.join(".local/share/desk"), home.join("gitlink")]);
     }
 
     #[test]

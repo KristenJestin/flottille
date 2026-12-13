@@ -151,7 +151,7 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     // now: what waited before the daemon started is not rung again.
     let ringing = daemon.live();
     let kept = daemon.clone();
-    let _ = tokio::task::spawn_blocking(move || keep(&kept)).await;
+    let _ = crate::timings::spawn_blocking(move || keep(&kept)).await;
     if let Some(ringing) = ringing {
         let last = daemon
             .read(|store| store.last_notification())
@@ -177,7 +177,7 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
         };
         if wakes {
             let kept = daemon.clone();
-            let _ = tokio::task::spawn_blocking(move || keep(&kept)).await;
+            let _ = crate::timings::spawn_blocking(move || keep(&kept)).await;
         }
     }
 }

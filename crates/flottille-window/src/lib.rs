@@ -83,6 +83,7 @@ pub mod steps;
 mod stream_markdown;
 pub mod subscriptions;
 pub mod tasks;
+pub mod teardown;
 pub mod text_viewer;
 pub mod timings;
 pub mod to_end;

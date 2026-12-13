@@ -638,8 +638,11 @@ pub(crate) fn models_version(check: &Check) -> Option<String> {
 /// whether they were read from the version of the provider there is now.
 pub(crate) fn last_models(daemon: &Daemon, check: &Check) -> Option<(Vec<Value>, bool)> {
     let (version, models) = daemon
-        .read(|store| store.provider_models(check.provider.name))
-        .ok()??;
+        .provider_models
+        .lock()
+        .unwrap()
+        .get(check.provider.name)
+        .cloned()?;
     let current = version == models_version(check);
     Some((models.as_array().cloned().unwrap_or_default(), current))
 }
@@ -994,8 +997,17 @@ pub fn learn(
     let models = Value::Array(models);
     let changed = last_models(daemon, &check)
         .is_none_or(|(kept, current)| !current || Value::Array(kept) != models);
-    let _ =
-        daemon.read(|store| store.set_provider_models(provider.name, version.as_deref(), &models));
+    // Kept in memory under the store's lock: two sessions learning at once leave the same list in
+    // both.
+    let _ = daemon.read(|store| {
+        store.set_provider_models(provider.name, version.as_deref(), &models)?;
+        daemon
+            .provider_models
+            .lock()
+            .unwrap()
+            .insert(provider.name.to_owned(), (version, models.clone()));
+        Ok(())
+    });
     // The window reads the models again: a session that fails right after its start says
     // nothing else, and its picker would offer a list the agent no longer has.
     if changed {
@@ -1383,7 +1395,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 .map(|name| projects::load_project(&daemon, &name))
                 .transpose()?;
             // `--version` may take seconds: off the daemon's workers.
-            tokio::task::spawn_blocking(move || list(&daemon, project.as_ref()))
+            crate::timings::spawn_blocking(move || list(&daemon, project.as_ref()))
                 .await
                 .map_err(|e| Failure::new("unavailable", e.to_string()))?
         }
@@ -2124,6 +2136,35 @@ fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1745: the models a provider's agents listed last are known from the daemon's start, so
+    /// that naming a model, or opening Settings, never waits for the store.
+    #[test]
+    fn the_models_a_provider_listed_are_read_without_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            runtime: dir.path().join("runtime"),
+            state: dir.path().join("state"),
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        let store = flottille_core::store::Store::open_in_memory().unwrap();
+        let models = json!([{"id": "haiku", "name": "Haiku"}]);
+        store
+            .set_provider_models("claude", Some("override; keys "), &models)
+            .unwrap();
+        let projects = crate::projects::Projects::open(&paths).unwrap();
+        let daemon = Daemon::new(&paths, store, projects, 0, None);
+        let check = Check::of(get("claude").unwrap(), &Settings::default(), Version::Skip);
+
+        let (last, accesses) =
+            crate::tree::tests::store_accesses(&daemon, || last_models(&daemon, &check));
+        assert_eq!(
+            last.map(|(listed, _)| listed),
+            Some(vec![models[0].clone()])
+        );
+        assert_eq!(accesses, 0);
+    }
 
     fn short(tools: Vec<String>) -> Vec<String> {
         tools

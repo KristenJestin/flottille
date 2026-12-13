@@ -323,6 +323,27 @@ fn a_session_with_an_open_browser_shows_it_in_its_rail(cx: &mut TestAppContext) 
     assert!(!present(cx, "rail-browser"));
 }
 
+/// A heading's fold chevron is drawn, in the kit's faint ink: an icon with no ink of its own is
+/// not drawn at all, and left the title after an empty gap (#1759).
+#[gpui_kit::test]
+fn the_rail_s_browser_heading_draws_its_chevron(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    open_page(&mcp);
+    until(&shell, cx, "the rail has the browser's card", |cx| {
+        !cards(&shown, cx).is_empty()
+    });
+    settle(cx);
+    let faint = cx.update(|_, cx| gpui_design_system::palette(cx).faint);
+    assert_eq!(
+        gpui_design_system::seen::colour("rail-browser-heading-chevron"),
+        Some(faint),
+        "the chevron has its ink"
+    );
+}
+
 #[gpui_kit::test]
 fn its_sidebar_row_has_a_browser_mark_while_it_is_open(cx: &mut TestAppContext) {
     let (user, _wayland) = user();

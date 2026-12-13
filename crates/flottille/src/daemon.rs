@@ -394,6 +394,10 @@ pub struct Daemon {
     pub judge_chose_none: Lock<Option<bool>>,
     /// Where each agent's compaction by Flottille stands.
     pub compactions: crate::compaction::Live,
+    /// The models each provider's agents listed last, with the version they were read from: the
+    /// store's `provider_models`, read once at the start and kept with each list written since
+    /// (`providers::learn`), so that naming a model never waits for the store.
+    pub provider_models: Lock<HashMap<String, (Option<String>, Value)>>,
     /// The connections of all machines as last given to agents
     /// (`extensions::shared_connections_changed`).
     pub shared_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,
@@ -558,6 +562,10 @@ impl Daemon {
         port: u16,
         bus: Option<broadcast::Sender<Event>>,
     ) -> Daemon {
+        let provider_models = store.all_provider_models().unwrap_or_else(|error| {
+            eprintln!("flottille daemon: reading the providers' models: {error}");
+            HashMap::new()
+        });
         Daemon {
             paths: paths.clone(),
             started: Instant::now(),
@@ -586,6 +594,7 @@ impl Daemon {
             incidents: crate::incidents::Incidents::default(),
             judge_chose_none: Lock::named("judge_chose_none", None),
             compactions: crate::compaction::Live::default(),
+            provider_models: Lock::named("provider_models", provider_models),
             shared_connections: std::sync::Mutex::new(extensions::shared_connection_names(paths)),
             launching: Lock::named("launching", HashMap::new()),
             opening: Lock::named("opening", HashSet::new()),
@@ -949,12 +958,12 @@ async fn serve(
     projects::migrate_files(&daemon);
     // The drafts whose session or project went while no daemon ran, and their pictures.
     let sweeping = daemon.clone();
-    let _ = tokio::task::spawn_blocking(move || crate::drafts::sweep_orphans(&sweeping)).await;
+    let _ = crate::timings::spawn_blocking(move || crate::drafts::sweep_orphans(&sweeping)).await;
     // Before the agents' tools are served: a call would start a connection's server.
     extensions::close_left_at_start(&daemon).await;
     let picking = daemon.clone();
     // Files written: off the daemon's workers.
-    let _ = tokio::task::spawn_blocking(move || providers::pick_judge(&picking)).await;
+    let _ = crate::timings::spawn_blocking(move || providers::pick_judge(&picking)).await;
     tokio::spawn(mcp::serve(
         daemon.clone(),
         tools,
@@ -1681,18 +1690,16 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
 }
 
 fn status(daemon: &Daemon) -> flottille_core::Result<Value> {
-    use flottille_core::agent::AgentState;
-    let agents = daemon.read(Store::agents)?;
-    let count = |states: &[AgentState]| agents.iter().filter(|a| states.contains(&a.state)).count();
+    let (running, failed) = daemon.read(Store::running_and_failed)?;
     Ok(json!({
         "version": VERSION,
         "protocol": PROTOCOL,
         "pid": std::process::id(),
         "uptime_s": daemon.started.elapsed().as_secs(),
         "agents": {
-            "running": count(&[AgentState::Starting, AgentState::Working]),
+            "running": running,
             "waiting_for_user": approvals::waiting_for_user(daemon)?,
-            "failed": count(&[AgentState::Failed]),
+            "failed": failed,
         },
         "sandbox": crate::mounts::sandbox(),
     }))
@@ -2011,5 +2018,70 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(stored_texts(&daemon, "a"), ["the last word"]);
+    }
+
+    /// `daemon.status` (#1745), which the window asks every 15 s: 1,000 ended agents beside the
+    /// live ones, a request the user holds and roots asking the user, all counted in a bounded
+    /// number of store accesses, not one or more per agent, request or question.
+    #[test]
+    fn daemon_status_makes_a_bounded_number_of_store_calls_with_1000_ended_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path(), false);
+        daemon
+            .write(|store| {
+                let mut add =
+                    |agent: Agent| store.create_agent(&agent, ("agent.created", json!({})));
+                for n in 0..1_000 {
+                    add(Agent {
+                        state: AgentState::Ended,
+                        ..an_agent(&format!("e{n:04}"))
+                    })?;
+                }
+                add(Agent {
+                    state: AgentState::Failed,
+                    ..an_agent("f")
+                })?;
+                for id in ["w1", "w2", "w3"] {
+                    add(Agent {
+                        state: AgentState::Idle,
+                        waiting_on_answer: true,
+                        ..an_agent(id)
+                    })?;
+                }
+                // A led root whose question went to its pilot: no wait of the user's.
+                add(Agent {
+                    state: AgentState::Idle,
+                    waiting_on_answer: true,
+                    ..an_agent("p")
+                })?;
+                add(Agent {
+                    state: AgentState::Working,
+                    ..an_agent("r")
+                })?;
+                add(Agent {
+                    state: AgentState::Working,
+                    role: "worker".into(),
+                    parent: Some("r".into()),
+                    depth: 1,
+                    ..an_agent("c")
+                })?;
+                store.append_agent_event("p", "agent.asked", json!({"to": "pilot"}), false)?;
+                store.ask(&approvals::tests::a_first_message("c", "w1", "toolu_01"))?;
+                Ok(((), None::<Event>))
+            })
+            .unwrap();
+
+        let began = std::time::Instant::now();
+        let (status, accesses) =
+            crate::tree::tests::store_accesses(&daemon, || status(&daemon).unwrap());
+        println!(
+            "daemon.status: {accesses} store accesses, {:.1} ms",
+            began.elapsed().as_secs_f64() * 1000.0
+        );
+        assert_eq!(
+            status["agents"],
+            json!({"running": 3, "waiting_for_user": 4, "failed": 1})
+        );
+        assert!(accesses <= 2, "{accesses} store accesses");
     }
 }

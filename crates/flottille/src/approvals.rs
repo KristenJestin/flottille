@@ -258,6 +258,10 @@ struct Approve {
     /// For a workspace's removal: removed even with what would be lost.
     #[serde(default)]
     discard: bool,
+    /// For a workspace's removal: the labels of the teardown steps to run, in place of those the
+    /// card checked.
+    #[serde(default)]
+    steps: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -289,11 +293,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;
-            decide(&daemon, asked.number, Decision::Once, asked.discard).await
+            decide_steps(&daemon, asked.number, asked.discard, asked.steps).await
         }
         "approval.deny" => {
             let asked: Deny = serde_json::from_value(params)?;
-            decide(&daemon, asked.number, Decision::Deny, false).await
+            decide(&daemon, asked.number, Decision::Deny, false, None).await
         }
         method => Err(Failure::new(
             "unknown-method",
@@ -302,10 +306,56 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     }
 }
 
+/// The user's approval, `steps` choosing the teardown steps of a workspace's removal: refused
+/// for any other request, and for a label the workspace has no step for, before anything is
+/// decided.
+async fn decide_steps(
+    daemon: &Arc<Daemon>,
+    number: u64,
+    discard: bool,
+    steps: Option<Vec<String>>,
+) -> Answer {
+    let Some(steps) = steps else {
+        return decide(daemon, number, Decision::Once, discard, None).await;
+    };
+    let request = daemon
+        .read(|store| store.request(number))?
+        .ok_or_else(|| Failure::new("not-found", format!("there is no request #{number}")))?;
+    if request.state != RequestState::Pending {
+        return Err(already(&request));
+    }
+    if !removes_a_workspace(&request) {
+        return Err(Failure::refused(format!(
+            "steps answer only a request that removes a workspace, and request #{number} ({}) \
+             removes none: approve it without steps",
+            request.tool
+        )));
+    }
+    let agent = daemon
+        .read(|store| store.agent(&request.agent))?
+        .ok_or_else(|| Failure::new("not-found", "the agent that asked no longer exists"))?;
+    let name = request.arguments["name"]
+        .as_str()
+        .map(str::to_owned)
+        .or(agent.workspace.clone());
+    if let Some(name) = name
+        && let Some(workspace) = daemon.read(|store| store.workspace(&agent.project, &name))?
+    {
+        crate::workspaces::chosen_teardown(&workspace, Some(&steps))?;
+    }
+    decide(daemon, number, Decision::Once, discard, Some(steps)).await
+}
+
 /// The user's decision: refused for a request they do not hold, and one already decided. A denial is answered to the agent now; an allowed
 /// request is performed in the background, and the user is answered once it is decided. `discard`
 /// answers only a workspace's removal.
-async fn decide(daemon: &Arc<Daemon>, number: u64, decision: Decision, discard: bool) -> Answer {
+async fn decide(
+    daemon: &Arc<Daemon>,
+    number: u64,
+    decision: Decision,
+    discard: bool,
+    steps: Option<Vec<String>>,
+) -> Answer {
     let request = daemon
         .read(|store| store.request(number))?
         .ok_or_else(|| Failure::new("not-found", format!("there is no request #{number}")))?;
@@ -344,6 +394,15 @@ async fn decide(daemon: &Arc<Daemon>, number: u64, decision: Decision, discard: 
             .read(|store| store.request(number))?
             .unwrap_or(request);
         return Err(already(&request));
+    };
+    // The steps the user chose are those the removal runs, whatever the agent asked.
+    let request = match steps {
+        Some(steps) => {
+            let mut request = request;
+            request.arguments["steps"] = json!(steps);
+            request
+        }
+        None => request,
     };
     // Another machine's launch: its answer is for no agent of this machine.
     if let Some(launch) = crate::launches::held_by_request(daemon, number) {
@@ -705,25 +764,28 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
 /// roots whose question waits for the user's answer (a child waits on its parent, never on the
 /// user).
 pub fn waiting_for_user(daemon: &Daemon) -> flottille_core::Result<usize> {
-    let mut agents: Vec<String> = daemon
-        .read(|store| store.pending_requests(approval::USER))?
-        .into_iter()
-        .map(|request| tree::root_of(daemon, &request.agent))
-        .collect();
-    agents.extend(
-        daemon
-            .read(|store| store.agents())?
+    // One access, over the live agents only: the window asks it with `daemon.status` every 15 s.
+    daemon.read(|store| {
+        let mut agents: Vec<String> = store
+            .pending_requests(approval::USER)?
             .into_iter()
-            .filter(|agent| tree::asks_the_user(daemon, agent))
-            .map(|agent| agent.id),
-    );
-    agents.sort();
-    agents.dedup();
-    Ok(agents.len())
+            .map(|request| tree::root_in(store, &request.agent))
+            .collect();
+        agents.extend(
+            store
+                .live_agents()?
+                .into_iter()
+                .filter(|agent| tree::asks_the_user_in(store, agent))
+                .map(|agent| agent.id),
+        );
+        agents.sort();
+        agents.dedup();
+        Ok(agents.len())
+    })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 
@@ -770,7 +832,7 @@ mod tests {
         }
     }
 
-    fn a_first_message(writer: &str, session: &str, key: &str) -> Request {
+    pub(crate) fn a_first_message(writer: &str, session: &str, key: &str) -> Request {
         Request {
             number: 0,
             agent: writer.into(),

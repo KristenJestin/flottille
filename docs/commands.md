@@ -205,7 +205,11 @@ replaced while it goes on), more than 64 root-owned files included, a root-owned
 configuration includes from outside `~/.ssh` (which no start looks at, and doctor reads through
 no link, so that no run steers what the daemon reads: copy it into `~/.ssh`), more than 1024
 paths named by the patterns of the includes, and more than 256 files included when one past that
-is root's. Two
+is root's. When a run's `ssh` still refuses a file (`Bad owner or permissions on <file>`), Flottille
+adds a line to the run's output, and `flottille doctor` repeats the last one: the file, its owner
+and mode on the machine and as a run started now sees it, why `ssh` refuses it (its mode, its
+owner, the copies that failed, a file replaced while the run went on, one the settings do not
+include) and what to fix (#1750). Two
 other ways were weighed and set aside. Mapping root into the namespace too needs a setuid helper
 (`newuidmap`), which an unprivileged daemon does not have. Running a run's fetches outside the
 sandbox, as the push the gate let through, would read the repository's settings, which the run

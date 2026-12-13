@@ -1069,3 +1069,64 @@ fn moving_a_task_judges_its_ready_and_url_commands_again() {
         "{reasons}"
     );
 }
+
+/// The machine's services a task can need.
+fn services(user: &User, names: &[&str]) {
+    for name in names {
+        user.call("service.add", json!({"name": name, "line": "true"}))
+            .unwrap();
+    }
+}
+
+#[test]
+fn an_edit_of_a_task_s_needs_changes_them() {
+    let user = user();
+    project(&user);
+    services(&user, &["db"]);
+    let (_, mcp) = root(&user);
+    let number = held(mcp.call(
+        "tasks",
+        json!({"action": "add", "name": "test", "line": "./say.sh"}),
+    ));
+    approve(&user, number);
+
+    let number = held(mcp.call(
+        "tasks",
+        json!({"action": "edit", "name": "test", "needs": ["db"]}),
+    ));
+    let says = request(&user, number)["says"].to_string();
+    let delivered = approve(&user, number);
+
+    assert!(says.contains("needs the services db"), "{says}");
+    assert!(file(&user).contains(r#"needs = ["db"]"#), "{}", file(&user));
+    assert!(
+        delivered.body.contains("needs the services db"),
+        "{}",
+        delivered.body
+    );
+}
+
+#[test]
+fn an_add_with_needs_writes_them() {
+    let user = user();
+    project(&user);
+    services(&user, &["db", "cache"]);
+    let (_, mcp) = root(&user);
+
+    let number = held(mcp.call(
+        "tasks",
+        json!({"action": "add", "name": "test", "line": "./say.sh", "needs": ["db", "cache"]}),
+    ));
+    let delivered = approve(&user, number);
+
+    assert!(
+        file(&user).contains(r#"needs = ["db", "cache"]"#),
+        "{}",
+        file(&user)
+    );
+    assert!(
+        delivered.body.contains("needs the services db, cache"),
+        "{}",
+        delivered.body
+    );
+}

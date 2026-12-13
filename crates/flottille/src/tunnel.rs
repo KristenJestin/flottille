@@ -754,7 +754,7 @@ pub(crate) async fn connection(
     let target = match served.target.clone() {
         Target::Run { pid, url } => {
             let target =
-                tokio::task::spawn_blocking(move || reached(pid, url.as_deref()).target(port))
+                crate::timings::spawn_blocking(move || reached(pid, url.as_deref()).target(port))
                     .await
                     .ok()
                     .flatten();

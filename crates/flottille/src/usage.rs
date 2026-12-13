@@ -137,8 +137,14 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             "the period starts after it ends",
         ));
     }
-    let rows =
-        daemon.read(|store| store.turn_usage_between(asked.project.as_deref(), since, until))?;
+    // The turns and the models their agents recorded, in one access.
+    let (mut rows, models) = daemon.read(|store| {
+        Ok((
+            store.turn_usage_between(asked.project.as_deref(), since, until)?,
+            store.turn_models(ALIASED)?,
+        ))
+    })?;
+    let aliases = resolve_aliases(&models, &mut rows);
     // The workspaces' branches and the merged pull requests are read once for the whole answer.
     let (branches, merged) = daemon.read(|store| {
         Ok((
@@ -187,13 +193,11 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
                 *title = row.title.as_deref();
             }
         }
+        let sessions: Vec<String> = then.keys().map(|session| (*session).to_owned()).collect();
+        let now = daemon.read(|store| store.agent_titles(&sessions))?;
         then.into_iter()
             .map(|(session, then)| {
-                let now = daemon
-                    .read(|store| store.agent(session))
-                    .ok()
-                    .flatten()
-                    .and_then(|agent| agent.title);
+                let now = now.get(session).cloned();
                 (session.to_owned(), now.or(then.map(str::to_owned)))
             })
             .collect()
@@ -202,6 +206,7 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         zone: TimeZone::system(),
         outcomes,
         titles,
+        aliases,
     };
     Ok(json!({
         "project": asked.project,
@@ -252,6 +257,52 @@ struct Read {
     zone: TimeZone,
     outcomes: HashMap<(String, String), Outcome>,
     titles: HashMap<String, Option<String>>,
+    /// The aliases whose model is not known, kept apart in a split by model.
+    aliases: HashSet<String>,
+}
+
+/// The provider whose rows may hold an alias: its bridge recorded the one a session was started
+/// on before it recorded the model that answered. Another provider's `o3` beside its `o3-mini`
+/// is two models.
+const ALIASED: &str = "claude";
+
+/// What an alias a turn recorded stood for (`docs/usage.md`, "The model"): of [`ALIASED`]'s rows
+/// alone, an alias is a model id of one word that is a word of another (`opus` of
+/// `claude-opus-5-5`; Claude's own ids are never one word), and a row of it takes the one model of
+/// its agent's turns it is a word of. With none or several, the row keeps the alias, and the alias
+/// is in the set returned.
+fn resolve_aliases(models: &[(String, String)], rows: &mut [TurnUsage]) -> HashSet<String> {
+    let stands_for = |alias: &str, model: &str| {
+        !alias.contains('-') && model != alias && model.split('-').any(|word| word == alias)
+    };
+    let aliases: HashSet<&str> = models
+        .iter()
+        .map(|(_, alias)| alias.as_str())
+        .filter(|alias| models.iter().any(|(_, model)| stands_for(alias, model)))
+        .collect();
+    let mut kept = HashSet::new();
+    for row in rows.iter_mut().filter(|row| row.provider == ALIASED) {
+        let Some(alias) = row
+            .used
+            .model
+            .clone()
+            .filter(|model| aliases.contains(model.as_str()))
+        else {
+            continue;
+        };
+        let meant: BTreeSet<&str> = models
+            .iter()
+            .filter(|(agent, model)| *agent == row.agent && stands_for(&alias, model))
+            .map(|(_, model)| model.as_str())
+            .collect();
+        match meant.len() {
+            1 => row.used.model = meant.first().map(|model| (*model).to_owned()),
+            _ => {
+                kept.insert(alias);
+            }
+        }
+    }
+    kept
 }
 
 /// `rows` split `by`: each part with its sums and its tasks, in the order of its key, and, split
@@ -291,6 +342,9 @@ fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
                 Some(others) => group["others"] = json!(others),
                 None if by.0 == By::Session => {
                     group["title"] = json!(read.titles.get(key).cloned().flatten())
+                }
+                None if by.0 == By::Model && read.aliases.contains(key) => {
+                    group["alias"] = json!(true)
                 }
                 None => {}
             }
@@ -375,8 +429,9 @@ fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
     }
 }
 
-/// The weighted tokens of `rows`, with their parts, the rows that lacked a count, and the share
-/// of the weighted tokens that were cache reads (`null` when there are none).
+/// The weighted tokens of `rows`, with their parts, the rows that lacked a count, the share of the
+/// weighted tokens that were cache reads (`null` when there are none), and the share of the
+/// context read from the cache (`null` with no context).
 fn sum(rows: &[&TurnUsage]) -> Value {
     let (mut input, mut output, mut cache_read, mut cache_write, mut missing) = (0, 0, 0, 0, 0);
     let mut weighted = 0.0;
@@ -390,6 +445,8 @@ fn sum(rows: &[&TurnUsage]) -> Value {
         missing += u64::from(usage::missing(used));
     }
     let share = (weighted > 0.0).then(|| CACHE_READ * cache_read as f64 / weighted);
+    let context = input + cache_read + cache_write;
+    let hit = (context > 0).then(|| cache_read as f64 / context as f64);
     json!({
         "weighted": weighted,
         "input": input,
@@ -398,6 +455,7 @@ fn sum(rows: &[&TurnUsage]) -> Value {
         "cache_write": cache_write,
         "missing": missing,
         "cache_read_share": share,
+        "cache_hit": hit,
     })
 }
 
@@ -436,4 +494,89 @@ fn tasks(rows: &[&TurnUsage], outcomes: &HashMap<(String, String), Outcome>) -> 
         "finished_cost": finished,
         "cost_per_merged_task": (merged > 0).then(|| finished / merged as f64),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flottille_core::agent::{Agent, Used};
+    use flottille_core::protocol::Event;
+
+    /// #1745: a month asked of 10,000 tool calls, a tenth refused or failed, beside the turns of
+    /// 200 sessions. `usage.stats` reads no event's payload and the sessions' titles at once: a
+    /// bounded number of store accesses (its time is printed, not asserted: a debug build).
+    #[test]
+    fn usage_stats_over_a_month_of_10000_calls_answers_within_a_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let session = |n: usize| format!("s{n:03}");
+        let began_at = now_ms();
+        daemon
+            .write(|store| {
+                for n in 0..200 {
+                    let agent = Agent {
+                        title: Some(format!("Session {n}")),
+                        ..crate::daemon::tests::an_agent(&session(n))
+                    };
+                    store.create_agent(&agent, ("agent.created", json!({})))?;
+                }
+                let calls: Vec<(String, String, Value, bool)> = (0..10_000)
+                    .map(|n| {
+                        let outcome = match n % 20 {
+                            0 => "refused",
+                            1 => "failed",
+                            _ => "ok",
+                        };
+                        let agent = session(n % 200);
+                        let data = json!({"agent": agent, "tool": "fs_read", "outcome": outcome});
+                        (agent, "agent.tool_served".to_owned(), data, false)
+                    })
+                    .collect();
+                store.append_agent_events(&calls)?;
+                let rows: Vec<TurnUsage> = (0..200)
+                    .map(|n| TurnUsage {
+                        agent: session(n),
+                        session: session(n),
+                        project: "app".into(),
+                        provider: "claude".into(),
+                        role: "lead".into(),
+                        started_at: began_at,
+                        ended_at: began_at + 1,
+                        stop_reason: "end_turn".into(),
+                        used: Used {
+                            input: Some(100 + n as u64),
+                            ..Used::default()
+                        },
+                        ..TurnUsage::default()
+                    })
+                    .collect();
+                store.record_turn_usage(&rows)?;
+                Ok(((), None::<Event>))
+            })
+            .unwrap();
+        let until = now_ms() + 60_000;
+        let asked: Asked = serde_json::from_value(
+            json!({"since": until - 30 * 24 * 3_600_000, "until": until, "by": "session"}),
+        )
+        .unwrap();
+
+        let began = std::time::Instant::now();
+        let (answer, accesses) =
+            crate::tree::tests::store_accesses(&daemon, || stats(&daemon, asked).ok().unwrap());
+        let took = began.elapsed();
+        println!("usage.stats: {accesses} store accesses, {took:?}");
+        let unserved: u64 = answer["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|week| week["refused"].as_u64().unwrap() + week["failed"].as_u64().unwrap())
+            .sum();
+        assert_eq!(unserved, 1_000, "{}", answer["calls"]);
+        assert_eq!(
+            answer["groups"][0]["title"], "Session 199",
+            "{}",
+            answer["groups"]
+        );
+        assert!(accesses <= 4, "{accesses} store accesses");
+    }
 }

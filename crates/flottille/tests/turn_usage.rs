@@ -184,6 +184,44 @@ fn a_turn_with_several_models_records_one_row_per_model() {
 }
 
 #[test]
+fn a_session_started_with_an_alias_records_the_resolved_model() {
+    let user = User::with_fake_claude().with_env("FLOTTILLE_IDLE_RELEASE_MS", "300");
+    let two = json!({"claude-fake-1": claude_used(100, 20, 1000, 50, 0.0125),
+        "claude-fake-small": claude_used(400, 30, 0, 200, 0.001)});
+    user.claude_script(json!({"turns": [{"when": "hello", "used": two},
+        {"when": "again", "used": two, "do": [{"say": "Again."}]}]}));
+    project(&user);
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "hello", "model": "fable"}),
+        )
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    user.watch(&["--after", &answer["after"].to_string()])
+        .until(|e| e["data"]["agent"] == id.as_str() && e["name"] == "agent.released");
+    // The bridge kept no totals of the session: its next turn is told from the turn's own
+    // `usage`, which names no model, and the session used two.
+    for entry in std::fs::read_dir(user.path("state/flottille/bridge/claude")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with(".totals.json") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    send(&user, &id, "again");
+
+    let rows = rows(&user);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    // Not the alias the session was started with: the model the provider answered with.
+    assert_eq!(
+        rows[2].used.model.as_deref(),
+        Some("claude-fake-1"),
+        "{rows:?}"
+    );
+}
+
+#[test]
 fn a_codex_turn_records_its_tokens_and_its_model() {
     let user = User::with_fake_codex();
     user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");

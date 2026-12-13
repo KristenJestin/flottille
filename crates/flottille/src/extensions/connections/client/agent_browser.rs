@@ -270,7 +270,7 @@ pub(super) async fn refreshed(
     let picture = shot.as_ref().and_then(picture_of);
     // Decoded and made small off the daemon's threads: 20 to 35 ms for a real page.
     let picture = match picture {
-        Some(bytes) => tokio::task::spawn_blocking(move || thumbnail(&bytes))
+        Some(bytes) => crate::timings::spawn_blocking(move || thumbnail(&bytes))
             .await
             .ok()
             .flatten(),
