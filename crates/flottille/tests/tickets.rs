@@ -1763,3 +1763,35 @@ fn a_ticket_shown_twice_within_its_freshness_asks_the_tracker_once() {
     }
     assert_eq!(views_of_abc(&user), 1, "{:?}", calls(user.acli_received()));
 }
+
+#[test]
+fn the_tracker_s_time_is_in_the_request_s_forge_time() {
+    let user = User::new().with_fake_acli();
+    slow_jira(&user, 400);
+    second_on_abc(&user);
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+
+    let shown = ticket_of_second(&user);
+
+    assert_eq!(shown["title"], "Add the login page", "{shown}");
+    let file = user.path("state/flottille/timings.jsonl");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let line = loop {
+        let found = std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["kind"] == "request" && line["method"] == "workspace.ticket");
+        if let Some(line) = found {
+            break line;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no line of workspace.ticket"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // The sign-in check and the view, read together: at least one delay of the tracker.
+    assert!(line["forge_ms"].as_f64().unwrap() >= 400.0, "{line}");
+}

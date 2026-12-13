@@ -882,7 +882,8 @@ pub(crate) async fn acli(args: &[&str]) -> Result<(bool, String, String), Gh> {
         std::io::ErrorKind::NotFound => Gh::Missing,
         _ => Gh::Failed(error.to_string()),
     })?;
-    match tokio::time::timeout(ACLI_TIME, child.wait_with_output()).await {
+    let waited = tokio::time::timeout(ACLI_TIME, child.wait_with_output());
+    match crate::timings::waiting(crate::timings::Part::Forge, waited).await {
         // Killed from outside: it said nothing, which is not a refusal.
         Ok(Ok(output)) if output.status.signal().is_some() => Err(Gh::Failed(format!(
             "acli {} was killed",
