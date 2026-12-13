@@ -26,6 +26,7 @@ struct Row<'a> {
     session: &'a str,
     project: &'a str,
     workspace: Option<&'a str>,
+    provider: &'a str,
     role: &'a str,
     model: &'a str,
     tuning: &'a str,
@@ -50,6 +51,7 @@ impl Default for Row<'_> {
             session: "a1",
             project: "app",
             workspace: None,
+            provider: "claude",
             role: "lead",
             model: "fable",
             tuning: "",
@@ -80,7 +82,7 @@ fn write(user: &User, rows: &[Row]) {
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
                  cache_write, reasoning, cost_usd, tuning, effort, purpose, review) \
-                 VALUES (?1, ?15, ?2, ?3, ?4, 'claude', ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
+                 VALUES (?1, ?15, ?2, ?3, ?4, ?19, ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
                  ?11, ?12, ?13, 0.5, ?14, ?16, ?17, ?18)",
                 rusqlite::params![
                     row.agent,
@@ -100,7 +102,8 @@ fn write(user: &User, rows: &[Row]) {
                     row.title,
                     row.effort,
                     row.purpose,
-                    row.review
+                    row.review,
+                    row.provider
                 ],
             )
             .unwrap();
@@ -876,4 +879,41 @@ fn the_calls_of_a_project_are_its_agents_alone() {
     assert_eq!(count(&stats(&user, Some("app"), "day")), (1, 1));
     assert_eq!(count(&stats(&user, Some("web"), "day")), (2, 0));
     assert_eq!(count(&stats(&user, None, "day")), (3, 1));
+}
+
+#[test]
+fn a_part_that_wrote_and_read_nothing_is_too_short_to_cache_only_where_writes_are_counted() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            // Claude counts what it writes to the cache: none written, every prompt was too short.
+            Row {
+                model: "haiku",
+                ..spent("app", None, "s1", "s1", 300)
+            },
+            // OpenAI caches by itself and says no write: a 0 tells nothing of the prompts' length.
+            Row {
+                provider: "codex",
+                model: "gpt-mini",
+                ..spent("app", None, "s2", "s2", 400)
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "model");
+
+    let part = |key: &str| {
+        stats["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["key"] == key)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(part("haiku")["too_short_to_cache"], true, "{stats}");
+    assert_eq!(part("gpt-mini")["too_short_to_cache"], false, "{stats}");
+    // Their sum holds a turn whose writes say nothing.
+    assert_eq!(stats["total"]["too_short_to_cache"], false, "{stats}");
 }

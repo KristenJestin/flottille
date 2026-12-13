@@ -3716,8 +3716,8 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
 `total` sums every turn, those in `main` included: `weighted`, the counts it is made of, `missing`
 (the rows that lacked one of them, counted 0) and `cache_read_share`, the part of `weighted` that
 was cache reads (`null` with nothing used), and `too_short_to_cache`, true when tokens were used
-and every turn said its cache writes and reads, all 0: its prompts were under what the model
-caches (`docs/usage.md`, "The small model and the cache"). `tasks` counts the workspaces the turns were in by
+and every turn was Claude's and said its cache writes and reads, all 0: its prompts were under
+what the model caches (`docs/usage.md`, "The small model and the cache"). `tasks` counts the workspaces the turns were in by
 outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
 cost of the finished ones and the cost per merged task (`null` when none was merged). `reviews`
 is the cost of a review (`docs/usage.md`, "The cost of a review"): the turns of `review`, their

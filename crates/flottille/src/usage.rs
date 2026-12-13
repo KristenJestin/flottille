@@ -377,8 +377,8 @@ fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
 
 /// The weighted tokens of `rows`, with their parts, the rows that lacked a count, the share of
 /// the weighted tokens that were cache reads (`null` when there are none), and whether their
-/// prompts were too short to cache: tokens used, and every row said its cache writes and reads,
-/// all 0 (`docs/usage.md`, "The small model and the cache").
+/// prompts were too short to cache: tokens used, every row Claude's with its cache writes and
+/// reads said, all 0 (`docs/usage.md`, "The small model and the cache").
 fn sum(rows: &[&TurnUsage]) -> Value {
     let (mut input, mut output, mut cache_read, mut cache_write, mut missing) = (0, 0, 0, 0, 0);
     let mut weighted = 0.0;
@@ -392,10 +392,11 @@ fn sum(rows: &[&TurnUsage]) -> Value {
         missing += u64::from(usage::missing(used));
     }
     let share = (weighted > 0.0).then(|| CACHE_READ * cache_read as f64 / weighted);
-    // A provider that never says its cache writes (OpenAI's caches by itself) tells nothing.
-    let said = rows
-        .iter()
-        .all(|row| row.used.cache_write.is_some() && row.used.cache_read.is_some());
+    // Only Claude counts what it writes to the cache: OpenAI caches by itself and says no write,
+    // so a 0 there tells nothing of a prompt's length.
+    let said = rows.iter().all(|row| {
+        row.provider == "claude" && row.used.cache_write.is_some() && row.used.cache_read.is_some()
+    });
     let too_short = weighted > 0.0 && said && cache_read == 0 && cache_write == 0;
     json!({
         "weighted": weighted,

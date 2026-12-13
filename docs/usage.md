@@ -120,10 +120,11 @@ read from it (Claude Haiku 4.5 needs 4,096 tokens, the most recent models 512 to
 
 None of them has a part long enough that comes back: their 0 % of cache reads is no fault, and the
 instructions of the judge and the compactor stay a stable text placed first, so that a model that
-caches shorter prompts reads them. A part of a split whose turns wrote nothing to the cache and
-read nothing, while their provider says both counts, is said **too short to cache**
-(`too_short_to_cache`): every prompt was under the minimum, which a share of 0 % alone does not
-tell.
+caches shorter prompts reads them. A part of a split whose turns are all Claude's and wrote nothing
+to the cache and read nothing is said **too short to cache** (`too_short_to_cache`): Claude writes
+to the cache whatever is long enough, so every prompt was under the minimum, which a share of 0 %
+alone does not tell. A part with a turn of another provider never is: OpenAI caches by itself and
+says no write, so its 0 tells nothing of a prompt's length.
 
 ## Reading them
 
