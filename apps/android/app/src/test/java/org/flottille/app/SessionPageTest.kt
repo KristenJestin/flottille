@@ -678,6 +678,28 @@ class SessionPageTest {
     }
 
     @Test
+    fun a_pilot_that_leads_a_session_of_another_machine_with_its_agent_s_id_keeps_its_own_title() {
+        val phone = phone().also {
+            it.state.value = it.state.value.copy(
+                projects = listOf(
+                    Project(
+                        "app",
+                        listOf(
+                            SessionRow("server", "a1", "Fix the login", "idle", 5, subject = Subject("SHOP-60", "Refunds in the export")),
+                            // Another machine's session that happens to have the pilot's id.
+                            SessionRow("laptop", "a1", "Check the login", "working", 4, pilot = "a1", pilotMachine = "server"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        start(phone)
+        open()
+        // It leads: its header says its own title, as the window's (#1661).
+        assertEquals("Fix the login", header())
+    }
+
+    @Test
     fun the_page_header_of_a_session_that_holds_nothing_says_its_own_title() {
         val phone = phone().also {
             it.state.value = it.state.value.copy(

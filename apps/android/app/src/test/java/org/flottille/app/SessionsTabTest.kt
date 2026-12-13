@@ -524,12 +524,27 @@ class SessionsTabTest {
         // A session about a ticket: its words on the first line, its key alone on the second.
         assertEquals("Fix the totals", text("about:server:a1"))
         assertEquals("#12", text("key:server:a1"))
-        assertEquals("Export by month", text("about:server:l1"))
-        assertEquals("SHOP-61", text("key:server:l1"))
+        // A led session is a line of its pilot's Agents in the window, which says its own title.
+        assertEquals("Session l1", text("about:server:l1"))
+        assertTrue(!exists("key:server:l1"))
+        assertTrue(words("Export by month").isEmpty())
         // A pilot that leads keeps its own title, and its second line sums up what it leads: no key.
         assertEquals("Session p1", text("about:server:p1"))
         assertTrue(!exists("key:server:p1"))
         assertTrue(words("Refunds in the export").isEmpty())
+    }
+
+    @Test
+    fun a_pilot_whose_launched_sessions_all_ended_shows_its_subject_and_key() {
+        val phone = FakePhone(
+            joined(Project("alpha", listOf(session("p1", 300, subject = ticket), session("l1", 200, state = "ended", pilot = "p1")))),
+        )
+        start(phone)
+        rule.waitForIdle()
+
+        // It leads no live session: the window's row says what it is about, its key under it.
+        assertEquals("Refunds in the export", text("about:server:p1"))
+        assertEquals("SHOP-60", text("key:server:p1"))
     }
 
     @Test
