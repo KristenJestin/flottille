@@ -419,6 +419,10 @@ impl UsageSection {
                 _ => key.clone(),
             };
             let line = match by {
+                "purpose" if part.too_short => format!(
+                    "{:.0}% of the total · its prompts are too short to cache",
+                    share * 100.0
+                ),
                 "purpose" => format!("{:.0}% of the total", share * 100.0),
                 _ if part.too_short => TOO_SHORT.to_owned(),
                 _ => share_line(part.cache_read_share),

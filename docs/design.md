@@ -1909,7 +1909,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   that they were too short: `usage.md`, "The small model and the cache") and a meter against the
   largest; **By purpose** (the most
   used first), each purpose a row with its amount, its share of the total said and drawn as its
-  meter; **By session**, the costliest sessions by title, the rest in one row, a row opening its
+  meter (and, as by model, that its prompts were too short to cache when they were); **By session**, the costliest sessions by title, the rest in one row, a row opening its
   session. Each part waits behind its skeleton; a new period or project reads them again, the
   rows unfolding staggered, folding away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
   the kit has one;
