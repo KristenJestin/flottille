@@ -73,6 +73,9 @@ pub struct Live {
     pub views: super::views::Views,
     /// The live views of the browsers a window reads (#1734).
     pub lives: super::live::Streams,
+    /// What its last start found of the system browser a connection's server drives (#1763),
+    /// by connection: its version far from the one Playwright is built for.
+    browser_said: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Default)]
@@ -530,6 +533,48 @@ pub fn headless(daemon: &Daemon, name: &str) -> Option<String> {
         // A call holds the turn: the reason of the server it last kept, not nothing for a moment.
         Err(_) => server.headless.lock().unwrap().clone(),
     }
+}
+
+/// What the last start of its server found of the system browser it drives, if anything is to
+/// be said: its version far from the one Playwright is built for (#1763).
+pub fn browser_said(daemon: &Daemon, name: &str) -> Option<String> {
+    daemon
+        .extensions
+        .connections
+        .browser_said
+        .lock()
+        .unwrap()
+        .get(name)
+        .cloned()
+}
+
+/// Reads, once a Playwright server of the connection `name` started (its processes led by
+/// `leader`), the version of the system browser its command gives it, and keeps what is to be
+/// said of it: in the background, as the server is already answering.
+fn check_the_browser(daemon: &Arc<Daemon>, name: &str, words: &[String], leader: Option<u32>) {
+    let said = &daemon.extensions.connections.browser_said;
+    let Some(path) = super::system_browser::executable_path(words) else {
+        said.lock().unwrap().remove(name);
+        return;
+    };
+    let (daemon, name) = (Arc::downgrade(daemon), name.to_owned());
+    tokio::spawn(async move {
+        let version = super::system_browser::version_of(&path).await;
+        let expected = leader
+            .and_then(super::adapters::runtime_of)
+            .and_then(|(_, entry)| super::system_browser::built_for(&entry));
+        let far = version.zip(expected).and_then(|(version, expected)| {
+            super::system_browser::far_apart(&path, &version, &expected)
+        });
+        let Some(daemon) = daemon.upgrade() else {
+            return;
+        };
+        let mut said = daemon.extensions.connections.browser_said.lock().unwrap();
+        match far {
+            Some(far) => said.insert(name, far),
+            None => said.remove(&name),
+        };
+    });
 }
 
 /// Why its server could not start the last time, if it did not.
@@ -1211,6 +1256,9 @@ async fn start_with(
                     tokio::spawn(async move {
                         let _ = child.wait().await;
                     });
+                    if adapter.is_some_and(|adapter| adapter.kind == Kind::Playwright) {
+                        check_the_browser(daemon, &declaration.name, words, leader);
+                    }
                     (service, leader)
                 }
                 failed => {

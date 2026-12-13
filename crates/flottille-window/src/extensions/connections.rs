@@ -216,6 +216,9 @@ pub struct Server {
     pub actions: Vec<(String, String)>,
     /// All machines declare it and this machine does not: nothing here removes it.
     pub from_all: bool,
+    /// What its last start found of the system browser it drives: its version far from the one
+    /// Playwright is built for (#1763).
+    pub browser_warning: Option<String>,
 }
 
 impl Server {
@@ -267,6 +270,7 @@ impl Server {
             signed_out: value["signed_out"].as_str().map(str::to_owned),
             version: value["server"]["version"].as_str().map(str::to_owned),
             from_all: value["from_all"] == true,
+            browser_warning: value["browser_warning"].as_str().map(str::to_owned),
             actions: value["actions"]
                 .as_array()
                 .into_iter()
@@ -2415,8 +2419,39 @@ impl ConnectionsSection {
                 }
             },
         );
+        // What its browser's version may do, said once under the row: it unfolds when a start
+        // finds it, folds away when a start no longer does.
+        let browser = presence_of(
+            SharedString::from(format!("connection-browser-version-block-{name}")),
+            server
+                .browser_warning
+                .as_ref()
+                .map(|said| SharedString::from(super::capitalized(said))),
+            {
+                let name = name.clone();
+                move |said| {
+                    div()
+                        .id(SharedString::from(format!(
+                            "connection-browser-version-{name}"
+                        )))
+                        .aria_label(said.clone())
+                        .text_size(px(12.5))
+                        .text_color(mute)
+                        .child(said)
+                        .test_support()
+                        .into_any_element()
+                }
+            },
+        );
         row.line(SharedString::from(line))
-            .below(div().flex().flex_col().child(from_all).child(elsewhere))
+            .below(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(from_all)
+                    .child(elsewhere)
+                    .child(browser),
+            )
             .more(menu)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !this.saving {

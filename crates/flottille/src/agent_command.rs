@@ -679,10 +679,27 @@ pub fn doctor(paths: &Paths, json: bool) -> Result<ExitCode> {
     // The sandbox as the daemon has it: what confines its commands is its own state, not this
     // process's. Never a daemon started for it: one that will not start is what doctor may be run
     // to find out about. With none running, this process probes what one would find.
+    // What the daemon found of the browsers its connections drive (#1763).
+    let mut browsers = Vec::new();
     let sandbox = match crate::client::Client::connect(paths) {
-        Ok(Some(mut client)) => client
-            .request("daemon.status", Value::Null)
-            .map(|status| status["sandbox"].clone()),
+        Ok(Some(mut client)) => {
+            if let Ok(listed) = client.request("connection.list", Value::Null) {
+                browsers.extend(
+                    listed["connections"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|connection| {
+                            let said = connection["browser_warning"].as_str()?;
+                            let name = connection["name"].as_str().unwrap_or_default();
+                            Some(Value::from(format!("the connection {name}: {said}")))
+                        }),
+                );
+            }
+            client
+                .request("daemon.status", Value::Null)
+                .map(|status| status["sandbox"].clone())
+        }
         Ok(None) => {
             crate::ssh_agent::find();
             // The projects' files alone: the store is the daemon's to open.
@@ -709,6 +726,7 @@ pub fn doctor(paths: &Paths, json: bool) -> Result<ExitCode> {
         ),
         Err(error) => warnings.push(format!("the daemon did not say its sandbox: {error}").into()),
     }
+    warnings.extend(browsers);
     report["sandbox"] = sandbox.unwrap_or(Value::Null);
     if json {
         println!("{report}");

@@ -90,6 +90,9 @@ pub struct Playwright {
     log: Option<String>,
     /// The script's `snapshot_link` is `plain`.
     plain_snapshot: bool,
+    /// The browser it was given (`--executable-path`), run as its Chrome instead of the fake
+    /// itself (#1763).
+    executable: Option<PathBuf>,
 }
 
 fn option(args: &[String], name: &str) -> Option<String> {
@@ -117,6 +120,7 @@ impl Playwright {
             running: None,
             log: log.clone(),
             plain_snapshot: false,
+            executable: option(args, "--executable-path").map(PathBuf::from),
         })
     }
 
@@ -660,7 +664,11 @@ impl Playwright {
         let singleton =
             std::env::temp_dir().join(format!("org.chromium.Chromium.{}", std::process::id()));
         let _ = std::fs::create_dir_all(&singleton);
-        let chrome = std::process::Command::new(std::env::current_exe().unwrap())
+        let program = self
+            .executable
+            .clone()
+            .unwrap_or_else(|| std::env::current_exe().unwrap());
+        let chrome = std::process::Command::new(&program)
             .arg("--chrome")
             .arg(&state)
             .arg(format!("--user-data-dir={}", self.profile.display()))
@@ -675,6 +683,7 @@ impl Playwright {
             &self.log,
             json!({"event": "browser", "started": true, "relaunched": closed, "headed": shown,
                 "state_file": state, "socket": socket, "chrome": chrome.id(),
+                "chrome_program": program,
                 "signed_in": self.profile.join("signed_in").exists()}),
         );
         self.running = Some(Running {
@@ -848,8 +857,25 @@ fn standard_form() -> Value {
 
 /// `--chrome <browser.json> --user-data-dir=<profile>`: plays Chrome, the server's child, while
 /// its window is open and its server runs. Ten minutes at most: a test that failed leaves
-/// nothing running.
-pub fn chrome(file: &str) {
+/// nothing running. The script's `chrome_probe`, a socket's path, is tried as it starts, and
+/// logged `chrome` with the program that plays it and what the try found: what a browser started
+/// from the system's folders reaches, confined (#1763).
+pub fn chrome(file: &str, script: Option<String>, log: Option<String>) {
+    let script = script
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_default();
+    if let Some(probe) = script["chrome_probe"].as_str() {
+        let found = match std::os::unix::net::UnixStream::connect(probe) {
+            Ok(_) => "connected".to_owned(),
+            Err(error) => format!("{:?}", error.kind()),
+        };
+        write_log(
+            &log,
+            json!({"event": "chrome", "program": std::env::current_exe().ok(),
+                "probe": found}),
+        );
+    }
     // SAFETY: getppid has no precondition.
     let parent = unsafe { libc::getppid() };
     let began = std::time::Instant::now();

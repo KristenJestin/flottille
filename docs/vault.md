@@ -795,16 +795,16 @@ those they include (`include.path`, `includeIf.*.path`, whatever their condition
 reads at every push, and the daemon reads its user's `core.sshCommand` from. Where one of those
 files is reached through a link (a dotfiles manager's), the folder that holds each link on the way
 is read-only too when it is a folder of its own below the home (`~/.config/git`), and so is the
-folder that holds the versions: the one above the folder of the file the link leads to
-(`~/dots/versions` for `~/dots/versions/a/git-config`), the nearest that holds the versions a
-dotfiles manager makes later beside it, and the one above that (`~/dots`) when it can be kept, the
-manager's own folder, where it may stage a version before moving it in among the others; never
-one higher: no run re-points the link, writes a version made after the start, or makes (and holds
-open) the file a manager then moves in as its own. A kept folder is read-only with everything below it, the folders
+dotfiles manager's own folder: the highest that can be kept over the one above the folder of the
+file the link leads to (`~/dots` for `~/dots/versions/a/git-config`, `~/.local/share/desk` for
+`~/.local/share/desk/versions/<hash>/config/.config/git/config`), which holds the versions the
+manager makes later beside the one in use, however deep it puts the file in each, and where it
+may stage a version before moving it in among the others: no run re-points the link, writes a
+version made after the start, or makes (and holds open) the file a manager then moves in as its
+own. A kept folder is read-only with everything below it, the folders
 kept in place below it included. Not kept, a link there being refused when its settings are
-relinked (below), nothing kept above the folder of the versions when it is the one above it (that
-folder is then the manager's own), and nothing kept at all when it is the folder of the versions
-(a relink is then refused saying so): a folder a project of Flottille's or its workspaces are in or that holds them
+relinked (below), the manager's folder stopping below it, and nothing kept at all when it is the
+folder above the file's (a relink is then refused saying so): a folder a project of Flottille's or its workspaces are in or that holds them
 (their folders as the projects' files and the store say at the daemon's start, whatever their
 name, and the default folder of the workspaces), the home itself, the base folders (`$XDG_CONFIG_HOME`, or `~/.config` when it is unset,
 `~/.local`, `~/.local/share`, `~/.local/state`, `~/.cache`, resolved the same way), the folders
@@ -1070,9 +1070,9 @@ The gaps, where the platform does not allow more:
   under a kept folder with one name, and nothing tells a file moved in from one made there, so a
   run that made it first, and holds it open, writes what the push reads. A manager staging in its
   own folder (`~/dots/staging` beside `~/dots/versions`) is covered: that folder is kept. A
-  manager that puts the file deeper in its versions (`versions/<n>/git/config`) has `versions`
-  kept, the folder above `versions/<n>`, so a relink to another version is accepted, and a version
-  it stages beside `versions` is one moved in from a folder a run writes (above); and a project
+  manager that puts the file deeper in its versions (`versions/<n>/git/config`, or a copy of the
+  home in each, `versions/<hash>/config/.config/git/config`) has its own folder kept, so a relink
+  to another version is accepted whatever the new version's settings say; and a project
   added after the daemon's start in a kept folder, or holding one, finds it read-only to its runs until the daemon restarts. A process a run of an
   older Flottille left behind, outside its session and without its marker, is not ended at the start, and has `~/.ssh` as that version left it;
 - the daemon's own fetch or listing of an SSH remote runs the user's `~/.ssh/config` with the
