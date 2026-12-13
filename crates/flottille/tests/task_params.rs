@@ -683,3 +683,109 @@ fn an_agent_setting_a_task_s_parameters_is_the_user_s_word() {
         );
     }
 }
+
+/// A root agent of `app` the user started in the project folder: its MCP session.
+fn root(user: &User) -> Mcp {
+    let opened = user.received_requests("session/new").len();
+    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    Mcp::initialize(&url, &authorization)
+}
+
+/// A task reading the file its value names, within a pattern that takes any path.
+const SHOW: &str = r#"
+[tasks.show]
+line = "cat"
+params = [{ name = "file", kind = "string", pattern = ".+", position = 1 }]
+"#;
+
+#[test]
+fn an_agent_setting_a_step_s_values_is_the_user_s_word_for_the_setup_and_the_teardown() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    let mcp = root(&user);
+
+    for call in [
+        json!({"action": "add", "step": {"task": "db-own", "params": {"from": "app"}}}),
+        json!({"action": "add", "teardown": true,
+            "step": {"label": "Drop", "task": "db-own", "params": {"no_seed": true}}}),
+    ] {
+        let answer = mcp.call("setup", call.clone());
+        assert!(
+            !answer.error && answer.text.starts_with("Waiting for the user's approval"),
+            "{call}: {}",
+            answer.text
+        );
+        let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+        let asked = requests.as_array().unwrap().last().unwrap().clone();
+        assert_eq!(asked["class"], "base", "{call}: {asked}");
+        assert!(
+            asked["reasons"].to_string().contains("parameters"),
+            "{call}: {asked}"
+        );
+    }
+}
+
+#[test]
+fn a_step_whose_values_name_a_login_file_is_refused_for_the_setup_and_the_teardown() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    more_tasks(&user, SHOW);
+    let mcp = root(&user);
+
+    for call in [
+        json!({"action": "add", "step": {"task": "show", "params": {"file": "/etc/shadow"}}}),
+        json!({"action": "add", "teardown": true,
+            "step": {"label": "Show", "task": "show", "params": {"file": "/etc/shadow"}}}),
+    ] {
+        let text = refused(mcp.call("setup", call.clone()));
+        assert!(text.contains("login's place"), "{call}: {text}");
+    }
+    assert!(no_request(&user), "a request was made");
+}
+
+#[test]
+fn the_steps_a_new_workspace_plays_are_judged_with_their_values() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    more_tasks(&user, SHOW);
+    // Written by hand, as the user may: the user's own step, which an agent's workspace plays.
+    more_tasks(
+        &user,
+        "\n[[setup]]\ntask = \"show\"\nparams = { file = \"/etc/shadow\" }\n",
+    );
+    let mcp = root(&user);
+
+    let text = refused(mcp.call("workspace", json!({"action": "create", "name": "a"})));
+    assert!(text.contains("login's place"), "{text}");
+    let text = refused(mcp.call(
+        "agent_launch",
+        json!({"title": "worker", "brief": "Write the tests.", "new_workspace": "b", "kind": "handed"}),
+    ));
+    assert!(text.contains("login's place"), "{text}");
+    assert!(no_request(&user), "a request was made");
+    assert_eq!(runs(&user), Vec::<Value>::new(), "something ran");
+}
+
+#[test]
+fn the_user_s_own_step_with_values_plays_without_being_held() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    user.call(
+        "setup.add",
+        json!({"project": "app", "step": {"task": "db-own", "params": {"from": "app"}}}),
+    )
+    .unwrap();
+    let mcp = root(&user);
+
+    let answer = mcp.call("workspace", json!({"action": "create", "name": "a"}));
+    assert!(!answer.error, "{}", answer.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    for asked in requests.as_array().unwrap() {
+        assert!(
+            !asked["reasons"].to_string().contains("the user's word"),
+            "{asked}"
+        );
+    }
+}
