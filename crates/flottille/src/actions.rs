@@ -1858,13 +1858,20 @@ async fn performed(
                     if let Some(url) = &call.url {
                         params["url"] = json!(url);
                     }
+                    if let Some(needs) = &call.needs {
+                        params["needs"] = json!(needs);
+                    }
                     answer(&format!("task.{action}"), params)?;
+                    let written = projects::load_project(daemon, &name)
+                        .ok()
+                        .and_then(|project| project.tasks.get(&task).map(task_said))
+                        .unwrap_or_default();
                     Ok(match action {
                         "add" => format!(
-                            "Task {task} added: run {{\"task\": \"{task}\"}} runs it, and the \
-                             user's window has its Run button."
+                            "Task {task} added: {written}. run {{\"task\": \"{task}\"}} runs \
+                             it, and the user's window has its Run button."
                         ),
-                        _ => format!("Task {task} changed."),
+                        _ => format!("Task {task} changed: {written}."),
                     })
                 }
                 "remove" => {

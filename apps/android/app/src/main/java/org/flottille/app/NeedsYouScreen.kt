@@ -112,7 +112,8 @@ fun NeedsYouScreen(
     val answering = remember { mutableStateListOf<String>() }
     val titles = view.projects.flatMap { it.sessions }.associate { (it.machine to it.agent) to it.title }
 
-    val live = view.requests.map { Waiting.OfRequest(it) } + view.asks.map { Waiting.OfAsk(it) }
+    // Read again only when what waits changed: a view that says the same of it rebuilds no card.
+    val live = remember(view.requests, view.asks) { view.requests.map { Waiting.OfRequest(it) } + view.asks.map { Waiting.OfAsk(it) } }
     val waiting = (live + refused.values.map { it.first }.filter { r -> live.none { it.key == r.key } })
         .filter { it.key !in folded }
     // A card that no longer waits (answered here or elsewhere) stays while it folds away, then goes:
@@ -121,8 +122,15 @@ fun NeedsYouScreen(
     LaunchedEffect(waiting) { waiting.forEach { seen[it.key] = it } }
     val waitingKeys = waiting.map { it.key }.toSet()
     val leaving = seen.filterKeys { it !in waitingKeys }
-    val shown = (waiting + leaving.values)
-        .sortedWith(compareByDescending<Waiting> { it.at }.thenBy { it.machine }.thenByDescending { it.number })
+    // A card keeps its place: it is ordered by the first time it was said to be held, which a view
+    // read again never moves, and a tie by what never changes of it.
+    val held = remember { mutableMapOf<String, Long>() }
+    val listed = waiting + leaving.values
+    listed.forEach { held.putIfAbsent(it.key, it.at) }
+    held.keys.retainAll(listed.map { it.key }.toSet())
+    val shown = listed.sortedWith(
+        compareByDescending<Waiting> { held.getValue(it.key) }.thenBy { it.machine }.thenByDescending { it.number }.thenBy { it.key },
+    )
 
     fun answer(item: Waiting, call: suspend () -> Unit) {
         answering += item.key
