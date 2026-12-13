@@ -4357,6 +4357,88 @@ fn a_connection_s_client_id_is_set_in_its_dialog(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn a_connection_s_browser_idle_time_is_set_in_its_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    write_script(&user, "almanac", &almanac());
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    click(cx, "new-connection");
+    until(&shell, cx, "the form opens", |cx| {
+        visible(cx, "connection-modal")
+    });
+    // A program's browser idles: a URL has none, and its dialog no such field.
+    assert!(visible(cx, "connection-idle-minutes"));
+    assert_eq!(
+        label(cx, "connection-idle-minutes-field-label").as_deref(),
+        Some("Browser idle time, in minutes")
+    );
+    click(cx, "connection-reach-url");
+    until(&shell, cx, "the idle time's field folds away", |cx| {
+        !visible(cx, "connection-idle-minutes")
+    });
+    click(cx, "connection-reach-command");
+    until(&shell, cx, "the idle time's field unfolds", |cx| {
+        visible(cx, "connection-idle-minutes")
+    });
+    let section = section(&shell, cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    type_in(&fields.name, "almanac", cx);
+    type_in(&fields.about, "Notes.", cx);
+    let line = command_of(&user, "almanac")
+        .iter()
+        .map(|word| format!("'{word}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    type_in(&fields.command, &line, cx);
+    // Out of its range, it is refused before anything is sent.
+    type_in(&fields.idle_minutes, "0", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the refusal is said", |cx| {
+        visible(cx, "connection-error")
+    });
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error()).as_deref(),
+        Some("The browser idle time is a number of minutes, 1 to 120.")
+    );
+    assert!(connection(&user, "almanac").is_none());
+    type_in(&fields.idle_minutes, "25", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the dialog closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    // The daemon holds what the command line's `--idle-minutes` writes.
+    assert_eq!(connection(&user, "almanac").unwrap()["idle_minutes"], 25);
+
+    // Edited: the field holds what is saved, and emptying it gives the default back.
+    until(&shell, cx, "its row", |cx| {
+        visible(cx, "connection-almanac")
+    });
+    click(cx, "connection-more-almanac");
+    click(cx, "edit-connection-almanac");
+    until(&shell, cx, "the form opens on it", |cx| {
+        visible(cx, "connection-modal")
+    });
+    settle(cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    assert_eq!(
+        fields
+            .idle_minutes
+            .read_with(cx, |f, _| f.value().to_string()),
+        "25"
+    );
+    type_in(&fields.idle_minutes, "", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the dialog closes again", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    assert_eq!(
+        connection(&user, "almanac").unwrap()["idle_minutes"],
+        Value::Null
+    );
+}
+
 /// What `update.show` says of the holds on this machine's update.
 fn update_holds(user: &User) -> u64 {
     user.call("update.show", json!({})).unwrap()["holds"]

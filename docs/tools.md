@@ -1351,7 +1351,9 @@ agent never talks to the server.
   is a failure.
 - **One call at a time** per connection, whatever the project, 120 seconds each, then cancelled
   (the server stopped). The server starts at the first call, stays while a session of any project
-  runs and ten minutes after, and is stopped with its whole session of processes then, when the
+  runs and ten minutes after (a browser of Playwright MCP's: until it has had no call for its idle
+  time, `idle_minutes`, unless it is shown, `extensions.md`), and is stopped with its whole session
+  of processes then, when the
   connection is turned off, removed or declared again, and with the daemon. A server that does not
   start answers `the call failed: the connection could not start: <the first line of its error
   output, masked>`, tried again at the next call. A call running when the connection is turned off
