@@ -1205,9 +1205,9 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE vault_entries ADD COLUMN entry_group TEXT;
 ",
     "
-    -- What `usage.stats` reads beside the turns (#1745), kept as the events are written so that
-    -- it reads no event's payload. The tool calls refused or failed, as their `agent.tool_served`
-    -- said, by when they were answered:
+    -- What `usage.stats` reads beside the turns (#1745), kept by triggers as the events are
+    -- written, so that it reads no event's payload. The tool calls refused or failed, as their
+    -- `agent.tool_served` said, by when they were answered:
     CREATE TABLE unserved_calls (
         seq     INTEGER PRIMARY KEY REFERENCES events (seq),
         at      INTEGER NOT NULL,
@@ -1219,6 +1219,13 @@ const MIGRATIONS: &[&str] = &[
         SELECT seq, at, json_extract(data, '$.agent'), json_extract(data, '$.outcome')
         FROM events INDEXED BY events_by_name WHERE name = 'agent.tool_served'
         AND json_extract(data, '$.outcome') IN ('refused', 'failed');
+    CREATE TRIGGER events_keep_unserved_calls AFTER INSERT ON events
+        WHEN NEW.name = 'agent.tool_served'
+        AND json_extract(NEW.data, '$.outcome') IN ('refused', 'failed')
+    BEGIN
+        INSERT INTO unserved_calls (seq, at, agent, outcome) VALUES (NEW.seq, NEW.at,
+            json_extract(NEW.data, '$.agent'), json_extract(NEW.data, '$.outcome'));
+    END;
     -- The last branch of each workspace that was made, kept once it is removed:
     CREATE TABLE workspace_branches (
         project   TEXT NOT NULL,
@@ -1235,6 +1242,17 @@ const MIGRATIONS: &[&str] = &[
             WHERE name IN ('workspace.created', 'workspace.changed'))
         WHERE project IS NOT NULL AND workspace IS NOT NULL AND branch IS NOT NULL
         ORDER BY seq;
+    CREATE TRIGGER events_keep_workspace_branches AFTER INSERT ON events
+        WHEN NEW.name IN ('workspace.created', 'workspace.changed')
+        AND json_extract(NEW.data, '$.project') IS NOT NULL
+        AND json_extract(NEW.data, '$.workspace') IS NOT NULL
+        AND json_extract(NEW.data, '$.branch') IS NOT NULL
+    BEGIN
+        INSERT INTO workspace_branches (project, workspace, branch) VALUES (
+            json_extract(NEW.data, '$.project'), json_extract(NEW.data, '$.workspace'),
+            json_extract(NEW.data, '$.branch'))
+        ON CONFLICT (project, workspace) DO UPDATE SET branch = excluded.branch;
+    END;
 ",
 ];
 
@@ -6797,44 +6815,12 @@ fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Even
         params![at, name, text],
         |row| row.get(0),
     )?;
-    kept_beside(connection, seq, at, name, &data)?;
     Ok(Event {
         seq,
         at,
         name: name.to_owned(),
         data,
     })
-}
-
-/// What an event leaves in a table of its own, for a reader that reads no payload
-/// (`usage.stats`): a tool call refused or failed, a workspace's branch.
-fn kept_beside(connection: &Connection, seq: u64, at: u64, name: &str, data: &Value) -> Result<()> {
-    match name {
-        "agent.tool_served" => {
-            if let Some(outcome @ ("refused" | "failed")) = data["outcome"].as_str() {
-                connection.execute(
-                    "INSERT INTO unserved_calls (seq, at, agent, outcome) VALUES (?1, ?2, ?3, ?4)",
-                    params![seq, at, data["agent"].as_str(), outcome],
-                )?;
-            }
-        }
-        "workspace.created" | "workspace.changed" => {
-            if let (Some(project), Some(workspace), Some(branch)) = (
-                data["project"].as_str(),
-                data["workspace"].as_str(),
-                data["branch"].as_str(),
-            ) {
-                connection.execute(
-                    "INSERT INTO workspace_branches (project, workspace, branch) \
-                     VALUES (?1, ?2, ?3) \
-                     ON CONFLICT (project, workspace) DO UPDATE SET branch = ?3",
-                    params![project, workspace, branch],
-                )?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn append_agent_event(
