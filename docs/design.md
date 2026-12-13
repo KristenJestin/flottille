@@ -1905,7 +1905,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   of cache reads), and one line, only when there are some, saying that the tasks of projects with
   no forge have no known outcome and are left out; then the weighted tokens **By day** (the newest
   first), **By model** and **By tuning** (the most used first), each part a row with its amount,
-  the share of it that was cache reads and a meter against the largest; **By purpose** (the most
+  the share of it that was cache reads (or, when none of its prompts was long enough to cache,
+  that they were too short: `usage.md`, "The small model and the cache") and a meter against the
+  largest; **By purpose** (the most
   used first), each purpose a row with its amount, its share of the total said and drawn as its
   meter; **By session**, the costliest sessions by title, the rest in one row, a row opening its
   session. Each part waits behind its skeleton; a new period or project reads them again, the

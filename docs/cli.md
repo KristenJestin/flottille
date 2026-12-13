@@ -1736,8 +1736,9 @@ last 30 days without; `--project` keeps one project; `--by` splits the tokens by
 default), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
 `session`, `review`, `judge`, `compaction`, `routine`, `spec`) or `session` (the 20 costliest,
 the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
-by the second. `--json` prints `usage.stats` (`docs/protocol.md`). The window's **Usage** tab of
-Settings shows the same.
+by the second. A part whose prompts were all too short for the model to cache says so instead of
+its 0 % of cache reads (`docs/usage.md`, "The small model and the cache"). `--json` prints
+`usage.stats` (`docs/protocol.md`). The window's **Usage** tab of Settings shows the same.
 
 ```
 $ flottille usage --since 7d --by purpose,effort
@@ -1746,8 +1747,8 @@ Weighted tokens: 1,204,310 (cache reads 41%)
 Tasks: 4 merged, 1 failed, 2 in progress · cost per merged task 251,880
 Reviews: 6, 98,120 each (4 agents each, at xhigh) · 39% of a merged task
 By purpose, effort:
-  judge  12,400
-    (none)  12,400
+  judge  12,400 (too short to cache)
+    (none)  12,400 (too short to cache)
   review  588,720 (cache reads 44%)
     xhigh  588,720 (cache reads 44%)
   session  603,190 (cache reads 40%)

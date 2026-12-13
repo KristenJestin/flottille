@@ -99,6 +99,32 @@ read when the turn ends. The statistics split by it, so that the same period can
 and without each optimisation on real use, without spending quota on replayed tasks. Rows recorded
 before the list existed read as empty.
 
+## The small model and the cache
+
+The cache is read only for the part of a prompt that is the same as a recent one, and only when
+that part is long enough: below the model's minimum, nothing is written to the cache and nothing is
+read from it (Claude Haiku 4.5 needs 4,096 tokens, the most recent models 512 to 1,024; OpenAI's
+1,024). The work that runs on a small model (Haiku, measured on a week of real use) is:
+
+- **the Auto judge**: one question per call it judges, its instructions first, the same text every
+  time (the fixed part and the user's guidance), then the call. Those instructions are about 550
+  tokens, guidance of 4,000 characters at most included: under Haiku 4.5's minimum. What follows
+  them changes with each call: only a judgement whose prompt repeats a long part of the previous
+  one, while it is in the cache, reads anything;
+- **the compactor**: its instructions are about 500 tokens, and the rest of its prompt is the
+  transcript since the last compaction, which no other compaction shares. A long one is written
+  to the cache and never read back;
+- **in sessions and reviews**: the short requests Claude Code makes to its small model for its own
+  needs, beside the agent's model, which Flottille does not write and which are counted with the
+  turn they were part of.
+
+None of them has a part long enough that comes back: their 0 % of cache reads is no fault, and the
+instructions of the judge and the compactor stay a stable text placed first, so that a model that
+caches shorter prompts reads them. A part of a split whose turns wrote nothing to the cache and
+read nothing, while their provider says both counts, is said **too short to cache**
+(`too_short_to_cache`): every prompt was under the minimum, which a share of 0 % alone does not
+tell.
+
 ## Reading them
 
 `usage.stats` ([`protocol.md`](protocol.md)), `flottille usage` ([`cli.md`](cli.md)) and the
