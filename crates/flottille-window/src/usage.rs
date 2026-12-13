@@ -46,6 +46,10 @@ const PERIOD_NOTE: &str = "Turns in the period only.";
 
 const DAY: u64 = 24 * 3_600_000;
 
+/// The part of a split by purpose of the turns recorded before the purpose was, as the daemon
+/// keys it.
+const UNKNOWN: &str = "unknown";
+
 /// What the tab says of the tasks of a project with no forge, once.
 pub fn unknown_line(count: u64) -> String {
     match count {
@@ -68,8 +72,12 @@ pub enum Then {
 struct Part {
     weighted: f64,
     cache_read_share: Option<f64>,
+    /// The share of the context read from the cache.
+    cache_hit: Option<f64>,
     /// None of its prompts was long enough to cache.
     too_short: bool,
+    /// A model recorded by an alias whose model is not known.
+    alias: bool,
     /// A session's title.
     title: Option<String>,
     /// The part that sums the sessions past the costliest: how many.
@@ -266,7 +274,10 @@ impl UsageSection {
             )
             .row(
                 ListRow::new("usage-summary-weighted", "Weighted tokens")
-                    .line(share_line(total["cache_read_share"].as_f64()))
+                    .line(share_line(
+                        total["cache_hit"].as_f64(),
+                        total["cache_read_share"].as_f64(),
+                    ))
                     .trailing(value(
                         "usage-summary-weighted-value",
                         tokens(total["weighted"].as_f64().unwrap_or_default()),
@@ -337,7 +348,9 @@ impl UsageSection {
                     Part {
                         weighted: group["weighted"].as_f64().unwrap_or_default(),
                         cache_read_share: group["cache_read_share"].as_f64(),
+                        cache_hit: group["cache_hit"].as_f64(),
                         too_short: group["too_short_to_cache"] == true,
+                        alias: group["alias"] == true,
                         title: group["title"].as_str().map(str::to_owned),
                         others,
                     },
@@ -413,19 +426,26 @@ impl UsageSection {
                 ("session", _, _, Some(1)) => "1 other session".to_owned(),
                 ("session", _, _, Some(others)) => format!("{others} other sessions"),
                 ("session", _, Some(title), None) => title.clone(),
+                ("purpose", UNKNOWN, _, _) => "Not recorded".to_owned(),
                 ("purpose", key, _, _) => purpose_name(key),
                 ("tuning", "", _, _) => "None on".to_owned(),
                 (_, "", _, _) => "Not said".to_owned(),
                 _ => key.clone(),
             };
             let line = match by {
+                "purpose" if key == UNKNOWN => format!(
+                    "{:.0}% of the total, from before Flottille recorded what a turn was for",
+                    share * 100.0
+                ),
                 "purpose" if part.too_short => format!(
                     "{:.0}% of the total · its prompts are too short to cache",
                     share * 100.0
                 ),
                 "purpose" => format!("{:.0}% of the total", share * 100.0),
-                _ if part.too_short => TOO_SHORT.to_owned(),
-                _ => share_line(part.cache_read_share),
+                "model" if part.alias => {
+                    format!("An alias; its model is not known · {}", cache_line(&part))
+                }
+                _ => cache_line(&part),
             };
             let mut row = ListRow::new(ElementId::Name(id.clone().into()), name)
                 .line(line)
@@ -686,14 +706,28 @@ pub fn tokens(weighted: f64) -> String {
     crate::settings::grouped(weighted.max(0.0).round() as usize)
 }
 
-/// Said of a part whose prompts were all too short to cache, rather than a 0 % that reads as a
-/// fault (`docs/usage.md`, "The small model and the cache").
-const TOO_SHORT: &str = "No cache reads: its prompts are too short to cache";
+/// What the cache did for a part: that its prompts were all too short to cache, rather than a 0 %
+/// that reads as a fault (`docs/usage.md`, "The small model and the cache"), else its shares.
+fn cache_line(part: &Part) -> String {
+    match part.too_short {
+        true => "No cache reads: its prompts are too short to cache".to_owned(),
+        false => share_line(part.cache_hit, part.cache_read_share),
+    }
+}
 
-fn share_line(share: Option<f64>) -> String {
-    match share {
-        Some(share) => format!("Cache reads {:.0}%", share * 100.0),
-        None => "No tokens".to_owned(),
+/// What the cache did, named for what each share is: the context read from it, and the part of
+/// the cost its reads were.
+fn share_line(hit: Option<f64>, share: Option<f64>) -> String {
+    let cost = share.map(|share| format!("Cache reads: {:.0}% of the cost", share * 100.0));
+    match (hit, cost) {
+        (Some(hit), Some(cost)) => {
+            format!(
+                "Read from the cache: {:.0}% of the context · {cost}",
+                hit * 100.0
+            )
+        }
+        (None, Some(cost)) => cost,
+        _ => "No tokens".to_owned(),
     }
 }
 

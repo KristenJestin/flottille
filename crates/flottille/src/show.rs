@@ -471,10 +471,11 @@ pub async fn serve_file(
     };
     let _held = InFlight::enter().ok_or_else(busy)?;
     let (offset, length) = (asked.offset, asked.length.unwrap_or(CHUNK).min(CHUNK));
-    let read = tokio::task::spawn_blocking(move || read_chunk(&target, identity, offset, length))
-        .await
-        .map_err(|error| Failure::new("internal", error.to_string()))?
-        .map_err(Failure::refused)?;
+    let read =
+        crate::timings::spawn_blocking(move || read_chunk(&target, identity, offset, length))
+            .await
+            .map_err(|error| Failure::new("internal", error.to_string()))?
+            .map_err(Failure::refused)?;
     let (size, bytes) = read;
     let wait = wait_for(
         bytes.len() as u64,

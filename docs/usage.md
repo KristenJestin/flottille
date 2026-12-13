@@ -75,7 +75,18 @@ words), or none, empty, when the agent had no such setting. The judge runs with 
 compactor with the effort its settings give.
 
 Rows recorded before the purpose and the effort were read as `unknown`, in both splits: never as
-none, nor as a session.
+none, nor as a session. The window names that part **Not recorded**, and says that its turns come
+from before Flottille recorded what a turn was for; a period that starts after has none.
+
+## The model
+
+A turn records the model the provider answered with: the id an alias resolved to
+(`claude-opus-5-5`), never the alias the session was started on (`opus`). Claude's rows recorded before
+may hold an alias: a model id of one word that is a word of another one of Claude's rows
+(`opus` of `claude-opus-5-5`; Claude's own ids are never one word). Another provider's rows hold
+none: Codex's `o3` beside its `o3-mini` is two models. Such a row is counted under the one model of its agent's turns the alias is a
+word of; with none, or several, it is kept apart under the alias, and the split by model says it
+is one whose model is not known.
 
 ## The cost of a review
 
@@ -99,6 +110,13 @@ read when the turn ends. The statistics split by it, so that the same period can
 and without each optimisation on real use, without spending quota on replayed tasks. Rows recorded
 before the list existed read as empty.
 
+## The cache
+
+Two shares say the cache, each named for what it is: **read from the cache**, the part of the
+context (`input + cache_read + cache_write`) that was read from it, the hit rate; and **cache
+reads**, the part of the weighted tokens that were cache reads, what the reads cost. The first is
+high when the cache works; the second says how much of the bill it still is.
+
 ## The small model and the cache
 
 The cache is read only for the part of a prompt that is the same as a recent one, and only when
@@ -118,9 +136,9 @@ read from it (Claude Haiku 4.5 needs 4,096 tokens, the most recent models 512 to
   needs, beside the agent's model, which Flottille does not write and which are counted with the
   turn they were part of.
 
-None of them has a part long enough that comes back: their 0 % of cache reads is no fault, and the
-instructions of the judge and the compactor stay a stable text placed first, so that a model that
-caches shorter prompts reads them. A part of a split whose turns are all Claude's and wrote nothing
+None of them has a part long enough that comes back: their 0 % read from the cache is no fault,
+and the instructions of the judge and the compactor stay a stable text placed first, so that a
+model that caches shorter prompts reads them. A part of a split whose turns are all Claude's and wrote nothing
 to the cache and read nothing is said **too short to cache** (`too_short_to_cache`): Claude writes
 to the cache whatever is long enough, so every prompt was under the minimum, which a share of 0 %
 alone does not tell. A part with a turn of another provider never is: OpenAI caches by itself and

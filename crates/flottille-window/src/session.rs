@@ -2251,11 +2251,12 @@ impl SessionPage {
         project: &str,
         name: &str,
         refused: Option<&str>,
+        warned: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         if self.opened.project == project && self.opened.place.as_deref() == Some(name) {
             self.rail
-                .update(cx, |rail, cx| rail.removal_answered(refused, cx));
+                .update(cx, |rail, cx| rail.removal_answered(refused, warned, cx));
         }
     }
 
@@ -2603,7 +2604,15 @@ impl SessionPage {
 
     /// The user answers a request from its card in the rail: Allow or Deny. The daemon's answer
     /// comes back to [`SessionPage::answered`].
-    pub fn answer(&mut self, key: RequestKey, answer: Answer, _: &mut Context<Self>) {
+    /// `steps`: for a workspace's removal, the teardown steps the user left checked; those the
+    /// request checked when none.
+    pub fn answer(
+        &mut self,
+        key: RequestKey,
+        answer: Answer,
+        steps: Option<Vec<String>>,
+        _: &mut Context<Self>,
+    ) {
         let Some((asks, session)) = self.answering(&key) else {
             return;
         };
@@ -2611,6 +2620,7 @@ impl SessionPage {
             session,
             number: key.number,
             answer,
+            steps,
         });
     }
 
@@ -9537,6 +9547,8 @@ pub struct SessionRail {
     _ticket_subscription: Option<Subscription>,
     /// "Remove workspace…" was chosen: the confirmation is open.
     confirming: bool,
+    /// Its teardown steps' boxes, in order, set to their defaults when it opens.
+    teardown_checked: Vec<bool>,
     /// The daemon is removing the workspace: the section says so until it answers.
     removing: bool,
     /// The workspace is gone: the section folds away and the page stays.
@@ -9612,6 +9624,7 @@ impl SessionRail {
             last_spec: None,
             _ticket_subscription: None,
             confirming: false,
+            teardown_checked: Vec::new(),
             removing: false,
             removed: false,
             renders: 0,
@@ -9677,8 +9690,25 @@ impl SessionRail {
         if self.removing || self.removed {
             return;
         }
+        self.teardown_checked = self.teardown().iter().map(|s| s.checked).collect();
         self.confirming = true;
         cx.notify();
+    }
+
+    /// The workspace's teardown steps, as its facts last said.
+    fn teardown(&self) -> &[crate::teardown::TeardownBox] {
+        self.place
+            .as_ref()
+            .map(|place| &place.teardown[..])
+            .unwrap_or_default()
+    }
+
+    /// A box of the removal's teardown clicked.
+    fn toggle_teardown(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(checked) = self.teardown_checked.get_mut(index) {
+            *checked = !*checked;
+            cx.notify();
+        }
     }
 
     /// The confirmation's "Remove workspace": the same command the project page's place sends.
@@ -9688,9 +9718,12 @@ impl SessionRail {
             return;
         };
         self.removing = true;
+        let teardown = self.teardown();
         let command = Command::RemoveWorkspace {
             project: self.project.clone(),
             name,
+            steps: (!teardown.is_empty())
+                .then(|| crate::teardown::chosen(teardown, &self.teardown_checked)),
         };
         self.page
             .update(cx, |page, cx| page.perform(command, cx))
@@ -9700,12 +9733,17 @@ impl SessionRail {
 
     /// What the daemon answered to the removal: a toast says it; once removed, the section folds
     /// away, and the page stays.
-    fn removal_answered(&mut self, refused: Option<&str>, cx: &mut Context<Self>) {
+    fn removal_answered(
+        &mut self,
+        refused: Option<&str>,
+        warned: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         if !std::mem::take(&mut self.removing) {
             return;
         }
         let name = self.workspace.clone().unwrap_or_default();
-        toast(removal_toast(&name, refused), cx);
+        toast(removal_toast(&name, refused, warned), cx);
         self.removed = refused.is_none();
         cx.notify();
     }
@@ -11872,6 +11910,19 @@ impl Render for SessionRail {
                 let statuses = self.place.as_ref().map(|place| &place.statuses[..]);
                 removal_refused(&self.project, statuses.unwrap_or_default(), &living)
             })
+            .when(!self.teardown().is_empty(), |confirm| {
+                let rail = cx.entity().downgrade();
+                confirm.child(crate::teardown::boxes(
+                    "rail",
+                    self.teardown(),
+                    &self.teardown_checked,
+                    0,
+                    move |index, _, cx| {
+                        rail.update(cx, |rail, cx| rail.toggle_teardown(index, cx)).ok();
+                    },
+                    cx,
+                ))
+            })
             .on_confirm(move |_, cx| {
                 this.update(cx, |rail, cx| rail.remove_workspace(cx)).ok();
             })
@@ -12174,10 +12225,17 @@ pub type WorkspaceAction = Box<dyn Fn(&mut App)>;
 
 /// What a toast says of a workspace's removal, from the project page's place or the session's
 /// rail: removed, or not removed with the refusal's detail.
-pub(crate) fn removal_toast(name: &str, refused: Option<&str>) -> Toast {
+/// `warned`: the teardown steps that failed, the removal having gone on.
+pub(crate) fn removal_toast(name: &str, refused: Option<&str>, warned: Option<&str>) -> Toast {
     match refused {
-        None => Toast::success(format!("Workspace {name} removed"))
-            .detail("Its folder is gone; a branch with commits of its own stays."),
+        None => match warned {
+            None => Toast::success(format!("Workspace {name} removed"))
+                .detail("Its folder is gone; a branch with commits of its own stays."),
+            Some(failed) => Toast::failure(format!(
+                "Workspace {name} removed, but a teardown step failed"
+            ))
+            .detail(failed.to_owned()),
+        },
         Some(why) => {
             Toast::failure(format!("Workspace {name} was not removed")).detail(why.to_owned())
         }

@@ -3,7 +3,9 @@
 //! number, from 1. The file is edited where it stands: a step keeps the comments the user wrote
 //! above it, and moves with them.
 
-use flottille_core::project::{Project, SetupStep, StepKind, check_step};
+use flottille_core::project::{
+    OnFailure, Project, SetupStep, StepKind, TeardownStep, check_step, check_teardown_step,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,9 +24,12 @@ struct OfProject {
 #[serde(deny_unknown_fields)]
 struct Add {
     project: String,
-    step: SetupStep,
+    step: Value,
     /// Its number once added; the last when left out.
     at: Option<usize>,
+    /// A step of the teardown, not of the setup.
+    #[serde(default)]
+    teardown: bool,
 }
 
 #[derive(Deserialize)]
@@ -32,7 +37,9 @@ struct Add {
 struct Edit {
     project: String,
     number: usize,
-    step: SetupStep,
+    step: Value,
+    #[serde(default)]
+    teardown: bool,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +47,8 @@ struct Edit {
 struct Numbered {
     project: String,
     number: usize,
+    #[serde(default)]
+    teardown: bool,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +57,84 @@ struct Move {
     project: String,
     number: usize,
     to: usize,
+    #[serde(default)]
+    teardown: bool,
+}
+
+/// The part of the project's file a request edits: the setup, or the teardown.
+#[derive(Clone, Copy)]
+struct Part(bool);
+
+impl Part {
+    fn key(self) -> &'static str {
+        match self.0 {
+            true => "teardown",
+            false => "setup",
+        }
+    }
+
+    fn len(self, project: &Project) -> usize {
+        match self.0 {
+            true => project.teardown.len(),
+            false => project.setup.len(),
+        }
+    }
+
+    /// The step of that number, or the refusal that says which there are.
+    fn numbered(self, project: &Project, number: usize) -> Result<(), Failure> {
+        let len = self.len(project);
+        if (1..=len).contains(&number) {
+            return Ok(());
+        }
+        let key = self.key();
+        Err(Failure::new(
+            "not-found",
+            match len {
+                0 => format!("project {} has no {key} step", project.name),
+                len => format!(
+                    "project {} has no {key} step {number}: its steps are 1 to {len}",
+                    project.name
+                ),
+            },
+        ))
+    }
+
+    /// The step `step` as the table the file gets, refused as the file would be, `number` being
+    /// the place it takes.
+    fn table(
+        self,
+        project: &Project,
+        step: &Value,
+        number: usize,
+        replacing: Option<usize>,
+    ) -> Result<toml_edit::Table, Failure> {
+        let key = format!("{}[{}]", self.key(), number - 1);
+        let known = |path: &str| project.repositories.iter().any(|r| r.path == path);
+        let refused = |error: serde_json::Error| Failure::refused(format!("{key}: {error}"));
+        match self.0 {
+            false => {
+                let step: SetupStep = serde_json::from_value(step.clone()).map_err(refused)?;
+                check_step(&key, &step, &known, &project.tasks).map_err(Failure::refused)?;
+                Ok(table_of(&step))
+            }
+            true => {
+                let step: TeardownStep = serde_json::from_value(step.clone()).map_err(refused)?;
+                check_teardown_step(&key, &step, &known, &project.tasks)
+                    .map_err(Failure::refused)?;
+                let twice = project.teardown.iter().enumerate().any(|(index, other)| {
+                    Some(index + 1) != replacing && other.label == step.label
+                });
+                if twice {
+                    return Err(Failure::refused(format!(
+                        "{key}.label: another step is labelled \"{}\": a removal names a step \
+                         by its label",
+                        step.label
+                    )));
+                }
+                Ok(teardown_table_of(&step))
+            }
+        }
+    }
 }
 
 /// Answers a `setup.*` request.
@@ -60,28 +147,31 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
         }
         "setup.add" => {
             let asked: Add = serde_json::from_value(params)?;
+            let part = Part(asked.teardown);
             let project = projects::rewrite(daemon, &asked.project, |project, document| {
-                let len = project.setup.len();
+                let len = part.len(project);
                 let at = asked.at.unwrap_or(len + 1);
                 if !(1..=len + 1).contains(&at) {
                     return Err(Failure::refused(format!(
-                        "at must be 1 to {}: the setup has {len} steps",
-                        len + 1
+                        "at must be 1 to {}: the {} has {len} steps",
+                        len + 1,
+                        part.key()
                     )));
                 }
-                checked(project, &asked.step, at)?;
-                let steps = steps_of(document, &project.name)?;
-                steps.insert(at - 1, table_of(&asked.step));
+                let table = part.table(project, &asked.step, at, None)?;
+                let steps = steps_of(document, &project.name, part)?;
+                steps.insert(at - 1, table);
                 Ok(())
             })?;
             Ok(listed(&project))
         }
         "setup.edit" => {
             let asked: Edit = serde_json::from_value(params)?;
+            let part = Part(asked.teardown);
             let project = projects::rewrite(daemon, &asked.project, |project, document| {
-                numbered(project, asked.number)?;
-                checked(project, &asked.step, asked.number)?;
-                let steps = steps_of(document, &project.name)?;
+                part.numbered(project, asked.number)?;
+                let edited = part.table(project, &asked.step, asked.number, Some(asked.number))?;
+                let steps = steps_of(document, &project.name, part)?;
                 let table = steps
                     .get_mut(asked.number - 1)
                     .expect("a step of the project is a table of the file");
@@ -90,7 +180,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                 for key in keys {
                     table.remove(&key);
                 }
-                for (key, value) in table_of(&asked.step).iter() {
+                for (key, value) in edited.iter() {
                     table.insert(key, value.clone());
                 }
                 Ok(())
@@ -99,12 +189,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
         }
         "setup.remove" => {
             let asked: Numbered = serde_json::from_value(params)?;
+            let part = Part(asked.teardown);
             let project = projects::rewrite(daemon, &asked.project, |project, document| {
-                numbered(project, asked.number)?;
-                let steps = steps_of(document, &project.name)?;
+                part.numbered(project, asked.number)?;
+                let steps = steps_of(document, &project.name, part)?;
                 steps.remove(asked.number - 1);
                 if steps.is_empty() {
-                    document.remove("setup");
+                    document.remove(part.key());
                 }
                 Ok(())
             })?;
@@ -112,10 +203,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
         }
         "setup.move" => {
             let asked: Move = serde_json::from_value(params)?;
+            let part = Part(asked.teardown);
             let project = projects::rewrite(daemon, &asked.project, |project, document| {
-                numbered(project, asked.number)?;
-                numbered(project, asked.to)?;
-                let steps = steps_of(document, &project.name)?;
+                part.numbered(project, asked.number)?;
+                part.numbered(project, asked.to)?;
+                let steps = steps_of(document, &project.name, part)?;
                 // The places of the steps in the file stay; the steps change places.
                 let places: Vec<Option<isize>> = steps.iter().map(|t| t.position()).collect();
                 let step = steps.remove(asked.number - 1);
@@ -156,7 +248,20 @@ pub fn numbered(project: &Project, number: usize) -> Result<&SetupStep, Failure>
 fn listed(project: &Project) -> Value {
     json!({"project": project.name, "steps": project.setup.iter().enumerate()
         .map(|(index, step)| to_json(index + 1, step))
+        .collect::<Vec<_>>(),
+        "teardown": project.teardown.iter().enumerate()
+        .map(|(index, step)| teardown_json(index + 1, step))
         .collect::<Vec<_>>()})
+}
+
+/// A teardown step as the protocol shows it: its number, then its keys, `checked` and
+/// `on_failure` always said.
+pub fn teardown_json(number: usize, step: &TeardownStep) -> Value {
+    let mut shown = serde_json::to_value(step).expect("a step is JSON");
+    shown["number"] = number.into();
+    shown["checked"] = step.checked.into();
+    shown["on_failure"] = json!(step.on_failure);
+    shown
 }
 
 /// A step as the protocol shows it: its number, then its keys as the file has them.
@@ -166,36 +271,42 @@ pub fn to_json(number: usize, step: &SetupStep) -> Value {
     shown
 }
 
-/// The `[[setup]]` tables of the file, made when there are none.
+/// The `[[setup]]` or `[[teardown]]` tables of the file, made when there are none.
 fn steps_of<'a>(
     document: &'a mut toml_edit::DocumentMut,
     project: &str,
+    part: Part,
 ) -> Result<&'a mut toml_edit::ArrayOfTables, Failure> {
+    let key = part.key();
     document
-        .entry("setup")
+        .entry(key)
         .or_insert_with(|| toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()))
         .as_array_of_tables_mut()
         .ok_or_else(|| {
             Failure::new(
                 "invalid-config",
                 format!(
-                    "projects/{project}.toml: setup: Flottille edits [[setup]] tables; write the \
+                    "projects/{project}.toml: {key}: Flottille edits [[{key}]] tables; write the \
                      steps that way to edit them here"
                 ),
             )
         })
 }
 
-/// The step, refused as the file would be, `setup[i]` being the place it takes.
-fn checked(project: &Project, step: &SetupStep, number: usize) -> Result<(), Failure> {
-    let known = |path: &str| project.repositories.iter().any(|r| r.path == path);
-    check_step(
-        &format!("setup[{}]", number - 1),
-        step,
-        &known,
-        &project.tasks,
-    )
-    .map_err(Failure::refused)
+/// The keys of a checked teardown step, in the order the user would write them.
+fn teardown_table_of(step: &TeardownStep) -> toml_edit::Table {
+    let mut table = toml_edit::Table::new();
+    table.insert("label", toml_edit::value(&step.label));
+    if !step.checked {
+        table.insert("checked", toml_edit::value(false));
+    }
+    for (key, value) in table_of(&step.as_setup()).iter() {
+        table.insert(key, value.clone());
+    }
+    if step.on_failure == OnFailure::Block {
+        table.insert("on_failure", toml_edit::value("block"));
+    }
+    table
 }
 
 /// The keys of a checked step, in the order the user would write them.

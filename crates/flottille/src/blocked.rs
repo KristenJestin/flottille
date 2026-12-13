@@ -173,7 +173,7 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
         return;
     };
     let first = daemon.clone();
-    let Ok(mut known) = tokio::task::spawn_blocking(move || now(&first)).await else {
+    let Ok(mut known) = crate::timings::spawn_blocking(move || now(&first)).await else {
         return;
     };
     loop {
@@ -200,7 +200,7 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
             continue;
         }
         let read = daemon.clone();
-        let Ok(found) = tokio::task::spawn_blocking(move || now(&read)).await else {
+        let Ok(found) = crate::timings::spawn_blocking(move || now(&read)).await else {
             return;
         };
         for (agent, blocked) in &found {

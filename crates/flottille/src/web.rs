@@ -947,7 +947,7 @@ pub async fn web(
                     Some(mime) => {
                         // Decoded, scaled and stored off the async runtime, as `fs_read` does it.
                         let (daemon, agent) = (daemon.clone(), agent.to_owned());
-                        let done = tokio::task::spawn_blocking(move || {
+                        let done = crate::timings::spawn_blocking(move || {
                             crate::mcp::with_pictures_blocking(|| {
                                 image_answer(&page, mime, &daemon, &agent)
                             })
@@ -2517,7 +2517,7 @@ async fn get(
         }
     }
     // Off the async runtime: a page decoded is up to the download cap.
-    let (bytes, cut) = tokio::task::spawn_blocking(move || uncompressed(&encoding, bytes, cut))
+    let (bytes, cut) = crate::timings::spawn_blocking(move || uncompressed(&encoding, bytes, cut))
         .await
         .map_err(|e| failed("the page could not be decoded from", &e))?;
     let page = Page {

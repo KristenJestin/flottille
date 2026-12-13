@@ -1147,11 +1147,13 @@ $ flottille workspace prepare shop login
 Nothing to resume: workspace login is ready.
 ```
 
-### `flottille workspace remove <project> <name>`
+### `flottille workspace remove <project> <name> [--step <label>]… [--no-steps]`
 
 Removes a workspace whose work is all committed and pushed; never forced. The message names what
 stands in the way otherwise. Its local branches whose work has landed are deleted, each said with
-why, and the others kept; a remote branch never is.
+why, and the others kept; a remote branch never is. Its teardown steps run first
+(`docs/projects.md`, "The teardown"): those checked by default, or each `--step` named (once per
+step), or none with `--no-steps`; each is said, a failed one with the end of its output.
 
 ```
 $ flottille workspace remove shop login
@@ -1844,12 +1846,14 @@ $ flottille approvals
 Answer with `flottille approve <n>` or `flottille deny <n>`.
 ```
 
-### `flottille approve <number> [--discard]`
+### `flottille approve <number> [--discard] [--step <label>]… [--no-steps]`
 
 Allows the request: its call is checked again, performed, and its result handed to the agent. It
 allows that call once; nothing is remembered for the next one, but for a request that asks an
 exception, whose rule no longer stops that session (`flottille exception list`). `--discard`, for an agent's removal
-of a workspace only, removes it even with the work its card says would be lost.
+of a workspace only, removes it even with the work its card says would be lost. `--step` (once
+per step) and `--no-steps`, for an agent's removal of a workspace only, choose the teardown steps
+that run in place of those its card checked.
 
 ```
 $ flottille approve 1

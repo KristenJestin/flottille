@@ -124,9 +124,10 @@ pub async fn chunk(daemon: &Arc<Daemon>, params: Value) -> Result<Value, Failure
     let sender = sender();
     let (daemon, held) = (daemon.clone(), daemon.uploads.0.clone());
     let kept = held.clone();
-    let (answer, made) = tokio::task::spawn_blocking(move || keep(&daemon, &kept, &sender, asked))
-        .await
-        .map_err(|e| Failure::new("unavailable", format!("the chunk was not kept: {e}")))??;
+    let (answer, made) =
+        crate::timings::spawn_blocking(move || keep(&daemon, &kept, &sender, asked))
+            .await
+            .map_err(|e| Failure::new("unavailable", format!("the chunk was not kept: {e}")))??;
     if let Some(key) = made {
         tokio::spawn(drop_when_late(held, key));
     }
@@ -153,7 +154,7 @@ async fn drop_when_late(held: Held, key: (String, String)) {
             set_aside(&upload.folder)
         };
         // Deleted where it holds no thread of the runtime and no sender's chunk.
-        let _ = tokio::task::spawn_blocking(move || aside.delete()).await;
+        let _ = crate::timings::spawn_blocking(move || aside.delete()).await;
         return;
     }
 }
@@ -375,7 +376,7 @@ pub async fn take(
     named(upload)?;
     let key = (sender(), upload.to_owned());
     let held = daemon.uploads.0.clone();
-    tokio::task::spawn_blocking(move || read(&held, key))
+    crate::timings::spawn_blocking(move || read(&held, key))
         .await
         .map_err(|e| Failure::new("unavailable", format!("the upload was not read: {e}")))?
 }
