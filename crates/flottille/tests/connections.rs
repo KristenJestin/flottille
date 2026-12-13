@@ -9231,6 +9231,11 @@ fn real_user() -> Option<User> {
 
 /// [`real_user`], `more` given to the user before its daemon starts.
 fn real_user_with(more: impl FnOnce(User) -> User) -> Option<User> {
+    real_user_running(more, &["playwright-mcp", "--browser", "chromium"])
+}
+
+/// [`real_user_with`], the connection's command being `command`.
+fn real_user_running(more: impl FnOnce(User) -> User, command: &[&str]) -> Option<User> {
     let required = std::env::var("FLOTTILLE_REAL_BROWSER").ok();
     let program = match real_playwright() {
         Ok(program) => program,
@@ -9254,8 +9259,7 @@ fn real_user_with(more: impl FnOnce(User) -> User) -> Option<User> {
     turn_on(&user);
     user.call(
         "connection.add",
-        json!({"name": "browser", "about": "A browser for the tests.",
-            "command": ["playwright-mcp", "--browser", "chromium"]}),
+        json!({"name": "browser", "about": "A browser for the tests.", "command": command}),
     )
     .unwrap();
     user.call("connection.review", json!({"name": "browser"}))
@@ -9375,6 +9379,43 @@ fn the_real_playwright_signs_in_with_a_vault_entry() {
         let found = files_holding(&user.path(folder), PASSWORD);
         assert!(found.is_empty(), "{folder}: {found:?}");
     }
+}
+
+#[test]
+fn the_real_playwright_drives_the_systems_own_chromium() {
+    // The Chromium of the distribution's package (#1763), which the real-browser job installs:
+    // `FLOTTILLE_TEST_SYSTEM_CHROMIUM` names it, else /usr/bin/chromium.
+    let required = std::env::var("FLOTTILLE_REAL_BROWSER").ok();
+    let chromium = std::env::var("FLOTTILLE_TEST_SYSTEM_CHROMIUM")
+        .unwrap_or_else(|_| "/usr/bin/chromium".to_owned());
+    if !Path::new(&chromium).is_file() {
+        real_browser_skip(
+            &format!("no system Chromium at {chromium}"),
+            required.as_deref(),
+        );
+        return;
+    }
+    let Some(user) = real_user_running(
+        |user| user,
+        &["playwright-mcp", "--executable-path", &chromium],
+    ) else {
+        return;
+    };
+    let (url, received) = login_page();
+    project(&user, "app");
+    let (id, mcp) = session(&user, "app");
+    set_mode(&user, &id, "full");
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": url}}),
+    ));
+    assert!(said.contains("Sign in"), "{said}");
+    assert!(received.recv_timeout(Duration::from_secs(5)).is_ok());
+    // What its version is to Playwright's, as the card says it, when it says anything.
+    eprintln!(
+        "the system's Chromium: {}",
+        connection(&user, "browser")["browser_warning"]
+    );
 }
 
 #[test]

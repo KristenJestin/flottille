@@ -1578,7 +1578,8 @@ the browser itself.
   never another package of that name. Node.js, the package and the browser are the user's:
   Playwright MCP drives the Google Chrome installed (`/opt/google/chrome`) by default, else the
   command adds `--browser chromium` after `npx playwright install chromium` (measured: without
-  either it fails at its first call, saying which). A command whose program is not found says what
+  either it fails at its first call, saying which), or `--executable-path <path>` for the
+  Chromium the system installed (#1763, below). A command whose program is not found says what
   to install (`npm install --global @playwright/mcp`: Flottille never forces a version), and
   Playwright says itself when its browser or a system library is missing. Flottille bundles
   nothing of it.
@@ -1600,8 +1601,26 @@ the browser itself.
   `--sandbox` and `--no-sandbox`: any other is refused, by its name alone, before anything runs
   (a list of the dangerous ones, `--cdp-endpoint`, `--endpoint`, `--extension`, `--init-script`,
   `--init-page`, `--port`, `--host`, `--proxy-server`, `--secrets`, `--storage-state`,
-  `--shared-browser-context`, `--executable-path`, `--caps`, `--isolated`, `--config`…, would never
-  be whole). So is the connection's `env` setting any of Playwright's variables
+  `--shared-browser-context`, `--caps`, `--isolated`, `--config`…, would never be whole).
+- **The system's own Chromium (#1763).** The command may give `--executable-path <path>` only
+  for a browser the system installed: an absolute path under `/usr/bin`, `/usr/lib`, `/usr/lib64`
+  or `/opt`, named as a Chromium (`chromium`, `chromium-browser`, `google-chrome…`, `chrome`,
+  `msedge…`, `brave…`), resolved one part at a time as the kernel does, each folder, link and
+  file met (those of every link's target included) owned by root and written by no one else, the
+  file a regular executable the user cannot write (`system_browser.rs`). Anything else is refused before anything runs, saying why
+  but not the path: the program named runs as the browser, with its profile and the passwords a
+  login fills. The check runs where the connection's server runs, as every check of its command.
+  The browser is confined as any (Landlock grants every path but the runtime folders and the
+  profiles, the namespace empties those: `/usr/lib/chromium` is read and run as `/opt` is). A
+  snap's Chromium (`/snap/…`) is refused, saying why: it does not start confined (Landlock's
+  `no_new_privs` keeps `snap-confine` from its privileges); a plain package does. The variables a
+  distribution's wrapper reads (`CHROMIUM_FLAGS`, `CHROMIUM_USER_FLAGS`, `CHROME_WRAPPER`, which
+  add `--load-extension` or `--remote-debugging-port`, or run another program) are refused in the
+  connection's `env` and dropped from the daemon's, as Playwright's are. Playwright is built for one Chromium version: as its server
+  starts, the browser says its version (`--version`, run confined) and the user's playwright-core
+  says the one it is built for (its `browsers.json`, beside the server's `@playwright/mcp`); more
+  than two major versions apart, the connection's row in the window and `flottille doctor` say it
+  may misbehave, naming both. It is not refused. So is the connection's `env` setting any of Playwright's variables
   (`PLAYWRIGHT_MCP_…`, one per option, `PWTEST_…`) or a folder of the browser's (below); those of
   the daemon's own environment are dropped from the server's.
 - **Its one way in is a Unix socket, out of every run's reach.** Playwright binds the browser to a

@@ -1028,6 +1028,16 @@ const KEPT_OPTIONS: &[(&str, bool)] = &[
     ("--no-sandbox", false),
 ];
 
+/// Why the server's command may not give its program the `--executable-path` it gives, `why`
+/// being what the check found: said without the path, as every refused option is.
+fn not_a_system_browser(why: &str) -> String {
+    format!(
+        "the server's command gives it --executable-path that is not a system browser ({why}): \
+         only a Chromium the system installed, owned by root and not writable by the user, runs \
+         as the browser, with its profile. The user names one or takes it out"
+    )
+}
+
 /// Whether `browser`, the value of `--browser`, is a Chromium: the one browser whose process
 /// Flottille finds by its profile (`state_of`).
 fn chromium(browser: &str) -> bool {
@@ -1090,20 +1100,33 @@ impl Adapter {
                 moves_the_browser(name).then(|| command_sets(name))
             })
             .or_else(|| self.not_itself(&reached))
-            .or_else(|| self.unkept_option(&reached.after))?;
+            .or_else(|| {
+                self.unkept_option(&reached.after, &super::system_browser::System::here())
+            })?;
         Some(format!("{} {REFUSED_START} {why}", self.server))
     }
 
     /// Why `after`, the words the server's command gives the program, holds an option it may not
-    /// give: one of none of [`KEPT_OPTIONS`], a word that is no option, or a browser that is no
-    /// Chromium.
-    fn unkept_option(&self, after: &[String]) -> Option<String> {
+    /// give: one of none of [`KEPT_OPTIONS`], a word that is no option, a browser that is no
+    /// Chromium, or an `--executable-path` that is no browser `system` installed.
+    fn unkept_option(
+        &self,
+        after: &[String],
+        system: &super::system_browser::System,
+    ) -> Option<String> {
         let mut words = after.iter();
         while let Some(word) = words.next() {
             let (name, inline) = match word.split_once('=') {
                 Some((name, value)) => (name, Some(value.to_owned())),
                 None => (word.as_str(), None),
             };
+            if name == "--executable-path" {
+                let given = inline.or_else(|| words.next().cloned()).unwrap_or_default();
+                match super::system_browser::not_a_system_browser(&given, system) {
+                    Some(why) => return Some(not_a_system_browser(&why)),
+                    None => continue,
+                }
+            }
             let Some((_, takes)) = KEPT_OPTIONS.iter().find(|(option, _)| *option == name) else {
                 // Said by its name alone: what follows may be a path or a secret.
                 let said = match name.starts_with('-') {
@@ -1495,6 +1518,7 @@ pub(super) fn command_sets(named: &str) -> String {
 fn moves_the_browser(name: &str) -> bool {
     FOLDERS_OF_THE_BROWSER.contains(&name)
         || RUNS_OTHER_CODE.contains(&name)
+        || CHROMIUM_WRAPPER.contains(&name)
         || name.starts_with("PLAYWRIGHT_MCP_")
         || name.starts_with("PWTEST_")
         || name
@@ -1511,6 +1535,10 @@ const RUNS_OTHER_CODE: [&str; 5] = [
     "LD_AUDIT",
     "LD_LIBRARY_PATH",
 ];
+/// The variables a distribution's Chromium wrapper reads (Debian's `/usr/bin/chromium`): flags it
+/// adds to the browser (`--load-extension`, `--remote-debugging-port`) and another program it
+/// runs as the browser (#1763).
+const CHROMIUM_WRAPPER: [&str; 3] = ["CHROMIUM_FLAGS", "CHROMIUM_USER_FLAGS", "CHROME_WRAPPER"];
 /// npm's settings by variable (`npm_config_registry`, `npm_config_prefix`…), whatever their case.
 const NPM_CONFIG: &str = "npm_config_";
 
@@ -3191,6 +3219,47 @@ mod tests {
     }
 
     #[test]
+    fn a_system_chromium_given_by_executable_path_is_accepted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(folder.path()).unwrap();
+        let browser = root.join("usr/lib/chromium/chromium");
+        std::fs::create_dir_all(browser.parent().unwrap()).unwrap();
+        std::fs::write(&browser, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // SAFETY: getuid cannot fail.
+        let system =
+            super::super::system_browser::System::at(root.clone(), unsafe { libc::getuid() });
+        let given = browser.to_str().unwrap();
+        for after in [
+            &["--executable-path", given][..],
+            &[
+                "--browser",
+                "chromium",
+                &format!("--executable-path={given}"),
+            ],
+        ] {
+            assert_eq!(
+                PLAYWRIGHT.unkept_option(&words(after), &system),
+                None,
+                "{after:?}"
+            );
+        }
+        // The user's own: refused, saying why, never the path.
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let said = PLAYWRIGHT
+            .unkept_option(&words(&["--executable-path", given]), &system)
+            .unwrap();
+        assert!(said.contains("the user can write it"), "{said}");
+        assert!(said.contains("--executable-path"), "{said}");
+        assert!(!said.contains(given), "{said}");
+        let said = PLAYWRIGHT
+            .unkept_option(&words(&["--executable-path"]), &system)
+            .unwrap();
+        assert!(said.contains("not an absolute path"), "{said}");
+    }
+
+    #[test]
     fn a_connection_env_that_moves_the_browser_is_refused() {
         for name in [
             "XDG_RUNTIME_DIR",
@@ -3214,6 +3283,11 @@ mod tests {
             "LD_LIBRARY_PATH",
             "npm_config_registry",
             "NPM_CONFIG_PREFIX",
+            // Debian's /usr/bin/chromium wrapper reads them: --load-extension,
+            // --remote-debugging-port, another program run as the browser.
+            "CHROMIUM_FLAGS",
+            "CHROMIUM_USER_FLAGS",
+            "CHROME_WRAPPER",
         ] {
             let env = BTreeMap::from([(name.to_owned(), "an-entry".to_owned())]);
             let said = PLAYWRIGHT
