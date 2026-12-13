@@ -597,11 +597,18 @@ fn check_the_browser(daemon: &Arc<Daemon>, name: &str, words: &[String], leader:
         let Some(daemon) = daemon.upgrade() else {
             return;
         };
-        let mut said = daemon.extensions.connections.browser_said.lock().unwrap();
-        match far {
-            Some(far) => said.insert(name, far),
-            None => said.remove(&name),
+        let changed = {
+            let mut said = daemon.extensions.connections.browser_said.lock().unwrap();
+            let before = match far {
+                Some(far) => said.insert(name.clone(), far),
+                None => said.remove(&name),
+            };
+            before != said.get(&name).cloned()
         };
+        // Read after the start's own events: a client that showed the connection reads it again.
+        if changed {
+            super::changed_event(&daemon, &name, None);
+        }
     });
 }
 
