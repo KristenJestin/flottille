@@ -197,38 +197,46 @@ fn find(daemon: &Daemon, asked: &WorkspaceName) -> Result<Workspace, Failure> {
 async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
     let (workspace, _) = follow(daemon, find(daemon, &asked)?).await;
     let mut shown = workspace.to_json();
+    // Each repository read on its own, all at once: a workspace of several waits for the slowest.
+    let read = workspace.repositories.iter().map(|worktree| async {
+        let folder = workspace.folder_of(&worktree.path);
+        let setup = copied_by_setup(&workspace, &worktree.path).await;
+        // Read only where the worktree is made: git would answer for the one around it.
+        let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
+        let read = async |args: &[&str]| match made {
+            true => git::output(&folder, args, Class::Read).await.ok(),
+            false => None,
+        };
+        let since = format!("{}..HEAD", worktree.base.commit);
+        let ahead = ["rev-list", "--count", "--end-of-options", &since];
+        // Without the index's refresh: `status` would write it, as `diff` would.
+        let status = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+        ];
+        let (changes, branch, ahead, status) = futures::join!(
+            changes(&folder, &worktree.base.commit, &setup),
+            read(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+            read(&ahead),
+            read(&status),
+        );
+        json!({
+            "changes": changes,
+            "branch": branch.map(|branch| branch.trim().to_owned()),
+            "ahead": ahead.and_then(|count| count.trim().parse::<u64>().ok()),
+            "uncommitted": status
+                .map(|status| uncommitted(&workspace, &folder, &status, &setup)),
+        })
+    });
+    let read = futures::future::join_all(read).await;
     if let Some(repositories) = shown["repositories"].as_array_mut() {
-        for (repository, worktree) in repositories.iter_mut().zip(&workspace.repositories) {
-            let folder = workspace.folder_of(&worktree.path);
-            let setup = copied_by_setup(&workspace, &worktree.path).await;
-            repository["changes"] = changes(&folder, &worktree.base.commit, &setup)
-                .await
-                .unwrap_or(Value::Null);
-            // Read only where the worktree is made: git would answer for the one around it.
-            let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
-            let read = async |args: &[&str]| match made {
-                true => git::output(&folder, args, Class::Read).await.ok(),
-                false => None,
-            };
-            repository["branch"] = read(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-                .await
-                .map_or(Value::Null, |branch| branch.trim().into());
-            let since = format!("{}..HEAD", worktree.base.commit);
-            repository["ahead"] = read(&["rev-list", "--count", "--end-of-options", &since])
-                .await
-                .and_then(|count| count.trim().parse::<u64>().ok())
-                .map_or(Value::Null, Value::from);
-            // Without the index's refresh: `status` would write it, as `diff` would.
-            let status = [
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-            ];
-            repository["uncommitted"] = read(&status).await.map_or(Value::Null, |status| {
-                uncommitted(&workspace, &folder, &status, &setup).into()
-            });
+        for (repository, read) in repositories.iter_mut().zip(read) {
+            if let (Value::Object(repository), Value::Object(read)) = (repository, read) {
+                repository.extend(read);
+            }
         }
     }
     let ready_at = match shown["state"] == "ready" {
