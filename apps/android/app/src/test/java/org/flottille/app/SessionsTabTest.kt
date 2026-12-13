@@ -14,6 +14,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.core.Machine
@@ -458,12 +460,19 @@ class SessionsTabTest {
 
     private fun node(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
 
-    /** The ink the text tagged [tag] is drawn in. */
-    private fun ink(tag: String): Color {
+    /** The style the text tagged [tag] is drawn in. */
+    private fun style(tag: String): TextStyle {
         val layouts = mutableListOf<TextLayoutResult>()
         node(tag).config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
-        return layouts.single().layoutInput.style.color
+        return layouts.single().layoutInput.style
     }
+
+    /** The ink the text tagged [tag] is drawn in. */
+    private fun ink(tag: String): Color = style(tag).color
+
+    /** The words of the text tagged [tag]. */
+    private fun text(tag: String): String =
+        node(tag).config[SemanticsProperties.Text].joinToString("") { it.text }
 
     @Test
     fun a_row_says_the_ticket_its_session_is_about() {
@@ -476,12 +485,66 @@ class SessionsTabTest {
         // anything keeps it.
         assertTrue(words("Session a2").isEmpty())
         rule.onNodeWithTag("session:server:a1").assertTextContains("Session a1")
-        // The key, then the words, on one line; the chip makes the row no higher.
+    }
+
+    @Test
+    fun a_session_about_a_ticket_shows_no_key_chip_in_its_phone_row() {
+        val phone = FakePhone(joined(Project("alpha", listOf(session("a2", 200, subject = ticket), session("a1", 100)))))
+        start(phone)
+        rule.waitForIdle()
+
+        // As the window's row (#1513): the key never goes before the words, where it would push
+        // them; it is the mono word of the second line, under them.
         val key = node("key:server:a2")
         val about = node("about:server:a2")
-        assertTrue("the key comes first", key.positionInRoot.x < about.positionInRoot.x)
-        assertTrue("on one line", key.positionInRoot.y < about.positionInRoot.y + about.size.height)
-        assertEquals(node("session:server:a1").size.height, node("session:server:a2").size.height)
+        assertTrue("the key is under the words", key.positionInRoot.y >= about.positionInRoot.y + about.size.height)
+        assertEquals("the words start where a row with no key starts its own", node("about:server:a1").positionInRoot.x, about.positionInRoot.x)
+        assertEquals("the key starts the second line, a mono word", FontFamily.Monospace, style("key:server:a2").fontFamily)
+    }
+
+    @Test
+    fun the_phone_s_row_and_the_window_s_row_of_the_same_session_say_the_same_words() {
+        val phone = FakePhone(
+            joined(
+                Project(
+                    "alpha",
+                    listOf(
+                        session("p1", 300, subject = ticket),
+                        session("l1", 200, pilot = "p1", subject = Subject("SHOP-61", "Export by month")),
+                        session("a1", 100, subject = Subject("#12", "Fix the totals")),
+                    ),
+                ),
+            ),
+        )
+        start(phone)
+        rule.waitForIdle()
+        rule.onNodeWithTag("fold:server:p1").performClick()
+        rule.waitForIdle()
+
+        // A session about a ticket: its words on the first line, its key alone on the second.
+        assertEquals("Fix the totals", text("about:server:a1"))
+        assertEquals("#12", text("key:server:a1"))
+        // A led session is a line of its pilot's Agents in the window, which says its own title.
+        assertEquals("Session l1", text("about:server:l1"))
+        assertTrue(!exists("key:server:l1"))
+        assertTrue(words("Export by month").isEmpty())
+        // A pilot that leads keeps its own title, and its second line sums up what it leads: no key.
+        assertEquals("Session p1", text("about:server:p1"))
+        assertTrue(!exists("key:server:p1"))
+        assertTrue(words("Refunds in the export").isEmpty())
+    }
+
+    @Test
+    fun a_pilot_whose_launched_sessions_all_ended_shows_its_subject_and_key() {
+        val phone = FakePhone(
+            joined(Project("alpha", listOf(session("p1", 300, subject = ticket), session("l1", 200, state = "ended", pilot = "p1")))),
+        )
+        start(phone)
+        rule.waitForIdle()
+
+        // It leads no live session: the window's row says what it is about, its key under it.
+        assertEquals("Refunds in the export", text("about:server:p1"))
+        assertEquals("SHOP-60", text("key:server:p1"))
     }
 
     @Test

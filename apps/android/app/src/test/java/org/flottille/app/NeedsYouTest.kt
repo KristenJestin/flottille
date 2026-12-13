@@ -29,6 +29,7 @@ import org.flottille.core.Project
 import org.flottille.core.Reply
 import org.flottille.core.Request
 import org.flottille.core.SessionRow
+import org.flottille.core.Subject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -397,6 +398,18 @@ class NeedsYouTest {
 
         rule.onNodeWithTag("needs:request:server:4").performClick()
         assertEquals(listOf("laptop" to "b1"), opened)
+    }
+
+    @Test
+    fun a_card_names_its_session_as_the_window_does_never_by_its_key() {
+        val view = joined(requests = listOf(request("server", 4, "a1", "cargo test")))
+        val about = view.projects.single().sessions.map {
+            if (it.agent == "a1") it.copy(subject = Subject("SHOP-60", "Refunds in the export")) else it
+        }
+        start(FakePhone(view.copy(projects = listOf(Project("alpha", about)))))
+
+        // What the session is about, as its row and its page say it, and no key (#1661, #1513).
+        assertEquals(listOf("Refunds in the export"), shown("needs-title:request:server:4"))
     }
 
     @Test
