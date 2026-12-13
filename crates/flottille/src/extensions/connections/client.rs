@@ -1,7 +1,8 @@
 //! The daemon as the MCP client of a connection's server: started at the first call (or a
 //! review), one call at a time whatever the project, 120 seconds each, kept while a session of any
 //! project runs and ten minutes after (a browser of Playwright's: until it has had no call for its
-//! idle time, unless it is shown), then stopped with its whole session of processes. It
+//! idle time, unless it is shown; agent-browser's: until the last of its Chromes, each closed on
+//! its own idle time, is gone), then stopped with its whole session of processes. It
 //! declares no capability: a request for sampling, elicitation or roots is answered with an
 //! error, and the server is offered nothing but its tools.
 
@@ -123,15 +124,40 @@ struct Server {
     /// When a call, a login or a show last let go of its turn: its idle time counts from then
     /// (#1765), however short the call was.
     last_call: Mutex<Option<Instant>>,
+    /// agent-browser's Chromes a call used, by session (the server's own `default` and each
+    /// `--session`), and when it last did (#1865): each stops on its own idle time.
+    used: Mutex<HashMap<String, Instant>>,
+    /// agent-browser's Chromes last stopped for their idle time, by session, with that time in
+    /// minutes (#1865): said to the next call to each.
+    chromes_idled: Mutex<HashMap<String, u64>>,
 }
 
-/// Held while a call, a login or a show uses the server: when it is let go, the server was used.
-struct Using(Arc<Server>);
+/// Held while a call, a login or a show uses the server: when it is let go, the server was used,
+/// and agent-browser's Chrome `place` too, when it is known.
+struct Using(Arc<Server>, Option<String>);
 
 impl Drop for Using {
     fn drop(&mut self) {
-        *self.0.last_call.lock().unwrap() = Some(Instant::now());
+        let now = Instant::now();
+        *self.0.last_call.lock().unwrap() = Some(now);
+        if let Some(place) = self.1.take() {
+            self.0.used.lock().unwrap().insert(place, now);
+        }
     }
+}
+
+/// agent-browser's Chrome `session` (the server's own for `None`) of the connection `name` used
+/// by something other than a call (a show, a login): its idle time counts from now, and the next
+/// call is not told it was stopped (#1865).
+pub(super) fn chrome_used(daemon: &Daemon, name: &str, session: Option<&str>) {
+    let session = session.unwrap_or(agent_browser::SERVER_SESSION);
+    let server = server_of(daemon, name);
+    server
+        .used
+        .lock()
+        .unwrap()
+        .insert(session.to_owned(), Instant::now());
+    server.chromes_idled.lock().unwrap().remove(session);
 }
 
 /// The tabs of a browser and the agents that acted in each (#1846): by the daemon's marks on its
@@ -1520,6 +1546,14 @@ async fn stop_running(running: Running) {
     }
 }
 
+/// What stops a server for its browser's idle time (#1765, #1865), in minutes.
+enum Idle {
+    /// Playwright's browser, which ends with its server.
+    Browser(u64),
+    /// agent-browser's Chromes, each on its own: the server stops with the last.
+    Chromes(u64),
+}
+
 /// Holds `running` as the server's own, the browser `session` of the connection `name`, and looks
 /// after it until it stops.
 fn keep(
@@ -1563,12 +1597,17 @@ fn keep(
                 let same = started_for.as_deref() == Some(&declaration.digest());
                 // A browser of Playwright's, which ends with its server, has its own idle time,
                 // whatever other agents do (#1765).
-                let browser = row
-                    .pin
-                    .as_ref()
-                    .and_then(super::adapters::applying)
-                    .is_some_and(|adapter| adapter.kind == Kind::Playwright)
-                    .then(|| declaration.idle_minutes.unwrap_or(super::IDLE_MINUTES));
+                // agent-browser's Chromes too, each on its own (#1865).
+                let minutes = declaration.idle_minutes.unwrap_or(super::IDLE_MINUTES);
+                let browser = match row.pin.as_ref().and_then(super::adapters::applying) {
+                    Some(adapter) if adapter.kind == Kind::Playwright => {
+                        Some(Idle::Browser(minutes))
+                    }
+                    Some(adapter) if adapter.kind == Kind::AgentBrowser => {
+                        Some(Idle::Chromes(minutes))
+                    }
+                    _ => None,
+                };
                 (state, same, row.cut_off.is_some(), browser)
             });
             let shown = turn
@@ -1582,11 +1621,44 @@ fn keep(
                 | Some((_, false, _, _))
                 | Some((_, _, true, _)) => true,
                 // Shown, it is the user's to see: its idle time counts from when it is hidden.
-                Some((_, _, _, Some(_))) if shown => {
+                Some((_, _, _, Some(Idle::Browser(_)))) if shown => {
                     idle_since = None;
                     false
                 }
-                Some((_, _, _, Some(minutes))) => {
+                // Shown, they are the user's to see: each counts from when it is hidden.
+                Some((_, _, _, Some(Idle::Chromes(_)))) if shown => {
+                    let now = Instant::now();
+                    for at in server.used.lock().unwrap().values_mut() {
+                        *at = now;
+                    }
+                    idle_since = None;
+                    false
+                }
+                // Each Chrome past its time is closed; the server stops with the last, once its
+                // own time has passed too (a review's start used none).
+                Some((_, _, _, Some(Idle::Chromes(minutes)))) => {
+                    let idle = minute().saturating_mul(minutes as u32);
+                    let past: Vec<String> = server
+                        .used
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(_, at)| at.elapsed() >= idle)
+                        .map(|(session, _)| session.clone())
+                        .collect();
+                    if !past.is_empty()
+                        && let Some(running) = turn.as_ref()
+                    {
+                        agent_browser::idled(&daemon, &name, &server, running, &past, minutes)
+                            .await;
+                    }
+                    let since = idle_since.get_or_insert_with(Instant::now);
+                    if let Some(called) = *server.last_call.lock().unwrap() {
+                        *since = (*since).max(called);
+                    }
+                    server.used.lock().unwrap().is_empty() && since.elapsed() >= idle
+                }
+                Some((_, _, _, Some(Idle::Browser(minutes)))) => {
                     let idle = minute().saturating_mul(minutes as u32);
                     // A call short enough to fall between two looks still counts.
                     let since = idle_since.get_or_insert_with(Instant::now);
@@ -1649,6 +1721,8 @@ pub async fn stop(daemon: &Arc<Daemon>, name: &str) {
         browser_closed(daemon, &server).await;
         unwatched(&server);
         server.idled.lock().unwrap().take();
+        server.used.lock().unwrap().clear();
+        server.chromes_idled.lock().unwrap().clear();
     }
     super::views::all_closed(daemon, name);
     // A visit's state an agent-browser switch left, were there one: it held the session's
@@ -1840,7 +1914,7 @@ pub async fn call(
     let key = super::adapters::browser_key(name, session);
     let server = server_of(daemon, &key);
     let mut turn = server.turn.clone().lock_owned().await;
-    let _using = Using(server.clone());
+    let mut using = Using(server.clone(), None);
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Outcome::Refused(format!("refused: there is no connection {name}"));
     };
@@ -1929,7 +2003,7 @@ pub async fn call(
     // first tab is the one the action uses (the daemon's own checks below may open it first).
     let started = turn.is_none();
     // Stopped for its idle time: this call starts it again, and says so.
-    let idled = match started {
+    let mut idled = match started {
         true => server.idled.lock().unwrap().take(),
         false => None,
     };
@@ -2090,6 +2164,20 @@ pub async fn call(
         .get("session")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // agent-browser's Chrome it goes to, whose idle time counts from this call (#1865): one the
+    // agent closes is no longer used, and one stopped for its idle time is started again by any
+    // other action, which says so.
+    if agent_browser {
+        let chrome = place.as_deref().unwrap_or(agent_browser::SERVER_SESSION);
+        if action == super::agent_browser::CLOSE {
+            server.used.lock().unwrap().remove(chrome);
+        } else {
+            using.1 = Some(chrome.to_owned());
+            if let Some(minutes) = server.chromes_idled.lock().unwrap().remove(chrome) {
+                idled = Some(minutes);
+            }
+        }
+    }
     let opened = match (adapter.is_some(), agent_browser) {
         (true, true) if action != super::agent_browser::CLOSE => {
             agent_browser::tabs_now(daemon, name, running, place.as_deref(), true)
@@ -2403,7 +2491,7 @@ pub(super) async fn login(
     let key = super::adapters::browser_key(name, session);
     let server = server_of(daemon, &key);
     let mut turn = LoginTurn::of(&server).await;
-    let _using = Using(server.clone());
+    let _using = Using(server.clone(), None);
     // Read again under the connection's turn: the user may have changed a setting since the
     // gate let the call through.
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
@@ -2766,7 +2854,7 @@ pub async fn show(
         return Err(format!("the connection {name} has no browser open"));
     };
     let mut turn = server.turn.clone().lock_owned().await;
-    let _using = Using(server.clone());
+    let _using = Using(server.clone(), None);
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Err(format!("there is no connection {name}"));
     };
@@ -3683,6 +3771,7 @@ async fn tabs_closed(daemon: &Arc<Daemon>, server: &Arc<Server>, agent: &str) {
                 stop_running(running).await;
             }
             browser_closed(daemon, server).await;
+            server.used.lock().unwrap().clear();
             unwatched(server);
             drop(turn);
             let views = &daemon.extensions.connections.views;

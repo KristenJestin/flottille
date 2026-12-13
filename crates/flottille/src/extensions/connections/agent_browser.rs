@@ -1278,6 +1278,9 @@ pub async fn perform(
             project: grant.place.project.clone(),
             session,
         };
+        // A login uses its Chrome as a call does, and may start the one stopped for its idle
+        // time again: its time counts from it, and no call is told (#1865).
+        super::client::chrome_used(daemon, name, login.session.as_deref());
         match run(
             daemon,
             declaration,

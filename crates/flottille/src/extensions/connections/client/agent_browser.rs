@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
 
-use super::super::agent_browser::OPEN;
+use super::super::agent_browser::{CLOSE as OWN_CLOSE, OPEN};
 use super::super::network::Session;
 use super::super::views::thumbnail;
 use super::{
@@ -137,6 +137,8 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
         }
     };
     keep(daemon, (name, SERVER_SESSION), &server, &mut turn, running);
+    // Started again by the user: its idle time counts from now, and no call is told (#1865).
+    super::chrome_used(daemon, name, None);
     connections::changed_event(daemon, name, None);
     let running = turn.as_ref().expect("kept");
     let url = saved.as_ref().and_then(|saved| saved.url.clone());
@@ -199,6 +201,68 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
              headless: {why}"
         )),
         None => Ok(json!({"name": name, "session": SERVER_SESSION, "shown": headed})),
+    }
+}
+
+/// agent-browser's Chromes `past` of the connection `name` (by session), each with no call for its
+/// idle time of `minutes` (#1865), closed through the server that runs (`agent_browser_close`, the
+/// one command that starts no Chrome): their cards fold away, and the next call to each is told.
+/// One that no longer runs is only forgotten; one whose socket cannot be told is looked at again
+/// at the next look, and one whose close the server did not answer after another idle time.
+pub(super) async fn idled(
+    daemon: &Arc<Daemon>,
+    name: &str,
+    server: &Arc<Server>,
+    running: &Running,
+    past: &[String],
+    minutes: u64,
+) {
+    let states = match vault_of(daemon, name) {
+        Ok(vault) => connections::agent_browser::session_states(vault.path()).await,
+        Err(_) => return,
+    };
+    let views = &daemon.extensions.connections.views;
+    for session in past {
+        let state = states
+            .iter()
+            .find(|(named, _)| named == session)
+            .map(|(_, state)| *state);
+        match state {
+            Some(Session::Unknown) => continue,
+            Some(Session::Open | Session::Closed) => {
+                let mut arguments = json!({});
+                if session != SERVER_SESSION {
+                    arguments["session"] = json!(session);
+                }
+                let closed = own_call(running, OWN_CLOSE, arguments)
+                    .await
+                    .and_then(|result| said_by(&result));
+                if closed.is_none() {
+                    eprintln!(
+                        "flottille daemon: connection {name}: the idle browser of session \
+                         {session} could not be closed: its server did not answer"
+                    );
+                    server
+                        .used
+                        .lock()
+                        .unwrap()
+                        .insert(session.clone(), std::time::Instant::now());
+                    continue;
+                }
+                server
+                    .chromes_idled
+                    .lock()
+                    .unwrap()
+                    .insert(session.clone(), minutes);
+            }
+            None | Some(Session::Gone) => {}
+        }
+        server.used.lock().unwrap().remove(session);
+        // Its Chrome ended: the next one gives its tab ids again (#1846).
+        server.owners.lock().unwrap().forget(session);
+        if let Some(card) = views.removed(name, session) {
+            connections::views::changed(daemon, name, &card, false);
+        }
     }
 }
 
