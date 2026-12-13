@@ -164,6 +164,8 @@ struct Going {
     /// The folder a push the gate let through runs from: what the push set of the
     /// repository's settings is written back once it ends, and the folder removed.
     push_folder: Mutex<Option<crate::push_folder::PushFolder>>,
+    /// It runs in the sandbox: not a run in Full, nor a push the gate let through.
+    confined: bool,
 }
 
 /// How a run is told ready: its probe, the text of its task's `down` line, filled, and whether its
@@ -1469,6 +1471,7 @@ fn start(
         needs_stopped: Mutex::default(),
         display: Mutex::new(display),
         push_folder: Mutex::new(push_folder),
+        confined: !outside && !full,
     });
     daemon
         .mcp
@@ -1902,6 +1905,12 @@ async fn follow(
         if let Some(said) = crate::agent_folders::said(&restored) {
             going.output.lock().unwrap().push(said.as_bytes());
         }
+    }
+    // A file its `ssh` refused, said with what it is and what to fix (#1750).
+    if let Some(file) = crate::ssh_owned::refused(&masked_output(&going)) {
+        let said = crate::ssh_owned::said(&file, going.confined).await;
+        let said = format!("\nflottille: {said}\n");
+        going.output.lock().unwrap().push(said.as_bytes());
     }
     let end = match status {
         Some(status) => End {

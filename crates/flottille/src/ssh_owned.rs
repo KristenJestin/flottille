@@ -383,10 +383,248 @@ fn read(path: &Path) -> Option<(std::fs::Metadata, Vec<u8>)> {
     (text.len() as u64 <= CONFIG_MAX).then_some((meta, text))
 }
 
+/// What `ssh` refused in `output`: the file of its first "Bad owner or permissions on" (#1750).
+pub fn refused(output: &str) -> Option<PathBuf> {
+    const SAID: &str = "Bad owner or permissions on ";
+    let (_, rest) = output.split_once(SAID)?;
+    let file = rest.lines().next()?.trim();
+    file.starts_with('/').then(|| PathBuf::from(file))
+}
+
+/// The last refusal a run's `ssh` met, as [`said`] said it, for `flottille doctor`.
+static LAST: Mutex<Option<String>> = Mutex::new(None);
+
+/// What the run whose `ssh` refused `file` is told of it, in the user's words, and kept for
+/// `flottille doctor`: who owns the file and its mode on the machine and, for a `confined` run,
+/// as a run started now sees it, why `ssh` refused it and what to fix. The cause of a refusal in
+/// a run was not always found (#1750): what is said makes the next one plain.
+pub async fn said(file: &Path, confined: bool) -> String {
+    let machine = std::fs::metadata(file)
+        .ok()
+        .map(|meta| (meta.uid(), meta.mode()));
+    let in_run = match confined {
+        true => Some(seen_in_a_run(file).await),
+        false => None,
+    };
+    let failed = crate::mounts::copies_failed();
+    let file_said = file.display().to_string();
+    let gap = match confined {
+        true => gaps().into_iter().find(|gap| gap.contains(&file_said)),
+        false => None,
+    };
+    let said = said_of(file, machine, in_run, failed, gap);
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some(said.clone());
+    }
+    said
+}
+
+/// The last refusal a run's `ssh` met, for `flottille doctor`.
+pub fn last_refusal() -> Option<String> {
+    LAST.lock().ok()?.clone()
+}
+
+/// The owner and mode of `file` as a confined command started now sees it: none where it sees
+/// no file there or could not be asked.
+async fn seen_in_a_run(file: &Path) -> Option<(u32, u32)> {
+    let mut command = tokio::process::Command::new("stat");
+    command
+        .args(["-L", "-c", "%u %a", "--"])
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let child = crate::children::spawn(crate::landlock::confined(&mut command)).ok()?;
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let (uid, mode) = text.trim().split_once(' ')?;
+    Some((uid.parse().ok()?, u32::from_str_radix(mode, 8).ok()?))
+}
+
+/// Who `uid` is, in the user's words.
+fn owner(uid: u32) -> String {
+    // SAFETY: getuid cannot fail.
+    let me = unsafe { libc::getuid() };
+    // The id a user namespace shows for one it does not map (`/proc/sys/kernel/overflowuid`).
+    let overflow = std::fs::read_to_string("/proc/sys/kernel/overflowuid")
+        .ok()
+        .and_then(|id| id.trim().parse().ok())
+        .unwrap_or(65534);
+    match uid {
+        0 => "root".to_owned(),
+        uid if uid == me => format!("you (uid {uid})"),
+        uid if uid == overflow => {
+            format!("nobody (uid {uid}, a user the run's namespace does not map)")
+        }
+        uid => format!("uid {uid}"),
+    }
+}
+
+/// Whether `ssh` reads a file it includes owned by `uid` with `mode`.
+fn accepted((uid, mode): (u32, u32)) -> bool {
+    // SAFETY: getuid cannot fail.
+    (uid == 0 || uid == unsafe { libc::getuid() }) && mode & 0o022 == 0
+}
+
+/// [`said`], from what was found: `machine` and `in_run` the owner and mode there (`in_run` none
+/// for a run that was not confined, `Some(None)` where a run sees no file), `failed` why the copies
+/// were not given, `gap` what doctor says of the file.
+fn said_of(
+    file: &Path,
+    machine: Option<(u32, u32)>,
+    in_run: Option<Option<(u32, u32)>>,
+    failed: Option<String>,
+    gap: Option<String>,
+) -> String {
+    let file = file.display();
+    let mut said = format!(
+        "ssh refused {file} (Bad owner or permissions): it reads a file its settings include only \
+         when root or you own it and neither its group nor others may write it."
+    );
+    match machine {
+        Some((uid, mode)) => said.push_str(&format!(
+            " On this machine it is owned by {}, mode {:o}.",
+            owner(uid),
+            mode & 0o7777
+        )),
+        None => said.push_str(" It is no longer on this machine."),
+    }
+    match in_run {
+        Some(Some((uid, mode))) => said.push_str(&format!(
+            " A run started now sees it owned by {}, mode {:o}.",
+            owner(uid),
+            mode & 0o7777
+        )),
+        Some(None) => said.push_str(" A run started now could not look at it."),
+        None => {}
+    }
+    let fix = match machine {
+        Some((_, mode)) if mode & 0o022 != 0 => format!(
+            "Its group or others may write it, so ssh refuses it outside a run too: take that \
+             right away (`chmod go-w {file}`, with sudo when root owns it)."
+        ),
+        Some((uid, _)) if !accepted((uid, 0)) => format!(
+            "It belongs to neither root nor you, so ssh refuses it outside a run too: give it to \
+             root (`sudo chown root {file}`) or to you."
+        ),
+        _ if in_run.is_none() => String::new(),
+        _ if failed.is_some() => format!(
+            "The last run started without the copies of root's ssh files Flottille gives it: {}. \
+             Run the command again; `flottille doctor` says it until a run gets them.",
+            failed.unwrap_or_default()
+        ),
+        _ if gap.is_some() => format!("{}.", gap.unwrap_or_default()),
+        _ if in_run.flatten().is_some_and(accepted) => "A run gets its copy of it now: it was \
+             most likely replaced while this run went on (a system update writes such files \
+             anew). Run the command again."
+            .to_owned(),
+        _ => "Inside a run, a file root owns is seen as nobody's, so Flottille gives each run its \
+             own copy of every root-owned file that /etc/ssh/ssh_config and ~/.ssh/config \
+             include, and this one was not given: include it from one of them (or copy it into \
+             ~/.ssh and include the copy). If they include it already, Flottille missed it: \
+             report this line with what `flottille doctor` says."
+            .to_owned(),
+    };
+    if !fix.is_empty() {
+        said.push(' ');
+        said.push_str(&fix);
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::CString;
+
+    #[test]
+    fn the_file_ssh_refused_is_read_from_its_words() {
+        let output = "Bad owner or permissions on /etc/ssh/ssh_config.d/50-a.conf\r\n\
+                      fatal: Could not read from remote repository.\n";
+
+        assert_eq!(
+            refused(output),
+            Some(PathBuf::from("/etc/ssh/ssh_config.d/50-a.conf"))
+        );
+        assert_eq!(
+            refused("fatal: Could not read from remote repository.\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_root_owned_file_a_run_sees_as_nobody_s_is_said_with_what_to_do() {
+        let file = Path::new("/etc/ssh/ssh_config.d/50-a.conf");
+
+        let said = said_of(
+            file,
+            Some((0, 0o100644)),
+            Some(Some((65534, 0o644))),
+            None,
+            None,
+        );
+
+        assert!(said.contains("/etc/ssh/ssh_config.d/50-a.conf"), "{said}");
+        assert!(
+            said.contains("On this machine it is owned by root, mode 644"),
+            "{said}"
+        );
+        assert!(
+            said.contains("sees it owned by nobody (uid 65534"),
+            "{said}"
+        );
+        assert!(said.contains("include it from one of them"), "{said}");
+    }
+
+    #[test]
+    fn a_file_replaced_while_the_run_went_on_is_said_so() {
+        let file = Path::new("/etc/ssh/ssh_config.d/50-a.conf");
+
+        let said = said_of(
+            file,
+            Some((0, 0o100644)),
+            Some(Some((me(), 0o644))),
+            None,
+            None,
+        );
+
+        assert!(said.contains("replaced while this run went on"), "{said}");
+        assert!(said.contains("Run the command again"), "{said}");
+    }
+
+    #[test]
+    fn copies_that_failed_are_said_before_the_rest() {
+        let file = Path::new("/etc/ssh/ssh_config.d/50-a.conf");
+        let failed = "the ssh settings of a command could not be copied (EIO)".to_owned();
+
+        let said = said_of(
+            file,
+            Some((0, 0o100644)),
+            Some(Some((65534, 0o644))),
+            Some(failed),
+            Some("a gap".into()),
+        );
+
+        assert!(said.contains("could not be copied (EIO)"), "{said}");
+        assert!(!said.contains("a gap"), "{said}");
+    }
+
+    #[test]
+    fn a_file_others_may_write_is_said_as_refused_outside_a_run_too() {
+        let file = Path::new("/home/someone/.ssh/extra.conf");
+
+        let said = said_of(file, Some((me(), 0o100664)), None, None, None);
+
+        assert!(said.contains("mode 664"), "{said}");
+        assert!(
+            said.contains("chmod go-w /home/someone/.ssh/extra.conf"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn what_ssh_includes_is_followed_as_it_reads_it() {
