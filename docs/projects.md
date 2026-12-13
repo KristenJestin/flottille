@@ -273,6 +273,12 @@ root_entries = true                   # the project folder's other entries, link
 run = "npm install"                   # one line, its words templated, never run by a shell
 for_each_repository = true
 
+[[teardown]]                          # the steps run when a workspace is removed, each chosen then ("The teardown")
+label = "Drop the database"           # required: what the removal's confirmation calls it
+run = "tools/db own --drop"           # or task = "<name>"; repository, for_each_repository, time_limit as a setup step
+checked = true                        # its box in the confirmation, true by default
+on_failure = "warn"                   # "warn" (default): said, the removal goes on; "block": the removal stops
+
 [tracker]                             # where its tickets are (docs/tickets.md); none when left out
 kind = "jira"
 site = "acme.atlassian.net"
@@ -848,6 +854,45 @@ The Setup section of the project's Settings adds, edits, removes and reorders th
 with its kind, where it is done and its time limit (`setup.*`, `docs/protocol.md`). A root agent
 does the same with `setup`, each write judged, a `run` step's line as a run of it
 (`docs/tools.md`).
+
+## The teardown
+
+`[[teardown]]` is the mirror of the setup: the steps that undo what the setup made outside the
+workspace folder (a database of its own, a container, a reserved port), run by the removal of a
+workspace, in order, after its checks passed and before anything of it is touched
+(`docs/workspaces.md`, "Removal"), in the workspace, with its environment and variables, as a
+setup's `run` step is run. Each step holds:
+
+| Key | |
+|---|---|
+| `label = "<text>"` | Required, and no other step's: what the removal's confirmation calls it, and what a removal names it by. |
+| `run = "<line>"` or `task = "<name>"` | What it runs, as a setup step does; `copy`, `link` and `root_entries` undo nothing and are refused. |
+| `repository`, `for_each_repository`, `time_limit` | Where it runs and how long it may take, as a setup step's, but for `for_each_repository`, which runs it in each repository of the workspace in the reverse of the setup's order, dependents first, the mirror of the setup's leaves first, `{repository}` being its path. A step none of whose repositories the workspace takes is said `skipped`. |
+| `checked = true \| false` | Its box when the confirmation opens, and whether it runs when a removal names no steps; `true` when left out. |
+| `on_failure = "warn" \| "block"` | `warn` (the default): a step that fails, or passes its time limit, is said (the removal's answer, a toast, the `workspace.removed` event) and the removal goes on. `block`: the removal stops before any worktree is touched, the workspace kept, the failure named with the end of the step's output. |
+
+**Each step is chosen at each removal.** The removal's confirmation (the user's dialog, the card of
+an agent's request) shows one box per step, its label and its line, at its default; only the steps
+left checked run. `flottille workspace remove … --step "<label>"` (once per step) or `--no-steps`,
+`workspace.remove`'s `steps`, and the `workspace` tool's `remove` with `steps` choose them the same
+way; left out, the defaults run. A label the workspace has no step for is refused before anything
+is touched, naming its steps.
+
+A removal that discards work (the user's answer said to discard what would be lost) runs them too,
+a `block` step as a `warn` one: a forced removal never stays stuck. A step that has nothing to undo
+must succeed: the project writes it so (`tools/db own --drop` on a workspace that never had its
+database does nothing). Flottille does not try to know. A step must not leave work in the
+workspace either: once the steps ran, the removal checks the workspace again as it did before
+them, and refuses, nothing of it touched, when a step left a file not committed (`the workspace
+login of project app is kept, its copies untouched: its teardown left leftover.txt holds work that
+is not committed`); a removal that discards work takes it.
+
+The teardown is snapshotted when a workspace is created, as the setup is: a workspace made before
+the project had one has none, and an edit changes only the workspaces made after it. The Setup
+section of the project's Settings has a Teardown part under it, which adds, edits, removes and
+reorders the steps with their label, their box and what their failure does (`setup.*` with
+`teardown`, `docs/protocol.md`); a root agent does the same with `setup` and `teardown: true`, each
+write judged, a step's line as a run of it (`docs/tools.md`).
 
 `crates/flottille-core/tests/fixtures/multi-repo-case.toml` describes the project of
 `docs/reference/multi-repo-case.md` (a folder that is a repository and holds six others, with

@@ -865,8 +865,12 @@ impl View {
                     *title = text(&data["title"]);
                 }
             }
+            // When its machine held it, which never changes: never when the phone read it, which
+            // a link again or a replay moves.
             "approval.requested" if data["held_by"] == "user" => {
-                self.requested(machine, data, now_millis());
+                let held = data["created_at"].as_u64().filter(|held| *held > 0);
+                let at = held.or((at > 0).then_some(at)).unwrap_or_else(now_millis);
+                self.requested(machine, data, at);
             }
             "approval.decided" | "approval.cancelled" | "approval.settled" => {
                 if let Some(number) = data["number"].as_u64() {
@@ -875,10 +879,13 @@ impl View {
             }
             "agent.asked" if data["to"] == "user" => {
                 if let Some(asked) = event["seq"].as_u64() {
+                    let asked_at = (at > 0).then_some(at);
                     let at = self
                         .asks
                         .get(&(machine.to_owned(), asked))
-                        .map_or_else(now_millis, |ask| ask.at);
+                        .map(|ask| ask.at)
+                        .or(asked_at)
+                        .unwrap_or_else(now_millis);
                     self.asks.insert(
                         (machine.to_owned(), asked),
                         ask_view(machine, &agent, asked, data, at),
@@ -2233,9 +2240,9 @@ mod tests {
         assert_eq!(request("server", 4), 1_000);
         assert!((before..=after).contains(&request("server", 5)));
         assert_eq!(ask("server", 12), 1_500);
-        // Come since: when the phone saw it, the daemon's counters and clock aside.
-        assert!((before..=after).contains(&request("laptop", 4)));
-        assert!((before..=after).contains(&ask("laptop", 9)));
+        // Come since: when its machine held it, never when the phone saw it.
+        assert_eq!(request("laptop", 4), 2);
+        assert_eq!(ask("laptop", 9), 3);
 
         // Seen again (a link again, the tree again): it keeps the time it came at.
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2258,6 +2265,36 @@ mod tests {
             first
         );
         assert_eq!(again.asks.iter().find(|a| a.asked == 12).unwrap().at, 1_500);
+    }
+
+    #[test]
+    fn a_request_carried_from_another_machine_keeps_the_time_it_was_held_there() {
+        let mut view = View::default();
+        // A caller of the laptop's, held on the server at 1 000; the event the phone reads is
+        // the server's, stored later, and the phone reads it later still.
+        let held = serde_json::json!({"number": 4, "agent": "s1@aa11", "tool": "run",
+            "call": {"line": "ls"}, "held_by": "user", "created_at": 1_000});
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "approval.requested", "seq": 7, "at": 1_200,
+                "data": held}),
+        );
+        let at = |view: &View| view.state().requests[0].at;
+        assert_eq!(at(&view), 1_000);
+
+        // Listed again at the next link, or its event read again: the same time.
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [held]}),
+        );
+        assert_eq!(at(&view), 1_000);
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "approval.requested", "seq": 7, "at": 1_200,
+                "data": held}),
+        );
+        assert_eq!(at(&view), 1_000);
     }
 
     #[test]

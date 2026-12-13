@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use flottille_core::paths::Paths;
 use flottille_core::protocol::{
-    WorkspaceCreate, WorkspaceForge, WorkspaceList, WorkspaceName, WorkspaceTicket,
+    WorkspaceCreate, WorkspaceForge, WorkspaceList, WorkspaceName, WorkspaceRemove, WorkspaceTicket,
 };
 use flottille_core::store::now_ms;
 use serde_json::Value;
@@ -80,6 +80,13 @@ pub enum WorkspaceAction {
     Remove {
         project: String,
         name: String,
+        /// Run this teardown step, by its label, once per step (default: the steps checked by
+        /// default)
+        #[arg(long = "step", value_name = "LABEL", conflicts_with = "no_steps")]
+        steps: Vec<String>,
+        /// Run none of its teardown steps
+        #[arg(long)]
+        no_steps: bool,
         #[arg(long)]
         json: bool,
     },
@@ -193,14 +200,23 @@ pub fn run(paths: &Paths, action: WorkspaceAction) -> Result<ExitCode> {
         WorkspaceAction::Remove {
             project,
             name,
+            steps,
+            no_steps,
             json,
         } => {
-            let removed = ask("workspace.remove", named(project, name)?)?;
+            let steps = (no_steps || !steps.is_empty()).then_some(steps);
+            let asked = WorkspaceRemove {
+                project,
+                name,
+                steps,
+            };
+            let removed = ask("workspace.remove", serde_json::to_value(asked)?)?;
             let text = format!(
-                "Removed workspace {} of {}: its copies of the repositories and its folder.{}\n",
+                "Removed workspace {} of {}: its copies of the repositories and its folder.{}{}\n",
                 text(&removed, "removed"),
                 text(&removed, "project"),
-                crate::workspaces::branches_said(text(&removed, "branch"), &removed["branches"])
+                crate::workspaces::branches_said(text(&removed, "branch"), &removed["branches"]),
+                crate::workspaces::teardown_said(&removed["teardown"])
             );
             (removed, (json, text))
         }

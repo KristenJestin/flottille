@@ -18,11 +18,19 @@ pub fn approvals(paths: &Paths, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn approve(paths: &Paths, number: u64, discard: bool) -> Result<()> {
-    let decided = Client::connect_or_start(paths)?.request(
-        "approval.approve",
-        json!({"number": number, "discard": discard}),
-    )?;
+/// `steps`, the teardown steps of a workspace's removal the user chose; those the request
+/// checked when none.
+pub fn approve(
+    paths: &Paths,
+    number: u64,
+    discard: bool,
+    steps: Option<Vec<String>>,
+) -> Result<()> {
+    let mut asked = json!({"number": number, "discard": discard});
+    if let Some(steps) = steps {
+        asked["steps"] = json!(steps);
+    }
+    let decided = Client::connect_or_start(paths)?.request("approval.approve", asked)?;
     let agent = decided["request"]["agent"].as_str().unwrap_or("?");
     let discarding = match discard {
         true => ", discarding what the workspace's removal would lose,",

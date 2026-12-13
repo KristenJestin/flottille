@@ -2210,8 +2210,11 @@ answered as it is, both counts 0. `refused` while it is being prepared or remove
 
 #### `workspace.remove`
 
-`{"project", "name"}`. `{"removed": "<name>", "project": "<project>", "branch": "<branch>",
-"branches": [{"repository", "deleted", "why"}]}` once its worktrees, its folder and its record are
+`{"project", "name", "steps"?}`. `steps`, the labels of the workspace's teardown steps to run
+(`docs/projects.md`, "The teardown"): those checked by default when left out, none when empty; a
+label it has no step for is `refused`, nothing touched, naming its steps. `{"removed": "<name>",
+"project": "<project>", "branch": "<branch>", "branches": [{"repository", "deleted", "why"}],
+"teardown": [{"label", "outcome", "output"?}]}` once its worktrees, its folder and its record are
 gone: `branches` says, for each repository that still had the workspace's local branch, whether it
 was deleted because its work landed and why (`"it has no commit of its own"`, `"its pull request
 #12 is merged"`), or why it is kept (`"its pull request #12 is open, not merged"`, `"the forge
@@ -2220,6 +2223,12 @@ cannot say whether it is merged: …"`); the remote branch is never deleted (`do
 not ended or a command run works in it (each named), or when a worktree holds a
 changed or untracked file or a commit on no remote, unless the forge says the branch's pull
 request merged it: the message names every one, and the branch that holds the commit.
+`teardown` says each step chosen, `done`, `skipped` (the workspace has none of its repositories)
+or `failed` with the end of its output (a step past its time
+limit is stopped and failed); a `block` step that fails refuses the removal instead, the workspace
+kept and its worktrees untouched, naming the step and its output, unless the removal discards work
+(`docs/workspaces.md`, "Removal"); so does what a step left in the workspace, checked again once
+the steps ran.
 
 ### The items methods
 
@@ -2449,25 +2458,32 @@ where they stand: a step keeps the comments above it, and moves with them. Each 
 does not have, `refused` for a step the file would refuse, `invalid-config` when the file's setup
 is not `[[setup]]` tables.
 
+Each method but `setup.list` takes `"teardown": true` to change the teardown instead, the
+`[[teardown]]` steps run when a workspace is removed (`docs/projects.md`, "The teardown"): a step
+is then `{label, checked?, run | task, repository? | for_each_repository?, time_limit?,
+on_failure?}`, its label one no other step has. Every answer is the list, `{project, steps,
+teardown}`, each teardown step with its `number`, `checked` and `on_failure` said.
+
 #### `setup.list`
 
 `{"project"}`.
 
 #### `setup.add`
 
-`{"project", "step", "at"?}`: `at` the number it takes, the last when left out.
+`{"project", "step", "at"?, "teardown"?}`: `at` the number it takes, the last when left out.
 
 #### `setup.edit`
 
-`{"project", "number", "step"}`: the step replaced, whole.
+`{"project", "number", "step", "teardown"?}`: the step replaced, whole.
 
 #### `setup.remove`
 
-`{"project", "number"}`.
+`{"project", "number", "teardown"?}`.
 
 #### `setup.move`
 
-`{"project", "number", "to"}`: the step takes number `to`, the others between moving by one.
+`{"project", "number", "to", "teardown"?}`: the step takes number `to`, the others between moving
+by one.
 
 ### The agent methods
 
@@ -3806,9 +3822,11 @@ launched to last (a led session), at any depth, are of it (#1696).
 
 #### `approval.approve`
 
-`{"number", "discard"?}`. Allows the request, once: nothing it answers allows a later call.
+`{"number", "discard"?, "steps"?}`. Allows the request, once: nothing it answers allows a later call.
 `discard`, `true` for a workspace's removal only (`refused` for any other request), removes it
-even with what would be lost (`docs/workspaces.md`, "Removal"). Answered `{"request"}` once it
+even with what would be lost (`docs/workspaces.md`, "Removal"). `steps`, for a workspace's removal
+only, the labels of the teardown steps to run in place of those its card checked; a label the
+workspace has no step for is `refused` and the request still waits. Answered `{"request"}` once it
 is decided; the call is then checked again, performed in the background, and its answer stored for
 the agent (`approval.settled`), except a `connections` write, which the call waits for (the user's
 own Save does the same, up to 30 seconds for a server's tools) and whose answer then also says what
