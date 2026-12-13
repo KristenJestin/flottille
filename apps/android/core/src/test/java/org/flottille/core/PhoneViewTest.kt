@@ -43,6 +43,7 @@ class PhoneViewTest {
         ended: List<org.flottille.core.ffi.TunnelEnd> = emptyList(),
         notices: List<org.flottille.core.ffi.NoticeView> = emptyList(),
         dismissed: List<org.flottille.core.ffi.DismissedView> = emptyList(),
+        listed: List<org.flottille.core.ffi.ListedProjectView> = emptyList(),
     ) = ViewState(
         role = role,
         name = "pixel",
@@ -61,7 +62,19 @@ class PhoneViewTest {
         notices = notices,
         dismissed = dismissed,
         said = emptyList(),
+        listed = listed,
     )
+
+    @Test
+    fun every_project_of_every_machine_is_listed_with_its_machine_in_the_core_s_order() {
+        val view = state(
+            listed = listOf(
+                org.flottille.core.ffi.ListedProjectView(machine = "laptop", name = "shop", last = 900uL),
+                org.flottille.core.ffi.ListedProjectView(machine = "server", name = "atlas", last = 0uL),
+            ),
+        ).toPhoneView()
+        assertEquals(listOf(ListedProject("laptop", "shop", 900), ListedProject("server", "atlas", 0)), view.listed)
+    }
 
     @Test
     fun a_notice_and_a_dismissal_are_the_runner_s_numbers() {

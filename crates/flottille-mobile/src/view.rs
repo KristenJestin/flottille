@@ -4,7 +4,7 @@
 //! requests and the questions that wait for the user, and this device's role. The screens draw it
 //! as it is: they compute nothing of their own.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -35,6 +35,10 @@ pub struct ViewState {
     /// one group. Projects by name, so that groups never move; sessions newest first, as the
     /// window's sidebar lists them, so that a row never moves when its session reports.
     pub projects: Vec<ProjectView>,
+    /// Every project of every machine, as the New session sheet lists them (#1768): the most
+    /// recent first (its latest session's last exchange), those with no session yet after, by
+    /// name. A machine's projects are those it listed when it linked, kept while it is offline.
+    pub listed: Vec<ListedProjectView>,
     pub conversation: Option<ConversationView>,
     pub requests: Vec<RequestView>,
     pub asks: Vec<AskView>,
@@ -85,6 +89,16 @@ pub struct MemberView {
     pub you: bool,
     /// Who added it: `the hub`, or a member's name; empty for the root.
     pub added_by: String,
+}
+
+/// A project of a machine, where a new session can start.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ListedProjectView {
+    pub machine: String,
+    pub name: String,
+    /// The last exchange of its latest session on that machine, in milliseconds since the Unix
+    /// epoch; 0 while it has none.
+    pub last: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -336,6 +350,8 @@ pub(crate) struct View {
     members: Vec<MemberView>,
     /// The sessions by machine and agent.
     sessions: BTreeMap<(String, String), Session>,
+    /// The projects of each machine, by name, as `project.list` and its events say.
+    listed: BTreeMap<String, BTreeSet<String>>,
     /// The children by machine and agent: their parent and their title, to name a child's
     /// request by its session.
     children: HashMap<(String, String), (String, String)>,
@@ -536,6 +552,7 @@ impl View {
     pub(crate) fn forget(&mut self, machine: &str) {
         self.machines.retain(|view| view.name != machine);
         self.sessions.retain(|(of, _), _| of != machine);
+        self.listed.remove(machine);
         self.children.retain(|(of, _), _| of != machine);
         self.parents.retain(|(of, _), _| of != machine);
         self.requests.retain(|(of, _), _| of != machine);
@@ -819,6 +836,21 @@ impl View {
             self.parents.insert(key.clone(), parent.to_owned());
         }
         match name {
+            "project.added" => {
+                if let Some(project) = data["name"].as_str() {
+                    self.listed
+                        .entry(machine.to_owned())
+                        .or_default()
+                        .insert(project.to_owned());
+                }
+            }
+            "project.removed" => {
+                if let (Some(names), Some(project)) =
+                    (self.listed.get_mut(machine), data["name"].as_str())
+                {
+                    names.remove(project);
+                }
+            }
             "agent.created" if !is_session(data) => self.child(machine, &agent, data),
             "agent.created" => {
                 self.sessions.insert(
@@ -1275,7 +1307,68 @@ impl View {
             notices: self.notices.clone(),
             dismissed: self.dismissed.clone(),
             said: self.said.clone(),
+            listed: self.listed_projects(),
         }
+    }
+
+    /// Every project of every machine, the most recent first.
+    fn listed_projects(&self) -> Vec<ListedProjectView> {
+        let mut listed: Vec<ListedProjectView> = self
+            .listed
+            .iter()
+            .flat_map(|(machine, names)| {
+                names.iter().map(move |name| ListedProjectView {
+                    machine: machine.clone(),
+                    name: name.clone(),
+                    last: self
+                        .sessions
+                        .iter()
+                        .filter(|((of, _), session)| of == machine && session.project == *name)
+                        .map(|(_, session)| session.last.max(session.created))
+                        .max()
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        listed.sort_by(|a, b| {
+            b.last
+                .cmp(&a.last)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.machine.cmp(&b.machine))
+        });
+        listed
+    }
+
+    /// The projects `machine` lists (`project.list`), in place of those it listed before.
+    pub(crate) fn projects(&mut self, machine: &str, list: &Value) {
+        let names = list["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|project| project["name"].as_str())
+            .map(str::to_owned)
+            .collect();
+        self.listed.insert(machine.to_owned(), names);
+    }
+
+    /// A session the phone started on `machine`: under its project at once, until its machine's
+    /// event says more (one that came first is kept).
+    pub(crate) fn started(&mut self, machine: &str, agent: &str, project: &str, title: &str) {
+        let now = now_millis();
+        self.sessions
+            .entry((machine.to_owned(), agent.to_owned()))
+            .or_insert_with(|| Session {
+                project: project.to_owned(),
+                title: title.to_owned(),
+                state: "starting".to_owned(),
+                last: now,
+                created: now,
+                led_by: None,
+                launched_from: None,
+                subject: None,
+                renamed: false,
+                blocked: None,
+            });
     }
 }
 

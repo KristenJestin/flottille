@@ -83,6 +83,21 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun answer(machine: String, number: Long, allow: Boolean) =
         core.answer(machine, number.toULong(), allow)
 
+    /** What a new session in `project` of `machine` can start on, with the window's defaults. */
+    suspend fun startChoices(machine: String, project: String) = core.startChoices(machine, project)
+
+    /** Starts a session as the window's composer does, on `machine`: its id. */
+    suspend fun start(
+        machine: String,
+        project: String,
+        workspace: String?,
+        agent: String?,
+        model: String?,
+        effort: String?,
+        mode: String,
+        message: String,
+    ): String = core.start(machine, project, workspace, agent, model, effort, mode, message)
+
     /** Stops the turn of the session `agent` of `machine`. */
     suspend fun stop(machine: String, agent: String) = core.stop(machine, agent)
 

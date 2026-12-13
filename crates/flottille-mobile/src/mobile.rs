@@ -26,6 +26,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::join::pair;
 use crate::keys::{Sealed, Sealer, endpoint_key, write_private};
+use crate::start::StartChoices;
 use crate::tunnel::Opened;
 use crate::view::{NoticeView, View, ViewState};
 use crate::{MobileError, link};
@@ -213,6 +214,7 @@ pub(crate) enum Note {
         machine: String,
         agents: Value,
         requests: Value,
+        projects: Value,
     },
     Changed,
 }
@@ -662,6 +664,67 @@ impl Core {
         self.inner.close_tunnel(&tunnel)
     }
 
+    /// What the New session sheet offers for `project` of `machine`, with the window's defaults:
+    /// the agents a session can start on, the mode, and the workspaces (#1768).
+    pub async fn start_choices(
+        &self,
+        machine: String,
+        project: String,
+    ) -> Result<StartChoices, MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let asked = json!({"project": project});
+                let providers = inner.call(&machine, "provider.list", asked.clone()).await?;
+                let workspaces = inner.call(&machine, "workspace.list", asked).await?;
+                Ok(crate::start::choices(&providers, &workspaces))
+            })
+            .await
+    }
+
+    /// Starts a session in `project` of `machine` as the window's composer does: `agent.start`,
+    /// with its parameters, on that machine (`workspace` none for the project's folder, `agent`,
+    /// `model` and `effort` none for the machine's defaults). Its id; the session is under its
+    /// project in the view at once.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start(
+        &self,
+        machine: String,
+        project: String,
+        workspace: Option<String>,
+        agent: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: String,
+        message: String,
+    ) -> Result<String, MobileError> {
+        let params = crate::start::params(
+            &project,
+            workspace.as_deref(),
+            agent.as_deref(),
+            model.as_deref(),
+            effort.as_deref(),
+            &mode,
+            &message,
+        )?;
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let started = inner.call(&machine, "agent.start", params).await?;
+                let agent = started["agent"]["id"].as_str().ok_or_else(|| {
+                    MobileError::new("Flottille did not say which agent it started")
+                })?;
+                let title = crate::start::title(&started, &message);
+                inner
+                    .state()
+                    .view
+                    .started(&machine, agent, &project, &title);
+                inner.note(Note::Changed);
+                Ok(agent.to_owned())
+            })
+            .await
+    }
+
     /// The view state as it is now.
     pub fn view(&self) -> ViewState {
         self.inner.state().view.state()
@@ -983,16 +1046,24 @@ impl Inner {
         }
     }
 
-    /// What the runner lists when it links: its sessions and the requests that wait.
+    /// What the runner lists when it links: its sessions, the requests that wait and its
+    /// projects.
     async fn load(&self, machine: &str, link: &Link) -> Result<(), MobileError> {
         let agents = self.call_on(machine, link, "agent.list", json!({})).await?;
         let requests = self
             .call_on(machine, link, "approval.list", json!({}))
             .await?;
+        // The sheet's list only: a machine that will not list its projects still shows its
+        // sessions.
+        let projects = self
+            .call_on(machine, link, "project.list", json!({}))
+            .await
+            .unwrap_or_default();
         self.note(Note::Loaded {
             machine: machine.to_owned(),
             agents,
             requests,
+            projects,
         });
         Ok(())
     }
@@ -1503,7 +1574,11 @@ async fn pump(
                         machine,
                         agents,
                         requests,
-                    } => state.view.load(&machine, &agents, &requests),
+                        projects,
+                    } => {
+                        state.view.load(&machine, &agents, &requests);
+                        state.view.projects(&machine, &projects);
+                    }
                     Note::Changed => {}
                 }
             }

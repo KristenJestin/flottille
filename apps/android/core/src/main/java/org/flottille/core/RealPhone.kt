@@ -86,6 +86,22 @@ class RealPhone(
     override suspend fun setMode(machine: String, agent: String, mode: String) =
         guarded { core.setMode(machine, agent, mode) }
 
+    override suspend fun startChoices(machine: String, project: String): StartChoices =
+        guarded { core.startChoices(machine, project) }.let { choices ->
+            StartChoices(
+                agents = choices.agents.map { StartAgent(it.name, it.title, it.model, it.effort, it.warnings) },
+                agent = choices.agent,
+                mode = choices.mode,
+                places = choices.places.map { StartPlace(it.workspace, it.ready) },
+                whyNone = choices.whyNone,
+            )
+        }
+
+    override suspend fun start(session: NewSession): String =
+        guarded {
+            with(session) { core.start(machine, project, workspace, agent, model, effort, mode, message) }
+        }
+
     override suspend fun stop(machine: String, agent: String) = guarded { core.stop(machine, agent) }
 
     override suspend fun picture(machine: String, agent: String, name: String): ByteArray =
@@ -163,6 +179,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 },
             )
         },
+        listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
         members = members.map { Member(it.name, it.role, it.icon, it.colour, it.you, it.addedBy) },
         said = said,
         conversation = conversation?.let { page ->
