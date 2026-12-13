@@ -8001,6 +8001,7 @@ mod tests {
                     action: Action::Run {
                         line: "make".into(),
                         args: Vec::new(),
+                        refused: None,
                         task: None,
                         time_limit: 1800,
                     },
@@ -8117,6 +8118,7 @@ mod tests {
             Action::Run {
                 line: "git worktree prune".into(),
                 args: Vec::new(),
+                refused: None,
                 task: Some("worktree".into()),
                 time_limit: 60,
             },
@@ -9357,6 +9359,7 @@ mod tests {
             Action::Run {
                 line: "make".into(),
                 args: Vec::new(),
+                refused: None,
                 task: Some("build".into()),
                 time_limit: 60
             }

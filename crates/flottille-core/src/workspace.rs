@@ -65,6 +65,9 @@ pub struct Teardown {
     /// The arguments its task's parameters put after the line, whole words never split.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// Why it cannot run: the values it gives its task no longer fit their bounds. It fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     pub time_limit: u64,
@@ -186,6 +189,9 @@ pub enum Action {
         /// The arguments its task's parameters put after the line, whole words never split.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
+        /// Why it cannot run: the values it gives its task no longer fit their bounds. It fails.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
         time_limit: u64,
