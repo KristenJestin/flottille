@@ -603,6 +603,75 @@ fn a_step_s_time_limit_is_a_duration(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_teardown_part_adds_a_step_with_its_label_box_and_failure(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, "app", cx);
+    tab(cx, "workspaces");
+    assert!(visible(cx, "teardown-title"), "the Teardown part is shown");
+    assert!(
+        top(cx, "teardown-title") > top(cx, "setup-title"),
+        "under the setup"
+    );
+    assert!(visible(cx, "no-teardown"));
+
+    click(cx, "add-teardown");
+    assert!(visible(cx, "teardown-label-field-label"), "a label to give");
+    // A teardown runs a line or a task: what copies or links is not offered.
+    click(cx, "teardown-kind");
+    assert!(present(cx, "teardown-kind-run"));
+    assert!(present(cx, "teardown-kind-task"));
+    assert!(!present(cx, "teardown-kind-copy"));
+    click(cx, "teardown-kind-run");
+    assert!(visible(cx, "teardown-checked"), "its default box");
+    // Unchecked by default, and blocking the removal when it fails.
+    click(cx, "teardown-checked");
+    click(cx, "teardown-failure");
+    click(cx, "teardown-failure-block");
+
+    let (label_field, value) = shell.read_with(cx, |s, cx| {
+        let page = s.main().read(cx).project_settings_page().unwrap().read(cx);
+        let section = page.teardown().read(cx);
+        (
+            section.label_field().unwrap().clone(),
+            section.value_field().unwrap().clone(),
+        )
+    });
+    cx.update(|window, cx| {
+        label_field.update(cx, |f, cx| f.set_value("Drop the database", window, cx));
+        value.update(cx, |f, cx| f.set_value("tools/db own --drop", window, cx));
+    });
+    click(cx, "save-teardown");
+    until(&shell, cx, "the step is listed", |cx| {
+        present(cx, "teardown-step-1")
+    });
+    settle(cx);
+
+    let file = std::fs::read_to_string(user.project_file("app")).unwrap();
+    assert!(
+        file.contains(
+            "[[teardown]]\nlabel = \"Drop the database\"\nchecked = false\nrun = \"tools/db own \
+             --drop\"\non_failure = \"block\""
+        ),
+        "{file}"
+    );
+    assert!(!file.contains("[[setup]]"), "the setup was touched: {file}");
+    assert_eq!(
+        label(cx, "teardown-step-1").as_deref(),
+        Some("Drop the database")
+    );
+    assert_eq!(
+        label(cx, "teardown-step-1-line").as_deref(),
+        Some(
+            "Run tools/db own --drop · in the project folder · unchecked by default · blocks \
+             the removal when it fails"
+        )
+    );
+    assert!(!present(cx, "setup-step-1"), "the setup lists none");
+}
+
+#[gpui_kit::test]
 fn commands_and_skills_are_sections_of_instructions(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
@@ -980,7 +1049,8 @@ fn each_section_of_a_tab_enters_in_its_turn(cx: &mut TestAppContext) {
     project(&user, "app");
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, "app", cx);
-    let ids = ["workspaces", "branches", "setup"].map(|part| format!("enter-settings-app-{part}"));
+    let ids = ["workspaces", "branches", "setup", "teardown"]
+        .map(|part| format!("enter-settings-app-{part}"));
     let y = |id: &String, cx: &mut VisualTestContext| top(cx, id);
 
     cx.update(|window, cx| window.click("project-settings-tabs-workspaces", cx));
@@ -990,9 +1060,9 @@ fn each_section_of_a_tab_enters_in_its_turn(cx: &mut TestAppContext) {
     let arrived: Vec<f32> = ids.iter().map(|id| y(id, cx)).collect();
     let rise = |at: usize| waiting[at] - arrived[at];
     assert!(
-        rise(0) + 0.5 < rise(1) && rise(1) + 0.5 < rise(2),
+        rise(0) + 0.5 < rise(1) && rise(1) + 0.5 < rise(2) && rise(2) + 0.5 < rise(3),
         "each section has risen less than the one after it: {:?}",
-        [rise(0), rise(1), rise(2)]
+        [rise(0), rise(1), rise(2), rise(3)]
     );
 }
 

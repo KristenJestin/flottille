@@ -1981,6 +1981,7 @@ mod tests {
                 laid: Some("laid".into()),
             }],
             steps: Vec::new(),
+            teardown: Vec::new(),
             ticket: None,
         };
         let daemon = crate::daemon::tests::a_daemon(dir, false);

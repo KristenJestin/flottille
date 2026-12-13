@@ -214,7 +214,7 @@ private class Launches(sessions: List<SessionRow>) {
     fun isRow(session: SessionRow) = tops.getValue(session) == session
 
     /** What [root] launched, at any depth, newest first, in any project and either group. */
-    fun leads(root: SessionRow) = tops.filter { (session, top) -> session != root && top == root }.keys.sortedByDescending { it.created }
+    fun leads(root: SessionRow) = tops.filter { (session, top) -> session != root && top == root }.keys.sortedWith(newest { it.created })
 }
 
 /**
@@ -233,6 +233,10 @@ private fun lay(roots: List<SessionRow>, launches: Launches, places: Places, fol
     return out
 }
 
+/** Newest first by [time]; a tie by the machine and the id, which never change: what lists them never moves them. */
+private fun newest(time: (SessionRow) -> Long) =
+    compareByDescending(time).thenBy<SessionRow> { it.machine }.thenBy { it.agent }
+
 private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
     val places = Places(view)
     val launches = Launches(view.projects.flatMap { it.sessions })
@@ -242,8 +246,8 @@ private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
     for (project in view.projects.sortedBy { it.name }) {
         // Newest first, as the window's sidebar: what a session reports never moves its row, a
         // wait on someone else included (#1694).
-        val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedByDescending { it.created }
-        val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedByDescending { it.last }
+        val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedWith(newest { it.created })
+        val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedWith(newest { it.last })
         if (live.isNotEmpty()) {
             val open = folds.isOpen(Folds.project(project.name), default = true)
             out += Line.ProjectHeader(project.name, live.size, open, strongest((live + live.flatMap(launches::leads)).map { it.mark() }))

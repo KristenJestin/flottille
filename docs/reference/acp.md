@@ -119,7 +119,9 @@ What each bridge gives:
   per model that grew, each with its own cost; the turn's `usage` is not split, as `modelUsage`
   is already per model. A total that went down was reset (`/clear`): its whole value is the
   turn's. A session the bridge kept no totals of, and a result without `modelUsage`, give one
-  entry from `usage`, without cost, its model named when the session used only one.
+  entry from `usage`, without cost, its model named when the session used only one, else the model
+  the main loop's last message was answered by (`message.model`): the id an alias resolved to,
+  never the alias.
 - **Codex**: what `thread/tokenUsage/updated`'s `total` grew by over the turn (`last` is the last
   request alone, not the turn), with the turn's model: `inputTokens` without the
   `cachedInputTokens` it counts, which are `cachedReadTokens`; `reasoningOutputTokens` as

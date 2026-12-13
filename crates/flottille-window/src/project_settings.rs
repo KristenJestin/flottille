@@ -558,6 +558,8 @@ pub struct ProjectSettingsPage {
     commands: Entity<CommandsSection>,
     tasks: Entity<TasksSection>,
     setup: Entity<SetupSection>,
+    /// The Teardown part, under the setup.
+    teardown: Entity<SetupSection>,
     /// Where its workspaces are made, above the setup that prepares them.
     workspaces: Entity<WorkspacesFolder>,
     /// What rings in it, kind by kind (`notifications.set_settings`).
@@ -598,6 +600,7 @@ impl ProjectSettingsPage {
         let commands = cx.new(|_| CommandsSection::new(shell.clone(), name.clone()));
         let tasks = cx.new(|_| TasksSection::new(shell.clone(), name.clone()));
         let setup = cx.new(|_| SetupSection::new(shell.clone(), name.clone()));
+        let teardown = cx.new(|_| SetupSection::teardown(shell.clone(), name.clone()));
         let workspaces = cx.new(|_| WorkspacesFolder::new(shell.clone(), Some(name.clone())));
         let notifications =
             cx.new(|_| NotificationSettings::new(shell.clone(), Some(name.clone())));
@@ -649,6 +652,7 @@ impl ProjectSettingsPage {
             cx.observe(&commands, |_, _, cx| cx.notify()),
             cx.observe(&tasks, |_, _, cx| cx.notify()),
             cx.observe(&setup, |_, _, cx| cx.notify()),
+            cx.observe(&teardown, |_, _, cx| cx.notify()),
             // The prefix warns when the format refuses it.
             cx.observe(&branch_format, |_, _, cx| cx.notify()),
         ];
@@ -704,6 +708,7 @@ impl ProjectSettingsPage {
             commands,
             tasks,
             setup,
+            teardown,
             workspaces,
             notifications,
             branch_prefix: None,
@@ -854,6 +859,11 @@ impl ProjectSettingsPage {
 
     pub fn setup(&self) -> &Entity<SetupSection> {
         &self.setup
+    }
+
+    /// The Teardown part, under the setup.
+    pub fn teardown(&self) -> &Entity<SetupSection> {
+        &self.teardown
     }
 
     /// Whether its agents' runs may open windows on the user's screen.
@@ -1066,6 +1076,9 @@ impl ProjectSettingsPage {
             .collect();
         let paths: Vec<String> = self.forms.iter().map(|row| row.path.clone()).collect();
         self.setup.update(cx, |section, cx| {
+            section.set_repositories(paths.clone(), cx)
+        });
+        self.teardown.update(cx, |section, cx| {
             section.set_repositories(paths.clone(), cx)
         });
         self.tasks
@@ -3430,6 +3443,7 @@ impl Render for ProjectSettingsPage {
                 ("workspaces", self.workspaces.clone().into_any_element()),
                 ("branches", self.branches_section(cx).into_any_element()),
                 ("setup", self.setup.clone().into_any_element()),
+                ("teardown", self.teardown.clone().into_any_element()),
             ],
             "tasks" => vec![
                 ("tasks", self.tasks.clone().into_any_element()),

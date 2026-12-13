@@ -485,6 +485,8 @@ pub struct PlaceFacts {
     pub forge_pending: bool,
     /// The ticket is linked and its tracker has not answered yet.
     pub ticket_pending: bool,
+    /// Its teardown steps, which its removal's confirmation offers (a workspace).
+    pub teardown: Vec<crate::teardown::TeardownBox>,
 }
 
 /// The forge's part of a place: what `workspace.forge` says, sent when it answers.
@@ -1549,6 +1551,11 @@ impl Link {
             forge_problem: forge.problem,
             forge_pending: known.forge.is_none(),
             ticket_pending: linked.is_some() && known.ticket.is_none(),
+            teardown: serde_json::from_value::<Vec<flottille_core::workspace::Teardown>>(
+                shown["teardown"].clone(),
+            )
+            .map(|steps| crate::teardown::TeardownBox::of(&steps))
+            .unwrap_or_default(),
         };
         if !self.send(SessionUpdate::Place(Some(Box::new(facts)))) {
             return Ok(());

@@ -731,6 +731,7 @@ deleted after it, which the answer to `workspace.remove` says, not an event.
 | Field | |
 |---|---|
 | `project`, `workspace` | |
+| `teardown` | Each teardown step chosen, `{label, outcome, output?}`: `done`, `skipped` (the workspace has none of its repositories), or `failed` with the end of its output, the removal having gone on (`docs/projects.md`, "The teardown"). Absent when none ran. |
 
 ### The events of an item
 
