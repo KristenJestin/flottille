@@ -94,8 +94,12 @@ class RealPhone(
                 mode = choices.mode,
                 places = choices.places.map { StartPlace(it.workspace, it.ready) },
                 whyNone = choices.whyNone,
+                repositories = choices.repositories.map { StartRepository(it.path, it.label, it.rule) },
             )
         }
+
+    override suspend fun createWorkspace(machine: String, project: String, name: String, branch: String?, bases: Map<String, String>): String =
+        guarded { core.createWorkspace(machine, project, name, branch, bases) }
 
     override suspend fun start(session: NewSession): String =
         guarded {
@@ -180,6 +184,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
             )
         },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
+        workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
         members = members.map { Member(it.name, it.role, it.icon, it.colour, it.you, it.addedBy) },
         said = said,
         conversation = conversation?.let { page ->

@@ -21,6 +21,20 @@ pub struct StartChoices {
     pub mode: String,
     /// The project's workspaces, by name; the project's folder is the place none names.
     pub places: Vec<StartPlace>,
+    /// The repositories a new workspace takes (the project's default set), each with the base
+    /// rule its field proposes, as the window's New workspace form asks them.
+    pub repositories: Vec<StartRepository>,
+}
+
+/// A repository a new workspace takes, and what its base field proposes while it is empty.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StartRepository {
+    /// Its path in the project (`.` for the project's folder).
+    pub path: String,
+    /// What the window names it by: the project's name for its folder, else its path.
+    pub label: String,
+    /// `base: main, else master`, or `base: the project's rule` while none is known.
+    pub rule: String,
 }
 
 /// An agent a session can start on.
@@ -51,7 +65,12 @@ pub struct StartPlace {
 const MODES: [&str; 3] = ["ask", "auto", "full"];
 
 /// The sheet's choices, from `provider.list` and `workspace.list` of the project.
-pub(crate) fn choices(providers: &Value, workspaces: &Value) -> StartChoices {
+pub(crate) fn choices(
+    providers: &Value,
+    workspaces: &Value,
+    repositories: &Value,
+    default_set: &Value,
+) -> StartChoices {
     let list = providers["providers"]
         .as_array()
         .cloned()
@@ -75,20 +94,19 @@ pub(crate) fn choices(providers: &Value, workspaces: &Value) -> StartChoices {
         .iter()
         .map(|provider| {
             let name = provider["name"].as_str().unwrap_or_default();
-            let (mut model, mut effort) = (None, None);
-            if project.0 == Some(name) {
-                model = project.1;
-            }
+            let projects = project_model(provider, project, name);
+            let (mut model, mut effort) = (projects.clone(), None);
             // The setting gives what the project leaves out, and its effort goes with its own
             // model only.
             if setting.0 == Some(name) {
                 if model.is_none() {
-                    model = setting.1;
+                    model = setting.1.map(str::to_owned);
                 }
-                if model == setting.1 {
-                    effort = setting.2;
+                if model.as_deref() == setting.1 {
+                    effort = setting.2.map(str::to_owned);
                 }
             }
+            let (model, effort) = kept(provider, projects.as_deref(), model, effort);
             let kinds = provider["warning_kinds"].as_array();
             let warnings = provider["warnings"]
                 .as_array()
@@ -106,8 +124,8 @@ pub(crate) fn choices(providers: &Value, workspaces: &Value) -> StartChoices {
             StartAgent {
                 name: name.to_owned(),
                 title: provider["title"].as_str().unwrap_or(name).to_owned(),
-                model: model.map(str::to_owned),
-                effort: effort.map(str::to_owned),
+                model,
+                effort,
                 warnings,
             }
         })
@@ -145,13 +163,183 @@ pub(crate) fn choices(providers: &Value, workspaces: &Value) -> StartChoices {
         })
         .collect();
     places.sort_by(|a, b| a.workspace.cmp(&b.workspace));
+    let project = repositories["name"].as_str().unwrap_or_default();
+    // The default set when the project names one, else every repository.
+    let taken: Option<Vec<&str>> = default_set
+        .as_array()
+        .map(|set| set.iter().filter_map(Value::as_str).collect());
+    let repositories = repositories["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|repository| {
+            let path = repository["path"].as_str()?;
+            if taken.as_ref().is_some_and(|taken| !taken.contains(&path)) {
+                return None;
+            }
+            let rule: Vec<&str> = repository["base"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            Some(StartRepository {
+                path: path.to_owned(),
+                label: match path {
+                    "." if !project.is_empty() => project.to_owned(),
+                    path => path.to_owned(),
+                },
+                rule: rule_said(&rule),
+            })
+        })
+        .collect();
     StartChoices {
         agents,
         agent,
         why_none,
         mode,
         places,
+        repositories,
     }
+}
+
+/// What a repository's base field says when it is empty, as the window's form says it.
+fn rule_said(rule: &[&str]) -> String {
+    match rule {
+        [first, rest @ ..] => {
+            let rest: String = rest.iter().map(|b| format!(", else {b}")).collect();
+            format!("base: {first}{rest}")
+        }
+        [] => "base: the project's rule".to_owned(),
+    }
+}
+
+/// `workspace.create`'s parameters, as the window's New workspace form sends them: a name typed
+/// (the form makes nothing without one), no ticket, the project's default set of repositories,
+/// the branch when one is typed, and the bases typed.
+pub(crate) fn workspace_params(
+    project: &str,
+    name: &str,
+    branch: Option<&str>,
+    bases: &std::collections::HashMap<String, String>,
+) -> Result<Value, MobileError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(MobileError::new("a workspace needs a name"));
+    }
+    let branch = branch.map(str::trim).filter(|branch| !branch.is_empty());
+    let bases: std::collections::BTreeMap<&str, &str> = bases
+        .iter()
+        .map(|(path, base)| (path.as_str(), base.trim()))
+        .filter(|(_, base)| !base.is_empty())
+        .collect();
+    Ok(json!({
+        "project": project,
+        "name": name,
+        "ticket": null,
+        "repositories": null,
+        "branch": branch,
+        "bases": bases,
+    }))
+}
+
+/// The ids `provider` lists, once a session said them.
+fn listed(provider: &Value) -> Option<Vec<&str>> {
+    provider["models"].as_array().map(|models| {
+        models
+            .iter()
+            .filter_map(|model| model["id"].as_str())
+            .collect()
+    })
+}
+
+/// The model listed under `id` (or `id` without its date suffix), as the window's
+/// `Provider::model` finds it.
+fn model_of<'a>(provider: &'a Value, id: &str) -> Option<&'a Value> {
+    let listed = flottille_protocol::models::listed_model(listed(provider)?, id)?;
+    provider["models"]
+        .as_array()?
+        .iter()
+        .find(|model| model["id"] == listed)
+}
+
+/// The model a session takes when none is asked, as the window's `Provider::default_model`.
+fn default_model(provider: &Value) -> Option<&Value> {
+    let models = provider["models"].as_array()?;
+    if let Some(marked) = models
+        .iter()
+        .find(|model| model["default"] == true && model["stands_for"].is_null())
+    {
+        return Some(marked);
+    }
+    let stands_for = models
+        .iter()
+        .find(|model| model["id"] == flottille_protocol::models::OWN_CHOICE)
+        .and_then(|model| model["stands_for"].as_str());
+    let ids = listed(provider)?;
+    let id = stands_for
+        .and_then(|s| ids.iter().copied().find(|id| *id == s))
+        .or_else(|| {
+            ids.iter()
+                .copied()
+                .find(|id| *id != flottille_protocol::models::OWN_CHOICE)
+        })?;
+    models.iter().find(|model| model["id"] == id)
+}
+
+/// The project's model, when a session on `name` without a model takes it: the one of its
+/// family a session starts on when the list dropped it (the window's `project_model`).
+fn project_model(
+    provider: &Value,
+    project: (Option<&str>, Option<&str>),
+    name: &str,
+) -> Option<String> {
+    let model = project.1.filter(|_| project.0 == Some(name))?;
+    let resolved = listed(provider)
+        .and_then(|ids| flottille_protocol::models::resolved_model(ids, model))
+        .unwrap_or(model);
+    Some(resolved.to_owned())
+}
+
+/// The model and effort, less a model or an effort the provider is known not to offer, as the
+/// window's `Pick::kept`: a model the list dropped is the one of its family a session starts on,
+/// one of no family offered goes with its effort, and the project's model stays (the machine
+/// says why it cannot start on it).
+fn kept(
+    provider: &Value,
+    projects: Option<&str>,
+    mut model: Option<String>,
+    mut effort: Option<String>,
+) -> (Option<String>, Option<String>) {
+    if let Some(asked) = &model
+        && model_of(provider, asked).is_none()
+        && let Some(resolved) =
+            listed(provider).and_then(|ids| flottille_protocol::models::resolved_model(ids, asked))
+    {
+        model = Some(resolved.to_owned());
+    }
+    if let Some(asked) = &model
+        && provider["models"].is_array()
+        && model_of(provider, asked).is_none()
+        && projects != Some(asked.as_str())
+    {
+        model = None;
+        effort = None;
+    }
+    if model.is_none() {
+        model = projects.map(str::to_owned);
+    }
+    let of = match &model {
+        Some(model) => model_of(provider, model),
+        None => default_model(provider),
+    };
+    if let Some(chosen) = &effort
+        && let Some(efforts) = of.and_then(|model| model["efforts"].as_array())
+        && !efforts.iter().any(|offered| offered == chosen.as_str())
+    {
+        effort = None;
+    }
+    (model, effort)
 }
 
 /// A provider's state in a sentence, as the window's `Provider::state` says it.

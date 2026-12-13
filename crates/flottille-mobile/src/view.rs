@@ -4,7 +4,7 @@
 //! requests and the questions that wait for the user, and this device's role. The screens draw it
 //! as it is: they compute nothing of their own.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -39,6 +39,8 @@ pub struct ViewState {
     /// recent first (its latest session's last exchange), those with no session yet after, by
     /// name. A machine's projects are those it listed when it linked, kept while it is offline.
     pub listed: Vec<ListedProjectView>,
+    /// The workspaces whose events came since the core started (#1768).
+    pub workspaces: Vec<WorkspaceView>,
     pub conversation: Option<ConversationView>,
     pub requests: Vec<RequestView>,
     pub asks: Vec<AskView>,
@@ -89,6 +91,34 @@ pub struct MemberView {
     pub you: bool,
     /// Who added it: `the hub`, or a member's name; empty for the root.
     pub added_by: String,
+}
+
+/// A workspace whose events the phone saw: what the New session sheet knows of one it made, or
+/// one prepared again, before the next `workspace.list`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct WorkspaceView {
+    pub machine: String,
+    pub project: String,
+    pub name: String,
+    /// `preparing`, `ready` or `failed`.
+    pub state: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspaceState {
+    Preparing,
+    Ready,
+    Failed,
+}
+
+impl WorkspaceState {
+    fn word(self) -> &'static str {
+        match self {
+            WorkspaceState::Preparing => "preparing",
+            WorkspaceState::Ready => "ready",
+            WorkspaceState::Failed => "failed",
+        }
+    }
 }
 
 /// A project of a machine, where a new session can start.
@@ -350,8 +380,11 @@ pub(crate) struct View {
     members: Vec<MemberView>,
     /// The sessions by machine and agent.
     sessions: BTreeMap<(String, String), Session>,
-    /// The projects of each machine, by name, as `project.list` and its events say.
-    listed: BTreeMap<String, BTreeSet<String>>,
+    /// The projects of each machine by name, each as `project.list` gave it (null for one an
+    /// event added), as `project.list` and its events say.
+    listed: BTreeMap<String, BTreeMap<String, Value>>,
+    /// The workspaces whose events came, by machine, project and name: whether each is ready.
+    workspaces: BTreeMap<(String, String, String), WorkspaceState>,
     /// The children by machine and agent: their parent and their title, to name a child's
     /// request by its session.
     children: HashMap<(String, String), (String, String)>,
@@ -553,6 +586,7 @@ impl View {
         self.machines.retain(|view| view.name != machine);
         self.sessions.retain(|(of, _), _| of != machine);
         self.listed.remove(machine);
+        self.workspaces.retain(|(of, _, _), _| of != machine);
         self.children.retain(|(of, _), _| of != machine);
         self.parents.retain(|(of, _), _| of != machine);
         self.requests.retain(|(of, _), _| of != machine);
@@ -841,7 +875,8 @@ impl View {
                     self.listed
                         .entry(machine.to_owned())
                         .or_default()
-                        .insert(project.to_owned());
+                        .entry(project.to_owned())
+                        .or_insert(Value::Null);
                 }
             }
             "project.removed" => {
@@ -850,6 +885,18 @@ impl View {
                 {
                     names.remove(project);
                 }
+            }
+            "workspace.created" | "workspace.resumed" => {
+                self.workspace(machine, data, WorkspaceState::Preparing);
+            }
+            "workspace.ready" => self.workspace(machine, data, WorkspaceState::Ready),
+            "workspace.step_failed" => self.workspace(machine, data, WorkspaceState::Failed),
+            "workspace.removed" => {
+                self.workspaces.remove(&(
+                    machine.to_owned(),
+                    text(&data["project"]),
+                    text(&data["workspace"]),
+                ));
             }
             "agent.created" if !is_session(data) => self.child(machine, &agent, data),
             "agent.created" => {
@@ -1308,6 +1355,16 @@ impl View {
             dismissed: self.dismissed.clone(),
             said: self.said.clone(),
             listed: self.listed_projects(),
+            workspaces: self
+                .workspaces
+                .iter()
+                .map(|((machine, project, name), state)| WorkspaceView {
+                    machine: machine.clone(),
+                    project: project.clone(),
+                    name: name.clone(),
+                    state: state.word().to_owned(),
+                })
+                .collect(),
         }
     }
 
@@ -1317,7 +1374,7 @@ impl View {
             .listed
             .iter()
             .flat_map(|(machine, names)| {
-                names.iter().map(move |name| ListedProjectView {
+                names.keys().map(move |name| ListedProjectView {
                     machine: machine.clone(),
                     name: name.clone(),
                     last: self
@@ -1341,14 +1398,42 @@ impl View {
 
     /// The projects `machine` lists (`project.list`), in place of those it listed before.
     pub(crate) fn projects(&mut self, machine: &str, list: &Value) {
-        let names = list["projects"]
+        let projects = list["projects"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|project| project["name"].as_str())
-            .map(str::to_owned)
+            .filter_map(|project| Some((project["name"].as_str()?.to_owned(), project.clone())))
             .collect();
-        self.listed.insert(machine.to_owned(), names);
+        self.listed.insert(machine.to_owned(), projects);
+    }
+
+    /// The project `project` of `machine` as `project.list` gave it; null when an event added it
+    /// or none is known.
+    pub(crate) fn listed_project(&self, machine: &str, project: &str) -> Value {
+        self.listed
+            .get(machine)
+            .and_then(|projects| projects.get(project))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A workspace of `machine` is now in `state`, as its event says.
+    fn workspace(&mut self, machine: &str, data: &Value, state: WorkspaceState) {
+        let key = (
+            machine.to_owned(),
+            text(&data["project"]),
+            text(&data["workspace"]),
+        );
+        if !key.1.is_empty() && !key.2.is_empty() {
+            self.workspaces.insert(key, state);
+        }
+    }
+
+    /// A workspace the phone made on `machine`: preparing, until its events say more.
+    pub(crate) fn workspace_made(&mut self, machine: &str, project: &str, name: &str) {
+        self.workspaces
+            .entry((machine.to_owned(), project.to_owned(), name.to_owned()))
+            .or_insert(WorkspaceState::Preparing);
     }
 
     /// A session the phone started on `machine`: under its project at once, until its machine's

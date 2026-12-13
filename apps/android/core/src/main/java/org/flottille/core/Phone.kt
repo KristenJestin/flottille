@@ -179,6 +179,15 @@ data class StartAgent(
 data class StartPlace(val workspace: String, val ready: Boolean)
 
 /**
+ * A repository a new workspace takes: its [path], what it is named by ([label]) and what its base
+ * field proposes while it is empty ([rule], `base: main, else master`).
+ */
+data class StartRepository(val path: String, val label: String, val rule: String)
+
+/** A workspace whose events the phone saw: [state] is `preparing`, `ready` or `failed`. */
+data class WorkspaceState(val machine: String, val project: String, val name: String, val state: String)
+
+/**
  * What the New session sheet offers for a project, with the window's defaults: the [agents] (the
  * one chosen [agent], empty when none can start a session, and then [whyNone] says why), the
  * [mode], and the workspaces ([places]; the project's folder is none of them).
@@ -189,6 +198,8 @@ data class StartChoices(
     val mode: String,
     val places: List<StartPlace> = emptyList(),
     val whyNone: List<String> = emptyList(),
+    /** What a new workspace's form asks the base of. */
+    val repositories: List<StartRepository> = emptyList(),
 )
 
 /**
@@ -251,6 +262,8 @@ data class PhoneView(
     val projects: List<Project> = emptyList(),
     /** Every project of every machine, where a session can start: the most recent first. */
     val listed: List<ListedProject> = emptyList(),
+    /** The workspaces whose events came: what says a workspace just made is ready. */
+    val workspaces: List<WorkspaceState> = emptyList(),
     val members: List<Member> = emptyList(),
     val said: List<String> = emptyList(),
     /** The conversation the page on screen follows, none when no page is. */
@@ -325,6 +338,13 @@ interface Phone {
      * session started, which is under its project at once. Refused with the machine's sentence.
      */
     suspend fun start(session: NewSession): String
+
+    /**
+     * Makes the workspace [name] of [project] on [machine] as the window's New workspace form does:
+     * [branch] none for the machine's own, [bases] the bases typed by repository path. Its name; it
+     * is preparing until [PhoneView.workspaces] says it is ready. Refused with the machine's sentence.
+     */
+    suspend fun createWorkspace(machine: String, project: String, name: String, branch: String?, bases: Map<String, String>): String
 
     /** Stops the turn the session runs; the agent stays. */
     suspend fun stop(machine: String, agent: String)

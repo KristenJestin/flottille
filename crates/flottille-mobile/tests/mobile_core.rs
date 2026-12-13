@@ -4401,3 +4401,249 @@ async fn a_machine_off_says_so_and_starts_nothing() {
     );
     place.served.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_list_that_fails_keeps_the_machine_s_last_list() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("project.list", projects_of(&["atlas", "beta"]));
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "both projects listed", |view| {
+        view.listed.len() == 2
+    })
+    .await;
+    let loads = place.runner.taken("agent.list").len();
+
+    // The app goes and comes back; this time the machine will not list its projects.
+    place
+        .runner
+        .refuse("project.list", "the configuration folder cannot be read");
+    phone.disconnect();
+    let taken = Arc::new(Taken::default());
+    connected(&phone, taken, &place.runner).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while place.runner.taken("project.list").len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("its projects asked again within 10 s");
+    assert!(
+        place.runner.taken("agent.list").len() > loads,
+        "loaded again"
+    );
+    // The batch of that load is handed over.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        listed(&phone.view()),
+        [pair("server", "atlas"), pair("server", "beta")],
+        "the last list stays"
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_the_list_dropped_or_an_effort_not_offered_is_kept_as_the_window_keeps_it() {
+    let place = Place::new().await;
+    let models = json!([
+        {"id": "gpt-5.1", "name": "GPT-5.1", "efforts": ["low", "medium"], "default": true},
+        {"id": "o4", "name": "o4", "efforts": ["low", "medium", "high"]}
+    ]);
+    let answer = |setting: Value, project: Value| {
+        json!({
+            "providers": [
+                {"name": "codex", "title": "Codex", "enabled": true, "ready": true, "why": null,
+                    "warnings": [], "warning_kinds": [], "models": models}
+            ],
+            "project": project,
+            "new_session": setting,
+            "new_session_mode": "auto"
+        })
+    };
+    let no_project = json!({"name": "atlas", "provider": null, "model": null});
+    let (phone, _taken) = place.linked().await;
+    let chosen = |phone: Arc<Core>| async move {
+        let choices = phone
+            .start_choices("server".to_owned(), "atlas".to_owned())
+            .await
+            .unwrap();
+        (
+            choices.agents[0].model.clone(),
+            choices.agents[0].effort.clone(),
+        )
+    };
+
+    // A model the list dropped is the newest of its family; an effort it does not offer goes.
+    place.runner.answer(
+        "provider.list",
+        answer(
+            json!({"provider": "codex", "model": "gpt-5", "effort": "high"}),
+            no_project.clone(),
+        ),
+    );
+    assert_eq!(
+        chosen(phone.clone()).await,
+        (Some("gpt-5.1".to_owned()), None)
+    );
+
+    // A model of no family offered goes, with its effort.
+    place.runner.answer(
+        "provider.list",
+        answer(
+            json!({"provider": "codex", "model": "zeta-9", "effort": "low"}),
+            no_project.clone(),
+        ),
+    );
+    assert_eq!(chosen(phone.clone()).await, (None, None));
+
+    // No model: the effort is the default model's to offer.
+    place.runner.answer(
+        "provider.list",
+        answer(
+            json!({"provider": "codex", "model": null, "effort": "high"}),
+            no_project,
+        ),
+    );
+    assert_eq!(chosen(phone.clone()).await, (None, None));
+
+    // The project's model stays, even one the list does not offer: the machine says why.
+    place.runner.answer(
+        "provider.list",
+        answer(
+            json!({"provider": "codex", "model": "o4", "effort": "high"}),
+            json!({"name": "atlas", "provider": "codex", "model": "retired-1"}),
+        ),
+    );
+    assert_eq!(
+        chosen(phone.clone()).await,
+        (Some("retired-1".to_owned()), None)
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_workspace_is_made_through_the_window_s_method_and_waits_until_it_is_ready() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "project.list",
+        json!({"projects": [{"name": "atlas", "folder": "/work/atlas",
+            "default_repositories": ["api", "web"]}], "errors": []}),
+    );
+    place.runner.answer(
+        "project.repositories",
+        json!({"name": "atlas", "folder": "/work/atlas", "repositories": [
+            {"path": "api", "base": ["main", "master"]},
+            {"path": "web", "base": []},
+            {"path": "docs", "base": ["main"]}
+        ], "new": []}),
+    );
+    place.runner.answer(
+        "workspace.create",
+        json!({"project": "atlas", "name": "login-fix", "steps": [{"state": "pending"}]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "atlas listed", |view| view.listed.len() == 1).await;
+
+    // The form's bases: the default set's repositories, each with the rule its field proposes.
+    let choices = phone
+        .start_choices("server".to_owned(), "atlas".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("project.repositories")[0]),
+        json!({"name": "atlas"})
+    );
+    let repositories: Vec<(&str, &str, &str)> = choices
+        .repositories
+        .iter()
+        .map(|r| (r.path.as_str(), r.label.as_str(), r.rule.as_str()))
+        .collect();
+    assert_eq!(
+        repositories,
+        [
+            ("api", "api", "base: main, else master"),
+            ("web", "web", "base: the project's rule")
+        ]
+    );
+
+    // Nothing is sent without a name.
+    let why = phone
+        .create_workspace(
+            "server".to_owned(),
+            "atlas".to_owned(),
+            " ".to_owned(),
+            None,
+            HashMap::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(why.to_string(), "a workspace needs a name");
+    assert!(place.runner.taken("workspace.create").is_empty());
+
+    // The window's method and parameters: the bases typed, the branch left to the machine.
+    let made = phone
+        .create_workspace(
+            "server".to_owned(),
+            "atlas".to_owned(),
+            " login-fix ".to_owned(),
+            Some("  ".to_owned()),
+            HashMap::from([
+                ("api".to_owned(), "release".to_owned()),
+                ("web".to_owned(), " ".to_owned()),
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(made, "login-fix");
+    let took = place.runner.taken("workspace.create");
+    assert_eq!(
+        params_of(&took[0]),
+        json!({"project": "atlas", "name": "login-fix", "ticket": null, "repositories": null,
+            "branch": null, "bases": {"api": "release"}})
+    );
+    let state = |view: &ViewState| {
+        view.workspaces
+            .iter()
+            .find(|w| {
+                (w.machine.as_str(), w.project.as_str(), w.name.as_str())
+                    == ("server", "atlas", "login-fix")
+            })
+            .map(|w| w.state.clone())
+    };
+    assert_eq!(state(&phone.view()).as_deref(), Some("preparing"));
+    // Ready once its machine says so, and a session can start there.
+    place.runner.emit(
+        "workspace.ready",
+        json!({"project": "atlas", "workspace": "login-fix", "total_ms": 900}),
+    );
+    until(&phone, "the workspace ready", |view| {
+        state(view).as_deref() == Some("ready")
+    })
+    .await;
+
+    // A branch typed is sent as typed; the machine's refusal is its sentence.
+    place.runner.refuse(
+        "workspace.create",
+        "the project has a workspace named login-fix",
+    );
+    let why = phone
+        .create_workspace(
+            "server".to_owned(),
+            "atlas".to_owned(),
+            "login-fix".to_owned(),
+            Some("feat/login".to_owned()),
+            HashMap::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "the project has a workspace named login-fix"
+    );
+    assert_eq!(
+        params_of(&place.runner.taken("workspace.create")[1])["branch"],
+        "feat/login"
+    );
+    place.served.stop().await;
+}

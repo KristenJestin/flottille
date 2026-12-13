@@ -44,6 +44,7 @@ class PhoneViewTest {
         notices: List<org.flottille.core.ffi.NoticeView> = emptyList(),
         dismissed: List<org.flottille.core.ffi.DismissedView> = emptyList(),
         listed: List<org.flottille.core.ffi.ListedProjectView> = emptyList(),
+        workspaces: List<org.flottille.core.ffi.WorkspaceView> = emptyList(),
     ) = ViewState(
         role = role,
         name = "pixel",
@@ -63,7 +64,18 @@ class PhoneViewTest {
         dismissed = dismissed,
         said = emptyList(),
         listed = listed,
+        workspaces = workspaces,
     )
+
+    @Test
+    fun a_workspace_s_state_is_its_machine_s() {
+        val view = state(
+            workspaces = listOf(
+                org.flottille.core.ffi.WorkspaceView(machine = "server", project = "atlas", name = "login-fix", state = "preparing"),
+            ),
+        ).toPhoneView()
+        assertEquals(listOf(WorkspaceState("server", "atlas", "login-fix", "preparing")), view.workspaces)
+    }
 
     @Test
     fun every_project_of_every_machine_is_listed_with_its_machine_in_the_core_s_order() {

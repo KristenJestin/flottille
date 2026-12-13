@@ -214,7 +214,8 @@ pub(crate) enum Note {
         machine: String,
         agents: Value,
         requests: Value,
-        projects: Value,
+        /// None when the runner would not list them: its last list stays.
+        projects: Option<Value>,
     },
     Changed,
 }
@@ -677,7 +678,44 @@ impl Core {
                 let asked = json!({"project": project});
                 let providers = inner.call(&machine, "provider.list", asked.clone()).await?;
                 let workspaces = inner.call(&machine, "workspace.list", asked).await?;
-                Ok(crate::start::choices(&providers, &workspaces))
+                // What a new workspace's bases propose: no list leaves the form without them.
+                let repositories = inner
+                    .call(&machine, "project.repositories", json!({"name": project}))
+                    .await
+                    .unwrap_or_default();
+                let listed = inner.state().view.listed_project(&machine, &project);
+                Ok(crate::start::choices(
+                    &providers,
+                    &workspaces,
+                    &repositories,
+                    &listed["default_repositories"],
+                ))
+            })
+            .await
+    }
+
+    /// Makes the workspace `name` of `project` on `machine` as the window's New workspace form
+    /// does (`workspace.create`, its parameters): the project's repositories, `branch` none for
+    /// the machine's own (`<prefix>/<name>`), each repository's base as typed in `bases` (by
+    /// path; the others keep their rule). It is in the view at once, preparing, until its events
+    /// say it is ready.
+    pub async fn create_workspace(
+        &self,
+        machine: String,
+        project: String,
+        name: String,
+        branch: Option<String>,
+        bases: HashMap<String, String>,
+    ) -> Result<String, MobileError> {
+        let params = crate::start::workspace_params(&project, &name, branch.as_deref(), &bases)?;
+        let name = name.trim().to_owned();
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                inner.call(&machine, "workspace.create", params).await?;
+                inner.state().view.workspace_made(&machine, &project, &name);
+                inner.note(Note::Changed);
+                Ok(name)
             })
             .await
     }
@@ -1054,11 +1092,11 @@ impl Inner {
             .call_on(machine, link, "approval.list", json!({}))
             .await?;
         // The sheet's list only: a machine that will not list its projects still shows its
-        // sessions.
+        // sessions, and the projects it listed last.
         let projects = self
             .call_on(machine, link, "project.list", json!({}))
             .await
-            .unwrap_or_default();
+            .ok();
         self.note(Note::Loaded {
             machine: machine.to_owned(),
             agents,
@@ -1577,7 +1615,9 @@ async fn pump(
                         projects,
                     } => {
                         state.view.load(&machine, &agents, &requests);
-                        state.view.projects(&machine, &projects);
+                        if let Some(projects) = &projects {
+                            state.view.projects(&machine, projects);
+                        }
                     }
                     Note::Changed => {}
                 }

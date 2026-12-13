@@ -86,6 +86,10 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** What a new session in `project` of `machine` can start on, with the window's defaults. */
     suspend fun startChoices(machine: String, project: String) = core.startChoices(machine, project)
 
+    /** Makes a workspace as the window's New workspace form does, on `machine`: its name. */
+    suspend fun createWorkspace(machine: String, project: String, name: String, branch: String?, bases: Map<String, String>): String =
+        core.createWorkspace(machine, project, name, branch, bases)
+
     /** Starts a session as the window's composer does, on `machine`: its id. */
     suspend fun start(
         machine: String,
