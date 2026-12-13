@@ -1,6 +1,7 @@
 package org.flottille.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
@@ -109,7 +110,10 @@ fun FButton(
             .padding(horizontal = Space.Lg, vertical = Space.Md),
         contentAlignment = Alignment.Center,
     ) {
-        Label(text, style = Type.Body.copy(fontWeight = FontWeight.Medium), color = ink)
+        // A label that changes (Start, Starting…) cross-fades, never jumps.
+        Crossfade(targetState = text, animationSpec = Motion.spec(Motion.HOVER), label = "button label") { shown ->
+            Label(shown, style = Type.Body.copy(fontWeight = FontWeight.Medium), color = ink)
+        }
     }
 }
 

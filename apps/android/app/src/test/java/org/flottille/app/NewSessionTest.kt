@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyDescendant
@@ -26,6 +27,7 @@ import org.flottille.core.PhoneView
 import org.flottille.core.StartAgent
 import org.flottille.core.StartChoices
 import org.flottille.core.StartPlace
+import org.flottille.core.StartRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -282,5 +284,116 @@ class NewSessionTest {
         says("new-session-error", "claude is not signed in (run claude)")
         rule.onNodeWithTag("new-session-message").performTextInput("Fix the login")
         rule.onNodeWithTag("new-session-start").assertIsNotEnabled()
+    }
+
+    private fun selected(tag: String) =
+        rule.onNodeWithTag(tag).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+
+    @Test
+    fun a_new_workspace_is_made_from_the_sheet_and_the_session_starts_there_once_it_is_ready() {
+        val phone = FakePhone(joined())
+        phone.choices["server:atlas"] = StartChoices(
+            agents = listOf(StartAgent("claude", "Claude")),
+            agent = "claude",
+            mode = "auto",
+            repositories = listOf(
+                StartRepository("api", "api", "base: main, else master"),
+                StartRepository("web", "web", "base: the project's rule"),
+            ),
+        )
+        start(phone)
+        pick("server", "atlas")
+
+        // As the window's place menu: "New workspace…" is no place, it opens the form.
+        rule.onNodeWithTag("place:new").performClick()
+        rule.waitForIdle()
+        says("new-workspace", "base: main, else master")
+        says("new-workspace", "base: the project's rule")
+        // Nothing is made without a name.
+        rule.onNodeWithTag("new-workspace-create").assertIsNotEnabled()
+        rule.onNodeWithTag("new-workspace-name").performTextInput("login-fix")
+        rule.onNodeWithTag("new-workspace-base:api").performTextInput("release")
+        rule.onNodeWithTag("new-workspace-create").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(FakePhone.Made("server", "atlas", "login-fix", null, mapOf("api" to "release"))), phone.made)
+
+        // It is the place now, and Start waits for it, in the window's words.
+        selected("place:login-fix")
+        assertTrue("the form folded away", !exists("new-workspace-name"))
+        says("new-session-error", "login-fix is not ready: a session starts there once it is prepared")
+        rule.onNodeWithTag("new-session-message").performTextInput("Fix the login")
+        rule.onNodeWithTag("new-session-start").assertIsNotEnabled()
+
+        phone.workspaceReady("server", "atlas", "login-fix")
+        rule.waitForIdle()
+        assertTrue("nothing said once it is ready", !exists("new-session-error"))
+        rule.onNodeWithTag("new-session-start").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals("login-fix", phone.started.single().workspace)
+    }
+
+    @Test
+    fun a_workspace_the_machine_refuses_is_said_in_its_form() {
+        val phone = FakePhone(joined())
+        phone.refusals["createWorkspace"] = "the project has a workspace named login-fix"
+        start(phone)
+        pick("server", "atlas")
+        rule.onNodeWithTag("place:new").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("new-workspace-name").performTextInput("login-fix")
+        rule.onNodeWithTag("new-workspace-branch").performTextInput("feat/login")
+        rule.onNodeWithTag("new-workspace-create").performClick()
+        rule.waitForIdle()
+        says("new-workspace-error", "the project has a workspace named login-fix")
+        // The form stays, with what was typed; the place is still the project's folder.
+        rule.onNodeWithTag("new-workspace-name").assertTextContains("login-fix")
+        selected("place:main")
+    }
+
+    @Test
+    fun a_failed_answer_for_the_choices_stays_said_and_can_be_asked_again() {
+        val phone = FakePhone(joined())
+        phone.refusals["startChoices"] = "the link to server ended before it answered"
+        start(phone)
+        pick("server", "atlas")
+        says("new-session-error", "the link to server ended before it answered")
+
+        // Typing the message does not hide why nothing can be chosen.
+        rule.onNodeWithTag("new-session-message").performTextInput("Fix the login")
+        rule.waitForIdle()
+        says("new-session-error", "the link to server ended before it answered")
+        rule.onNodeWithTag("new-session-start").assertIsNotEnabled()
+
+        phone.refusals.remove("startChoices")
+        rule.onNodeWithTag("new-session-retry").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("server:atlas", "server:atlas"), phone.choicesAsked)
+        assertTrue("said no more", !exists("new-session-error"))
+        selected("agent:claude")
+        rule.onNodeWithTag("new-session-start").assertIsEnabled()
+    }
+
+    @Test
+    fun a_late_answer_for_one_project_never_lands_in_another_s_form() {
+        val phone = FakePhone(joined())
+        phone.held["server:atlas"] = kotlinx.coroutines.CompletableDeferred()
+        phone.choices["server:atlas"] = StartChoices(listOf(StartAgent("claude", "Claude")), agent = "claude", mode = "full")
+        phone.choices["laptop:shop"] = StartChoices(listOf(StartAgent("codex", "Codex")), agent = "codex", mode = "ask")
+        start(phone)
+        pick("server", "atlas")
+        // Back to the projects before atlas's machine answered, then shop; atlas's answer comes
+        // while its form still slides out.
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("new-session-projects").performClick()
+        rule.mainClock.advanceTimeBy(100)
+        rule.onNodeWithTag("listed:laptop:shop").performClick()
+        rule.mainClock.advanceTimeBy(32)
+        phone.answerChoices("server:atlas")
+        rule.mainClock.advanceTimeBy(32)
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertTrue("atlas's agents are not shop's", !exists("agent:claude"))
+        selected("agent:codex")
+        selected("start-mode:ask")
     }
 }

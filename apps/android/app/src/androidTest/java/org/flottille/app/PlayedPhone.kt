@@ -109,6 +109,9 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun start(session: NewSession): String = throw PhoneException("no session starts on the played phone")
 
+    override suspend fun createWorkspace(machine: String, project: String, name: String, branch: String?, bases: Map<String, String>): String =
+        throw PhoneException("no workspace is made on the played phone")
+
     override suspend fun stop(machine: String, agent: String) = Unit
 
     override suspend fun picture(machine: String, agent: String, name: String): ByteArray = ByteArray(0)

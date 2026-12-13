@@ -81,6 +81,19 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** The projects whose choices were asked, as `machine:project`. */
     val choicesAsked = mutableListOf<String>()
 
+    /** A workspace asked for: where, its name, its branch and its bases. */
+    data class Made(val machine: String, val project: String, val name: String, val branch: String?, val bases: Map<String, String>)
+
+    val made = mutableListOf<Made>()
+
+    /** The answers for [startChoices] that wait until [answerChoices] lets them go, by `machine:project`. */
+    val held = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
+
+    /** Lets the held answer of `machine:project` go. */
+    fun answerChoices(key: String) {
+        held.getValue(key).complete(Unit)
+    }
+
     /** The sessions started, in order; each is `new<n>`, under its project at once, as the core puts it. */
     val started = mutableListOf<NewSession>()
 
@@ -148,6 +161,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
 
     override suspend fun startChoices(machine: String, project: String): StartChoices {
         choicesAsked += "$machine:$project"
+        held["$machine:$project"]?.await()
         refuse("startChoices")
         return choices["$machine:$project"] ?: startChoicesDefault
     }
@@ -169,6 +183,23 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
             },
         )
         return agent
+    }
+
+    override suspend fun createWorkspace(machine: String, project: String, name: String, branch: String?, bases: Map<String, String>): String {
+        refuse("createWorkspace")
+        made += Made(machine, project, name.trim(), branch, bases)
+        state.value = state.value.copy(
+            workspaces = state.value.workspaces + org.flottille.core.WorkspaceState(machine, project, name.trim(), "preparing"),
+        )
+        return name.trim()
+    }
+
+    /** The machine says the workspace is ready. */
+    fun workspaceReady(machine: String, project: String, name: String) {
+        state.value = state.value.copy(
+            workspaces = state.value.workspaces.filterNot { it.machine == machine && it.project == project && it.name == name } +
+                org.flottille.core.WorkspaceState(machine, project, name, "ready"),
+        )
     }
 
     override suspend fun stop(machine: String, agent: String) {

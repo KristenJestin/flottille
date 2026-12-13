@@ -1,6 +1,13 @@
 package org.flottille.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import org.flottille.core.StartPlace
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -84,14 +91,13 @@ fun NewSessionSheet(
 ) {
     var project by remember { mutableStateOf<ListedProject?>(null) }
     var query by remember { mutableStateOf("") }
-    var askingFull by remember { mutableStateOf(false) }
-    val form = remember { FormState() }
-    // Each opening starts from the list, with nothing of the last one.
+    // What Full's confirmation applies, to the form that asked: none while it is not asked.
+    var confirmFull by remember { mutableStateOf<(() -> Unit)?>(null) }
+    // Each opening starts from the list: the last form leaves with its project.
     LaunchedEffect(visible) {
         if (visible) {
             project = null
             query = ""
-            form.reset()
         }
     }
     if (visible) {
@@ -111,47 +117,53 @@ fun NewSessionSheet(
             label = "new session step",
         ) { chosen ->
             if (chosen == null) {
-                Projects(view, zone, query, { query = it }) {
-                    form.reset()
-                    project = it
-                }
+                Projects(view, zone, query, { query = it }) { project = it }
             } else {
-                Form(phone, view, zone, chosen, form, onBack = { project = null }, onFull = { askingFull = true }, onStarted = onStarted)
+                // A form of its own per project: an answer for another project never lands here.
+                val form = remember(chosen) { FormState() }
+                Form(
+                    phone, view, zone, chosen, form,
+                    onBack = { project = null },
+                    onFull = { confirmFull = { form.mode = "full" } },
+                    onStarted = onStarted,
+                )
             }
         }
     }
     Confirm(
-        visible = askingFull,
+        visible = confirmFull != null,
         title = "Start in Full mode?",
         body = "In Full the agents of this session run commands and change files without asking you, until you switch back to Ask or Auto.",
         confirm = "Use Full",
         onConfirm = {
-            askingFull = false
-            form.mode = "full"
+            confirmFull?.invoke()
+            confirmFull = null
         },
-        onCancel = { askingFull = false },
+        onCancel = { confirmFull = null },
     )
 }
 
-/** What the form holds: kept while the sheet is open, so that a refusal leaves the message there. */
+/** What the form of one project holds: a refusal leaves the message there. */
 private class FormState {
     var choices by mutableStateOf<StartChoices?>(null)
+    /** Why the choices could not be read; kept until they are asked again. */
+    var unread by mutableStateOf<String?>(null)
+    /** Each ask of the choices: Try again asks once more. */
+    var asked by mutableIntStateOf(0)
     var agent by mutableStateOf("")
     var mode by mutableStateOf("")
     var workspace by mutableStateOf<String?>(null)
     var message by mutableStateOf("")
+    /** Why the machine refused the start: said until the message changes. */
     var refused by mutableStateOf<String?>(null)
     var sending by mutableStateOf(false)
-
-    fun reset() {
-        choices = null
-        agent = ""
-        mode = ""
-        workspace = null
-        message = ""
-        refused = null
-        sending = false
-    }
+    /** The New workspace form, open or not, and what it holds. */
+    var making by mutableStateOf(false)
+    var workspaceName by mutableStateOf("")
+    var branch by mutableStateOf("")
+    val bases = mutableStateMapOf<String, String>()
+    var creating by mutableStateOf(false)
+    var workspaceRefused by mutableStateOf<String?>(null)
 }
 
 /** Every project of every machine, the most recent first, and the field that searches them by name or machine. */
@@ -236,30 +248,49 @@ private fun Form(
     val scope = rememberCoroutineScope()
     val known = view.machines.firstOrNull { it.name == project.machine }
     val online = known?.state == MachineState.Online
-    // Asked of the machine once it is linked: nothing is asked of one that is off.
-    LaunchedEffect(project, online) {
+    // Asked of the machine once it is linked, and again on Try again: nothing is asked of one
+    // that is off.
+    LaunchedEffect(online, form.asked) {
         if (!online || form.choices != null) return@LaunchedEffect
         try {
             val choices = phone.startChoices(project.machine, project.name)
             form.choices = choices
+            form.unread = null
             form.agent = choices.agent
             form.mode = choices.mode
         } catch (refused: PhoneException) {
-            form.refused = refused.why
+            form.unread = refused.why
         }
     }
     val choices = form.choices
     val agent = choices?.agents?.firstOrNull { it.name == form.agent }
-    val placeReady = form.workspace == null || choices?.places?.any { it.workspace == form.workspace && it.ready } == true
-    // A state said once: the machine off first, then why no agent can start, then a refusal.
+    // The workspaces the machine listed, and what their events said since: one made here is ready
+    // once its machine says so.
+    val events = view.workspaces.filter { it.machine == project.machine && it.project == project.name }
+    val places = (
+        choices?.places.orEmpty().map { place ->
+            events.firstOrNull { it.name == place.workspace }?.let { StartPlace(place.workspace, it.state == "ready") } ?: place
+        } + events.filter { made -> choices?.places.orEmpty().none { it.workspace == made.name } }
+            .map { StartPlace(it.name, it.state == "ready") }
+        ).sortedBy { it.workspace }
+    val blocked = form.workspace?.takeIf { name -> places.none { it.workspace == name && it.ready } }
+    // A state said once: the machine off first, then why nothing can be chosen, then what waits,
+    // then a refusal.
     val said = when {
         !online -> "${offlineSentence(project.machine, known, zone)}: pick another machine, or wait for it."
+        form.unread != null -> form.unread
         choices != null && choices.agents.isEmpty() -> choices.whyNone.joinToString("\n").ifEmpty { "No agent can start a session on ${project.machine}" }
+        blocked != null -> "$blocked is not ready: a session starts there once it is prepared"
         else -> form.refused
     }
-    val canStart = online && agent != null && placeReady && form.message.isNotBlank() && !form.sending
+    val canStart = online && agent != null && blocked == null && form.message.isNotBlank() && !form.sending
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.Lg),
+        Modifier
+            .fillMaxWidth()
+            // The height follows what arrives and leaves, the gap with it.
+            .animateContentSize(Motion.spec(Motion.PANEL))
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = Space.Lg),
         verticalArrangement = Arrangement.spacedBy(Space.Md),
     ) {
         Entrance(0) {
@@ -274,16 +305,27 @@ private fun Form(
             }
         }
         Message(said, tag = "new-session-error")
-        if (choices != null && choices.agents.isNotEmpty()) {
-            Entrance(1) {
+        Unfolding(online && form.unread != null) {
+            FButton(
+                "Try again",
+                {
+                    form.unread = null
+                    form.asked += 1
+                },
+                kind = ButtonKind.Secondary,
+                modifier = Modifier.testTag("new-session-retry"),
+            )
+        }
+        // The choices unfold once the machine said them.
+        Unfolding(choices != null && choices.agents.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.Md)) {
+                val shown = choices ?: return@Column
                 Section("Agent") {
-                    choices.agents.forEach {
+                    shown.agents.forEach {
                         Choice(it.title, form.agent == it.name, { form.agent = it.name }, Modifier.testTag("agent:${it.name}"))
                     }
                 }
-            }
-            Message(agent?.warnings?.takeIf { it.isNotEmpty() }?.joinToString(" · "), tag = "new-session-warning", failed = false)
-            Entrance(2) {
+                Message(agent?.warnings?.takeIf { it.isNotEmpty() }?.joinToString(" · "), tag = "new-session-warning", failed = false)
                 Section("Mode") {
                     StartModes.forEach { (value, name) ->
                         Choice(name, form.mode == value, {
@@ -292,11 +334,9 @@ private fun Form(
                         }, Modifier.testTag("start-mode:$value"))
                     }
                 }
-            }
-            Entrance(3) {
                 Section("Where") {
                     Choice("main", form.workspace == null, { form.workspace = null }, Modifier.testTag("place:main"))
-                    choices.places.forEach { place ->
+                    places.forEach { place ->
                         Choice(
                             if (place.ready) place.workspace else "${place.workspace} · not ready",
                             form.workspace == place.workspace,
@@ -305,10 +345,33 @@ private fun Form(
                             enabled = place.ready,
                         )
                     }
+                    // Not a place: it opens the form that makes one, as the window's menu does.
+                    Choice("New workspace…", form.making, { form.making = !form.making }, Modifier.testTag("place:new"))
+                }
+                Unfolding(form.making) {
+                    NewWorkspace(shown, form) { name, branch, bases ->
+                        form.creating = true
+                        form.workspaceRefused = null
+                        scope.launch {
+                            try {
+                                val made = phone.createWorkspace(project.machine, project.name, name, branch, bases)
+                                // The workspace made is the place from now on, as in the window.
+                                form.workspace = made
+                                form.making = false
+                                form.workspaceName = ""
+                                form.branch = ""
+                                form.bases.clear()
+                            } catch (refused: PhoneException) {
+                                form.workspaceRefused = refused.why
+                            } finally {
+                                form.creating = false
+                            }
+                        }
+                    }
                 }
             }
         }
-        Entrance(4) {
+        Entrance(1) {
             Field(
                 "First message",
                 form.message,
@@ -321,7 +384,7 @@ private fun Form(
                 maxLines = 6,
             )
         }
-        Entrance(5) {
+        Entrance(2) {
             FButton(
                 if (form.sending) "Starting…" else "Start",
                 {
@@ -353,6 +416,74 @@ private fun Form(
                 kind = ButtonKind.Primary,
                 enabled = canStart,
                 modifier = Modifier.fillMaxWidth().testTag("new-session-start"),
+            )
+        }
+    }
+}
+
+/** A block that unfolds and fades in, and folds away and fades out, the gap with it. */
+@Composable
+private fun Unfolding(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+    ) { content() }
+}
+
+/**
+ * The window's New workspace form, for the sheet: its name, each repository's base (the project's
+ * rule when left empty) and its branch (the machine's own when left empty). [onCreate] is given
+ * the name, the branch typed (none when empty) and the bases typed.
+ */
+@Composable
+private fun NewWorkspace(choices: StartChoices, form: FormState, onCreate: (String, String?, Map<String, String>) -> Unit) {
+    val palette = LocalPalette.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.card, RoundedCornerShape(12.dp))
+            .padding(Space.Md)
+            .testTag("new-workspace"),
+        verticalArrangement = Arrangement.spacedBy(Space.Sm),
+    ) {
+        Label("New workspace", style = Type.Body.copy(fontWeight = FontWeight.SemiBold))
+        Label("A branch of its own in each repository it takes.", style = Type.Small, color = palette.faint)
+        Field("Name", form.workspaceName, {
+            form.workspaceName = it
+            form.workspaceRefused = null
+        }, tag = "new-workspace-name")
+        Label("For example login-fix", style = Type.Small, color = palette.faint)
+        if (choices.repositories.isNotEmpty()) {
+            val alone = choices.repositories.singleOrNull()?.path == "."
+            Label(if (alone) "Base branch" else "Repositories and their bases", style = Type.Label, color = palette.mute)
+            choices.repositories.forEach { repository ->
+                Field(
+                    if (alone) repository.rule else "${repository.label} · ${repository.rule}",
+                    form.bases[repository.path].orEmpty(),
+                    { form.bases[repository.path] = it },
+                    tag = "new-workspace-base:${repository.path}",
+                )
+            }
+            Label("The base is the project's rule when left empty.", style = Type.Small, color = palette.faint)
+        }
+        Field("Branch (optional)", form.branch, { form.branch = it }, tag = "new-workspace-branch")
+        Label("prefix/name by default. To resume a branch, name it.", style = Type.Small, color = palette.faint)
+        Message(form.workspaceRefused, tag = "new-workspace-error")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm, Alignment.End)) {
+            FButton("Cancel", { form.making = false }, kind = ButtonKind.Ghost, modifier = Modifier.testTag("new-workspace-cancel"))
+            FButton(
+                if (form.creating) "Creating…" else "Create",
+                {
+                    onCreate(
+                        form.workspaceName.trim(),
+                        form.branch.trim().ifEmpty { null },
+                        form.bases.mapValues { it.value.trim() }.filterValues { it.isNotEmpty() },
+                    )
+                },
+                kind = ButtonKind.Secondary,
+                enabled = form.workspaceName.isNotBlank() && !form.creating,
+                modifier = Modifier.testTag("new-workspace-create"),
             )
         }
     }
