@@ -26,6 +26,7 @@ use flottille_core::workspace::{
     Action, Base, Failure as StepFailure, Fetch, FetchOutcome, State, Step, StepState, Teardown,
     Workspace, Worktree,
 };
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
@@ -197,41 +198,16 @@ fn find(daemon: &Daemon, asked: &WorkspaceName) -> Result<Workspace, Failure> {
 async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
     let (workspace, _) = follow(daemon, find(daemon, &asked)?).await;
     let mut shown = workspace.to_json();
-    // Each repository read on its own, all at once: a workspace of several waits for the slowest.
-    let read = workspace.repositories.iter().map(|worktree| async {
-        let folder = workspace.folder_of(&worktree.path);
-        let setup = copied_by_setup(&workspace, &worktree.path).await;
-        // Read only where the worktree is made: git would answer for the one around it.
-        let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
-        let read = async |args: &[&str]| match made {
-            true => git::output(&folder, args, Class::Read).await.ok(),
-            false => None,
-        };
-        let since = format!("{}..HEAD", worktree.base.commit);
-        let ahead = ["rev-list", "--count", "--end-of-options", &since];
-        // Without the index's refresh: `status` would write it, as `diff` would.
-        let status = [
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-        ];
-        let (changes, branch, ahead, status) = futures::join!(
-            changes(&folder, &worktree.base.commit, &setup),
-            read(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
-            read(&ahead),
-            read(&status),
-        );
-        json!({
-            "changes": changes,
-            "branch": branch.map(|branch| branch.trim().to_owned()),
-            "ahead": ahead.and_then(|count| count.trim().parse::<u64>().ok()),
-            "uncommitted": status
-                .map(|status| uncommitted(&workspace, &folder, &status, &setup)),
-        })
-    });
-    let read = futures::future::join_all(read).await;
+    // A few repositories read at once, each with its git calls together: a workspace of several
+    // waits for its slowest, and one of twenty does not start eighty gits.
+    let mut read = Vec::new();
+    for worktree in &workspace.repositories {
+        read.push(repository_read(&workspace, worktree));
+    }
+    let read: Vec<Value> = futures::stream::iter(read)
+        .buffered(READ_AT_ONCE)
+        .collect()
+        .await;
     if let Some(repositories) = shown["repositories"].as_array_mut() {
         for (repository, read) in repositories.iter_mut().zip(read) {
             if let (Value::Object(repository), Value::Object(read)) = (repository, read) {
@@ -250,6 +226,42 @@ async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
         at.saturating_sub(workspace.created_at).into()
     });
     Ok(shown)
+}
+
+/// What `workspace.show` says of one repository: its lines changed, its branch, its commits ahead
+/// of its base and its files not committed, its git calls run together.
+async fn repository_read(workspace: &Workspace, worktree: &Worktree) -> Value {
+    let folder = workspace.folder_of(&worktree.path);
+    let setup = copied_by_setup(workspace, &worktree.path).await;
+    // Read only where the worktree is made: git would answer for the one around it.
+    let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
+    let read = async |args: &[&str]| match made {
+        true => git::output(&folder, args, Class::Read).await.ok(),
+        false => None,
+    };
+    let since = format!("{}..HEAD", worktree.base.commit);
+    let ahead = ["rev-list", "--count", "--end-of-options", &since];
+    // Without the index's refresh: `status` would write it, as `diff` would.
+    let status = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+    ];
+    let (changes, branch, ahead, status) = futures::join!(
+        changes(&folder, &worktree.base.commit, &setup),
+        read(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        read(&ahead),
+        read(&status),
+    );
+    json!({
+        "changes": changes,
+        "branch": branch.map(|branch| branch.trim().to_owned()),
+        "ahead": ahead.and_then(|count| count.trim().parse::<u64>().ok()),
+        "uncommitted": status
+            .map(|status| uncommitted(workspace, &folder, &status, &setup)),
+    })
 }
 
 /// How many files of a worktree's `git status` hold work: the links Flottille made, the files
@@ -325,6 +337,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// A new file larger than this is not read to count its lines.
 const COUNTED_FILE: u64 = 8 * 1024 * 1024;
+/// How many repositories `workspace.show` reads at once at most.
+const READ_AT_ONCE: usize = 4;
 /// How many new files, and how many of their bytes, are read at most: past them the count stops
 /// and says so (`capped`), rather than reading a dependency folder git does not ignore.
 const COUNTED_FILES: usize = 1000;

@@ -3,12 +3,13 @@
 
 use crate::common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::User;
 use serde_json::json;
 
-const REPOSITORIES: [&str; 3] = ["web", "api", "lib"];
+/// How many repositories `workspace.show` reads at once at most.
+const AT_ONCE: usize = 4;
 
 /// How long the watched git takes for each `status` of a worktree.
 const SLOW_MS: u64 = 600;
@@ -48,11 +49,11 @@ fn watched_git() -> (User, PathBuf) {
     )
 }
 
-/// A project `app` of three repositories, each pushed to a bare remote of its own, and its ready
+/// A project `app` of `repositories`, each pushed to a bare remote of its own, and its ready
 /// workspace `login`.
-fn three_repositories(user: &User) {
+fn project_of(user: &User, repositories: &[&str]) {
     let folder = user.path("work/app");
-    for repository in REPOSITORIES {
+    for repository in repositories {
         let dir = folder.join(repository);
         user.git_init(&dir);
         std::fs::write(dir.join("README.md"), format!("{repository}\n")).unwrap();
@@ -77,23 +78,21 @@ fn three_repositories(user: &User) {
     assert_eq!(workspace["state"], "ready", "{workspace}");
 }
 
-#[test]
-fn a_workspace_of_three_repositories_is_read_concurrently() {
-    let (user, reads) = watched_git();
-    three_repositories(&user);
-
+/// `workspace.show` of `login`, each of its `count` repositories read: when each `status` began
+/// and ended.
+fn shown_spans(user: &User, reads: &Path, count: usize) -> Vec<(u128, u128)> {
     let shown = user
         .call("workspace.show", json!({"project": "app", "name": "login"}))
         .unwrap();
 
     let repositories = shown["repositories"].as_array().unwrap();
-    assert_eq!(repositories.len(), 3, "{shown}");
+    assert_eq!(repositories.len(), count, "{shown}");
     for repository in repositories {
         assert_eq!(repository["branch"], "app/login", "{repository}");
         assert_eq!(repository["uncommitted"], 0, "{repository}");
         assert_eq!(repository["ahead"], 0, "{repository}");
     }
-    let spans: Vec<(u128, u128)> = std::fs::read_to_string(&reads)
+    let spans: Vec<(u128, u128)> = std::fs::read_to_string(reads)
         .unwrap()
         .lines()
         .map(|line| {
@@ -101,12 +100,45 @@ fn a_workspace_of_three_repositories_is_read_concurrently() {
             (began.parse().unwrap(), ended.parse().unwrap())
         })
         .collect();
-    assert_eq!(spans.len(), 3, "{spans:?}");
-    // Read one after the other, the last would begin after the first ended.
-    let last_began = spans.iter().map(|(began, _)| *began).max().unwrap();
-    let first_ended = spans.iter().map(|(_, ended)| *ended).min().unwrap();
-    assert!(
-        last_began < first_ended,
+    assert_eq!(spans.len(), count, "{spans:?}");
+    spans
+}
+
+/// The most spans running at the same moment.
+fn most_at_once(spans: &[(u128, u128)]) -> usize {
+    spans
+        .iter()
+        .map(|(began, _)| {
+            spans
+                .iter()
+                .filter(|(other_began, other_ended)| other_began <= began && began < other_ended)
+                .count()
+        })
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn a_workspace_of_three_repositories_is_read_concurrently() {
+    let (user, reads) = watched_git();
+    project_of(&user, &["web", "api", "lib"]);
+
+    let spans = shown_spans(&user, &reads, 3);
+
+    assert_eq!(
+        most_at_once(&spans),
+        3,
         "the three reads did not overlap: {spans:?}"
     );
+}
+
+#[test]
+fn a_workspace_of_many_repositories_is_read_a_few_at_a_time() {
+    let (user, reads) = watched_git();
+    let names = ["a", "b", "c", "d", "e", "f", "g"];
+    project_of(&user, &names);
+
+    let spans = shown_spans(&user, &reads, names.len());
+
+    assert_eq!(most_at_once(&spans), AT_ONCE, "{spans:?}");
 }
