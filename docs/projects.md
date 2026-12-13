@@ -710,7 +710,7 @@ params = [
 | Key | |
 |---|---|
 | `name` | Required: 1 to 40 letters, digits, dashes or underscores, starting with a letter, no other parameter's. A run gives the value by it. |
-| `kind` | `string`, with a required `pattern`: a regular expression the whole value matches (it is anchored, `^…$` or not); `boolean`: a flag present or not; `choice`, with `values = ["…", …]`: one of them. |
+| `kind` | `string`, with a required `pattern`: a regular expression the whole value matches (it is anchored, `^…$` or not); `boolean`: a flag present or not; `choice`, with `values = ["…", …]`: one of them. Whatever its pattern allows, a string value never starts with a dash (a value is never an option of the program: `--mirror`, `--upload-pack=…`), and no value holds a control character (a newline, a carriage return, a NUL); a choice's own values may start with one, the user wrote them. |
 | `position = N` | The value is the Nth argument after the line. The positions of a task are 1 to N, none twice, and a required one never comes after an optional one. |
 | `flag = "--x"` | The value follows the flag, `--x <value>`; a boolean is the flag alone, when it is `true`. One word starting with a dash, no other parameter's. |
 | `optional = true` | It may be left out; a boolean always may, as `false`. |
@@ -726,7 +726,12 @@ out, a positional value given while one before it is not, or `params` on a task 
 refused before anything runs or is asked, naming the parameter and its bounds (`refused: from must
 match ^app(-[a-z0-9-]+)?$`). The task is judged as it is declared, its line without the values,
 once, whatever value within its bounds is given: a task the gate lets through runs with any of
-them, one marked `ask_before_running` is held as it always is.
+them, one marked `ask_before_running` is held as it always is. What the gate refuses whatever the
+mode (a launcher, a login's place, a forbidden path) and what the project's never list holds are
+read on the line with its values: a value never makes a line the gate would refuse or hold. Whether
+a run pushes, and is lent the user's credentials for it, is read on the declared line alone.
+Setting or changing a task's parameters is the user's word: an agent's `tasks` write that gives
+`params` is held for the user, as `check` and `read_only` are.
 
 `tasks {"action": "list"}` and `show` say each parameter with its bounds and where its value
 goes (`from: a string matching ^app(-[a-z0-9-]+)?$, as --from <value>, optional`). A setup or a
