@@ -484,6 +484,8 @@ pub enum Command {
     RemoveWorkspace {
         project: String,
         name: String,
+        /// The labels of the teardown steps left checked; the defaults when none.
+        steps: Option<Vec<String>>,
     },
     /// The project's commands.
     Commands {
@@ -632,6 +634,8 @@ pub enum Command {
         project: String,
         method: &'static str,
         params: Value,
+        /// A change to the teardown.
+        teardown: bool,
     },
     /// What the project's `.claude` folder holds of skills or commands (`skill.detect`,
     /// `command.detect`).
@@ -845,6 +849,9 @@ pub enum Command {
         session: String,
         number: u64,
         answer: Answer,
+        /// For a workspace's removal: the labels of the teardown steps to run, in place of those
+        /// the request checked.
+        steps: Option<Vec<String>>,
     },
     /// Allow on a held launch that needs files (`needs`): on the machine `from`, each file from
     /// `from_step` on made a vault entry (unless it is one already) and shared with the machine
@@ -1174,6 +1181,8 @@ pub enum Outcome {
     WorkspaceDone {
         project: String,
         name: String,
+        /// The teardown steps of a removal that failed, said: the removal went on.
+        warned: Option<String>,
     },
     /// The daemon refused what was asked of a workspace, and why.
     WorkspaceRefused {
@@ -1586,13 +1595,23 @@ pub enum Outcome {
     ServiceOutput {
         output: Option<Box<CommandOutput>>,
     },
+    /// The setup and the teardown.
     Setup {
         project: String,
-        listed: Result<Vec<flottille_core::project::SetupStep>, String>,
+        #[allow(clippy::type_complexity)]
+        listed: Result<
+            (
+                Vec<flottille_core::project::SetupStep>,
+                Vec<flottille_core::project::TeardownStep>,
+            ),
+            String,
+        >,
     },
     /// A change to the setup was made, or refused with why.
     SetupWritten {
         project: String,
+        /// The change was to the teardown.
+        teardown: bool,
         refused: Option<String>,
     },
     /// An image read back from the daemon, `None` when it could not be.
@@ -4366,12 +4385,19 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             );
             Outcome::Setup {
                 listed: listed.and_then(|listed| listed).map(|listed| {
-                    listed["steps"]
+                    let steps = listed["steps"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter_map(crate::setup::step_of)
-                        .collect()
+                        .collect();
+                    let teardown = listed["teardown"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(crate::setup::teardown_of)
+                        .collect();
+                    (steps, teardown)
                 }),
                 project,
             }
@@ -4380,12 +4406,17 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             method,
             params,
+            teardown,
         } => {
             let refused = match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
-            Outcome::SetupWritten { project, refused }
+            Outcome::SetupWritten {
+                project,
+                teardown,
+                refused,
+            }
         }
         Command::Image { session, name } => {
             let image = match ask_alone(
@@ -4771,11 +4802,15 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             number,
             answer,
+            steps,
         } => {
-            let (method, params) = match answer {
+            let (method, mut params) = match answer {
                 Answer::Deny => ("approval.deny", json!({"number": number})),
                 Answer::Once => ("approval.approve", json!({"number": number})),
             };
+            if let Some(steps) = steps {
+                params["steps"] = json!(steps);
+            }
             match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(answered)) => Outcome::Answered {
                     session,
@@ -4834,16 +4869,21 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 },
             }
         }
-        Command::RemoveWorkspace { project, name } => workspace_outcome(
-            ask_alone(
-                connect,
-                "workspace.remove",
-                json!({"project": project, "name": name}),
-                bounds.slow,
-            ),
+        Command::RemoveWorkspace {
             project,
             name,
-        ),
+            steps,
+        } => {
+            let mut params = json!({"project": project, "name": name});
+            if let Some(steps) = steps {
+                params["steps"] = json!(steps);
+            }
+            workspace_outcome(
+                ask_alone(connect, "workspace.remove", params, bounds.slow),
+                project,
+                name,
+            )
+        }
     }
 }
 
@@ -5006,7 +5046,11 @@ fn workspace_outcome(
     name: String,
 ) -> Outcome {
     match answer {
-        Ok(Ok(_)) => Outcome::WorkspaceDone { project, name },
+        Ok(Ok(answer)) => Outcome::WorkspaceDone {
+            project,
+            name,
+            warned: crate::teardown::failed_said(&answer),
+        },
         Ok(Err(why)) | Err(why) => Outcome::WorkspaceRefused { project, name, why },
     }
 }
@@ -5317,6 +5361,7 @@ mod tests {
         actions.send(Command::RemoveWorkspace {
             project: "atlas".into(),
             name: "login".into(),
+            steps: None,
         });
         actions.send(start_in_main());
 

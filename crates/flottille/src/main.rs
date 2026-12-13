@@ -267,6 +267,13 @@ enum Command {
         /// For a workspace's removal: remove it even with work that would be lost
         #[arg(long)]
         discard: bool,
+        /// For a workspace's removal: run this teardown step, by its label, once per step, in
+        /// place of those the request checked
+        #[arg(long = "step", value_name = "LABEL", conflicts_with = "no_steps")]
+        steps: Vec<String>,
+        /// For a workspace's removal: run none of its teardown steps
+        #[arg(long)]
+        no_steps: bool,
     },
     /// Deny a request: the agent is told nothing was done
     Deny { number: u64 },
@@ -817,7 +824,17 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Service { action } => service_command::run(&paths, action)?,
         Command::Routine { action } => routine_command::run(&paths, *action)?,
         Command::Approvals { json } => approval_command::approvals(&paths, json)?,
-        Command::Approve { number, discard } => approval_command::approve(&paths, number, discard)?,
+        Command::Approve {
+            number,
+            discard,
+            steps,
+            no_steps,
+        } => approval_command::approve(
+            &paths,
+            number,
+            discard,
+            (no_steps || !steps.is_empty()).then_some(steps),
+        )?,
         Command::Deny { number } => approval_command::deny(&paths, number)?,
         Command::Exception { action } => exception_command::run(&paths, action)?,
         Command::Inbox { after, limit, json } => inbox_command::inbox(&paths, after, limit, json)?,

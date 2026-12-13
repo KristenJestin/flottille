@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::project::OnFailure;
+
 /// The name of the project folder as a place: `agent_launch` with `root` names it as a
 /// workspace, so no workspace is made under it (`docs/workspaces.md`, "Main").
 pub const MAIN: &str = "main";
@@ -40,10 +42,30 @@ pub struct Workspace {
     /// The repositories it takes, the root one first, then in dependency order.
     pub repositories: Vec<Worktree>,
     pub steps: Vec<Step>,
+    /// The project's teardown as it was at creation: run, as chosen, when it is removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teardown: Vec<Teardown>,
     /// The ticket it is linked to, as `flottille_core::ticket::Key::text` writes it: `#123` or
     /// `ABC-123` (`docs/tickets.md`).
     #[serde(default)]
     pub ticket: Option<String>,
+}
+
+/// One step of a workspace's teardown, snapshotted from the project's when it was made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Teardown {
+    pub label: String,
+    /// Run when the removal names no steps.
+    pub checked: bool,
+    /// Where it runs, in order: a repository, or the workspace folder when none (`for_each_repository`
+    /// expanded, leaves first).
+    pub places: Vec<Option<String>>,
+    /// The line, a task's as it was then.
+    pub line: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub time_limit: u64,
+    pub on_failure: OnFailure,
 }
 
 /// One repository of a workspace and the base its branch starts from.

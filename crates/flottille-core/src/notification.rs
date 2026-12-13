@@ -128,12 +128,16 @@ pub fn asked(tool: &str, call: &Value) -> String {
                 _ => "command",
             };
             let number = call["number"].as_u64().unwrap_or_default();
+            let part = match call["teardown"].as_bool() {
+                Some(true) => "teardown",
+                _ => "setup",
+            };
             match field("action").as_deref() {
                 Some("set_settings") => "Change the project's settings".into(),
-                Some("add") if tool == "setup" => "Add a setup step".into(),
-                Some("edit") if tool == "setup" => format!("Edit setup step {number}"),
-                Some("remove") if tool == "setup" => format!("Remove setup step {number}"),
-                Some("move") => format!("Move setup step {number}"),
+                Some("add") if tool == "setup" => format!("Add a {part} step"),
+                Some("edit") if tool == "setup" => format!("Edit {part} step {number}"),
+                Some("remove") if tool == "setup" => format!("Remove {part} step {number}"),
+                Some("move") => format!("Move {part} step {number}"),
                 Some("add") => format!("Add the {what} {name}"),
                 Some("edit") => format!("Edit the {what} {name}"),
                 Some("remove") => format!("Remove the {what} {name}"),
