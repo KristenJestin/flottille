@@ -134,6 +134,8 @@ struct Claude {
     /// What each model used in the session so far, as the last result said it; `None` while
     /// unknown (a resumed session the bridge kept no totals of).
     totals: Option<Map<String, Value>>,
+    /// The model the provider answered the main loop with last: the id an alias resolved to.
+    answered: Option<String>,
     /// Its error output, passed on: whether it said it has no conversation of the session.
     errors: tokio::task::JoinHandle<bool>,
 }
@@ -185,9 +187,12 @@ impl Claude {
         if used.is_empty() {
             let usage = &message["usage"];
             let mut row = json!({});
-            // A session that used one model used it in the main loop.
+            // A session that used one model used it in the main loop; else the main loop's is
+            // the one the provider answered it with, never the alias the session was started on.
             if let Some(models) = now.filter(|m| m.len() == 1) {
                 row["model"] = models.keys().next().cloned().into();
+            } else if let Some(model) = &self.answered {
+                row["model"] = model.clone().into();
             }
             for (key, name) in [
                 ("input_tokens", "inputTokens"),
@@ -508,6 +513,7 @@ impl Bridge {
             open: false,
             window: None,
             totals,
+            answered: None,
             errors,
         });
         self.from_claude = Some(receiver);
@@ -879,6 +885,14 @@ impl Bridge {
 
     async fn assistant(&mut self, whole: &Value) {
         let message = &whole["message"];
+        // A message of the main loop says the model that answered it; `claude` writes its own as
+        // `<synthetic>`.
+        if let (Some(claude), Some(model)) = (&mut self.claude, message["model"].as_str())
+            && model != "<synthetic>"
+            && whole["parent_tool_use_id"].is_null()
+        {
+            claude.answered = Some(model.to_owned());
+        }
         if let Some(turn) = &mut self.turn {
             turn.error = whole["error"].as_str().map(str::to_owned);
             let text = message["content"][0]["text"].as_str().unwrap_or_default();

@@ -137,8 +137,9 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             "the period starts after it ends",
         ));
     }
-    let rows =
+    let mut rows =
         daemon.read(|store| store.turn_usage_between(asked.project.as_deref(), since, until))?;
+    let aliases = resolve_aliases(&daemon.read(|store| store.turn_models(ALIASED))?, &mut rows);
     // The workspaces' branches and the merged pull requests are read once for the whole answer.
     let (branches, merged) = daemon.read(|store| {
         Ok((
@@ -202,6 +203,7 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         zone: TimeZone::system(),
         outcomes,
         titles,
+        aliases,
     };
     Ok(json!({
         "project": asked.project,
@@ -252,6 +254,52 @@ struct Read {
     zone: TimeZone,
     outcomes: HashMap<(String, String), Outcome>,
     titles: HashMap<String, Option<String>>,
+    /// The aliases whose model is not known, kept apart in a split by model.
+    aliases: HashSet<String>,
+}
+
+/// The provider whose rows may hold an alias: its bridge recorded the one a session was started
+/// on before it recorded the model that answered. Another provider's `o3` beside its `o3-mini`
+/// is two models.
+const ALIASED: &str = "claude";
+
+/// What an alias a turn recorded stood for (`docs/usage.md`, "The model"): of [`ALIASED`]'s rows
+/// alone, an alias is a model id of one word that is a word of another (`opus` of
+/// `claude-opus-5-5`; Claude's own ids are never one word), and a row of it takes the one model of
+/// its agent's turns it is a word of. With none or several, the row keeps the alias, and the alias
+/// is in the set returned.
+fn resolve_aliases(models: &[(String, String)], rows: &mut [TurnUsage]) -> HashSet<String> {
+    let stands_for = |alias: &str, model: &str| {
+        !alias.contains('-') && model != alias && model.split('-').any(|word| word == alias)
+    };
+    let aliases: HashSet<&str> = models
+        .iter()
+        .map(|(_, alias)| alias.as_str())
+        .filter(|alias| models.iter().any(|(_, model)| stands_for(alias, model)))
+        .collect();
+    let mut kept = HashSet::new();
+    for row in rows.iter_mut().filter(|row| row.provider == ALIASED) {
+        let Some(alias) = row
+            .used
+            .model
+            .clone()
+            .filter(|model| aliases.contains(model.as_str()))
+        else {
+            continue;
+        };
+        let meant: BTreeSet<&str> = models
+            .iter()
+            .filter(|(agent, model)| *agent == row.agent && stands_for(&alias, model))
+            .map(|(_, model)| model.as_str())
+            .collect();
+        match meant.len() {
+            1 => row.used.model = meant.first().map(|model| (*model).to_owned()),
+            _ => {
+                kept.insert(alias);
+            }
+        }
+    }
+    kept
 }
 
 /// `rows` split `by`: each part with its sums and its tasks, in the order of its key, and, split
@@ -291,6 +339,9 @@ fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
                 Some(others) => group["others"] = json!(others),
                 None if by.0 == By::Session => {
                     group["title"] = json!(read.titles.get(key).cloned().flatten())
+                }
+                None if by.0 == By::Model && read.aliases.contains(key) => {
+                    group["alias"] = json!(true)
                 }
                 None => {}
             }
@@ -375,8 +426,9 @@ fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
     }
 }
 
-/// The weighted tokens of `rows`, with their parts, the rows that lacked a count, and the share
-/// of the weighted tokens that were cache reads (`null` when there are none).
+/// The weighted tokens of `rows`, with their parts, the rows that lacked a count, the share of the
+/// weighted tokens that were cache reads (`null` when there are none), and the share of the
+/// context read from the cache (`null` with no context).
 fn sum(rows: &[&TurnUsage]) -> Value {
     let (mut input, mut output, mut cache_read, mut cache_write, mut missing) = (0, 0, 0, 0, 0);
     let mut weighted = 0.0;
@@ -390,6 +442,8 @@ fn sum(rows: &[&TurnUsage]) -> Value {
         missing += u64::from(usage::missing(used));
     }
     let share = (weighted > 0.0).then(|| CACHE_READ * cache_read as f64 / weighted);
+    let context = input + cache_read + cache_write;
+    let hit = (context > 0).then(|| cache_read as f64 / context as f64);
     json!({
         "weighted": weighted,
         "input": input,
@@ -398,6 +452,7 @@ fn sum(rows: &[&TurnUsage]) -> Value {
         "cache_write": cache_write,
         "missing": missing,
         "cache_read_share": share,
+        "cache_hit": hit,
     })
 }
 
