@@ -997,15 +997,17 @@ pub fn learn(
     let models = Value::Array(models);
     let changed = last_models(daemon, &check)
         .is_none_or(|(kept, current)| !current || Value::Array(kept) != models);
-    let written =
-        daemon.read(|store| store.set_provider_models(provider.name, version.as_deref(), &models));
-    if written.is_ok() {
+    // Kept in memory under the store's lock: two sessions learning at once leave the same list in
+    // both.
+    let _ = daemon.read(|store| {
+        store.set_provider_models(provider.name, version.as_deref(), &models)?;
         daemon
             .provider_models
             .lock()
             .unwrap()
             .insert(provider.name.to_owned(), (version, models.clone()));
-    }
+        Ok(())
+    });
     // The window reads the models again: a session that fails right after its start says
     // nothing else, and its picker would offer a list the agent no longer has.
     if changed {
