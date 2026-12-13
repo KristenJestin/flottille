@@ -489,3 +489,78 @@ fn the_usage_tab_counts_refused_calls_per_week(cx: &mut TestAppContext) {
         "the newest week is not first"
     );
 }
+
+#[gpui_kit::test]
+fn turns_without_a_purpose_show_as_not_recorded_with_the_line(cx: &mut TestAppContext) {
+    let user = user();
+    // One turn recorded before the purpose was (`turn` writes none), one after.
+    turn(&user, Some("login"), "fable", 300, 0);
+    work(&user, "s1", "Login page", "session", None, 100);
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-purpose-unknown").as_deref(),
+        Some("Not recorded")
+    );
+    assert_eq!(
+        label(cx, "usage-purpose-unknown-line").as_deref(),
+        Some("75% of the total, from before Flottille recorded what a turn was for")
+    );
+    assert_eq!(
+        label(cx, "usage-purpose-session-line").as_deref(),
+        Some("25% of the total")
+    );
+}
+
+#[gpui_kit::test]
+fn a_period_with_every_purpose_recorded_has_no_turn_not_recorded(cx: &mut TestAppContext) {
+    let user = user();
+    work(&user, "s1", "Login page", "session", None, 100);
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert!(present(cx, "usage-purpose-session"));
+    assert!(!present(cx, "usage-purpose-unknown"));
+}
+
+#[gpui_kit::test]
+fn an_alias_whose_model_is_not_known_is_said(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    turn(&user, Some("login"), "claude-opus-5-5", 100, 0);
+    // An agent of its own whose rows never say what `opus` stood for.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    let at = now() - 3_600_000;
+    store
+        .execute(
+            "INSERT INTO turn_usage (agent, session, project, provider, role, model, started_at, \
+             ended_at, stop_reason, input, output, cache_read, cache_write) \
+             VALUES ('a2', 'a2', 'app', 'claude', 'lead', 'opus', ?1, ?2, 'end_turn', 10, 0, 0, 0)",
+            rusqlite::params![at, at + 1000],
+        )
+        .unwrap();
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-model-opus-line").as_deref(),
+        Some(
+            "Alias: its model not known · Read from the cache: 0% of the context · Cache reads: 0% of the cost"
+        )
+    );
+    assert_eq!(
+        label(cx, "usage-model-claude-opus-5-5-line").as_deref(),
+        Some("Read from the cache: 0% of the context · Cache reads: 0% of the cost")
+    );
+}
+
+#[gpui_kit::test]
+fn the_cache_is_said_as_the_context_read_and_as_its_share_of_the_cost(cx: &mut TestAppContext) {
+    let user = user();
+    // The context: 500 + 4,500 read from the cache, 90%; weighted: 500 + 450, the reads 47%.
+    turn(&user, Some("login"), "fable", 500, 4500);
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-summary-weighted-line").as_deref(),
+        Some("Read from the cache: 90% of the context · Cache reads: 47% of the cost")
+    );
+}
