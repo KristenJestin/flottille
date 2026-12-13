@@ -614,6 +614,74 @@ fn the_window_draws_no_frame_at_rest_on_settings_usage(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_week_s_refusal_reasons(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let session = idle_session(&user);
+    // A call of the session refused a minute ago, as the daemon and the agent record it.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 60_000;
+    for (name, data) in [
+        (
+            "agent.tool_served",
+            json!({"agent": session, "tool": "run", "call_key": "k1", "outcome": "refused"}),
+        ),
+        (
+            "agent.tool_call",
+            json!({"agent": session, "id": "k1", "update": true, "status": "failed",
+                "content": [{"type": "content", "content": {"type": "text",
+                    "text": "refused: shell syntax is not allowed: `|`."}}]}),
+        ),
+    ] {
+        store
+            .execute(
+                "INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)",
+                rusqlite::params![at, name, data.to_string()],
+            )
+            .unwrap();
+        store
+            .execute(
+                "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, ?2)",
+                rusqlite::params![session, name],
+            )
+            .unwrap();
+    }
+    let week = user.call("usage.stats", json!({})).unwrap()["calls"][0]["week"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    // Tall enough for the calls, the tab's last section, to be on screen.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-usage", cx));
+    let fold = format!("usage-calls-{week}-reasons");
+    until(&shell, cx, "the week's reasons are listed", |cx| {
+        cx.update(|window, _| window.try_find(fold.clone()).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(fold.clone(), cx));
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_task_s_copy_dialog(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
