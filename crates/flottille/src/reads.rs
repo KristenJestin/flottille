@@ -74,6 +74,8 @@ pub struct Kept<T> {
 struct Inner<T> {
     generation: u64,
     entries: HashMap<String, (u64, T)>,
+    /// The reads of a key running now: a call that comes meanwhile waits for it (`alone`).
+    reading: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl<T> Default for Kept<T> {
@@ -82,6 +84,7 @@ impl<T> Default for Kept<T> {
             inner: Mutex::new(Inner {
                 generation: 0,
                 entries: HashMap::new(),
+                reading: HashMap::new(),
             }),
         }
     }
@@ -95,10 +98,25 @@ impl<T: Clone> Kept<T> {
         inner
             .entries
             .retain(|_, (at, _)| now.saturating_sub(*at) < KEPT_MS);
+        inner.reading.retain(|_, read| Arc::strong_count(read) > 1);
         inner
             .entries
             .get(key)
             .map(|(at, kept)| (kept.clone(), now.saturating_sub(*at)))
+    }
+
+    /// Waits until no other call reads `key`, and reads it alone while the guard is held: calls at
+    /// once for the same key read it once, the others finding it kept (`get` again).
+    pub async fn alone(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let read = Arc::clone(
+            self.inner
+                .lock()
+                .unwrap()
+                .reading
+                .entry(key.to_owned())
+                .or_default(),
+        );
+        read.lock_owned().await
     }
 
     /// The generation to hand to `put`, taken before the read begins.

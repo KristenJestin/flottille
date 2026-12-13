@@ -1717,3 +1717,49 @@ fn no_cli_error_line_holds_part_of_a_secret() {
     user.acli_script(json!({"fail": {"ABC-123": long_error()}}));
     check(format!("{:?}", read("ABC-123")));
 }
+
+/// A second workspace `second` of `app`, linked to ABC-123 at its creation: nothing read yet.
+fn second_on_abc(user: &User) {
+    user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "second", "offline": true, "ticket": "ABC-123"}),
+    )
+    .unwrap();
+}
+
+fn ticket_of_second(user: &User) -> Value {
+    user.call(
+        "workspace.ticket",
+        json!({"project": "app", "name": "second"}),
+    )
+    .unwrap()
+}
+
+/// The views of ABC-123 the fake `acli` was asked for.
+fn views_of_abc(user: &User) -> usize {
+    calls(user.acli_received())
+        .iter()
+        .filter(|call| call.starts_with("jira workitem view ABC-123"))
+        .count()
+}
+
+#[test]
+fn a_ticket_shown_twice_within_its_freshness_asks_the_tracker_once() {
+    let user = User::new().with_fake_acli();
+    slow_jira(&user, 500);
+    second_on_abc(&user);
+
+    // The window asks for it from two places at once, then again a moment later.
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| ticket_of_second(&user));
+        let second = scope.spawn(|| ticket_of_second(&user));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let third = ticket_of_second(&user);
+
+    for shown in [&first, &second, &third] {
+        assert_eq!(shown["title"], "Add the login page", "{shown}");
+        assert_eq!(shown["problem"], Value::Null, "{shown}");
+    }
+    assert_eq!(views_of_abc(&user), 1, "{:?}", calls(user.acli_received()));
+}

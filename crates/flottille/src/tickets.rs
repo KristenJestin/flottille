@@ -480,6 +480,12 @@ async fn read_or_kept(
         Reads::from_cache();
         return (Ok(ticket), Some(age));
     }
+    // The window asks from several places at once: the tracker is asked once.
+    let _alone = daemon.kept_tickets.alone(&kept).await;
+    if !again && let Some((ticket, age)) = daemon.kept_tickets.get(&kept) {
+        Reads::from_cache();
+        return (Ok(ticket), Some(age));
+    }
     let generation = daemon.kept_tickets.generation();
     let read = read_known(daemon, project, key).await;
     if let Ok(ticket) = &read {

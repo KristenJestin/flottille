@@ -236,7 +236,9 @@ Their `content` address is never kept.
   and gives it to the next `tickets` `show` of it and to `workspace.ticket` (so to the window's
   session link, and to linking a ticket then opening its page), saying how old it is on `show`
   (`(as read 12 s ago; "fresh": true reads it again)`) and by `read_at` in `workspace.ticket`.
-  `fresh: true` and `detail: full` read it again, and keep what they read. A read that fails is
+  `fresh: true` and `detail: full` read it again, and keep what they read. Asked again while
+  it is being read (the window asks from several places at once), the ticket is not asked of the
+  tracker a second time: the later call waits for the read and is given it. A read that fails is
   never kept. A write through Flottille (`tickets` `create`, `comment`, `edit`, `close`, `reopen`,
   `status`) drops everything kept. A subscription's own reads never use it.
 
