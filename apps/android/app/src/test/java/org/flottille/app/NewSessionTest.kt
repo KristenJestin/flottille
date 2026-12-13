@@ -7,8 +7,10 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -74,6 +76,11 @@ class NewSessionTest {
         rule.waitForIdle()
     }
 
+    /** The block [tag] says [text]: its words are a label inside it. */
+    private fun says(tag: String, text: String) {
+        rule.onNode(hasTestTag(tag) and hasAnyDescendant(hasText(text, substring = true))).assertExists()
+    }
+
     private fun exists(tag: String) = rule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
 
     private fun tagged(prefix: String) =
@@ -115,7 +122,7 @@ class NewSessionTest {
         // The window's defaults: the agent and the mode the machine says, in the project's folder.
         pick("server", "atlas")
         assertEquals(listOf("server:atlas"), phone.choicesAsked)
-        rule.onNodeWithTag("new-session-project").assertTextContains("atlas", substring = true)
+        says("new-session-project", "atlas")
         rule.onNodeWithTag("agent:claude").assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
         rule.onNodeWithTag("start-mode:auto").assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
         rule.onNodeWithTag("place:main").assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
@@ -228,8 +235,7 @@ class NewSessionTest {
         pick("server", "atlas")
 
         // In the window's words, and nothing asked of the machine.
-        rule.onNodeWithTag("new-session-error")
-            .assertTextContains("server is offline since 09:14: pick another machine, or wait for it.")
+        says("new-session-error", "server is offline since 09:14: pick another machine, or wait for it.")
         assertEquals(emptyList<String>(), phone.choicesAsked)
         rule.onNodeWithTag("new-session-start").assertIsNotEnabled()
         rule.onNodeWithTag("new-session-message").performTextInput("Fix the login")
@@ -250,14 +256,13 @@ class NewSessionTest {
         start(phone)
         pick("server", "atlas")
         // What the window says under its pickers, before anything is sent.
-        rule.onNodeWithTag("new-session-warning").assertTextContains("Codex's login expired: sign in again (run codex login)")
+        says("new-session-warning", "Codex's login expired: sign in again (run codex login)")
         rule.onNodeWithTag("new-session-message").performTextInput("Fix the login")
         rule.onNodeWithTag("new-session-start").performClick()
         rule.waitForIdle()
 
         // The machine's refusal, in its words, in the sheet that stays, the message kept.
-        rule.onNodeWithTag("new-session-error")
-            .assertTextContains("provider `codex` is not ready: Codex is not signed in (run codex login)")
+        says("new-session-error", "provider `codex` is not ready: Codex is not signed in (run codex login)")
         rule.onNodeWithTag("new-session-sheet").assertIsDisplayed()
         rule.onNodeWithTag("new-session-message").assertTextContains("Fix the login")
         assertTrue(!exists("page"))
@@ -274,7 +279,7 @@ class NewSessionTest {
         )
         start(phone)
         pick("server", "atlas")
-        rule.onNodeWithTag("new-session-error").assertTextContains("claude is not signed in (run claude)", substring = true)
+        says("new-session-error", "claude is not signed in (run claude)")
         rule.onNodeWithTag("new-session-message").performTextInput("Fix the login")
         rule.onNodeWithTag("new-session-start").assertIsNotEnabled()
     }
