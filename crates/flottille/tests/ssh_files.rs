@@ -1222,3 +1222,99 @@ fn a_moved_config_with_an_include_changed_since_the_start_is_refused_by_the_daem
     assert!(!lent, "{warnings}");
     assert!(warnings.contains("included.gitconfig"), "{warnings}");
 }
+
+/// What the run of `python3 fetch.py` answers: a `git fetch` over SSH from the workspace, through
+/// [`FAKE_SSH`] judging `judged` as `ssh` judges a file its settings include.
+fn fetch_judging(mcp: &Mcp, place: &Path, judged: &Path) -> String {
+    std::fs::write(place.join("fake_ssh.py"), FAKE_SSH).unwrap();
+    std::fs::write(
+        place.join("fetch.py"),
+        format!(
+            "import os, shlex, subprocess, sys\n\
+             ssh = 'python3 ' + shlex.quote(os.path.abspath('fake_ssh.py')) + ' -- ' + \
+             shlex.quote({judged})\n\
+             env = dict(os.environ, GIT_SSH_COMMAND=ssh, GIT_SSH_VARIANT='simple')\n\
+             sys.exit(subprocess.run(['git', 'fetch', 'ssh://example.test/nowhere.git',\n\
+             \x20   'refs/heads/shared'], env=env).returncode)\n",
+            judged = py(judged),
+        ),
+    )
+    .unwrap();
+    mcp.call("run", json!({"line": "python3 fetch.py", "timeout": 60}))
+        .text
+}
+
+/// A file the user's ssh settings include that its group may write: `ssh` refuses it, in a run
+/// as outside.
+fn group_writable_include(user: &User) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = user.path("home/.ssh/extra.conf");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664)).unwrap();
+    file
+}
+
+#[test]
+fn a_fetch_over_ssh_refused_in_a_run_names_the_file_its_owner_and_mode() {
+    // ssh's own words name the file and no more: the run's result says who owns it, its mode and
+    // what to fix (#1750).
+    let user = User::with_fake_agent().with_allowing_judge();
+    let file = group_writable_include(&user);
+    let (mcp, place) = session(&user);
+
+    let said = fetch_judging(&mcp, &place, &file);
+
+    assert!(said.contains("Bad owner or permissions"), "{said}");
+    assert!(
+        said.contains(&format!("flottille: ssh refused {}", file.display())),
+        "{said}"
+    );
+    assert!(said.contains("owned by you (uid"), "{said}");
+    assert!(said.contains("mode 664"), "{said}");
+    assert!(
+        said.contains(&format!("chmod go-w {}", file.display())),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_root_owned_file_a_run_s_ssh_refuses_is_said_as_the_run_sees_it() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    // A root-owned file no ssh setting includes is nobody's in the run: said so, with root's on
+    // the machine, and what to do (#1750).
+    let user = User::with_fake_agent().with_allowing_judge();
+    let (mcp, place) = session(&user);
+    let passwd = Path::new("/etc/passwd");
+
+    let said = fetch_judging(&mcp, &place, passwd);
+
+    assert!(
+        said.contains("flottille: ssh refused /etc/passwd"),
+        "{said}"
+    );
+    assert!(
+        said.contains("On this machine it is owned by root, mode 644"),
+        "{said}"
+    );
+    assert!(said.contains("sees it owned by nobody (uid"), "{said}");
+    assert!(said.contains("include it from one of them"), "{said}");
+}
+
+#[test]
+fn doctor_names_the_file_a_run_s_ssh_refused() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    let file = group_writable_include(&user);
+    let (mcp, place) = session(&user);
+    fetch_judging(&mcp, &place, &file);
+
+    let (_, warnings) = lent(&user);
+
+    assert!(
+        warnings.contains(&format!("a run's ssh refused {}", file.display())),
+        "{warnings}"
+    );
+    assert!(warnings.contains("mode 664"), "{warnings}");
+}
