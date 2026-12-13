@@ -45,6 +45,7 @@ import org.flottille.core.Project
 import org.flottille.core.Reply
 import org.flottille.core.Request
 import org.flottille.core.SessionRow
+import org.flottille.core.Subject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -658,6 +659,35 @@ class SessionPageTest {
         rule.onNode(hasTestTag("mode") and hasAnyAncestor(hasTestTag("top-bar"))).assertExists()
         rule.onNode(hasTestTag("mode") and hasAnyAncestor(hasTestTag("composer-bar"))).assertDoesNotExist()
         assertHas("mode", "Full")
+    }
+
+    /** The words of the page's header, over the machine and the project. */
+    private fun header(): String =
+        rule.onNodeWithTag("page-title", useUnmergedTree = true).fetchSemanticsNode()
+            .config[SemanticsProperties.Text].joinToString("") { it.text }
+
+    @Test
+    fun the_page_header_says_the_session_s_line_as_the_window_s() {
+        fun with(vararg sessions: SessionRow) = phone().also {
+            it.state.value = it.state.value.copy(projects = listOf(Project("app", sessions.toList())))
+        }
+        // About a ticket: the row's first line, never its key (#1661, #1513).
+        start(with(SessionRow("server", "a1", "Fix the login", "idle", 5, subject = Subject("SHOP-60", "Refunds in the export"))))
+        open()
+        assertEquals("Refunds in the export", header())
+    }
+
+    @Test
+    fun the_page_header_of_a_session_that_holds_nothing_says_its_own_title() {
+        val phone = phone().also {
+            it.state.value = it.state.value.copy(
+                projects = listOf(Project("app", listOf(SessionRow("server", "a1", "Fix the login", "idle", 5, subject = Subject("", "Free · nothing in hand", free = true))))),
+            )
+        }
+        start(phone)
+        open()
+        // The row's faint placeholder is not a page's name: the session's own title is.
+        assertEquals("Fix the login", header())
     }
 
     /** The node tagged [tag] holds [text], itself or somewhere inside it: a card is a few texts, a control merges its own. */
