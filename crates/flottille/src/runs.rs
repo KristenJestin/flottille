@@ -12,14 +12,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flottille_core::agent::{AgentState, GateMode, new_id};
 use flottille_core::approval;
 use flottille_core::command::split_line;
-use flottille_core::project::{Ready, TaskUrl};
+use flottille_core::project::{Down, Ready, TaskUrl};
 use flottille_core::run::{Readiness, Run, RunState};
 use flottille_core::secrets;
 use flottille_core::store::{Store, now_ms};
@@ -134,8 +134,19 @@ struct Going {
     readiness: Mutex<Option<Readiness>>,
     /// The text a line of its output holds once it is ready, when that is what its task says.
     ready_line: Option<String>,
+    /// The text a line of its output holds once it is down, while it is ready, when its task
+    /// says one (`down`).
+    down_line: Option<String>,
+    /// Since when it is down, and why, masked: while it is.
+    down: Mutex<Option<(u64, String)>>,
+    /// How many times it was ready or down: each delivery that says it again has an id of its
+    /// own.
+    turns: AtomicU32,
     /// The end of its output not yet looked at for that text, from a line's start.
     unseen: Mutex<Vec<u8>>,
+    /// The line not ended yet at its start already made it ready or down: it is not looked at
+    /// again as more of it comes, nor once it ends.
+    tail_told: AtomicBool,
     /// The agent asked to be told when it is ready (`notify`).
     notify: AtomicBool,
     /// Told when it is ready, for what waits on it (a service a task needs).
@@ -155,9 +166,11 @@ struct Going {
     push_folder: Mutex<Option<crate::push_folder::PushFolder>>,
 }
 
-/// How a run is told ready: its probe, and whether its agent asked to be told.
+/// How a run is told ready: its probe, the text of its task's `down` line, filled, and whether its
+/// agent asked to be told.
 struct Readying {
     probe: Option<Probe>,
+    down: Option<String>,
     notify: bool,
 }
 
@@ -301,13 +314,14 @@ struct Request {
     folder: Resolved,
     /// When it is ready and where it answers, as its task says.
     ready: Option<Box<Ready>>,
+    down: Option<Box<Down>>,
     url: Option<Box<TaskUrl>>,
     /// The services its task needs.
     needs: Vec<String>,
 }
 
 fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request, Outcome> {
-    let (name, line, repository, serve, ready, url, needs) = match (args.task, args.line) {
+    let (name, line, repository, serve, ready, down, url, needs) = match (args.task, args.line) {
         (Some(name), None) => {
             let project = match projects::load_project(daemon, &place.project) {
                 Ok(project) => project,
@@ -326,11 +340,21 @@ fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request
                 repository,
                 task.serve,
                 task.ready.clone(),
+                task.down.clone(),
                 task.url.clone(),
                 task.needs.to_vec(),
             )
         }
-        (None, Some(line)) => (None, line, args.repository, false, None, None, Vec::new()),
+        (None, Some(line)) => (
+            None,
+            line,
+            args.repository,
+            false,
+            None,
+            None,
+            None,
+            Vec::new(),
+        ),
         _ => {
             return Err(Outcome::Refused(
                 "refused: give exactly one of task (one of the project's) and line".into(),
@@ -351,6 +375,7 @@ fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request
         serve,
         folder,
         ready,
+        down,
         url,
         needs,
     })
@@ -370,18 +395,31 @@ fn says_no_ready(name: Option<&str>) -> Outcome {
     })
 }
 
-/// The run's address, or why it has none, both masked, and its probe: `Err` when the task's
-/// `ready` cannot be filled or split. A `ready` that asks the address it has not got has no
-/// probe: the run cannot be told ready, which its reason says, rather than waiting forever.
+/// What a run's task says of where it answers and when it is ready, filled for the run.
+struct Readied {
+    /// Its address, or why it has none, both masked.
+    url: Option<String>,
+    url_error: Option<String>,
+    probe: Option<Probe>,
+    /// The text of its `down` line: none without a probe, a run with no ready state.
+    down: Option<String>,
+}
+
+/// The run's address, or why it has none, both masked, its probe and its `down` text: `Err` when
+/// the task's `ready` or `down` cannot be filled or split. A `ready` that asks the address it has
+/// not got has no probe: the run cannot be told ready, which its reason says, rather than waiting
+/// forever.
+#[allow(clippy::too_many_arguments)]
 async fn readied(
     daemon: &Daemon,
     ready: Option<&Ready>,
+    down: Option<&Down>,
     url: Option<&TaskUrl>,
     names: &Names,
     env: &BTreeMap<OsString, OsString>,
     folder: &Path,
     secret_values: &[String],
-) -> Result<(Option<String>, Option<String>, Option<Probe>), String> {
+) -> Result<Readied, String> {
     let (url, url_error) = match url {
         None => (None, None),
         Some(url) => match ready::address(daemon, url, names, env, secret_values, folder).await {
@@ -398,7 +436,12 @@ async fn readied(
             let why = format!(
                 "{why}; its ready asks for the address, so Flottille cannot tell when it is ready"
             );
-            return Ok((None, Some(why), None));
+            return Ok(Readied {
+                url: None,
+                url_error: Some(why),
+                probe: None,
+                down: None,
+            });
         }
         (ready, _) => ready,
     };
@@ -406,7 +449,17 @@ async fn readied(
         .map(|ready| ready::probe(ready, names, url.as_deref()))
         .transpose()
         .map_err(|why| format!("its ready cannot be used: {why}"))?;
-    Ok((url, url_error, probe))
+    let down = down
+        .filter(|_| probe.is_some())
+        .map(|down| ready::down_text(down, names, url.as_deref()))
+        .transpose()
+        .map_err(|why| format!("its down cannot be used: {why}"))?;
+    Ok(Readied {
+        url,
+        url_error,
+        probe,
+        down,
+    })
 }
 
 /// The folder a call to `run` would run in, the words it would start and the task it names, for
@@ -482,6 +535,7 @@ pub async fn run(
         serve,
         folder,
         ready,
+        down,
         url,
         needs,
     } = match request(daemon, place, args) {
@@ -694,9 +748,15 @@ pub async fn run(
         false => pushed_words,
     };
     let secret_values = place.secret_values();
-    let (url, url_error, probe) = match readied(
+    let Readied {
+        url,
+        url_error,
+        probe,
+        down,
+    } = match readied(
         daemon,
         ready.as_deref(),
+        down.as_deref(),
         url.as_deref(),
         &names(place, &repository),
         // A push's probes are not the push: they run in the sandbox.
@@ -751,7 +811,11 @@ pub async fn run(
         push_folder,
         secret_values,
         Phase::Waited,
-        Readying { probe, notify },
+        Readying {
+            probe,
+            down,
+            notify,
+        },
         guarded,
         &needs,
         full,
@@ -841,9 +905,15 @@ pub async fn run_for_user(
     let folder = place.resolve(base, ".");
     let env = environment(daemon, &place, repository)?;
     let secret_values = place.secret_values();
-    let (url, url_error, probe) = readied(
+    let Readied {
+        url,
+        url_error,
+        probe,
+        down,
+    } = readied(
         daemon,
         task.ready.as_deref(),
+        task.down.as_deref(),
         task.url.as_deref(),
         &names(&place, repository),
         &env,
@@ -882,6 +952,7 @@ pub async fn run_for_user(
         Phase::Waited,
         Readying {
             probe,
+            down,
             notify: false,
         },
         None,
@@ -1386,7 +1457,11 @@ fn start(
             Some(Probe::Line(text)) => Some(text.clone()),
             _ => None,
         },
+        down_line: readying.down,
+        down: Mutex::default(),
+        turns: AtomicU32::new(0),
         unseen: Mutex::default(),
+        tail_told: AtomicBool::new(false),
         notify: AtomicBool::new(readying.notify),
         readied: Notify::new(),
         guarded: Mutex::new(guarded),
@@ -1517,13 +1592,10 @@ fn a_task(daemon: &Daemon, place: &Place, words: &[String]) -> bool {
     })
 }
 
-/// Whether the run is still starting, not ready yet.
-fn starting(going: &Going) -> bool {
-    *going.readiness.lock().unwrap() == Some(Readiness::Starting)
-}
-
-/// Probes the starting run once a second, one probe at a time, until it is ready or ends, a
-/// command in the sandbox's environment `env`.
+/// Probes the run, one probe at a time, until it ends: once a second while it starts or is down,
+/// until it answers; every [`ready::ready_probe_every`] once it is ready, a task's run going down
+/// once two probes in a row fail. A command runs in the sandbox's environment `env`. A service's
+/// run is probed until it is ready only.
 async fn probing(
     daemon: Arc<Daemon>,
     going: Arc<Going>,
@@ -1531,7 +1603,15 @@ async fn probing(
     env: BTreeMap<OsString, OsString>,
 ) {
     let mut end = going.end.subscribe();
-    while starting(&going) {
+    let keeps = !going.run.project.is_empty();
+    let mut failed = 0;
+    loop {
+        let readiness = *going.readiness.lock().unwrap();
+        match readiness {
+            Some(Readiness::Starting | Readiness::Down) => {}
+            Some(Readiness::Ready) if keeps => {}
+            _ => return,
+        }
         let passed = async {
             match &probe {
                 Probe::Url(address) => ready::answers(address).await,
@@ -1542,51 +1622,135 @@ async fn probing(
                 Probe::Line(_) => false,
             }
         };
-        tokio::select! {
-            passed = passed => if passed {
+        let passed = tokio::select! {
+            passed = passed => passed,
+            _ = end.wait_for(Option::is_some) => return,
+        };
+        match (readiness, passed) {
+            (Some(Readiness::Ready), true) => failed = 0,
+            (Some(Readiness::Ready), false) => {
+                failed += 1;
+                if failed == 2 {
+                    failed = 0;
+                    mark_down(&daemon, &going, &probe_failure(&going, &probe));
+                }
+            }
+            (_, true) => {
+                failed = 0;
                 mark_ready(&daemon, &going);
-                return;
-            },
-            _ = end.wait_for(Option::is_some) => return,
+            }
+            (_, false) => {}
         }
+        let every = match *going.readiness.lock().unwrap() {
+            Some(Readiness::Ready) => ready::ready_probe_every(),
+            _ => ready::PROBE_EVERY,
+        };
         tokio::select! {
-            () = tokio::time::sleep(ready::PROBE_EVERY) => {}
+            () = tokio::time::sleep(every) => {}
             _ = end.wait_for(Option::is_some) => return,
         }
     }
 }
 
-/// Whether the output just read, after what came before it on its line, holds the ready text.
-fn line_seen(going: &Going, read: &[u8]) -> bool {
-    let Some(text) = &going.ready_line else {
-        return false;
+/// Why a ready run is down when its probe failed twice in a row, masked.
+fn probe_failure(going: &Going, probe: &Probe) -> String {
+    let why = match probe {
+        Probe::Url(address) => format!("{address} did not answer twice in a row"),
+        Probe::Command(words) => format!("`{}` failed twice in a row", words.join(" ")),
+        Probe::Line(_) => String::new(),
     };
-    let mut unseen = going.unseen.lock().unwrap();
-    unseen.extend_from_slice(read);
-    let seen = String::from_utf8_lossy(&unseen).contains(text.as_str());
-    // What is left to look at is the line not ended yet, bounded.
-    let from = unseen
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |at| at + 1)
-        .max(unseen.len().saturating_sub(OUTPUT_MARGIN));
-    unseen.drain(..from);
-    seen
+    secrets::mask_also(&why, &going.env, &going.secrets)
 }
 
-/// The starting run is ready: recorded, announced (`run.ready`), and told to its agent when it
-/// asked.
-fn mark_ready(daemon: &Arc<Daemon>, going: &Going) {
-    {
-        let mut readiness = going.readiness.lock().unwrap();
-        if *readiness != Some(Readiness::Starting) {
-            return;
-        }
-        *readiness = Some(Readiness::Ready);
+/// Looks at the output just read, after what came before it on its line, a line at a time: a
+/// line that holds the ready text makes a starting or down run ready, one that holds the down
+/// text makes a ready run down.
+fn lines_seen(daemon: &Arc<Daemon>, going: &Going, read: &[u8]) {
+    if going.ready_line.is_none() && going.down_line.is_none() {
+        return;
     }
+    let text = {
+        let mut unseen = going.unseen.lock().unwrap();
+        unseen.extend_from_slice(read);
+        let text = String::from_utf8_lossy(&unseen).into_owned();
+        // What is left to look at is the line not ended yet, bounded.
+        let from = unseen
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |at| at + 1)
+            .max(unseen.len().saturating_sub(OUTPUT_MARGIN));
+        unseen.drain(..from);
+        text
+    };
+    let holds = |line: &str, text: &Option<String>| {
+        text.as_ref()
+            .is_some_and(|text| line.contains(text.as_str()))
+    };
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.len() - 1;
+    let mut tail_told = false;
+    for (at, line) in lines.into_iter().enumerate() {
+        // The line not ended yet when it was last looked at, already told.
+        if at == 0 && going.tail_told.load(Ordering::SeqCst) {
+            tail_told = at == last;
+            continue;
+        }
+        // Read, not held: marking it takes the lock again.
+        let readiness = *going.readiness.lock().unwrap();
+        let told = match readiness {
+            Some(Readiness::Starting | Readiness::Down) if holds(line, &going.ready_line) => {
+                mark_ready(daemon, going);
+                true
+            }
+            Some(Readiness::Ready) if holds(line, &going.down_line) => {
+                let line: String = line.trim().chars().take(LINE_CHARS).collect();
+                mark_down(
+                    daemon,
+                    going,
+                    &secrets::mask_also(&line, &going.env, &going.secrets),
+                );
+                true
+            }
+            _ => false,
+        };
+        if at == last {
+            tail_told = told;
+        }
+    }
+    going.tail_told.store(tail_told, Ordering::SeqCst);
+}
+
+/// The name a delivery calls the run by: its task's, or its line.
+fn called(run: &Run) -> String {
+    run.name
+        .clone()
+        .unwrap_or_else(|| format!("`{}`", run.line))
+}
+
+/// ` at <url>`, for a run with an address.
+fn at_url(run: &Run) -> String {
+    run.url
+        .as_ref()
+        .map_or(String::new(), |url| format!(" at {url}"))
+}
+
+/// The starting or down run is ready: recorded, announced (`run.ready`), and told to its agent
+/// when it asked, a run that was down as ready again.
+fn mark_ready(daemon: &Arc<Daemon>, going: &Going) {
+    let again = {
+        let mut readiness = going.readiness.lock().unwrap();
+        let again = match *readiness {
+            Some(Readiness::Starting) => false,
+            Some(Readiness::Down) => true,
+            _ => return,
+        };
+        *readiness = Some(Readiness::Ready);
+        going.down.lock().unwrap().take();
+        again
+    };
     let run = &going.run;
     let event = json!({"agent": run.agent, "project": run.project, "run": run.id,
-        "url": run.url});
+        "url": run.url, "again": again});
     let result = daemon.write(|store| Ok(((), store.ready_run(&run.id, ("run.ready", event))?)));
     if let Err(error) = result {
         eprintln!("flottille daemon: run {}: {error}", run.id);
@@ -1604,22 +1768,67 @@ fn mark_ready(daemon: &Arc<Daemon>, going: &Going) {
     if going.notify.load(Ordering::SeqCst)
         && let Some(agent) = &run.agent
     {
-        let name = run
-            .name
-            .clone()
-            .unwrap_or_else(|| format!("`{}`", run.line));
-        let at = run
-            .url
-            .as_ref()
-            .map_or(String::new(), |url| format!(" at {url}"));
+        let (name, at) = (called(run), at_url(run));
+        let (id, again) = match again {
+            false => (format!("command-ready-{}", run.id), ""),
+            true => (
+                format!(
+                    "command-ready-{}-{}",
+                    run.id,
+                    going.turns.fetch_add(1, Ordering::SeqCst)
+                ),
+                " again",
+            ),
+        };
         deliveries::deliver(
             daemon,
             agent,
             "command-ready",
-            Some(format!("command-ready-{}", run.id)),
+            Some(id),
             &format!(
-                "run {}: {name} is ready{at} (read it with run_status {{\"run\": \"{}\"}}).",
+                "run {}: {name} is ready{again}{at} (read it with run_status {{\"run\": \"{}\"}}).",
                 run.id, run.id
+            ),
+            approval::URGENT,
+        );
+    }
+}
+
+/// The ready run is down, its process still running, `why` saying what said it (masked):
+/// recorded, announced (`run.down`), and told to its agent when it asked to be told it is ready.
+fn mark_down(daemon: &Arc<Daemon>, going: &Going, why: &str) {
+    {
+        let mut readiness = going.readiness.lock().unwrap();
+        if *readiness != Some(Readiness::Ready) {
+            return;
+        }
+        *readiness = Some(Readiness::Down);
+        *going.down.lock().unwrap() = Some((now_ms(), why.to_owned()));
+    }
+    let run = &going.run;
+    let event = json!({"agent": run.agent, "project": run.project, "run": run.id,
+        "url": run.url, "why": why});
+    let result = daemon.write(|store| Ok(((), store.down_run(&run.id, ("run.down", event))?)));
+    if let Err(error) = result {
+        eprintln!("flottille daemon: run {}: {error}", run.id);
+    }
+    if going.notify.load(Ordering::SeqCst)
+        && let Some(agent) = &run.agent
+    {
+        let (name, at) = (called(run), at_url(run));
+        deliveries::deliver(
+            daemon,
+            agent,
+            "command-down",
+            Some(format!(
+                "command-down-{}-{}",
+                run.id,
+                going.turns.fetch_add(1, Ordering::SeqCst)
+            )),
+            &format!(
+                "run {id}: {name} stopped answering{at} (it still runs): {why}. Its last lines: \
+                 run_status {{\"run\": \"{id}\"}}",
+                id = run.id
             ),
             approval::URGENT,
         );
@@ -1652,9 +1861,7 @@ async fn follow(
                 Ok(0) | Err(_) => open = false,
                 Ok(read) => {
                     going.output.lock().unwrap().push(&buffer[..read]);
-                    if starting(&going) && line_seen(&going, &buffer[..read]) {
-                        mark_ready(&daemon, &going);
-                    }
+                    lines_seen(&daemon, &going, &buffer[..read]);
                 }
             },
             () = going.stop.notified() => {
@@ -2077,7 +2284,7 @@ pub async fn restart_by_user(
         .iter()
         .find(|(_, folder)| here(folder) == here(&old.folder))
         .map(|(path, _)| path.clone());
-    let (name, line, words, repository, ready, url, needs, serve) = match &old.name {
+    let (name, line, words, repository, ready, down, url, needs, serve) = match &old.name {
         Some(name) => {
             let args = RunArguments {
                 task: Some(name.clone()),
@@ -2094,6 +2301,7 @@ pub async fn restart_by_user(
                     r.words,
                     r.repository,
                     r.ready,
+                    r.down,
                     r.url,
                     r.needs,
                     r.serve,
@@ -2125,6 +2333,7 @@ pub async fn restart_by_user(
                 repository.unwrap_or_else(|| ".".into()),
                 None,
                 None,
+                None,
                 Vec::new(),
                 false,
             )
@@ -2154,9 +2363,15 @@ pub async fn restart_by_user(
         })?;
     let env = environment(daemon, &place, &repository)?;
     let secret_values = place.secret_values();
-    let (url, url_error, probe) = readied(
+    let Readied {
+        url,
+        url_error,
+        probe,
+        down,
+    } = readied(
         daemon,
         ready.as_deref(),
+        down.as_deref(),
         url.as_deref(),
         &names(&place, &repository),
         &env,
@@ -2205,6 +2420,7 @@ pub async fn restart_by_user(
     // The agent that asked to be told when its server is ready is told of the new run's.
     let readying = Readying {
         probe,
+        down,
         notify: going
             .as_ref()
             .is_some_and(|going| going.notify.load(Ordering::SeqCst)),
@@ -2761,7 +2977,10 @@ fn describe(
     let told = going
         .as_ref()
         .is_some_and(|going| going.notify.load(Ordering::SeqCst));
-    text.push_str(&readiness_text(&run, end.is_none(), told));
+    let down = going
+        .as_ref()
+        .and_then(|going| going.down.lock().unwrap().clone());
+    text.push_str(&readiness_text(&run, end.is_none(), told, down));
     if end.is_none()
         && let Some(going) = &going
         && let Some(said) = needs_said(&going.needs_stopped.lock().unwrap())
@@ -2878,8 +3097,8 @@ fn filtered_note(id: &str, removed: usize) -> String {
 }
 
 /// What an answer says of whether the run is ready and where it answers; nothing for a run whose
-/// task says neither.
-fn readiness_text(run: &Run, running: bool, told: bool) -> String {
+/// task says neither. `down`: since when the running run is down, and why.
+fn readiness_text(run: &Run, running: bool, told: bool, down: Option<(u64, String)>) -> String {
     let mut text = String::new();
     match run.ready {
         Some(Readiness::Ready) => {
@@ -2901,6 +3120,13 @@ fn readiness_text(run: &Run, running: bool, told: bool) -> String {
         Some(Readiness::Starting | Readiness::Missed) => {
             text.push_str("\nit ended before it was ready");
         }
+        Some(Readiness::Down) if running => match down {
+            Some((since, why)) => {
+                text.push_str(&format!("\nit is down since {}: {why}", time_said(since)));
+            }
+            None => text.push_str("\nit is down"),
+        },
+        Some(Readiness::Down) => text.push_str("\nit was down when it ended"),
         None => {}
     }
     if run.ready != Some(Readiness::Ready)
@@ -3031,9 +3257,15 @@ pub(crate) async fn service_start(
         branch: String::new(),
         repository: String::new(),
     };
-    let (url, url_error, probe) = readied(
+    let Readied {
+        url,
+        url_error,
+        probe,
+        down: _,
+    } = readied(
         daemon,
         service.ready.as_deref(),
+        None,
         service.url.as_deref(),
         &names,
         &env,
@@ -3117,6 +3349,7 @@ pub(crate) fn start_service(
         Phase::Waited,
         Readying {
             probe: start.probe,
+            down: None,
             notify: false,
         },
         None,
@@ -3296,7 +3529,8 @@ pub(crate) async fn wait_ready(daemon: &Daemon, id: &str) -> bool {
         match *going.readiness.lock().unwrap() {
             None | Some(Readiness::Ready) => return true,
             Some(Readiness::Missed) => return false,
-            Some(Readiness::Starting) => {}
+            // A run that is down waits as a starting one does, until it is ready again.
+            Some(Readiness::Starting | Readiness::Down) => {}
         }
         tokio::select! {
             () = &mut readied => {}

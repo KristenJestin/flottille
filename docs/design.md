@@ -1854,7 +1854,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   for; a click opens
   its page in place of the list, under the path `Features / Review` (`docs/extensions.md`, "In
   the window").
-  **Vault** holds the entries, then **Feature keys**, folded: the keys Flottille's features use,
+  **Vault** holds the entries, one fold per project that sees them ("Every project" first, then
+  each project), within it a fold per group of the user's (alphabetical), the entries with no
+  group last (`vault.md`, "An entry"), then **Feature keys**, folded: the keys Flottille's features use,
   read-only, each with a link to its setting (`vault.md`, "Feature keys").
   **General** holds first **About you** ("What every agent is told about you, before the rules, and
   what an agent writes for another one follows. Each field is optional."): the page says **Name**,

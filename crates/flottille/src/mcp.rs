@@ -249,6 +249,7 @@ const SERVED: [Definition; 35] = [
                 "ready": {"type": ["object", "null"], "description": "add, edit: when a run of it is ready, one of {\"line\": text its output prints}, {\"url\": an address that answers}, {\"command\": a line that exits 0}; templated ({workspace}, {url}…); null removes it.", "properties": {
                     "line": {"type": "string"}, "url": {"type": "string"}, "command": {"type": "string"}
                 }, "minProperties": 1, "maxProperties": 1, "additionalProperties": false},
+                "down": {"type": ["object", "null"], "description": "add, edit: {\"line\": text a ready run prints once down}; null removes it."},
                 "url": {"description": "add, edit: where a run of it answers: an address (templated, \"https://{workspace}.app.localhost\") or {\"command\": a line that prints it}; null removes it.", "anyOf": [
                     {"type": "string"}, {"type": "null"},
                     {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"], "additionalProperties": false}
@@ -701,8 +702,8 @@ const SERVED: [Definition; 35] = [
         name: "vault",
         title: "The user's vault",
         description: "The secrets the user keeps for agents: list gives each entry's \
-            name, use, URL and username, never a secret (a tool that needs one takes the entry's \
-            name); ask offers the user the form of an entry the vault lacks; propose shows them \
+            name, group, use, URL and username, never a secret (a tool that needs one takes the \
+            entry's name; pick it by its group and use, never by guessing from its name); ask offers the user the form of an entry the vault lacks; propose shows them \
             your edit of one that is almost right, never its secret. {\"action\": \
             \"ask\", \"name\": \"staging-login\", \"why\": \"to sign in to staging\"}.",
         read_only: true,
@@ -718,7 +719,8 @@ const SERVED: [Definition; 35] = [
                 "description": {"type": "string", "description": "propose: what the entry is for, as agents read it."},
                 "for": {"type": "string", "description": "ask, propose: its one use: connection:<name> (a login)."},
                 "project": {"type": "string", "enum": ["this", "every"], "description": "ask: whose it is, this project's when left out; an entry a connection's server is given is every project's. propose: whose it becomes."},
-                "connection": {"type": "string", "description": "ask: the connection it is for, declared or that your request asks to add: the entry is every project's, at the connection's address."}
+                "connection": {"type": "string", "description": "ask: the connection it is for, declared or that your request asks to add: the entry is every project's, at the connection's address."},
+                "group": {"type": "string", "description": "list: only this group's entries; ask: the group to list the new entry under."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1068,11 +1070,13 @@ const CONNECTIONS_WHOLE: &str = "The MCP servers the user gives every agent, eac
     \"command\": \"notes-server mcp\", \"env\": {\"NOTES_TOKEN\": \"notes-token\"}}.";
 /// The whole description of `vault`, its guide (`docs/tools.md`, "Guides read on demand").
 const VAULT_WHOLE: &str = "The secrets the user keeps for agents (a tracker's token, a test \
-    account's login): list gives each entry's name, what it is for, its URL and its \
-    username. A secret is never shown: a tool of Flottille's that needs one takes the \
-    entry's name and puts the secret where it goes itself. {\"action\": \"list\"}. \
+    account's login): list gives each entry's name, its group, what it is for, its URL and \
+    its username, by group; group filters it. Pick an entry by its group and what it is \
+    for, never by guessing from its name. A secret is never shown: a tool of Flottille's \
+    that needs one takes the entry's name and puts the secret where it goes itself. \
+    {\"action\": \"list\", \"group\": \"Preview accounts\"}. \
     ask: when you need an entry the vault lacks, the user is offered its form, \
-    prefilled with what you give; they type the secret (answered at once, their answer \
+    prefilled with what you give (group: the one it fits, if any); they type the secret (answered at once, their answer \
     later as a delivery). {\"action\": \"ask\", \"name\": \"staging-login\", \"why\": \
     \"to sign in to staging\", \"url\": \"https://staging.example.com/login\"}. \
     propose: when an entry is almost right (its URL, username, description, project or \

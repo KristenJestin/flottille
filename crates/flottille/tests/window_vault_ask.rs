@@ -30,6 +30,7 @@ const STAGING: &str = "to sign in to staging";
 const BANK: &str = "to sign in to the bank";
 const SHOP: &str = "to sign in to the shop";
 const NOTES: &str = "to read the notes";
+const PREVIEW: &str = "to sign in to preview";
 const FIX: &str = "the realm's root shows no login form";
 const REALM_ROOT: &str = "https://id.example.invalid/realms/dev/";
 const ACCOUNT_PAGE: &str = "https://id.example.invalid/realms/dev/account";
@@ -66,6 +67,12 @@ fn user() -> User {
                 {"action": "ask", "name": "notes-key", "why": NOTES,
                  "for": "connection:notes"}}},
             {"say": "Asked for the notes."},
+            {"hold": "release"}]},
+        {"when": "sign in to preview", "do": [
+            {"mcp": {"tool": "vault", "arguments":
+                {"action": "ask", "name": "acme-preview-sales-2", "why": PREVIEW,
+                 "group": "Preview accounts"}}},
+            {"say": "Asked for the preview account."},
             {"hold": "release"}]},
         {"when": "fix the login", "do": [
             {"mcp": {"tool": "vault", "arguments":
@@ -1191,4 +1198,37 @@ fn dismiss_on_a_proposal_changes_nothing(cx: &mut TestAppContext) {
     );
     assert_eq!(url_of(&user), REALM_ROOT);
     std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1762: the group an agent's ask proposes is in the form it opens, the user's to change.
+#[gpui_kit::test]
+fn an_agents_ask_proposing_a_group_prefills_it_in_the_form(cx: &mut TestAppContext) {
+    let user = user();
+    let id = session(&user, "sign in to preview");
+    let (shell, cx) = window(&user, cx);
+    let (_, at) = waiting_card(&user, &shell, &id, cx);
+
+    cx.update(|window, cx| window.click(format!("vault-ask-{at}-add"), cx));
+    settle(cx);
+    let vault = vault_form(&shell, cx);
+    assert!(vault.read_with(cx, |v, _| v.is_open()), "the form is open");
+    assert_eq!(
+        value(&vault, VaultSection::name_field, cx),
+        "acme-preview-sales-2"
+    );
+    assert_eq!(
+        value(&vault, VaultSection::group_field, cx),
+        "Preview accounts"
+    );
+    save(&user, &shell, &vault, (&id, at), cx);
+
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    let set = user.call("vault.list", json!({})).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "acme-preview-sales-2")
+        .cloned()
+        .unwrap();
+    assert_eq!(set["group"], "Preview accounts", "{set}");
 }

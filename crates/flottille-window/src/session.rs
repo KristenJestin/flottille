@@ -8593,7 +8593,7 @@ impl Render for Row {
                 ..
             } => self.render_question(*seq, questions, answers.as_deref(), window, cx),
             Block::Asked { moved, .. } => self.render_asked(*moved, cx),
-            Block::VaultAsk(ask) => self.render_vault_ask(ask.clone(), cx),
+            Block::VaultAsk(ask) => self.render_vault_ask((**ask).clone(), cx),
             Block::ConnectionReview(review) => self.render_connection_review(review.clone(), cx),
             Block::Answered { .. } => div().into_any_element(),
             // One line; a click opens the output in the panel the rail opens.

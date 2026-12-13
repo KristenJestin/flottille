@@ -30,7 +30,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
-use crate::runs::{CommandOutput, CommandPanel, address_link, ready_mark};
+use crate::runs::{CommandOutput, CommandPanel, Readied, address_link, ready_mark};
 use crate::tasks::{
     AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line, ready_and_url,
 };
@@ -493,6 +493,7 @@ impl Render for ServiceForm {
                         "service",
                         true,
                         &fields.ready,
+                        None,
                         self.shown.ready.as_ref().map(|(kind, _)| *kind),
                         self.shown.url.as_ref().map(|(kind, _)| *kind),
                         |this: &mut Self, kind, cx| this.choose_ready(kind, cx),
@@ -1154,7 +1155,10 @@ impl ServicesPage {
                 ElementId::Name(format!("service-state-{name}").into()),
                 ElementId::Name(format!("service-dot-{name}").into()),
                 // Up: ready, or running when it says no ready. Nothing turns while it runs.
-                matches!(info.state.as_str(), "ready" | "running"),
+                match info.state.as_str() {
+                    "ready" | "running" => Readied::Ready,
+                    _ => Readied::Starting,
+                },
                 Some(icon.into_any_element()),
                 &p,
                 window,

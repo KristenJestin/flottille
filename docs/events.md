@@ -1463,13 +1463,25 @@ its id.
 
 #### `run.ready`
 
-A run of a task that says when it is ready is: its probe passed. Once per run, never after it
-ended.
+A run of a task that says when it is ready is: its probe passed. Once as it starts, and again
+each time it is ready after it was down; never after it ended.
 
 | Field | |
 |---|---|
 | `agent`, `run` | |
 | `url` | Its address, `null` without one. |
+| `again` | `true` when it was down. |
+
+#### `run.down`
+
+A ready run is down, its process still running: a line held its task's `down` text, or two of
+its probes in a row failed (`docs/projects.md`, "Tasks"). Never after it ended.
+
+| Field | |
+|---|---|
+| `agent`, `run` | |
+| `url` | Its address, `null` without one. |
+| `why` | What said it: the line, or the probe's failure, masked. |
 
 #### `run.ended`
 

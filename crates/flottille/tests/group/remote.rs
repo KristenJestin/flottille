@@ -95,6 +95,8 @@ mod tree_parity;
 mod vault;
 #[path = "../vault_ask.rs"]
 mod vault_ask;
+#[path = "../vault_groups.rs"]
+mod vault_groups;
 #[path = "../vault_propose.rs"]
 mod vault_propose;
 #[path = "../vault_share.rs"]

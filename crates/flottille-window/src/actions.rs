@@ -954,6 +954,8 @@ pub enum VaultWrite {
         project: Option<String>,
         /// All the uses it is bound to, the user's own list: empty, it is bound to none.
         bound: Vec<String>,
+        /// The group it is listed under: empty, none.
+        group: String,
     },
     Remove {
         name: String,
@@ -3859,10 +3861,13 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     username,
                     project,
                     bound,
+                    group,
                 } => (
                     "vault.set",
+                    // The user is at the window: a locked keyring may show them its prompt.
                     json!({"name": name, "secret": secret, "description": description,
-                        "url": urls, "username": username, "project": project, "for": bound}),
+                        "url": urls, "username": username, "project": project, "for": bound,
+                        "group": group, "unlock": true}),
                 ),
                 VaultWrite::Remove { name, confirmed } => (
                     "vault.remove",

@@ -2532,6 +2532,7 @@ pub async fn receive(
             username: None,
             updated_at: 0,
             shared_from: None,
+            group: None,
         };
         entry_checked(&entry, &this).map_err(|why| format!("refused: {why}"))?;
     }

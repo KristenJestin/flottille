@@ -15,8 +15,11 @@ vault only shows them, read-only, at its bottom ("Feature keys", below).
 In the keyring of the user's session: the Secret Service on Linux (GNOME Keyring, KWallet,
 KeePassXC…), reached through the `oo7` crate (already part of the window, which keeps nothing in
 it itself). Each secret is an item labelled `Flottille: <name>`, with the attributes
-`application = flottille` and `flottille-entry = <name>`. A keyring that is locked asks the user
-to unlock it, as it does for any program. The device key of remote's clients is one more item,
+`application = flottille` and `flottille-entry = <name>`. A save from the window to a locked
+keyring asks it to unlock, which shows the keyring's own prompt, then writes once more; dismissed,
+the dialog says the keyring is locked and keeps what was typed. Any other write (a connection's
+sign-in, a share, a feature's key) never prompts: it is answered at once that the keyring is
+locked. The device key of remote's clients is one more item,
 `Flottille: device`, told apart from an entry named `device` by its attribute
 `flottille-key = device` instead of `flottille-entry` (`docs/remote.md`, "Identity and keys").
 
@@ -34,6 +37,16 @@ Never a file of Flottille's and never its store: the store keeps only the entrie
 | `username` | The login that goes with it. Optional. |
 | `project` | The only project whose agents see it. Left out, every project's. Optional. |
 | `for` | The uses that read it, one or more (below). Left out, any feature that names it. Optional. |
+| `group` | The user's group it is listed under ("Preview accounts", "Dev SSO"), free text, one at most. Optional. |
+
+The group is the user's way of finding entries as they grow (several accounts per site), for
+them and for agents. There is no group of its own to make or rename: a group is the entries that
+name it, and renaming it is editing them. Settings, Vault lists the entries under one fold per
+project they are seen by ("Every project" first, then each project by name), each the kit's
+group with its count; within one, an entry is under its group's fold, the groups in alphabetical
+order, the entries with none after them. The entry's form has a **Group** field, which offers the
+groups that exist (**Existing groups**, a pick fills it in). An entry saved before groups has
+none, and reads as before; an entry shared to another machine carries its group.
 
 An entry is tied to its project **by name**, not by its folder: a project that is renamed leaves
 its entries under the old name, seen by no agent, until they are set again with the new one; a
@@ -231,8 +244,12 @@ has **its key**, set in that feature's settings, never in the vault: the vault h
 ## What agents see
 
 The `vault` tool, listed to an agent whose project sees at least one entry, misses one a feature
-names, or has a connection whose `login` takes one (`docs/tools.md`, "The vault"): `vault {action: "list"}` gives the name, the description, the URL and the username of each
-entry the agent's project sees, so that it knows what exists and what it is for. No action returns
+names, or has a connection whose `login` takes one (`docs/tools.md`, "The vault"): `vault {action: "list"}` gives the name, the description, the group, the URLs and the username of
+each entry the agent's project sees, so that it knows what exists and what it is for, ordered as
+Settings, Vault lists them (every project's first, then by group, those with none last); `group`
+lists that group's alone (`{"action": "list", "group": "Preview accounts"}`, its case not
+compared). The tool tells the agent to pick an entry by its group and what it is for, never by
+guessing from its name. No action returns
 a secret. An entry of another project is not listed, and is no entry for a tool of the agent's.
 
 ## Asking the user for an entry
@@ -242,8 +259,9 @@ is missing (a browser `login`'s entry), or the task needs a sign-in
 the vault does not hold. It may ask the user to add **any new entry**: the ask is a helper to add
 an entry to the vault, not a request with rules of its own.
 
-- **`vault {action: "ask", name, why, url?, username?, for?, project?, connection?}`.** `name` is
-  the new entry's name; `url` the address the secret is for (or a list of them, each read the
+- **`vault {action: "ask", name, why, url?, username?, for?, project?, connection?, group?}`.**
+  `name` is the new entry's name; `group` the group the agent proposes to list it under, which
+  the form opens with, the user's to change; `url` the address the secret is for (or a list of them, each read the
   same way; the card says the first's host), which the daemon reads as a
   connection's `login` does (a backslash is a `/`, a domain is said in ASCII) and refuses when it
   is no `https` address, or `http` on this machine; `username` the account; `for` the use it is
@@ -321,7 +339,8 @@ differ.
   is no `https` address, or `http` on this machine), `username`, `description`, `project` (`this`,
   the agent's project alone, or `every`) and `for` (`connection:<name>` for a connection the user
   declared), one more use for the entry, which keeps those it has (the card
-  says them before → after; the tool never says them to the agent). A proposal that changes nothing is refused, and so is a second one
+  says them before → after; the tool never says them to the agent). An entry's group is not
+  proposed: `group` is a new entry's, in an ask. A proposal that changes nothing is refused, and so is a second one
   for an entry while one waits.
 - **Never the secret.** The schema has no field for it and an argument it does not know is
   refused; Accept rewrites the metadata only, as an edit that keeps the secret does: the keyring
@@ -1232,7 +1251,8 @@ Flottille confines is kept out of.
 The tests never reach the user's keyring: their daemon's configuration folder holds `keyring.toml`
 with `backend = "memory"`, which keeps the secrets in the daemon's memory, lost when it stops. The
 daemon says so in its log at start. `locked = true` in the same file, read again at each use, plays
-a locked keyring. It is chosen by the daemon's configuration, never by an environment variable an
+a locked keyring; each unlock asked is counted there (`unlocks_asked`), and `unlock = "accepted"`
+plays the user who unlocks it at the prompt (left out, the prompt is dismissed). It is chosen by the daemon's configuration, never by an environment variable an
 agent could set for what it runs. Only a debug build accepts it (`cargo test`, and as much
 `cargo build` and `cargo run`, which build without optimisation), never a packaged build: a
 release build (`cargo build --release`, what a release ships) that finds `backend = "memory"` says

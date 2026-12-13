@@ -1653,14 +1653,18 @@ for an entry.
   "project", "for", "shared_from"}]}`, by name, `for` the use it is bound to or `null` (`docs/vault.md`, "Bound to
   one use"), `shared_from` the machine of the user's it was shared from, `null` for this machine's
   own; with `project`, the entries its agents see (its own and every project's).
-- `vault.set {name, secret, description?, url?, username?, project?, for?}` keeps the secret in
+- `vault.set {name, secret, description?, url?, username?, project?, for?, unlock?}` keeps the secret in
   the keyring and the rest in the store, in place of the entry of that name if there is one, and
   answers the entry as listed. `for` binds it to one use (`connection:<name>`); left out, the
   entry keeps the use it has. `refused` for another use, a feature's own (`worklog:<project>`: the
   tracker's key is set in its settings), a connection's entry one project alone sees, or a bound entry given another use (naming the one it has). `invalid-params` for a secret that is not a text; `refused` for a
   name that is not letters, digits, `.`, `_` and `-` (64 at most) or a secret under 6 characters;
   `not-found` for an unknown project; `unavailable` when the keyring cannot be reached, with its
-  reason. An empty `description`, `url`, `username` or `project` is left out.
+  reason, and when it is locked, in Flottille's words (`the keyring is locked: …`). With
+  `unlock` (the window's Save, the user in front of it), a locked keyring is asked to unlock,
+  which shows its own prompt, and the secret is written again once; left out, the locked keyring
+  is answered at once, never waited for. An empty `description`, `url`, `username` or `project`
+  is left out.
 - `vault.remove {name, confirmed?}` deletes the secret from the keyring, then the entry, and
   answers `{"removed": <entry>}`; `refused`, naming the feature and what stops working, for an
   entry bound to a feature that names it, unless `confirmed`; `not-found` when there is none; `unavailable` when the keyring refuses
@@ -2299,8 +2303,8 @@ matter's or the first line of its text).
 
 A project's tasks (`docs/projects.md`, "Tasks"), as its Settings edit them. A task in a result is
 `{"name", "line", "repository", "serve", "check", "read_only", "ask_before_running", "ready",
-"url", "needs"}`, `repository` `null` for the place's top, `needs` the services it needs (none: `[]`), `ready` `null` or `{"line"}`, `{"url"}` or
-`{"command"}`, `url` `null`, an address or `{"command"}` (`docs/projects.md`, "Tasks"). Each write is checked as the file is, and written under
+"down", "url", "needs"}`, `repository` `null` for the place's top, `needs` the services it needs (none: `[]`), `ready` `null` or `{"line"}`, `{"url"}` or
+`{"command"}`, `down` `null` or `{"line"}` (kept by an edit that does not give it, dropped with `ready`), `url` `null`, an address or `{"command"}` (`docs/projects.md`, "Tasks"). Each write is checked as the file is, and written under
 `[tasks.<name>]` where it stands, what is around it kept, a flag that is off left out.
 `not-found` for a project or a task that does not exist, `refused` for a task the file would
 refuse, `invalid-config` when the project's file cannot be used.
@@ -2316,14 +2320,14 @@ refuse, `invalid-config` when the project's file cannot be used.
 #### `task.add`
 
 `{"project", "name", "line", "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "url"?, "needs"?}`: the task. `refused` when the project has one of that
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?}`: the task. `refused` when the project has one of that
 name, or `needs` names a service `services.toml` does not hold.
 
 #### `task.edit`
 
 `{"project", "name", "line"?, "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "url"?, "needs"?}`: what is given replaces what the task had
-(`repository: null` puts it back at the top; `ready` or `url` `null` or `""` removes it). Answers
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?}`: what is given replaces what the task had
+(`repository: null` puts it back at the top; `ready`, `down` or `url` `null` or `""` removes it, and removing `ready` removes `down`). Answers
 the task.
 
 #### `task.copy`
@@ -2993,8 +2997,9 @@ user ran, the one it runs in (`null` in the project folder). `state` is `running
 `exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"), and `stopped_by`
 who stopped one stopped or interrupted, as that event says it (`null` for any other end, and for a
 run stopped before it was kept). `ready` is
-`null` for a run of a task that says no ready, else `starting`, `ready` or `missed` (it ended before
-it was ready); `url` its address, `url_error` why it has none when its task's line for it failed
+`null` for a run of a task that says no ready, else `starting`, `ready`, `missed` (it ended before
+it was ready) or `down` (it was ready and stopped answering, its process still running; it stays
+`down` once it ended so); `url` its address, `url_error` why it has none when its task's line for it failed
 (`docs/projects.md`, "Tasks"). `last_line` is the
 last line of its output with something on it, masked of secrets and as the program wrote it
 (colours included), cut at 300 characters. `needs_stopped` lists the services its task needs that
