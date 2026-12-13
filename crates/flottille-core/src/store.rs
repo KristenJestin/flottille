@@ -1204,6 +1204,38 @@ const MIGRATIONS: &[&str] = &[
     -- The user's group a vault entry is listed under (#1762): free text, NULL for none.
     ALTER TABLE vault_entries ADD COLUMN entry_group TEXT;
 ",
+    "
+    -- What `usage.stats` reads beside the turns (#1745), kept as the events are written so that
+    -- it reads no event's payload. The tool calls refused or failed, as their `agent.tool_served`
+    -- said, by when they were answered:
+    CREATE TABLE unserved_calls (
+        seq     INTEGER PRIMARY KEY REFERENCES events (seq),
+        at      INTEGER NOT NULL,
+        agent   TEXT,
+        outcome TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX unserved_calls_by_at ON unserved_calls (at);
+    INSERT INTO unserved_calls (seq, at, agent, outcome)
+        SELECT seq, at, json_extract(data, '$.agent'), json_extract(data, '$.outcome')
+        FROM events INDEXED BY events_by_name WHERE name = 'agent.tool_served'
+        AND json_extract(data, '$.outcome') IN ('refused', 'failed');
+    -- The last branch of each workspace that was made, kept once it is removed:
+    CREATE TABLE workspace_branches (
+        project   TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        branch    TEXT NOT NULL,
+        PRIMARY KEY (project, workspace)
+    ) STRICT;
+    INSERT OR REPLACE INTO workspace_branches (project, workspace, branch)
+        SELECT project, workspace, branch FROM (
+            SELECT seq, json_extract(data, '$.project') AS project,
+            json_extract(data, '$.workspace') AS workspace,
+            json_extract(data, '$.branch') AS branch
+            FROM events INDEXED BY events_by_name
+            WHERE name IN ('workspace.created', 'workspace.changed'))
+        WHERE project IS NOT NULL AND workspace IS NOT NULL AND branch IS NOT NULL
+        ORDER BY seq;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -5110,6 +5142,18 @@ impl Store {
         })
     }
 
+    /// The title of each of `agents` that has one, in one query.
+    pub fn agent_titles(&self, agents: &[String]) -> Result<HashMap<String, String>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, title FROM agents \
+             WHERE id IN (SELECT value FROM json_each(?1)) AND title IS NOT NULL",
+        )?;
+        let rows = statement.query_map(params![serde_json::to_string(agents)?], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// [`Store::agent_subject`] of each of `agents` that has one, in one query.
     pub fn agent_subjects(&self, agents: &[String]) -> Result<HashMap<String, (Value, Value)>> {
         let mut statement = self.connection.prepare_cached(
@@ -5561,12 +5605,9 @@ impl Store {
         until: u64,
     ) -> Result<Vec<(u64, String)>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT e.at, json_extract(e.data, '$.outcome') FROM events e \
-             INDEXED BY events_by_name_at \
-             LEFT JOIN agents a ON a.id = json_extract(e.data, '$.agent') \
-             WHERE e.name = 'agent.tool_served' AND e.at >= ?1 AND e.at < ?2 \
-             AND json_extract(e.data, '$.outcome') IN ('refused', 'failed') \
-             AND (?3 IS NULL OR a.project = ?3)",
+            "SELECT u.at, u.outcome FROM unserved_calls u \
+             LEFT JOIN agents a ON a.id = u.agent \
+             WHERE u.at >= ?1 AND u.at < ?2 AND (?3 IS NULL OR a.project = ?3)",
         )?;
         let rows = statement.query_map(params![since, until, project], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -5623,22 +5664,15 @@ impl Store {
     ) -> Result<HashMap<(String, String), (String, bool)>> {
         let mut branches = HashMap::new();
         let mut statement = self.connection.prepare_cached(
-            "SELECT json_extract(data, '$.project'), json_extract(data, '$.workspace'), \
-             json_extract(data, '$.branch') FROM events INDEXED BY events_by_name \
-             WHERE name IN ('workspace.created', 'workspace.changed') \
-             AND (?1 IS NULL OR json_extract(data, '$.project') = ?1) ORDER BY seq",
+            "SELECT project, workspace, branch FROM workspace_branches \
+             WHERE ?1 IS NULL OR project = ?1",
         )?;
         let rows = statement.query_map(params![project], |row| {
-            Ok((
-                row.get::<_, Option<String>>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?;
         for row in rows {
-            if let (Some(project), Some(name), Some(branch)) = row? {
-                branches.insert((project, name), (branch, false));
-            }
+            let (project, name, branch) = row?;
+            branches.insert((project, name), (branch, false));
         }
         let mut statement = self.connection.prepare_cached(
             "SELECT project, name, branch FROM workspaces WHERE ?1 IS NULL OR project = ?1",
@@ -6763,12 +6797,44 @@ fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Even
         params![at, name, text],
         |row| row.get(0),
     )?;
+    kept_beside(connection, seq, at, name, &data)?;
     Ok(Event {
         seq,
         at,
         name: name.to_owned(),
         data,
     })
+}
+
+/// What an event leaves in a table of its own, for a reader that reads no payload
+/// (`usage.stats`): a tool call refused or failed, a workspace's branch.
+fn kept_beside(connection: &Connection, seq: u64, at: u64, name: &str, data: &Value) -> Result<()> {
+    match name {
+        "agent.tool_served" => {
+            if let Some(outcome @ ("refused" | "failed")) = data["outcome"].as_str() {
+                connection.execute(
+                    "INSERT INTO unserved_calls (seq, at, agent, outcome) VALUES (?1, ?2, ?3, ?4)",
+                    params![seq, at, data["agent"].as_str(), outcome],
+                )?;
+            }
+        }
+        "workspace.created" | "workspace.changed" => {
+            if let (Some(project), Some(workspace), Some(branch)) = (
+                data["project"].as_str(),
+                data["workspace"].as_str(),
+                data["branch"].as_str(),
+            ) {
+                connection.execute(
+                    "INSERT INTO workspace_branches (project, workspace, branch) \
+                     VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (project, workspace) DO UPDATE SET branch = ?3",
+                    params![project, workspace, branch],
+                )?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn append_agent_event(
@@ -7437,6 +7503,74 @@ mod tests {
             .collect()
     }
 
+    /// #1745: a store written before `usage.stats` kept its refused and failed calls and the
+    /// workspaces' branches beside the events finds them there once migrated, the last branch of
+    /// a removed workspace included.
+    #[test]
+    fn a_store_from_before_keeps_its_unserved_calls_and_branches_beside_the_events() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("CREATE TABLE unserved_calls"))
+            .unwrap();
+        let transaction = connection.transaction().unwrap();
+        for migration in &MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction
+            .execute_batch(
+                r#"INSERT INTO events (at, name, data) VALUES
+                 (10, 'agent.tool_served', '{"agent": "a1", "outcome": "refused"}'),
+                 (20, 'agent.tool_served', '{"agent": "a1", "outcome": "ok"}'),
+                 (30, 'agent.tool_served', '{"agent": "a1", "outcome": "failed"}'),
+                 (40, 'workspace.created',
+                  '{"project": "app", "workspace": "login", "branch": "feat/login"}'),
+                 (50, 'workspace.changed',
+                  '{"project": "app", "workspace": "login", "branch": "feat/login-2"}'),
+                 (60, 'workspace.changed', '{"project": "app", "workspace": "login"}');"#,
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+
+        let store = Store::prepare(connection, || {}).unwrap();
+
+        let mut calls = store.unserved_calls_between(None, 0, 100).unwrap();
+        calls.sort();
+        assert_eq!(calls, [(10, "refused".into()), (30, "failed".into())]);
+        let branches = store.workspace_branches(Some("app")).unwrap();
+        assert_eq!(
+            branches.get(&("app".into(), "login".into())),
+            Some(&("feat/login-2".into(), false))
+        );
+        // Kept as the events are written from then on.
+        store
+            .append_event(
+                "agent.tool_served",
+                json!({"agent": "a1", "outcome": "failed"}),
+            )
+            .unwrap();
+        store
+            .append_event(
+                "workspace.changed",
+                json!({"project": "app", "workspace": "login", "branch": "feat/login-3"}),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .unserved_calls_between(None, 0, i64::MAX as u64)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            store.workspace_branches(None).unwrap()[&("app".into(), "login".into())].0,
+            "feat/login-3"
+        );
+    }
+
     #[test]
     fn the_reads_of_events_by_name_use_an_index() {
         let mut store = Store::open_in_memory().unwrap();
@@ -7444,15 +7578,13 @@ mod tests {
             store.events_named(&["vault.asked", "vault.ask_joined"], 0)?;
             store.events_named(&["agent.reported"], 1_000)?;
             store.last_event_named("provider.judge_changed")?;
-            store.workspace_branches(None)?;
-            store.workspace_branches(Some("app"))?;
             Ok(())
         });
         let of_the_log: Vec<_> = plans
             .iter()
             .filter(|plan| plan.contains("FROM events"))
             .collect();
-        assert_eq!(of_the_log.len(), 5, "{plans:#?}");
+        assert_eq!(of_the_log.len(), 3, "{plans:#?}");
         for plan in of_the_log {
             assert!(plan.contains("USING INDEX events_by_name"), "{plan}");
         }

@@ -539,45 +539,27 @@ fn the_reads_of_an_agent_s_events_by_name_use_an_index() {
     }
 }
 
+/// `usage.stats` (#1745): the workspaces' branches and the refused and failed calls of a period
+/// are read from tables of their own, by index, never from the events' payloads.
 #[test]
-fn workspace_branches_reads_no_json_from_the_whole_log() {
+fn usage_stats_reads_no_event_payload() {
     let mut store = Store::open_in_memory().unwrap();
     let plans = plans_of(&mut store, |store| {
         store.workspace_branches(None)?;
         store.workspace_branches(Some("app"))?;
-        Ok(())
-    });
-    let of_events: Vec<_> = plans
-        .into_iter()
-        .filter(|(sql, _)| sql.contains("FROM events"))
-        .collect();
-    assert_indexed(&of_events, 2);
-    for (sql, plan) in &of_events {
-        assert!(plan.contains("events_by_name"), "{sql}\n{plan}");
-    }
-}
-
-/// The refused and failed calls of a period are found by their name and their time, not by
-/// reading every call ever served.
-#[test]
-fn the_calls_of_a_period_are_read_by_name_and_time() {
-    let mut store = Store::open_in_memory().unwrap();
-    let plans = plans_of(&mut store, |store| {
         store.unserved_calls_between(None, 1, 2)?;
         store.unserved_calls_between(Some("app"), 1, 2)?;
         Ok(())
     });
-    let of_events: Vec<_> = plans
-        .into_iter()
-        .filter(|(sql, _)| sql.contains("FROM events"))
-        .collect();
-    assert_indexed(&of_events, 2);
-    for (sql, plan) in &of_events {
-        assert!(
-            plan.contains("events_by_name_at (name=? AND at>? AND at<?)"),
-            "{sql}\n{plan}"
-        );
+    for (sql, plan) in &plans {
+        assert!(!sql.contains("events"), "{sql}\n{plan}");
     }
+    let calls: Vec<_> = plans
+        .iter()
+        .filter(|(sql, _)| sql.contains("unserved_calls"))
+        .cloned()
+        .collect();
+    assert_indexed(&calls, 2);
 }
 
 #[test]
