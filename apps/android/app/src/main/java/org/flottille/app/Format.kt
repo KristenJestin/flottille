@@ -7,6 +7,9 @@ import java.util.Locale
 import org.flottille.core.Blocked
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
+import org.flottille.core.PhoneView
+import org.flottille.core.SessionRow
+import org.flottille.core.Subject
 
 private val clock = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -57,3 +60,21 @@ fun Blocked.waitLine(now: Long, zone: ZoneId): String {
 
 /** That a wait needs nothing of the user: `It comes back by itself when Maya answers.` */
 fun Blocked.comesBack(): String = "It comes back by itself when ${if (by.size == 1) "${who()} answers" else "they answer"}."
+
+/**
+ * What a session's row says on its first line, as the window's `first_line`: what it is about,
+ * unless the user named it or it [leads] other sessions, which keeps its own title; `null` then.
+ */
+fun SessionRow.aboutLine(leads: Boolean): Subject? = subject?.takeUnless { renamed || leads }
+
+/**
+ * The words that name a session outside its row, its page's header and a card of Needs you, as
+ * the window's `header_line` (#1661): its row's first line, but its own title when it holds nothing.
+ */
+fun SessionRow.headerLine(leads: Boolean): String = aboutLine(leads)?.takeUnless { it.free }?.line ?: title
+
+/** Whether [session] leads any other session, on any machine. */
+fun PhoneView.leads(session: SessionRow): Boolean =
+    projects.any { project ->
+        project.sessions.any { it.pilot == session.agent && it.pilotMachine == session.machine && it.agent != session.agent }
+    }

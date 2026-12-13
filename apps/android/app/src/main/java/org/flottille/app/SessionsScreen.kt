@@ -75,7 +75,6 @@ import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Space
-import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
@@ -470,10 +469,12 @@ private fun SessionLine(
     // A folded pilot shows the most urgent of its own state and its led sessions'.
     val mark = if (pilot && !line.open) strongest(listOf(session.mark()) + line.leads.map { it.mark() }) else session.mark()
     // The row says what the session is about, as the window's (#1450); a title the user gave
-    // keeps the first line.
-    val said = session.subject?.takeUnless { session.renamed }
+    // keeps the first line, and so does a pilot that leads, whose second line sums them up.
+    val said = session.aboutLine(leads = pilot)
     val first = FirstLine(said?.line ?: session.title.ifEmpty { "Untitled session" }, said?.free == true)
-    val key = session.subject?.key.orEmpty()
+    // The key never goes on the first line, where it would push the words (#1513): it is the
+    // mono word of the second line, as the window's; a pilot that leads has none.
+    val key = session.subject?.key.orEmpty().takeUnless { pilot }.orEmpty()
     val id = "${session.machine}:${session.agent}"
     val connector = palette.line2
     val indent: Dp = if (line.led) 40.dp else 0.dp
@@ -518,42 +519,38 @@ private fun SessionLine(
                     size = 22.dp,
                     said = "${session.machine}, $on",
                 )
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    KeyOnFirstLine(if (session.renamed) "" else key, tag = "key:$id")
-                    // The line that changes fades to the new one, its ink with it.
-                    Crossfade(first, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "row words") {
-                        BasicText(
-                            it.words,
-                            Modifier.testTag("about:$id"),
-                            style = Type.Body.copy(
-                                color = if (it.faint) palette.faint else palette.text,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                // The line that changes fades to the new one, its ink with it.
+                Crossfade(first, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "row words") {
+                    BasicText(
+                        it.words,
+                        Modifier.testTag("about:$id"),
+                        style = Type.Body.copy(
+                            color = if (it.faint) palette.faint else palette.text,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Crossfade(mark, animationSpec = Motion.spec(Motion.HOVER), label = "row mark") { shown ->
                     MarkView(shown, said = said(shown, view, session, line.leads), tag = "mark:${session.machine}:${session.agent}", ago = ago(session.last, now))
                 }
                 if (pilot) FoldButton(session, line.open, onFold)
             }
-            // The second line: a renamed session's key, then the launcher's count, or, for any
-            // blocked row, pilot or not, whom it waits on alone, as the window's. It unfolds
-            // when a first of them comes.
-            val beside = if (session.renamed) key else ""
+            // The second line: the key of what it is about, then the launcher's count, or, for
+            // any blocked row, pilot or not, whom it waits on, as the window's. It unfolds when a
+            // first of them comes.
             val waits = session.blocked?.line()
             var shownWaits by remember { mutableStateOf(waits.orEmpty()) }
             if (waits != null) shownWaits = waits
             AnimatedVisibility(
-                beside.isNotEmpty() || pilot || waits != null,
+                key.isNotEmpty() || pilot || waits != null,
                 enter = fadeIn(Motion.spec(Motion.PANEL)) + expandVertically(Motion.spec(Motion.PANEL)),
                 exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    KeyOnSecondLine(beside, tag = "key:$id")
+                    KeyOnSecondLine(key, tag = "key:$id")
                     // The count gives way to the wait, and comes back when it ends: both fade.
                     AnimatedVisibility(
                         pilot && waits == null,
@@ -601,13 +598,7 @@ private fun KeyMotion(key: String, content: @Composable (String) -> Unit) {
     ) { if (it.isNotEmpty()) content(it) }
 }
 
-/** The key as a chip before the words, the gap after it with it; no higher than they are. */
-@Composable
-private fun KeyOnFirstLine(key: String, tag: String) = KeyMotion(key) {
-    Tag(it, Modifier.padding(end = 6.dp).testTag(tag), vertical = 0.dp)
-}
-
-/** The key of a renamed session, a mono word before what else its second line says. */
+/** The key of what a session is about, a mono word before what else its second line says. */
 @Composable
 private fun KeyOnSecondLine(key: String, tag: String) = KeyMotion(key) {
     Label(
