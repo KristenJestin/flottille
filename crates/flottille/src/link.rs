@@ -935,7 +935,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots) = tokio::task::spawn_blocking(move || {
+        let (offers, sessions, projects, pilots) = crate::timings::spawn_blocking(move || {
             let listed = remote.listed().ok();
             // A store that cannot be read says nothing this round: the sessions and their pilots
             // stay as last said, never an empty list that makes every machine forget them.
@@ -1633,7 +1633,7 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
             Message::Machine(MachineMessage::Capabilities(offers)) => {
                 // The list is checked, its signatures too: away from the tasks that take links.
                 let (taking, key, offers) = (remote.clone(), link.peer(), offers.clone());
-                let answer = tokio::task::spawn_blocking(move || {
+                let answer = crate::timings::spawn_blocking(move || {
                     taking.took_offers(&key, generation, offers)
                 })
                 .await
@@ -1646,7 +1646,7 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
             Message::Machine(MachineMessage::Sessions(list)) => {
                 // The list is checked, the store written: away from the tasks that take links.
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
-                let answer = tokio::task::spawn_blocking(move || {
+                let answer = crate::timings::spawn_blocking(move || {
                     taking.took_sessions(&key, generation, list)
                 })
                 .await
@@ -1658,7 +1658,7 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
             }
             Message::Machine(MachineMessage::Projects(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
-                let answer = tokio::task::spawn_blocking(move || {
+                let answer = crate::timings::spawn_blocking(move || {
                     taking.took_projects(&key, generation, list)
                 })
                 .await
@@ -1670,10 +1670,11 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
             }
             Message::Machine(MachineMessage::Pilots(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
-                let answer =
-                    tokio::task::spawn_blocking(move || taking.took_pilots(&key, generation, list))
-                        .await
-                        .unwrap_or_else(|_| Err("the pilots could not be taken".to_owned()));
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_pilots(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the pilots could not be taken".to_owned()));
                 if let Err(why) = &answer {
                     eprintln!("flottille daemon: the pilots {name} lists were not kept: {why}");
                 }
@@ -1940,7 +1941,7 @@ impl Remote {
             return Err(Refused::Now("the daemon is stopping".to_owned()));
         };
         let checking = (self.clone(), request.clone());
-        let (member, agent) = tokio::task::spawn_blocking(move || {
+        let (member, agent) = crate::timings::spawn_blocking(move || {
             let (remote, request) = checking;
             let (members, name) = remote.listed().map_err(Refused::Now)?;
             if members.get(&request.signed.device).is_none() {
@@ -2569,7 +2570,7 @@ impl Remote {
     /// cannot be checked says no.
     pub(crate) async fn still_member(self: &Arc<Self>, key: &PublicKey) -> bool {
         let (remote, key) = (self.clone(), *key);
-        tokio::task::spawn_blocking(move || {
+        crate::timings::spawn_blocking(move || {
             remote
                 .listed()
                 .is_ok_and(|(members, _)| members.members().iter().any(|member| member.key == key))
@@ -3123,7 +3124,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
     // Read from this machine's store alone: a ghost opens while its machine, or the link, is off.
     if method == "remote.ghost" {
         let params = if params.is_null() { json!({}) } else { params };
-        return tokio::task::spawn_blocking(move || crate::ghost::read(&daemon, params))
+        return crate::timings::spawn_blocking(move || crate::ghost::read(&daemon, params))
             .await
             .map_err(|_| {
                 Failure::new(
@@ -3138,7 +3139,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         "remote.machines" => {
             let project = params["project"].as_str().map(str::to_owned);
             let agent = params["agent"].as_str().map(str::to_owned);
-            tokio::task::spawn_blocking(move || {
+            crate::timings::spawn_blocking(move || {
                 remote.machines(project.as_deref(), agent.as_deref())
             })
             .await
@@ -3153,7 +3154,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             .map_err(|why| Failure::new(flottille_protocol::code::UNAVAILABLE, why)),
         "remote.sessions" => {
             let (reading, daemon) = (remote.clone(), daemon.clone());
-            tokio::task::spawn_blocking(move || reading.lists(&daemon))
+            crate::timings::spawn_blocking(move || reading.lists(&daemon))
                 .await
                 .map_err(|_| {
                     Failure::new(
@@ -3166,7 +3167,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         "remote.close" => {
             let request: flottille_link::Request = param(&params, "request")?;
             let keeping = (remote.clone(), daemon.clone());
-            tokio::task::spawn_blocking(move || {
+            crate::timings::spawn_blocking(move || {
                 let (remote, daemon) = keeping;
                 remote.keep_close(&daemon, request)
             })

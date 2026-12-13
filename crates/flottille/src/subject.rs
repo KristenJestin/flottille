@@ -308,7 +308,7 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     };
     {
         let daemon = daemon.clone();
-        let _ = tokio::task::spawn_blocking(move || every_live(&daemon, |_| true)).await;
+        let _ = crate::timings::spawn_blocking(move || every_live(&daemon, |_| true)).await;
     }
     loop {
         // A lagged bus dropped events it cannot say: every live session is refreshed.
@@ -335,7 +335,7 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
             }
         }
         let daemon = daemon.clone();
-        let _ = tokio::task::spawn_blocking(move || settle(&daemon, &burst, lagged)).await;
+        let _ = crate::timings::spawn_blocking(move || settle(&daemon, &burst, lagged)).await;
     }
 }
 

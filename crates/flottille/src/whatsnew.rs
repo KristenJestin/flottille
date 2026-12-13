@@ -422,7 +422,7 @@ fn changed(daemon: &Daemon) {
 
 /// The notes of the versions from `since` to this build, off the daemon's workers.
 async fn read_notes(since: String) -> Result<Vec<Value>, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::timings::spawn_blocking(move || {
         let since = Version::parse(&since).map_err(|error| format!("{since}: {error}"))?;
         let this = Version::parse(update::VERSION).map_err(|error| error.to_string())?;
         update::notes_between(&since, &this).map_err(|error| error.to_string())

@@ -288,7 +288,7 @@ async fn copied_by_setup(workspace: &Workspace, place: &str) -> HashSet<PathBuf>
         .collect();
     let source = main_checkout(&workspace.project_folder, place);
     let target = workspace.folder_of(place);
-    tokio::task::spawn_blocking(move || {
+    crate::timings::spawn_blocking(move || {
         let mut same = HashSet::new();
         for globs in copies {
             for relative in copy_sources(&source, &globs).unwrap_or_default() {
@@ -1956,7 +1956,7 @@ async fn guard_step(
 async fn blocking(
     work: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(work)
+    crate::timings::spawn_blocking(work)
         .await
         .unwrap_or_else(|error| Err(format!("the step stopped: {error}")))
 }
@@ -2350,7 +2350,7 @@ async fn resume_held(
     workspace: &Workspace,
 ) -> Result<(Workspace, Value), Failure> {
     let checked = workspace.clone();
-    let redone = tokio::task::spawn_blocking(move || done_but_missing(&checked))
+    let redone = crate::timings::spawn_blocking(move || done_but_missing(&checked))
         .await
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
     let resumed = reset(daemon, workspace, redone)?;
@@ -2651,7 +2651,7 @@ pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
             }
             files.push(dir.join(path));
         }
-        let contents = tokio::task::spawn_blocking(move || {
+        let contents = crate::timings::spawn_blocking(move || {
             files
                 .iter()
                 .map(|file| match std::fs::symlink_metadata(file) {
@@ -2686,7 +2686,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
     let mut problems = {
         let made: Vec<PathBuf> = made.iter().map(|r| workspace.folder_of(&r.path)).collect();
         let workspace = workspace.clone();
-        tokio::task::spawn_blocking(move || outside_worktrees(&workspace, &made))
+        crate::timings::spawn_blocking(move || outside_worktrees(&workspace, &made))
             .await
             .map_err(|error| Failure::new("unavailable", error.to_string()))?
             .map_err(Failure::refused)?

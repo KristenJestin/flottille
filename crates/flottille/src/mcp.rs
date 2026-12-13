@@ -3231,7 +3231,7 @@ pub async fn judged_off(
         }
         judged
     };
-    match tokio::task::spawn_blocking(judging).await {
+    match crate::timings::spawn_blocking(judging).await {
         Ok(judged) => judged,
         Err(error) => match error.try_into_panic() {
             Ok(panic) => std::panic::resume_unwind(panic),
@@ -4093,7 +4093,7 @@ async fn performed_once(
             // The file tools read and write the disk: off the daemon's thread.
             let (daemon, grant, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
             let call = call.map(str::to_owned);
-            let done = tokio::task::spawn_blocking(move || {
+            let done = crate::timings::spawn_blocking(move || {
                 with_pictures_blocking(|| {
                     let cx = Context {
                         daemon: &daemon,

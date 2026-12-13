@@ -1006,7 +1006,7 @@ async fn answering(vault: &Path) -> Vec<u32> {
     let Some(sockets) = sockets_in(vault) else {
         return Vec::new();
     };
-    tokio::task::spawn_blocking(move || {
+    crate::timings::spawn_blocking(move || {
         // A crashed browser's socket file stays in the kept socket folders: nobody listens, so it
         // is not outside, and counting it would block every login.
         network::swept(&sockets);
@@ -1319,7 +1319,7 @@ pub(super) async fn sessions(vault: &Path) -> Vec<String> {
         return Vec::new();
     };
     // Each socket is connected to, which blocks: on a thread of its own.
-    tokio::task::spawn_blocking(move || network::sessions(&sockets))
+    crate::timings::spawn_blocking(move || network::sessions(&sockets))
         .await
         .unwrap_or_default()
 }
@@ -1329,7 +1329,7 @@ pub(super) async fn session_states(vault: &Path) -> Vec<(String, network::Sessio
     let Some(sockets) = sockets_in(vault) else {
         return Vec::new();
     };
-    tokio::task::spawn_blocking(move || network::session_states(&sockets))
+    crate::timings::spawn_blocking(move || network::session_states(&sockets))
         .await
         .unwrap_or_default()
 }
