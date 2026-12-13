@@ -1681,18 +1681,16 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
 }
 
 fn status(daemon: &Daemon) -> flottille_core::Result<Value> {
-    use flottille_core::agent::AgentState;
-    let agents = daemon.read(Store::agents)?;
-    let count = |states: &[AgentState]| agents.iter().filter(|a| states.contains(&a.state)).count();
+    let (running, failed) = daemon.read(Store::running_and_failed)?;
     Ok(json!({
         "version": VERSION,
         "protocol": PROTOCOL,
         "pid": std::process::id(),
         "uptime_s": daemon.started.elapsed().as_secs(),
         "agents": {
-            "running": count(&[AgentState::Starting, AgentState::Working]),
+            "running": running,
             "waiting_for_user": approvals::waiting_for_user(daemon)?,
-            "failed": count(&[AgentState::Failed]),
+            "failed": failed,
         },
         "sandbox": crate::mounts::sandbox(),
     }))
@@ -2011,5 +2009,70 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(stored_texts(&daemon, "a"), ["the last word"]);
+    }
+
+    /// `daemon.status` (#1745), which the window asks every 15 s: 1,000 ended agents beside the
+    /// live ones, a request the user holds and roots asking the user, all counted in a bounded
+    /// number of store accesses, not one or more per agent, request or question.
+    #[test]
+    fn daemon_status_makes_a_bounded_number_of_store_calls_with_1000_ended_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path(), false);
+        daemon
+            .write(|store| {
+                let mut add =
+                    |agent: Agent| store.create_agent(&agent, ("agent.created", json!({})));
+                for n in 0..1_000 {
+                    add(Agent {
+                        state: AgentState::Ended,
+                        ..an_agent(&format!("e{n:04}"))
+                    })?;
+                }
+                add(Agent {
+                    state: AgentState::Failed,
+                    ..an_agent("f")
+                })?;
+                for id in ["w1", "w2", "w3"] {
+                    add(Agent {
+                        state: AgentState::Idle,
+                        waiting_on_answer: true,
+                        ..an_agent(id)
+                    })?;
+                }
+                // A led root whose question went to its pilot: no wait of the user's.
+                add(Agent {
+                    state: AgentState::Idle,
+                    waiting_on_answer: true,
+                    ..an_agent("p")
+                })?;
+                add(Agent {
+                    state: AgentState::Working,
+                    ..an_agent("r")
+                })?;
+                add(Agent {
+                    state: AgentState::Working,
+                    role: "worker".into(),
+                    parent: Some("r".into()),
+                    depth: 1,
+                    ..an_agent("c")
+                })?;
+                store.append_agent_event("p", "agent.asked", json!({"to": "pilot"}), false)?;
+                store.ask(&approvals::tests::a_first_message("c", "w1", "toolu_01"))?;
+                Ok(((), None::<Event>))
+            })
+            .unwrap();
+
+        let began = std::time::Instant::now();
+        let (status, accesses) =
+            crate::tree::tests::store_accesses(&daemon, || status(&daemon).unwrap());
+        println!(
+            "daemon.status: {accesses} store accesses, {:.1} ms",
+            began.elapsed().as_secs_f64() * 1000.0
+        );
+        assert_eq!(
+            status["agents"],
+            json!({"running": 3, "waiting_for_user": 4, "failed": 1})
+        );
+        assert!(accesses <= 2, "{accesses} store accesses");
     }
 }

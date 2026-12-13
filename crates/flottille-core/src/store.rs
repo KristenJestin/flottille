@@ -2065,6 +2065,17 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// How many agents of this machine are starting or working, and how many failed: counted,
+    /// no agent read (`daemon.status`).
+    pub fn running_and_failed(&self) -> Result<(u64, u64)> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FILTER (WHERE state IN ('starting', 'working')), \
+             count(*) FILTER (WHERE state = 'failed') FROM agents WHERE id NOT LIKE '%@%'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     pub fn live_agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
