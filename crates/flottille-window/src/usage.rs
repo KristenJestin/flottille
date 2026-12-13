@@ -68,6 +68,8 @@ pub enum Then {
 struct Part {
     weighted: f64,
     cache_read_share: Option<f64>,
+    /// None of its prompts was long enough to cache.
+    too_short: bool,
     /// A session's title.
     title: Option<String>,
     /// The part that sums the sessions past the costliest: how many.
@@ -335,6 +337,7 @@ impl UsageSection {
                     Part {
                         weighted: group["weighted"].as_f64().unwrap_or_default(),
                         cache_read_share: group["cache_read_share"].as_f64(),
+                        too_short: group["too_short_to_cache"] == true,
                         title: group["title"].as_str().map(str::to_owned),
                         others,
                     },
@@ -417,6 +420,7 @@ impl UsageSection {
             };
             let line = match by {
                 "purpose" => format!("{:.0}% of the total", share * 100.0),
+                _ if part.too_short => TOO_SHORT.to_owned(),
                 _ => share_line(part.cache_read_share),
             };
             let mut row = ListRow::new(ElementId::Name(id.clone().into()), name)
@@ -677,6 +681,10 @@ fn review_line(reviews: &Value) -> String {
 pub fn tokens(weighted: f64) -> String {
     crate::settings::grouped(weighted.max(0.0).round() as usize)
 }
+
+/// Said of a part whose prompts were all too short to cache, rather than a 0 % that reads as a
+/// fault (`docs/usage.md`, "The small model and the cache").
+const TOO_SHORT: &str = "No cache reads: its prompts are too short to cache";
 
 fn share_line(share: Option<f64>) -> String {
     match share {

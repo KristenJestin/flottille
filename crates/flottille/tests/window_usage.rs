@@ -489,3 +489,36 @@ fn the_usage_tab_counts_refused_calls_per_week(cx: &mut TestAppContext) {
         "the newest week is not first"
     );
 }
+
+#[gpui_kit::test]
+fn the_usage_page_explains_a_model_whose_prompts_are_too_short_to_cache(cx: &mut TestAppContext) {
+    let user = user();
+    // The small model's turns wrote nothing to the cache and read nothing: every prompt of it was
+    // shorter than what its provider caches.
+    turn(&user, Some("login"), "haiku", 300, 0);
+    turn(&user, Some("login"), "haiku", 200, 0);
+    turn(&user, Some("login"), "fable", 500, 1000);
+    let said = stats(&user);
+    let part = |key: &str| {
+        said["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["key"] == key)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(part("haiku")["too_short_to_cache"], true, "{said}");
+    assert_eq!(part("fable")["too_short_to_cache"], false, "{said}");
+
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-model-haiku-line").as_deref(),
+        Some("No cache reads: its prompts are too short to cache")
+    );
+    assert_eq!(
+        label(cx, "usage-model-fable-line").as_deref(),
+        Some("Cache reads 17%")
+    );
+}
