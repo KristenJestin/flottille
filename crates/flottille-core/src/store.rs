@@ -1204,6 +1204,11 @@ const MIGRATIONS: &[&str] = &[
     -- The user's group a vault entry is listed under (#1762): free text, NULL for none.
     ALTER TABLE vault_entries ADD COLUMN entry_group TEXT;
 ",
+    "
+    -- A workspace's teardown as the project's was when it was made (#1841), as JSON: run, as
+    -- chosen, when it is removed. A workspace made before has none.
+    ALTER TABLE workspaces ADD COLUMN teardown TEXT NOT NULL DEFAULT '[]';
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -1539,7 +1544,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let inserted = transaction.execute(
             "INSERT INTO workspaces (project, name, branch, folder, project_folder, created_at, \
-             variables, repositories, ticket) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             variables, repositories, ticket, teardown) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 workspace.project,
                 workspace.name,
@@ -1550,6 +1556,7 @@ impl Store {
                 serde_json::to_string(&workspace.variables)?,
                 serde_json::to_string(&workspace.repositories)?,
                 workspace.ticket,
+                serde_json::to_string(&workspace.teardown)?,
             ],
         );
         match inserted {
@@ -1617,9 +1624,10 @@ impl Store {
             variables,
             repositories,
             ticket,
+            teardown,
         ) = self.connection.query_row(
             "SELECT project, name, branch, folder, project_folder, created_at, variables, \
-             repositories, ticket FROM workspaces WHERE id = ?1",
+             repositories, ticket, teardown FROM workspaces WHERE id = ?1",
             params![id],
             |row| {
                 Ok((
@@ -1632,6 +1640,7 @@ impl Store {
                     row.get::<_, String>(6)?,
                     row.get::<_, String>(7)?,
                     row.get::<_, Option<String>>(8)?,
+                    row.get::<_, String>(9)?,
                 ))
             },
         )?;
@@ -1695,6 +1704,7 @@ impl Store {
             variables: serde_json::from_str(&variables)?,
             repositories: serde_json::from_str(&repositories)?,
             steps,
+            teardown: serde_json::from_str(&teardown)?,
             ticket,
         })
     }
@@ -2071,6 +2081,16 @@ impl Store {
              AND id NOT LIKE '%@%' ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The agents of `ids` that are this machine's, the oldest first, in one query.
+    pub fn agents_of(&self, ids: &[String]) -> Result<Vec<Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT value FROM json_each(?1)) \
+             AND id NOT LIKE '%@%' ORDER BY created_at, id"
+        ))?;
+        let rows = statement.query_map(params![serde_json::to_string(ids)?], agent_row)?;
         rows.map(|row| row?).collect()
     }
 
@@ -5527,6 +5547,17 @@ impl Store {
         self.turn_usage_where("1", params![])
     }
 
+    /// The models of each agent of `provider`, as its turns recorded them: what an alias it
+    /// recorded stood for is read from them (`docs/usage.md`, "The model").
+    pub fn turn_models(&self, provider: &str) -> Result<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT DISTINCT agent, model FROM turn_usage \
+             WHERE provider = ?1 AND model IS NOT NULL",
+        )?;
+        let rows = statement.query_map([provider], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The rows of the turns that started in `[since, until)`, of `project` or of every project,
     /// in the order they were recorded.
     pub fn turn_usage_between(
@@ -7804,6 +7835,7 @@ mod tests {
                     duration_ms: None,
                 },
             ],
+            teardown: Vec::new(),
             ticket: None,
         }
     }

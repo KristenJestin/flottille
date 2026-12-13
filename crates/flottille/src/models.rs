@@ -185,7 +185,7 @@ fn report(daemon: &Daemon, provider: &'static Provider, outcome: Result<usize, S
 async fn read(daemon: &Arc<Daemon>, provider: &'static Provider) -> Result<usize, String> {
     let before = state_of(daemon, provider);
     let paths = daemon.paths.clone();
-    tokio::task::spawn_blocking(move || providers::startable(&paths, provider))
+    crate::timings::spawn_blocking(move || providers::startable(&paths, provider))
         .await
         .map_err(|e| e.to_string())??;
     let options = if provider.name == crate::codex::PROVIDER.name
@@ -196,7 +196,7 @@ async fn read(daemon: &Arc<Daemon>, provider: &'static Provider) -> Result<usize
         // Codex's own folders, and the user's login linked in them, as for a session.
         (provider.env)(&paths, &agent)?;
         let program = providers::find_program("codex").ok_or("`codex` is not on PATH")?;
-        tokio::task::spawn_blocking(move || {
+        crate::timings::spawn_blocking(move || {
             crate::codex_bridge::list_models(&program, &paths, LIMIT)
         })
         .await

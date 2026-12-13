@@ -326,7 +326,7 @@ pub(super) async fn remove(folder: &Path, place: &Path) {
     .await
     .is_ok();
     let gone = place.to_owned();
-    let _ = tokio::task::spawn_blocking(move || {
+    let _ = crate::timings::spawn_blocking(move || {
         let _ = std::fs::remove_dir_all(gone);
         if !removed && let Some(registration) = registration {
             let _ = std::fs::remove_dir_all(registration);

@@ -578,7 +578,7 @@ pub struct Judged {
 
 /// Judges a push from the repository at `folder`, the files as they are now.
 pub async fn judged(folder: &Path) -> Judged {
-    let unlent = tokio::task::spawn_blocking(unlent)
+    let unlent = crate::timings::spawn_blocking(unlent)
         .await
         .unwrap_or_else(|_| Some("the judgement of what ssh reads failed".into()));
     let ssh = match unlent {

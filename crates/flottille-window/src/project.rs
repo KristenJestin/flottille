@@ -93,6 +93,8 @@ pub struct PlaceData {
     pub total_ms: Option<u64>,
     pub made: Vec<crate::model::SetupLine>,
     pub sessions: Vec<SessionLine>,
+    /// Its teardown steps, which its removal's confirmation offers; none for `main`.
+    pub teardown: Vec<crate::teardown::TeardownBox>,
 }
 
 /// What the page shows of its project, as the shell's read gives it: the places in the order

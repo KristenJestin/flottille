@@ -158,6 +158,18 @@ pub fn measuring() -> bool {
     MEASURE.try_with(|_| ()).is_ok()
 }
 
+/// `serve` on a blocking thread, what it spends added to the request being served: the measure is
+/// a task's, which `tokio::task::spawn_blocking` alone leaves behind (#1742).
+pub fn spawn_blocking<T: Send + 'static>(
+    serve: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let measure = MEASURE.try_with(Arc::clone).ok();
+    tokio::task::spawn_blocking(move || match measure {
+        Some(measure) => MEASURE.sync_scope(measure, serve),
+        None => serve(),
+    })
+}
+
 /// `future`, its time added to `part` of the request being served.
 pub async fn waiting<F: Future>(part: Part, future: F) -> F::Output {
     if !measuring() {

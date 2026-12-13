@@ -326,7 +326,7 @@ impl ServerHandler for Pilot {
         let paths = self.paths.clone();
         let name = request.name.to_string();
         // The socket is the command line's blocking client: off the reactor.
-        let outcome = tokio::task::spawn_blocking(move || play(&paths, &name, args))
+        let outcome = crate::timings::spawn_blocking(move || play(&paths, &name, args))
             .await
             .unwrap_or_else(|error| Outcome::Failed(error.to_string()));
         let (text, error) = shown(outcome);

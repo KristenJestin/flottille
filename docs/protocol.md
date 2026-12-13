@@ -2210,8 +2210,11 @@ answered as it is, both counts 0. `refused` while it is being prepared or remove
 
 #### `workspace.remove`
 
-`{"project", "name"}`. `{"removed": "<name>", "project": "<project>", "branch": "<branch>",
-"branches": [{"repository", "deleted", "why"}]}` once its worktrees, its folder and its record are
+`{"project", "name", "steps"?}`. `steps`, the labels of the workspace's teardown steps to run
+(`docs/projects.md`, "The teardown"): those checked by default when left out, none when empty; a
+label it has no step for is `refused`, nothing touched, naming its steps. `{"removed": "<name>",
+"project": "<project>", "branch": "<branch>", "branches": [{"repository", "deleted", "why"}],
+"teardown": [{"label", "outcome", "output"?}]}` once its worktrees, its folder and its record are
 gone: `branches` says, for each repository that still had the workspace's local branch, whether it
 was deleted because its work landed and why (`"it has no commit of its own"`, `"its pull request
 #12 is merged"`), or why it is kept (`"its pull request #12 is open, not merged"`, `"the forge
@@ -2220,6 +2223,12 @@ cannot say whether it is merged: …"`); the remote branch is never deleted (`do
 not ended or a command run works in it (each named), or when a worktree holds a
 changed or untracked file or a commit on no remote, unless the forge says the branch's pull
 request merged it: the message names every one, and the branch that holds the commit.
+`teardown` says each step chosen, `done`, `skipped` (the workspace has none of its repositories)
+or `failed` with the end of its output (a step past its time
+limit is stopped and failed); a `block` step that fails refuses the removal instead, the workspace
+kept and its worktrees untouched, naming the step and its output, unless the removal discards work
+(`docs/workspaces.md`, "Removal"); so does what a step left in the workspace, checked again once
+the steps ran.
 
 ### The items methods
 
@@ -2449,25 +2458,32 @@ where they stand: a step keeps the comments above it, and moves with them. Each 
 does not have, `refused` for a step the file would refuse, `invalid-config` when the file's setup
 is not `[[setup]]` tables.
 
+Each method but `setup.list` takes `"teardown": true` to change the teardown instead, the
+`[[teardown]]` steps run when a workspace is removed (`docs/projects.md`, "The teardown"): a step
+is then `{label, checked?, run | task, repository? | for_each_repository?, time_limit?,
+on_failure?}`, its label one no other step has. Every answer is the list, `{project, steps,
+teardown}`, each teardown step with its `number`, `checked` and `on_failure` said.
+
 #### `setup.list`
 
 `{"project"}`.
 
 #### `setup.add`
 
-`{"project", "step", "at"?}`: `at` the number it takes, the last when left out.
+`{"project", "step", "at"?, "teardown"?}`: `at` the number it takes, the last when left out.
 
 #### `setup.edit`
 
-`{"project", "number", "step"}`: the step replaced, whole.
+`{"project", "number", "step", "teardown"?}`: the step replaced, whole.
 
 #### `setup.remove`
 
-`{"project", "number"}`.
+`{"project", "number", "teardown"?}`.
 
 #### `setup.move`
 
-`{"project", "number", "to"}`: the step takes number `to`, the others between moving by one.
+`{"project", "number", "to", "teardown"?}`: the step takes number `to`, the others between moving
+by one.
 
 ### The agent methods
 
@@ -3700,7 +3716,8 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
   "project": null, "since": 1793000000000, "until": 1795592000000, "by": "tuning",
   "weights": {"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0},
   "total": {"weighted": 1350.0, "input": 300, "output": 20, "cache_read": 1000,
-            "cache_write": 40, "missing": 0, "cache_read_share": 0.074},
+            "cache_write": 40, "missing": 0, "cache_read_share": 0.074,
+            "cache_hit": 0.746},
   "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
             "cost_per_merged_task": 1250.0},
   "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
@@ -3714,7 +3731,9 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
 
 `total` sums every turn, those in `main` included: `weighted`, the counts it is made of, `missing`
 (the rows that lacked one of them, counted 0) and `cache_read_share`, the part of `weighted` that
-was cache reads (`null` with nothing used). `tasks` counts the workspaces the turns were in by
+was cache reads (`null` with nothing used), and `cache_hit`, the part of the context (`input`,
+`cache_read` and `cache_write`) read from the cache (`null` with no context; `docs/usage.md`, "The
+cache"). `tasks` counts the workspaces the turns were in by
 outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
 cost of the finished ones and the cost per merged task (`null` when none was merged). `reviews`
 is the cost of a review (`docs/usage.md`, "The cost of a review"): the turns of `review`, their
@@ -3724,7 +3743,10 @@ the cost per merged task (`share_of_task`, `null` with none merged too); `effort
 its agents ran at, sorted. Each of `groups`, in the order of its `key` (an empty key is a model
 not said, no tuning on, or no effort; `unknown` an effort or a purpose a turn recorded before them
 does not say), has the same parts as `total` and its own `tasks`. Split by `purpose`, a key is one
-of `session`, `review`, `judge`, `compaction`, `routine` and `spec`. Split by `session`, the key is
+of `session`, `review`, `judge`, `compaction`, `routine` and `spec`. Split by `model`, a row of
+Claude recorded with an alias is counted under the model it stood for when its agent's rows say it, and
+a group of an alias whose model is not known has `"alias": true` (`docs/usage.md`, "The
+model"). Split by `session`, the key is
 the session's id, with its `title` (`null` when it has none); the groups come the costliest first,
 the first 20, and one last group with an empty key and `others`, how many sessions it sums, when
 there are more. Split by two, each group has `split`, its own groups by the second. `also`, `{}`
@@ -3800,9 +3822,11 @@ launched to last (a led session), at any depth, are of it (#1696).
 
 #### `approval.approve`
 
-`{"number", "discard"?}`. Allows the request, once: nothing it answers allows a later call.
+`{"number", "discard"?, "steps"?}`. Allows the request, once: nothing it answers allows a later call.
 `discard`, `true` for a workspace's removal only (`refused` for any other request), removes it
-even with what would be lost (`docs/workspaces.md`, "Removal"). Answered `{"request"}` once it
+even with what would be lost (`docs/workspaces.md`, "Removal"). `steps`, for a workspace's removal
+only, the labels of the teardown steps to run in place of those its card checked; a label the
+workspace has no step for is `refused` and the request still waits. Answered `{"request"}` once it
 is decided; the call is then checked again, performed in the background, and its answer stored for
 the agent (`approval.settled`), except a `connections` write, which the call waits for (the user's
 own Save does the same, up to 30 seconds for a server's tools) and whose answer then also says what

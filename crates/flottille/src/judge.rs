@@ -263,7 +263,7 @@ const REASON_CHARS: usize = 500;
 /// they chose none, or no provider fits. The files are read off the daemon's workers.
 pub async fn chosen(daemon: &Arc<Daemon>) -> Option<Judge> {
     let daemon = daemon.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::timings::spawn_blocking(move || {
         // A provider installed and signed in since the daemon started.
         chosen_or(
             &daemon.paths,
@@ -959,7 +959,7 @@ pub async fn one_turn(
     let provider = providers::get(model.provider)
         .ok_or_else(|| format!("there is no provider {}", model.provider))?;
     let paths = daemon.paths.clone();
-    tokio::task::spawn_blocking(move || providers::startable(&paths, provider))
+    crate::timings::spawn_blocking(move || providers::startable(&paths, provider))
         .await
         .map_err(|e| e.to_string())??;
     let name = folder;

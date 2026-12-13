@@ -37,6 +37,11 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 /// branch `app/login`, and an agent the user started there, its first turn ended: its id and MCP
 /// session.
 fn lead(user: &User) -> (String, Mcp) {
+    lead_with(user, &[])
+}
+
+/// `lead`, its project having the teardown steps `teardown` before its workspace is made.
+fn lead_with(user: &User, teardown: &[serde_json::Value]) -> (String, Mcp) {
     let repository = "api";
     let folder = user.path("work/app");
     let dir = match repository {
@@ -56,6 +61,13 @@ fn lead(user: &User) -> (String, Mcp) {
     user.git(&dir, &["push", "--quiet", "origin", "main"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
+    for step in teardown {
+        user.call(
+            "setup.add",
+            json!({"project": "app", "teardown": true, "step": step}),
+        )
+        .unwrap();
+    }
     let workspace = user
         .call(
             "workspace.create",
@@ -866,5 +878,147 @@ fn a_repository_s_name_stays_whole_beside_a_long_branch(cx: &mut TestAppContext)
     assert!(
         branch.right() <= line.right(),
         "the branch is cut, it never leaves the rail: {branch:?} in {line:?}"
+    );
+}
+
+fn checked(cx: &mut VisualTestContext, id: &str) -> bool {
+    cx.update(|window, _| window.find(id.to_owned()).selected()) == Some(true)
+}
+
+#[gpui_kit::test]
+fn the_removal_checks_each_teardown_step_at_its_default_and_unchecking_one_skips_it(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let record = user.path("record.txt");
+    let fake = user.path("tools/fake.sh");
+    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    std::fs::write(&fake, format!("echo \"$1\" >> {}\n", record.display())).unwrap();
+    let run = |word: &str| format!("sh {} {word}", fake.display());
+    let (lead, _) = lead_with(
+        &user,
+        &[
+            json!({"label": "Drop the database", "run": run("drop")}),
+            json!({"label": "Free the port", "run": run("port"), "checked": false}),
+        ],
+    );
+    let (shell, cx) = open_session(&user, &lead, cx);
+    ended(&user, &lead, &shell, cx);
+
+    cx.update(|window, cx| window.click("workspace-menu", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("remove-workspace", cx));
+    settle(cx);
+
+    // One box per step, with its label and its line, at its default.
+    assert_eq!(
+        labelled(cx, "rail-teardown-0").as_deref(),
+        Some("Drop the database")
+    );
+    assert!(checked(cx, "rail-teardown-0"));
+    assert_eq!(
+        labelled(cx, "rail-teardown-1").as_deref(),
+        Some("Free the port")
+    );
+    assert!(!checked(cx, "rail-teardown-1"));
+    assert!(present(cx, "rail-teardown-0-line"));
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "the boxes are still once they came in"
+    );
+
+    // The user unchecks the first and checks the second.
+    cx.update(|window, cx| window.click("rail-teardown-0", cx));
+    cx.update(|window, cx| window.click("rail-teardown-1", cx));
+    settle(cx);
+    assert!(!checked(cx, "rail-teardown-0"));
+    assert!(checked(cx, "rail-teardown-1"));
+    cx.update(|window, cx| window.click("rail-workspace-removal-action", cx));
+    until(&shell, cx, "the daemon removed it", |_| {
+        workspaces_of_app(&user) == 0
+    });
+
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap_or_default(),
+        "port\n",
+        "only the step left checked ran"
+    );
+}
+
+#[gpui_kit::test]
+fn a_teardown_step_that_failed_is_said_in_the_removal_s_toast(cx: &mut TestAppContext) {
+    let user = user();
+    let failing = user.path("tools/failing.sh");
+    std::fs::create_dir_all(failing.parent().unwrap()).unwrap();
+    std::fs::write(&failing, "echo 'cannot reach the database'\nexit 1\n").unwrap();
+    let (lead, _) = lead_with(
+        &user,
+        &[json!({"label": "Drop the database", "run": format!("sh {}", failing.display())})],
+    );
+    let (shell, cx) = open_session(&user, &lead, cx);
+    ended(&user, &lead, &shell, cx);
+
+    cx.update(|window, cx| window.click("workspace-menu", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("remove-workspace", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("rail-workspace-removal-action", cx));
+    until(&shell, cx, "a toast says the step failed", |cx| {
+        toast_lines(cx).iter().any(|line| {
+            line.starts_with("Workspace login removed, but a teardown step failed")
+                && line.contains("“Drop the database” failed: cannot reach the database")
+        })
+    });
+    assert_eq!(workspaces_of_app(&user), 0);
+}
+
+#[gpui_kit::test]
+fn an_agent_s_removal_card_checks_each_teardown_step_and_the_answer_runs_those_left_checked(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let record = user.path("record.txt");
+    let fake = user.path("tools/fake.sh");
+    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    std::fs::write(&fake, format!("echo \"$1\" >> {}\n", record.display())).unwrap();
+    let run = |word: &str| format!("sh {} {word}", fake.display());
+    let (lead, mcp) = lead_with(
+        &user,
+        &[
+            json!({"label": "Drop the database", "run": run("drop")}),
+            json!({"label": "Free the port", "run": run("port"), "checked": false}),
+        ],
+    );
+    let held = mcp.call("workspace", json!({"action": "remove"}));
+    let number: u64 = held
+        .text
+        .strip_prefix("Waiting for the user's approval, request #")
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("not held: {}", held.text));
+    let (shell, cx) = open_session(&user, &lead, cx);
+    let first = format!("approval-{number}-teardown-0");
+    let second = format!("approval-{number}-teardown-1");
+    until(&shell, cx, "the card's boxes", |cx| present(cx, &second));
+    settle(cx);
+
+    assert_eq!(labelled(cx, &first).as_deref(), Some("Drop the database"));
+    assert!(checked(cx, &first));
+    assert_eq!(labelled(cx, &second).as_deref(), Some("Free the port"));
+    assert!(!checked(cx, &second));
+
+    cx.update(|window, cx| window.click(first.clone(), cx));
+    settle(cx);
+    assert!(!checked(cx, &first), "its mark is the user's now");
+    cx.update(|window, cx| window.click(format!("allow-{number}"), cx));
+    until(&shell, cx, "the daemon removed it", |_| {
+        workspaces_of_app(&user) == 0
+    });
+
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap_or_default(),
+        "",
+        "the step unchecked on the card did not run"
     );
 }
