@@ -731,7 +731,11 @@ mode (a launcher, a login's place, a forbidden path) and what the project's neve
 read on the line with its values: a value never makes a line the gate would refuse or hold. Whether
 a run pushes, and is lent the user's credentials for it, is read on the declared line alone.
 Setting or changing a task's parameters is the user's word: an agent's `tasks` write that gives
-`params` is held for the user, as `check` and `read_only` are.
+`params` is held for the user, as `check` and `read_only` are, and so is a setup or a teardown step
+an agent writes with values, which then play at each new workspace without the gate; the steps a
+new workspace plays are judged with their values. Within those checks, a value that matches its
+pattern is bounded only by that pattern: a `.+` takes any path or any ref, so a pattern says what
+the user lets any run put there, as narrow as the task needs.
 
 `tasks {"action": "list"}` and `show` say each parameter with its bounds and where its value
 goes (`from: a string matching ^app(-[a-z0-9-]+)?$, as --from <value>, optional`). A setup or a
