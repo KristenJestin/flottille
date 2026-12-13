@@ -1330,6 +1330,11 @@ fn remote_children(
             flottille_core::store::LaunchFilter::Agents(&ids),
         )
     })?;
+    // A refused launch started nothing, as `across::remote_child` reads one agent's.
+    let launches = launches
+        .into_iter()
+        .filter(|launch| launch.state != "refused")
+        .collect();
     Ok(first_launches(launches)
         .into_iter()
         .filter(|(_, launch)| launch.kind == "child")
@@ -1594,15 +1599,25 @@ struct Addresses {
 /// remotes in, the remote's name and the repository's folder.
 type Asked = (Option<Stamp>, String, PathBuf);
 
-/// The stamp of the file the repository in `folder` keeps its remotes in: its `.git/config`, or
-/// the `.git` file of a worktree, which says where its own is.
+/// The stamp of the file the repository in `folder` keeps its remotes in: its `.git/config`; for a
+/// `.git` file (a worktree, a submodule), the `config` of the folder its `gitdir:` leads to, or of
+/// that folder's `commondir` (a worktree's main repository), else the `.git` file's own.
 fn git_config_stamp(folder: &Path) -> Option<Stamp> {
     let git = folder.join(".git");
     if git.is_dir() {
-        stamp(&git.join("config"))
-    } else {
-        stamp(&git)
+        return stamp(&git.join("config"));
     }
+    let gitdir = std::fs::read_to_string(&git)
+        .ok()
+        .and_then(|text| Some(folder.join(text.strip_prefix("gitdir:")?.trim())));
+    let Some(gitdir) = gitdir else {
+        return stamp(&git);
+    };
+    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(common) => gitdir.join(common.trim()),
+        Err(_) => gitdir,
+    };
+    stamp(&common.join("config"))
 }
 
 /// The address the remote `remote` of the repository in `folder` leads to, when it has one; never
@@ -1981,6 +1996,7 @@ impl Remote {
                     .map(|()| ((), None))
             })
             .map_err(|error| error.to_string())?;
+        self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
         Ok(json!({}))
     }
@@ -2020,6 +2036,7 @@ impl Remote {
                     .map(|()| ((), None))
             })
             .map_err(|error| error.to_string())?;
+        self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
         Ok(json!({}))
     }
@@ -2060,6 +2077,7 @@ impl Remote {
                     .map(|()| ((), None))
             })
             .map_err(|error| error.to_string())?;
+        self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
         Ok(json!({}))
     }
@@ -2174,6 +2192,20 @@ impl Remote {
             .filter_map(|member| member.machine.as_ref().map(hex_of))
             .collect();
         self.unlist_but(daemon, runners);
+    }
+
+    /// After a list or a ghost of the machine of key `key` was kept: when it is no runner by the
+    /// member list now, the list changed while it was kept, after a cut that may have missed it,
+    /// and the next `remote.sessions` cuts again.
+    pub(crate) fn kept_for(&self, key: &PublicKey) {
+        let runner = self.listed().is_ok_and(|(members, _)| {
+            members
+                .by_machine(key)
+                .is_some_and(|member| member.role == Role::Runner)
+        });
+        if !runner {
+            *self.unlisted.lock().unwrap() = None;
+        }
     }
 
     /// Forgets the list of each machine but `runners`, once for the same runners: a list is kept
@@ -4681,5 +4713,159 @@ mod tests {
         );
         assert_eq!(unlisted(&["aa"]), 1, "a runner removed: cut again");
         assert_eq!(unlisted(&["aa"]), 0);
+    }
+
+    #[test]
+    fn a_remote_changed_in_the_main_repository_of_a_worktree_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(&dir.path().join("home"), false);
+        let link = dir.path().join("link");
+        std::fs::create_dir_all(&link).unwrap();
+        let (remote, _) = remote_in(&link, 0);
+        let main = dir.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        git_in(&main, &["init", "--quiet"]);
+        git_in(
+            &main,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://forge.example/team/app.git",
+            ],
+        );
+        git_in(
+            &main,
+            &[
+                "-c",
+                "user.name=Maya",
+                "-c",
+                "user.email=maya@example.test",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "start",
+            ],
+        );
+        let worktree = dir.path().join("worktree");
+        git_in(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let project = flottille_core::project::Project::new(
+            "app",
+            worktree,
+            vec![".".to_owned()],
+            &daemon.paths.data,
+        );
+        daemon
+            .projects
+            .lock()
+            .unwrap()
+            .registry()
+            .create(&project)
+            .unwrap();
+        let asked = || {
+            remote
+                .addresses
+                .asked
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let listed = || remote.lists(&daemon).unwrap()["projects"].clone();
+
+        let first = listed();
+        assert_eq!(listed(), first);
+        assert_eq!(asked(), 1);
+        git_in(
+            &main,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://forge.example/team/web.git",
+            ],
+        );
+        let changed = listed();
+        assert_eq!(asked(), 2);
+        assert_ne!(changed, first, "{changed}");
+    }
+
+    #[test]
+    fn a_list_kept_for_a_machine_no_longer_a_runner_is_cut_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(&dir.path().join("home"), false);
+        let link = dir.path().join("link");
+        std::fs::create_dir_all(&link).unwrap();
+        // No member list read: no machine is a runner.
+        let (remote, keys) = remote_in(&link, 1);
+        let unlisted = || {
+            crate::tree::tests::store_accesses(&daemon, || {
+                remote.unlist_but(&daemon, vec![hex_of(&keys[0])])
+            })
+            .1
+        };
+        assert_eq!(unlisted(), 1);
+        assert_eq!(unlisted(), 0);
+
+        // A list of it kept after that cut, by a write that checked its role before the cut.
+        remote.kept_for(&keys[0]);
+        assert_eq!(unlisted(), 1, "the next call cuts again");
+        assert_eq!(unlisted(), 0);
+    }
+
+    #[test]
+    fn a_session_whose_launch_as_a_child_was_refused_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(&dir.path().join("home"), false);
+        std::fs::create_dir_all(dir.path().join("app")).unwrap();
+        let project = flottille_core::project::Project::new(
+            "app",
+            dir.path().join("app"),
+            vec![".".to_owned()],
+            &daemon.paths.data,
+        );
+        daemon
+            .projects
+            .lock()
+            .unwrap()
+            .registry()
+            .create(&project)
+            .unwrap();
+        // `a`, the daemon's agent, started here; a launch as a child of another machine's agent
+        // that named it was refused.
+        daemon
+            .write(|store| {
+                store
+                    .record_launch(&flottille_core::store::Launch {
+                        way: "in".into(),
+                        machine: "aa".into(),
+                        launch: "launch-1".into(),
+                        caller: "p1".into(),
+                        kind: "child".into(),
+                        project: "app".into(),
+                        state: "refused".into(),
+                        request: None,
+                        agent: Some("a".into()),
+                        workspace: None,
+                        workspace_id: None,
+                        asked: json!({"from": "laptop"}),
+                        at: 1,
+                    })
+                    .map(|()| ((), None))
+            })
+            .unwrap();
+        let agent = daemon.read(|store| store.agent("a")).unwrap().unwrap();
+        assert!(!crate::across::remote_child(&daemon, &agent));
+
+        let listed = try_sessions_of(&daemon).unwrap();
+        let ids: Vec<&str> = listed.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["a"]);
     }
 }
