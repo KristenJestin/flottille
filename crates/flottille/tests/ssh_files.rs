@@ -1283,24 +1283,67 @@ fn a_root_owned_file_a_run_s_ssh_refuses_is_said_as_the_run_sees_it() {
     if skipped_without_user_namespaces() {
         return;
     }
-    // A root-owned file no ssh setting includes is nobody's in the run: said so, with root's on
-    // the machine, and what to do (#1750).
+    // The machine's own configuration is root's and given to no run (ssh never judges it): a
+    // file a run sees as nobody's, said so, with root's on the machine, and what to do (#1750).
+    let config = Path::new("/etc/ssh/ssh_config");
+    if !std::fs::metadata(config).is_ok_and(|m| m.is_file()) {
+        eprintln!("skipped: no /etc/ssh/ssh_config on this machine");
+        return;
+    }
     let user = User::with_fake_agent().with_allowing_judge();
     let (mcp, place) = session(&user);
-    let passwd = Path::new("/etc/passwd");
 
-    let said = fetch_judging(&mcp, &place, passwd);
+    let said = fetch_judging(&mcp, &place, config);
 
     assert!(
-        said.contains("flottille: ssh refused /etc/passwd"),
+        said.contains("flottille: ssh refused /etc/ssh/ssh_config"),
         "{said}"
     );
     assert!(
-        said.contains("On this machine it is owned by root, mode 644"),
+        said.contains("On this machine it is owned by root"),
         "{said}"
     );
     assert!(said.contains("sees it owned by nobody (uid"), "{said}");
     assert!(said.contains("include it from one of them"), "{said}");
+}
+
+#[test]
+fn a_refusal_a_run_writes_of_a_file_ssh_does_not_read_says_nothing_of_it() {
+    // The run's output is the run's: a line in ssh's words naming a file ssh reads nowhere, or
+    // one in a runtime folder the run is kept from, is not looked at, and leaves doctor's last
+    // refusal as it was (#1750).
+    let user = User::with_fake_agent().with_allowing_judge();
+    let file = group_writable_include(&user);
+    let (mcp, place) = session(&user);
+    fetch_judging(&mcp, &place, &file);
+    let runtime = user.path("runtime");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(runtime.join("secret"), "").unwrap();
+    std::fs::write(
+        place.join("spoof.py"),
+        format!(
+            "print('Bad owner or permissions on /etc/hostname')\n\
+             print('Bad owner or permissions on ' + {runtime} + '/secret')\n",
+            runtime = py(&runtime),
+        ),
+    )
+    .unwrap();
+
+    let said = mcp
+        .call("run", json!({"line": "python3 spoof.py", "timeout": 60}))
+        .text;
+    let (_, warnings) = lent(&user);
+
+    assert!(
+        said.contains("Bad owner or permissions on /etc/hostname"),
+        "{said}"
+    );
+    assert!(!said.contains("flottille: ssh refused"), "{said}");
+    assert!(
+        warnings.contains(&format!("a run's ssh refused {}", file.display())),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("/etc/hostname"), "{warnings}");
 }
 
 #[test]
