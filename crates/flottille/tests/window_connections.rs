@@ -4503,10 +4503,11 @@ fn a_browser_far_from_playwrights_version_says_so_under_its_row(cx: &mut TestApp
         "entry": entry});
     turn_on(&user);
     write_script(&user, "browser", &script);
+    // Added off, it starts nothing: a start is what finds the browser's version.
     user.call(
         "connection.add",
         json!({"name": "browser", "about": "The browser of the user.",
-            "command": ["playwright-mcp", "--executable-path", browser]}),
+            "command": ["playwright-mcp", "--executable-path", browser], "enabled": false}),
     )
     .unwrap();
     let (shell, cx) = window(&user, cx);
@@ -4518,9 +4519,12 @@ fn a_browser_far_from_playwrights_version_says_so_under_its_row(cx: &mut TestApp
     let said = "connection-browser-version-browser";
     assert!(!present(cx, said));
 
-    // Its review starts it: the line comes under the row, unfolding.
-    user.call("connection.review", json!({"name": "browser"}))
-        .unwrap();
+    // Turned on, it is pinned and its server starts: the line comes under the row, unfolding.
+    user.call(
+        "connection.edit",
+        json!({"name": "browser", "enabled": true}),
+    )
+    .unwrap();
     let block = "connection-browser-version-block-browser";
     let mut heights = Vec::new();
     let mut after = 0;
