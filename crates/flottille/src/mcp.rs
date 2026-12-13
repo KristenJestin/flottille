@@ -3437,7 +3437,7 @@ fn verdict_of(
                 let reasons = ask
                     .reasons
                     .into_iter()
-                    .filter(|reason| *reason != set)
+                    .filter(|reason| *reason != set && reason != gate::STEP_VALUES)
                     .map(|reason| format!("{said}: {}", reason.replacen("it sets", "it runs", 1)));
                 match (ask.class, step.kind()) {
                     (
@@ -3580,8 +3580,23 @@ pub(crate) fn classified_in(
     // launcher, a login's place, a forbidden path) and what the project never allows are read
     // on the line as it runs, its parameters' values after it: a value never makes a line the
     // gate would refuse or hold.
-    let values = match tool {
-        "run" => runs::values_of(daemon, &grant.place, args),
+    let values = match (tool, &sets) {
+        ("run", _) => runs::values_of(daemon, &grant.place, args),
+        // A setup or a teardown step that runs a task with values, as an agent writes it or as a
+        // new workspace plays it (`agent_launch`, `workspace create` judge each as a write).
+        (
+            "setup",
+            Some(Sets {
+                name: Some(name),
+                task,
+                ..
+            }),
+        ) => args["step"]["params"]
+            .as_object()
+            .and_then(|params| {
+                flottille_core::params::arguments(name, &task.params, Some(params)).ok()
+            })
+            .unwrap_or_default(),
         _ => Vec::new(),
     };
     if values.is_empty() || matches!(verdict, gate::Verdict::Deny(_)) {
