@@ -538,3 +538,148 @@ fn a_setup_step_and_a_teardown_step_run_their_task_with_their_params() {
     assert_eq!(removed["teardown"][0]["outcome"], "done", "{removed}");
     assert_eq!(recorded(&record), ["own login --from app", "own --no-seed"]);
 }
+
+/// More tasks in the project's file, as the user writes them.
+fn more_tasks(user: &User, toml: &str) {
+    let file = user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(toml);
+    std::fs::write(&file, text).unwrap();
+}
+
+#[test]
+fn a_value_starting_with_a_dash_or_holding_a_control_character_is_refused_before_anything() {
+    let user = User::with_fake_agent();
+    project(&user);
+    more_tasks(
+        &user,
+        r#"
+[tasks.push]
+line = "git push origin"
+params = [{ name = "branch", kind = "string", pattern = ".+", position = 1 }]
+"#,
+    );
+    let mcp = agent(&user);
+
+    for (branch, said) in [
+        ("--mirror", "refused: branch must not start with a dash"),
+        (
+            "--upload-pack=touch pwned",
+            "refused: branch must not start with a dash",
+        ),
+        (
+            "main\n--mirror",
+            "refused: branch must not hold a control character",
+        ),
+    ] {
+        let text = refused(mcp.call("run", json!({"task": "push", "params": {"branch": branch}})));
+        assert!(text.starts_with(said), "{branch:?}: {text}");
+    }
+    assert!(no_request(&user), "a request was made");
+    assert_eq!(runs(&user), Vec::<Value>::new(), "something ran");
+}
+
+#[test]
+fn a_value_naming_a_login_file_or_a_launcher_is_refused_by_the_gate_s_fixed_checks() {
+    let user = User::with_fake_agent();
+    project(&user);
+    more_tasks(
+        &user,
+        r#"
+[tasks.show]
+line = "cat"
+params = [{ name = "file", kind = "string", pattern = ".+", position = 1 }]
+
+[tasks.launch]
+line = "cargo run --"
+params = [{ name = "program", kind = "string", pattern = ".+", position = 1 }]
+"#,
+    );
+    let mcp = agent(&user);
+
+    let text = refused(mcp.call(
+        "run",
+        json!({"task": "show", "params": {"file": "/etc/shadow"}}),
+    ));
+    assert!(text.contains("login's place"), "{text}");
+    let text = refused(mcp.call(
+        "run",
+        json!({"task": "launch", "params": {"program": "tmux"}}),
+    ));
+    assert!(text.contains("tmux"), "{text}");
+    assert!(no_request(&user), "a request was made");
+    assert_eq!(runs(&user), Vec::<Value>::new(), "something ran");
+}
+
+#[test]
+fn values_that_make_a_never_listed_line_are_held_for_the_user() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    let file = user.project_file("app");
+    let text: String = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("never"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&file, format!("never = [[\"git\", \"push\"]]\n{text}")).unwrap();
+    more_tasks(
+        &user,
+        r#"
+[tasks.git]
+line = "git"
+params = [
+  { name = "command", kind = "string", pattern = "[a-z]+", position = 1 },
+  { name = "remote", kind = "string", pattern = "[a-z]+", position = 2, optional = true },
+]
+"#,
+    );
+    let mcp = agent(&user);
+
+    let answer = mcp.call(
+        "run",
+        json!({"task": "git", "params": {"command": "push", "remote": "origin"}}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer.text.starts_with("Waiting for the user's approval"),
+        "{}",
+        answer.text
+    );
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests[0]["class"], "base", "{requests}");
+    assert!(requests.to_string().contains("git push"), "{requests}");
+    assert_eq!(runs(&user), Vec::<Value>::new(), "something ran");
+}
+
+#[test]
+fn an_agent_setting_a_task_s_parameters_is_the_user_s_word() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    let opened = user.received_requests("session/new").len();
+    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    let params = json!([{"name": "x", "kind": "string", "pattern": ".+", "position": 1}]);
+    for call in [
+        json!({"action": "add", "name": "broad", "line": "tools/db plain", "params": params}),
+        json!({"action": "edit", "name": "plain", "params": params}),
+        json!({"action": "edit", "name": "db-own", "params": []}),
+    ] {
+        let answer = mcp.call("tasks", call.clone());
+        assert!(
+            !answer.error && answer.text.starts_with("Waiting for the user's approval"),
+            "{call}: {}",
+            answer.text
+        );
+        let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+        let asked = requests.as_array().unwrap().last().unwrap().clone();
+        assert_eq!(asked["class"], "base", "{call}: {asked}");
+        assert!(
+            asked["reasons"].to_string().contains("parameters"),
+            "{call}: {asked}"
+        );
+    }
+}
