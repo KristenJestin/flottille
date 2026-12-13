@@ -1201,6 +1201,15 @@ fn later(call: &Call) -> Vec<String> {
                         .into(),
                 );
             }
+            // A parameter is a hole in the line the gate judged: its bounds say what any run may
+            // put there unasked, which only the user decides.
+            if args.get("params").is_some() {
+                why.push(
+                    "it sets the task's parameters, whose bounds say what any run of it may add \
+                     to its line without being asked: the user's word"
+                        .into(),
+                );
+            }
             for (flag, said) in [("check", "is a check"), ("read_only", "changes nothing")] {
                 if args[flag] == true {
                     why.push(format!(
