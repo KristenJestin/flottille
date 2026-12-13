@@ -26,7 +26,6 @@ struct Row<'a> {
     session: &'a str,
     project: &'a str,
     workspace: Option<&'a str>,
-    provider: &'a str,
     role: &'a str,
     /// The kind of agent: `claude` unless a test says another.
     provider: &'a str,
@@ -53,7 +52,6 @@ impl Default for Row<'_> {
             session: "a1",
             project: "app",
             workspace: None,
-            provider: "claude",
             role: "lead",
             provider: "claude",
             model: "fable",
