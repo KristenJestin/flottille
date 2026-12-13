@@ -39,6 +39,8 @@ mod services;
 mod stacked_base;
 #[path = "../workspace_actions.rs"]
 mod workspace_actions;
+#[path = "../workspace_reads.rs"]
+mod workspace_reads;
 #[path = "../workspace_teardown.rs"]
 mod workspace_teardown;
 #[path = "../workspaces.rs"]
