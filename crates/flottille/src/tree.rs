@@ -3062,9 +3062,16 @@ pub fn end_late_reporters(daemon: &Arc<Daemon>) {
 
 /// The root of the agent's tree.
 pub fn root_of(daemon: &Daemon, id: &str) -> String {
+    daemon
+        .read(|store| Ok(root_in(store, id)))
+        .unwrap_or_else(|_| id.to_owned())
+}
+
+/// [`root_of`], read from `store` in one access.
+pub fn root_in(store: &Store, id: &str) -> String {
     let mut id = id.to_owned();
     for _ in 0..=DEPTH_LIMIT + 8 {
-        match daemon.read(|store| store.agent(&id)).ok().flatten() {
+        match store.agent(&id).ok().flatten() {
             Some(agent) if agent.parent_here().is_some() => {
                 id = agent.parent_here().unwrap_or_default().to_owned()
             }
@@ -3458,10 +3465,16 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
 
 /// A root whose question waits for the user's answer; a root that ended waits for nothing.
 pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent_here().is_none()
-        && agent.waiting_on_answer
-        && !agent.state.is_final()
-        && !waits_on_pilot(daemon, agent)
+    waits_on_answer(agent) && !waits_on_pilot(daemon, agent)
+}
+
+/// [`asks_the_user`], read from `store`.
+pub fn asks_the_user_in(store: &Store, agent: &Agent) -> bool {
+    waits_on_answer(agent) && !waits_on_pilot_in(store, agent)
+}
+
+fn waits_on_answer(agent: &Agent) -> bool {
+    agent.parent_here().is_none() && agent.waiting_on_answer && !agent.state.is_final()
 }
 
 /// The questions a led session asked its pilot that wait for its answer, the oldest first.
@@ -3474,9 +3487,15 @@ pub fn pilot_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fai
 
 /// Whether the root's last question went to its pilot rather than to the user.
 fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
+    daemon
+        .read(|store| Ok(waits_on_pilot_in(store, agent)))
+        .unwrap_or(false)
+}
+
+fn waits_on_pilot_in(store: &Store, agent: &Agent) -> bool {
     agent.parent_here().is_none()
-        && daemon
-            .read(|store| store.last_agent_events(&agent.id, "agent.asked", 1))
+        && store
+            .last_agent_events(&agent.id, "agent.asked", 1)
             .is_ok_and(|asked| {
                 asked
                     .first()

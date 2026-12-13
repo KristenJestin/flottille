@@ -87,6 +87,11 @@
 //!   carries, as OpenCode's does (none by default). A turn with `"error": "message"` plays its
 //!   steps, then answers the prompt with an error of that message, as an adapter whose provider
 //!   failed the turn (Claude's bridge, signed out) does.
+//! - `prompt_cache`: the answer of every prompt carries the prompt cache's counts, as a model's
+//!   API keeps one: a system prompt (Claude's `_meta`, or the file OpenCode's configuration names)
+//!   of at least that many characters is written to the cache at its first prompt
+//!   (`cachedWriteTokens`, its length) and read from it at every later one, by any process of the
+//!   folder (`cachedReadTokens`); a shorter one is neither (none by default).
 //!
 //! The steps of a turn, in order:
 //!
@@ -452,10 +457,78 @@ impl Agent {
                 if let Some(usage) = turn.get("answer_usage") {
                     answer["usage"] = usage.clone();
                 }
+                if let Some(minimum) = self.script["prompt_cache"].as_u64() {
+                    let cached = self.cached(&session, minimum as usize);
+                    let usage = &mut answer["usage"];
+                    if !usage.is_object() {
+                        let input = text.len() + cached.0 + cached.1;
+                        *usage = json!({"inputTokens": text.len(), "outputTokens": 1,
+                            "totalTokens": input + 1});
+                    }
+                    for (key, count) in [
+                        ("cachedWriteTokens", cached.0),
+                        ("cachedReadTokens", cached.1),
+                    ] {
+                        usage[key] = count.into();
+                    }
+                }
                 Ok(answer)
             }
             method => Err(format!("the fake agent does not know {method}")),
         }
+    }
+
+    /// What the session's system prompt costs in the prompt cache `prompt_cache` keeps, across
+    /// processes, as a model's API does: `(written, read)`, its length each, a prompt shorter
+    /// than `minimum` characters neither.
+    fn cached(&self, session: &str, minimum: usize) -> (usize, usize) {
+        let prompt = self.system_prompt(session);
+        if prompt.len() < minimum {
+            return (0, 0);
+        }
+        let file = self.sessions.with_file_name("cache.json");
+        let mut kept: Vec<String> = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        if kept.contains(&prompt) {
+            return (0, prompt.len());
+        }
+        kept.push(prompt.clone());
+        std::fs::write(&file, json!(kept).to_string()).unwrap();
+        (prompt.len(), 0)
+    }
+
+    /// The session's system prompt: Claude's `_meta` of `session/new`, else the file OpenCode's
+    /// configuration names as its agent's prompt.
+    fn system_prompt(&self, session: &str) -> String {
+        let given = self
+            .options
+            .get(session)
+            .and_then(|options| options.get("systemPrompt"))
+            .unwrap_or(&Value::Null);
+        if let Some(text) = given.as_str() {
+            return text.to_owned();
+        }
+        if let Some(parts) = given.as_array() {
+            return parts.iter().filter_map(Value::as_str).collect();
+        }
+        let config: Value = std::env::var("OPENCODE_CONFIG_CONTENT")
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        config["agent"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, agent)| {
+                agent["prompt"]
+                    .as_str()?
+                    .strip_prefix("{file:")?
+                    .strip_suffix('}')
+            })
+            .find_map(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default()
     }
 
     /// Whether the turn may be played once more, counting this time when it may.
@@ -853,6 +926,10 @@ impl Agent {
     fn keep_session(&mut self, session: &str, params: &Value) {
         let options = self.options.entry(session.to_owned()).or_default();
         options.insert("mcpServers".into(), params["mcpServers"].clone());
+        options.insert(
+            "systemPrompt".into(),
+            params["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"].clone(),
+        );
         for (option, values) in [("model", "models"), ("effort", "efforts")] {
             if !options.contains_key(option)
                 && let Some(first) = self.script[values].get(0)

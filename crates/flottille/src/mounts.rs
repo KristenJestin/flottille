@@ -165,6 +165,8 @@ pub fn sandbox() -> serde_json::Value {
         warnings.extend(unviewed());
         warnings.extend(crate::ssh_owned::gaps());
     }
+    // The last file a run's `ssh` refused, with what to fix: said by the daemon that ran it.
+    warnings.extend(crate::ssh_owned::last_refusal().map(|said| format!("a run's {said}")));
     // Where no push is lifted, the agent's lending to one is moot.
     match crate::pushed::unlifted() {
         Some(why) => warnings.push(crate::pushed::unlifted_said(&why)),

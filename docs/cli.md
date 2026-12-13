@@ -527,21 +527,23 @@ back as it was.
 Your connections (`docs/extensions.md`, "Connections"): whether Connections is on, and each
 connection with its tool, its state, why it is cut off or failing, and the setting of each action.
 
-### `flottille connection add <name> --about S (--command W... | --url U) [--env V=E]... [--header H=E]... [--only A=v1,v2]... [--except P]... [--client-id ID]`
+### `flottille connection add <name> --about S (--command W... | --url U) [--env V=E]... [--header H=E]... [--only A=v1,v2]... [--except P]... [--client-id ID] [--idle-minutes N]`
 
 Declares a connection under `[[connections.server]]` of `extensions.toml`: a command spawned
 without a shell (its words given after `--command`), or an `https://` URL (`http://` on this
 machine alone). `--env` and `--header` name vault entries of every project, `--only` limits the
 values of an argument, `--except` leaves a project out, `--client-id` is the OAuth client id you
 registered with the server's authorization server, when it takes neither Flottille's client
-metadata document nor a registration by itself (`connection login`). With Connections on, the daemon starts the server, lists what it announces and pins it at
+metadata document nor a registration by itself (`connection login`), `--idle-minutes` how long a
+browser it drives is kept with no call (1 to 120, 10 when not set; `docs/extensions.md`, "A browser
+stops when unused"). With Connections on, the daemon starts the server, lists what it announces and pins it at
 once, every action judged: the connection is given to agents as `add` returns (`state` is `ready`),
 and `connection review` is there to turn actions off or set them. A server that does not start
 leaves it waiting for its first review, `failing` saying why; one added while Connections or the
 connection is off is given when it is turned on (`flottille connection edit <name> --on`, or the
 extension's switch).
 
-### `flottille connection edit <name> [--about S] [--command W... | --url U] [--env…] [--header…] [--only…] [--except…] [--client-id ID] [--on | --off]`
+### `flottille connection edit <name> [--about S] [--command W... | --url U] [--env…] [--header…] [--only…] [--except…] [--client-id ID] [--idle-minutes N] [--on | --off]`
 
 Replaces what is given. A change of the command, the URL, the variables, the headers, the
 limits is another server as far as trust goes: the daemon lists what it announces
@@ -1738,8 +1740,9 @@ last 30 days without; `--project` keeps one project; `--by` splits the tokens by
 default), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
 `session`, `review`, `judge`, `compaction`, `routine`, `spec`) or `session` (the 20 costliest,
 the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
-by the second. `--json` prints `usage.stats` (`docs/protocol.md`). The window's **Usage** tab of
-Settings shows the same.
+by the second. A part whose prompts were all too short for the model to cache says so instead of
+its 0 % of cache reads (`docs/usage.md`, "The small model and the cache"). `--json` prints
+`usage.stats` (`docs/protocol.md`). The window's **Usage** tab of Settings shows the same.
 
 ```
 $ flottille usage --since 7d --by purpose,effort
@@ -1748,8 +1751,8 @@ Weighted tokens: 1,204,310 (cache reads 41%)
 Tasks: 4 merged, 1 failed, 2 in progress · cost per merged task 251,880
 Reviews: 6, 98,120 each (4 agents each, at xhigh) · 39% of a merged task
 By purpose, effort:
-  judge  12,400
-    (none)  12,400
+  judge  12,400 (too short to cache)
+    (none)  12,400 (too short to cache)
   review  588,720 (cache reads 44%)
     xhigh  588,720 (cache reads 44%)
   session  603,190 (cache reads 40%)

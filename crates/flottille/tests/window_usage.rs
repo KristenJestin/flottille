@@ -173,7 +173,8 @@ fn turn(user: &User, workspace: Option<&str>, model: &str, input: u64, cache_rea
 }
 
 /// A turn of the session `session` titled `title`, for `purpose` at `effort`, in `login`, an hour
-/// ago: `review` names the pilot of the review a turn of a review is of.
+/// ago: `review` names the pilot of the review a turn of a review is of. Its cache writes are not
+/// said, so that nothing of it reads as too short to cache.
 fn work(user: &User, session: &str, title: &str, purpose: &str, review: Option<&str>, input: u64) {
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(10)).unwrap();
@@ -185,7 +186,7 @@ fn work(user: &User, session: &str, title: &str, purpose: &str, review: Option<&
              model, started_at, ended_at, stop_reason, input, output, cache_read, cache_write, \
              effort, purpose, review) \
              VALUES (?1, ?2, ?3, 'app', 'login', 'claude', 'lead', 'fable', ?4, ?5, 'end_turn', \
-             ?6, 0, 0, 0, 'xhigh', ?7, ?8)",
+             ?6, 0, 0, NULL, 'xhigh', ?7, ?8)",
             rusqlite::params![agent, title, session, at, at + 1000, input, purpose, review],
         )
         .unwrap();
@@ -491,6 +492,52 @@ fn the_usage_tab_counts_refused_calls_per_week(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_usage_page_explains_a_model_whose_prompts_are_too_short_to_cache(cx: &mut TestAppContext) {
+    let user = user();
+    // The small model's turns wrote nothing to the cache and read nothing: every prompt of it was
+    // shorter than what its provider caches.
+    turn(&user, Some("login"), "haiku", 300, 0);
+    turn(&user, Some("login"), "haiku", 200, 0);
+    turn(&user, Some("login"), "fable", 500, 1000);
+    // A judgement of the same kind: the purpose's row says it too, as `flottille usage` does.
+    work(&user, "s1", "Login", "judge", None, 300);
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE turn_usage SET cache_write = 0 WHERE session = 's1'",
+            [],
+        )
+        .unwrap();
+    let said = stats(&user);
+    let part = |key: &str| {
+        said["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["key"] == key)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(part("haiku")["too_short_to_cache"], true, "{said}");
+    assert_eq!(part("fable")["too_short_to_cache"], false, "{said}");
+
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-model-haiku-line").as_deref(),
+        Some("No cache reads: its prompts are too short to cache")
+    );
+    assert_eq!(
+        label(cx, "usage-model-fable-line").as_deref(),
+        Some("Read from the cache: 56% of the context · Cache reads: 11% of the cost")
+    );
+    assert_eq!(
+        label(cx, "usage-purpose-judge-line").as_deref(),
+        Some("21% of the total · its prompts are too short to cache")
+    );
+}
+
+#[gpui_kit::test]
 fn turns_without_a_purpose_show_as_not_recorded_with_the_line(cx: &mut TestAppContext) {
     let user = user();
     // One turn recorded before the purpose was (`turn` writes none), one after.
@@ -537,6 +584,10 @@ fn an_alias_whose_model_is_not_known_is_said(cx: &mut TestAppContext) {
              VALUES ('a2', 'a2', 'app', 'claude', 'lead', 'opus', ?1, ?2, 'end_turn', 10, 0, 0, 0)",
             rusqlite::params![at, at + 1000],
         )
+        .unwrap();
+    // Their cache writes not said: the line says the alias, not prompts too short to cache.
+    store
+        .execute("UPDATE turn_usage SET cache_write = NULL", [])
         .unwrap();
     let (_shell, cx) = on_usage(&user, cx);
 

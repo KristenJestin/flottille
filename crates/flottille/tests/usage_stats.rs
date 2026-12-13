@@ -997,3 +997,40 @@ fn the_calls_of_a_project_are_its_agents_alone() {
     assert_eq!(count(&stats(&user, Some("web"), "day")), (2, 0));
     assert_eq!(count(&stats(&user, None, "day")), (3, 1));
 }
+
+#[test]
+fn a_part_that_wrote_and_read_nothing_is_too_short_to_cache_only_where_writes_are_counted() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            // Claude counts what it writes to the cache: none written, every prompt was too short.
+            Row {
+                model: "haiku",
+                ..spent("app", None, "s1", "s1", 300)
+            },
+            // OpenAI caches by itself and says no write: a 0 tells nothing of the prompts' length.
+            Row {
+                provider: "codex",
+                model: "gpt-mini",
+                ..spent("app", None, "s2", "s2", 400)
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "model");
+
+    let part = |key: &str| {
+        stats["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["key"] == key)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(part("haiku")["too_short_to_cache"], true, "{stats}");
+    assert_eq!(part("gpt-mini")["too_short_to_cache"], false, "{stats}");
+    // Their sum holds a turn whose writes say nothing.
+    assert_eq!(stats["total"]["too_short_to_cache"], false, "{stats}");
+}

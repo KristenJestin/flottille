@@ -1112,7 +1112,7 @@ door alone reaches these methods: no tool of an agent does.
 
 Connections' own (`docs/extensions.md`, "Connections"), the user's door alone: no tool of an agent
 reaches them. A connection is answered as its declaration (`name`, `about`, `enabled`, `command`
-or `url`, `env`, `headers`, `only`, `except`, `client_id`) with `tool`, `state` (`off`, `awaiting
+or `url`, `env`, `headers`, `only`, `except`, `client_id`, `idle_minutes`) with `tool`, `state` (`off`, `awaiting
 review`, `cut off`, `signed out` or `ready`), `review_due`, `cut_off` (what changed, or `null`),
 `signed_out` (why it must sign in again, or `null`), `running`, `failing` (why its
 server did not start, or `null`), `server` (`{name, version}` as accepted) and `actions` (`[{name,
@@ -1125,7 +1125,7 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   `connection.edit` of one of all machines declares it here, as this machine's own;
   `connection.remove` of a `from_all` one is `refused`.
 - `connection.add {name, about, command | url, env?, headers?, only?, except?, client_id?,
-  enabled?}` declares
+  idle_minutes?, enabled?}` declares
   one under `[[connections.server]]` of `extensions.toml`, checked key by key as the file is; `env`
   and `headers` name vault entries (`{"TOKEN": {"vault": "<entry>"}}`), each of every project
   (an entry tied to one project is `refused`); a `url` is `https://`, or `http://` on this machine.
@@ -1139,13 +1139,14 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   `given`, the names of the connections it pinned) or by `connection.edit {enabled: true}`; so is
   one whose sign-in (`connection.login`) ends well.
 - `connection.edit {name, …}` replaces the keys given (`null` removes one, and so does an empty
-  `client_id`, which a client that cannot send a `null` uses; a command drops the URL
+  `client_id` or `idle_minutes`, which a client that cannot send a `null` uses; a command drops the URL
   and the other way round). An edit of the command, the URL, `env`, `headers` or `only` is pinned
   again as `connection.add` pins, the settings of the actions that did not change kept, with
   `given` in the answer; but not when the connection is cut off (its diff is read first) or off,
   and not when it has a pin and its server now announces more than another version (instructions
   or an action changed): it then waits `awaiting review` with the diff, and `given` is false.
-  `about`, `except` and `client_id` change nothing of the pin; `enabled: true` pins one that was
+  `about`, `except`, `client_id` and `idle_minutes` (how long a browser it drives is kept with no
+  call, 1 to 120 minutes) change nothing of the pin; `enabled: true` pins one that was
   off the same way.
 - `connection.remove {name}` removes it, stops its server and forgets what was accepted, and its
   sign-in's tokens.
@@ -3723,7 +3724,7 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
   "weights": {"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0},
   "total": {"weighted": 1350.0, "input": 300, "output": 20, "cache_read": 1000,
             "cache_write": 40, "missing": 0, "cache_read_share": 0.074,
-            "cache_hit": 0.746},
+            "cache_hit": 0.746, "too_short_to_cache": false},
   "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
             "cost_per_merged_task": 1250.0},
   "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
@@ -3736,10 +3737,12 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
 ```
 
 `total` sums every turn, those in `main` included: `weighted`, the counts it is made of, `missing`
-(the rows that lacked one of them, counted 0) and `cache_read_share`, the part of `weighted` that
-was cache reads (`null` with nothing used), and `cache_hit`, the part of the context (`input`,
+(the rows that lacked one of them, counted 0), `cache_read_share`, the part of `weighted` that
+was cache reads (`null` with nothing used), `cache_hit`, the part of the context (`input`,
 `cache_read` and `cache_write`) read from the cache (`null` with no context; `docs/usage.md`, "The
-cache"). `tasks` counts the workspaces the turns were in by
+cache"), and `too_short_to_cache`, true when tokens were used and every turn was Claude's and said
+its cache writes and reads, all 0: its prompts were under what the model caches (`docs/usage.md`,
+"The small model and the cache"). `tasks` counts the workspaces the turns were in by
 outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
 cost of the finished ones and the cost per merged task (`null` when none was merged). `reviews`
 is the cost of a review (`docs/usage.md`, "The cost of a review"): the turns of `review`, their

@@ -987,6 +987,7 @@ command = ["almanac", "mcp"]
 env     = { ALMANAC_TOKEN = { vault = "almanac-token" } }
 only    = { }                        # limits on arguments, below
 except  = ["client-site"]            # projects whose agents do not get it
+idle_minutes = 10                    # a browser it drives, kept with no call (1 to 120)
 ```
 
 **On, it is given to every agent of every project**, and off to none, **except the projects its
@@ -1143,6 +1144,16 @@ Calls to one connection run one at a time, in order: a browser or a desktop has 
 has 120 seconds, then it is cancelled and answers `the call failed: …`. The server starts at the
 first call, stays while a session of any project runs and for ten minutes after, and its whole
 process group is stopped then, with the daemon, and when the connection is turned off. **A
+browser stops when unused** (#1765): each browser of Playwright MCP's (each `session`, a server
+of its own, below) is stopped, its server with it, once it has had no call for its idle time,
+whatever other agents do: `idle_minutes` of the declaration, 1 to 120, ten when it is not set,
+changed without a restart of the browser that runs (it is not what trust is given to). A
+browser shown on screen is not stopped while it is shown: its time counts from when it is
+hidden. Its card folds away as its browser ends, and the next call starts it again on its
+profile, which keeps its sign-ins, its answer ending with `Flottille: the browser was stopped
+after <n> minutes with no call; it started again on its profile, which keeps its sign-ins`.
+agent-browser's server, whose browser outlives it (below), and a server with no browser keep the
+rule above. **A
 session's browser tabs close with it** (#1846). Each tab records the agents that acted in it, and
 when unsure it records more of them, never fewer: too many only delay a close, too few would close
 a tab another agent or the user still uses. An agent acted in each tab opened while its action
@@ -1179,7 +1190,7 @@ after the call that runs (one whose agent ended as it ran records its tabs, then
 with each id for agent-browser's, or agent-browser's command line (`tab close <id>`, with
 `--session`) when its server idled and its browser outlived it, only in a Chrome that still runs
 (a command would start one that ended). The look after it takes them out of the card. A browser
-left with no tab open stops at once, its server with it, rather than after ten minutes. For
+left with no tab open stops at once, its server with it, rather than after its idle time. For
 agent-browser's, a session whose every tab was closed so is closed whole: one of its own by
 `agent_browser_close` with that session, the server's own with the server and the browser's
 network, unless one of its sessions of their own may still run (whoever acted in it: an agent,
@@ -1783,7 +1794,8 @@ the browser itself.
   connection's name has no `-`): its profile (`browsers/<connection>-<session>/profile`), its
   vault folder (its socket, its runtime and temporary folders, its output, a login's pipe) and its
   display folder (`display/browser-<connection>-<session>`). It has its own turn (its calls run one at a time, beside the other browsers'),
-  its own card and its own Show and Hide (`connection.show_browser {session}`), its own idle stop,
+  its own card and its own Show and Hide (`connection.show_browser {session}`), its own idle stop
+  (above, "A browser stops when unused"),
   and its own login: `login {entry, session}` restarts that session's server with the secret and
   signs in that browser alone, its profile keeping the sign-in. A connection has **four browsers
   open at once** at most, its first among them: a fifth session is refused before anything starts,

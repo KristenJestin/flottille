@@ -1750,3 +1750,38 @@ fn a_judge_s_prompt_never_holds_part_of_a_secret() {
     // The reason the card says.
     assert!(!card.to_string().contains("ghp_"), "{card}");
 }
+
+#[test]
+fn a_repeated_call_of_the_small_model_with_the_same_instructions_reads_them_from_the_cache() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    // The judge's provider keeps a prompt cache, as a model's API does: a system prompt of 1,000
+    // characters or more is written at its first call and read at the next.
+    std::fs::write(
+        user.path("fake-judge/script.json"),
+        json!({"prompt_cache": 1000,
+            "turns": [{"when": "", "do": says("allow", "It fits the task.")}]})
+        .to_string(),
+    )
+    .unwrap();
+    let (_, mcp, _) = session(&user, false);
+
+    done(mcp.call("run", json!({"line": "touch first.txt"})));
+    done(mcp.call("run", json!({"line": "touch second.txt"})));
+
+    let rows =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap();
+    let judged: Vec<_> = rows
+        .iter()
+        .filter(|row| row.purpose.as_deref() == Some("judge"))
+        .map(|row| (row.used.cache_write, row.used.cache_read))
+        .collect();
+    assert_eq!(judged.len(), 2, "{rows:?}");
+    let written = judged[0].0.unwrap();
+    assert!(written > 0, "{judged:?}");
+    assert_eq!(judged[0].1, Some(0), "{judged:?}");
+    // The instructions are the same text, before the call judged: all of them come from the cache.
+    assert_eq!(judged[1], (Some(0), Some(written)), "{judged:?}");
+}
