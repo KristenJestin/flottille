@@ -5527,13 +5527,14 @@ impl Store {
         self.turn_usage_where("1", params![])
     }
 
-    /// Each agent's models, as its turns recorded them: what an alias it recorded stood for is
-    /// read from them (`docs/usage.md`, "The model").
-    pub fn turn_models(&self) -> Result<Vec<(String, String)>> {
+    /// The models of each agent of `provider`, as its turns recorded them: what an alias it
+    /// recorded stood for is read from them (`docs/usage.md`, "The model").
+    pub fn turn_models(&self, provider: &str) -> Result<Vec<(String, String)>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT DISTINCT agent, model FROM turn_usage WHERE model IS NOT NULL",
+            "SELECT DISTINCT agent, model FROM turn_usage \
+             WHERE provider = ?1 AND model IS NOT NULL",
         )?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = statement.query_map([provider], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

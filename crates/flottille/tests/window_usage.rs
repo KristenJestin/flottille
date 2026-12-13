@@ -543,7 +543,7 @@ fn an_alias_whose_model_is_not_known_is_said(cx: &mut TestAppContext) {
     assert_eq!(
         label(cx, "usage-model-opus-line").as_deref(),
         Some(
-            "Alias: its model not known · Read from the cache: 0% of the context · Cache reads: 0% of the cost"
+            "An alias; its model is not known · Read from the cache: 0% of the context · Cache reads: 0% of the cost"
         )
     );
     assert_eq!(

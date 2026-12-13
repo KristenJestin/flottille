@@ -436,7 +436,7 @@ impl UsageSection {
                 ),
                 "purpose" => format!("{:.0}% of the total", share * 100.0),
                 "model" if part.alias => format!(
-                    "Alias: its model not known · {}",
+                    "An alias; its model is not known · {}",
                     share_line(part.cache_hit, part.cache_read_share)
                 ),
                 _ => share_line(part.cache_hit, part.cache_read_share),

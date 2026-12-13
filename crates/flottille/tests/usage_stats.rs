@@ -27,6 +27,8 @@ struct Row<'a> {
     project: &'a str,
     workspace: Option<&'a str>,
     role: &'a str,
+    /// The kind of agent: `claude` unless a test says another.
+    provider: &'a str,
     model: &'a str,
     tuning: &'a str,
     input: Option<u64>,
@@ -51,6 +53,7 @@ impl Default for Row<'_> {
             project: "app",
             workspace: None,
             role: "lead",
+            provider: "claude",
             model: "fable",
             tuning: "",
             input: Some(0),
@@ -80,7 +83,7 @@ fn write(user: &User, rows: &[Row]) {
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
                  cache_write, reasoning, cost_usd, tuning, effort, purpose, review) \
-                 VALUES (?1, ?15, ?2, ?3, ?4, 'claude', ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
+                 VALUES (?1, ?15, ?2, ?3, ?4, ?19, ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
                  ?11, ?12, ?13, 0.5, ?14, ?16, ?17, ?18)",
                 rusqlite::params![
                     row.agent,
@@ -100,7 +103,8 @@ fn write(user: &User, rows: &[Row]) {
                     row.title,
                     row.effort,
                     row.purpose,
-                    row.review
+                    row.review,
+                    row.provider
                 ],
             )
             .unwrap();
@@ -834,6 +838,47 @@ fn an_alias_row_already_recorded_is_counted_under_its_model() {
     let groups = stats["groups"].as_array().unwrap();
     assert_eq!(groups[2]["alias"], true, "{stats}");
     assert!(groups[1].get("alias").is_none(), "{stats}");
+}
+
+#[test]
+fn a_model_named_like_a_word_of_another_stays_a_model_of_its_own() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            // Two real models of Codex, one a word of the other: only Claude's rows hold aliases.
+            Row {
+                provider: "codex",
+                model: "o3",
+                input: Some(10),
+                ..Row::default()
+            },
+            Row {
+                provider: "codex",
+                model: "o3-mini",
+                input: Some(100),
+                ..Row::default()
+            },
+            Row {
+                agent: "a2",
+                session: "a2",
+                provider: "codex",
+                model: "o3",
+                input: Some(1),
+                ..Row::default()
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "model");
+    assert_eq!(
+        parts(&stats["groups"]),
+        owned(&[("o3", 11.0), ("o3-mini", 100.0)]),
+        "{stats}"
+    );
+    for group in stats["groups"].as_array().unwrap() {
+        assert!(group.get("alias").is_none(), "{stats}");
+    }
 }
 
 #[test]

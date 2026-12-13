@@ -81,9 +81,10 @@ from before Flottille recorded what a turn was for; a period that starts after h
 ## The model
 
 A turn records the model the provider answered with: the id an alias resolved to
-(`claude-opus-5-5`), never the alias the session was started on (`opus`). Rows recorded before
-may hold an alias: a model id that is a word of another one the store holds (`opus` of
-`claude-opus-5-5`). Such a row is counted under the one model of its agent's turns the alias is a
+(`claude-opus-5-5`), never the alias the session was started on (`opus`). Claude's rows recorded before
+may hold an alias: a model id of one word that is a word of another one of Claude's rows
+(`opus` of `claude-opus-5-5`; Claude's own ids are never one word). Another provider's rows hold
+none: Codex's `o3` beside its `o3-mini` is two models. Such a row is counted under the one model of its agent's turns the alias is a
 word of; with none, or several, it is kept apart under the alias, and the split by model says it
 is one whose model is not known.
 

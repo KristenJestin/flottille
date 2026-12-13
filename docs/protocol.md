@@ -3727,8 +3727,8 @@ the cost per merged task (`share_of_task`, `null` with none merged too); `effort
 its agents ran at, sorted. Each of `groups`, in the order of its `key` (an empty key is a model
 not said, no tuning on, or no effort; `unknown` an effort or a purpose a turn recorded before them
 does not say), has the same parts as `total` and its own `tasks`. Split by `purpose`, a key is one
-of `session`, `review`, `judge`, `compaction`, `routine` and `spec`. Split by `model`, a row
-recorded with an alias is counted under the model it stood for when its agent's rows say it, and
+of `session`, `review`, `judge`, `compaction`, `routine` and `spec`. Split by `model`, a row of
+Claude recorded with an alias is counted under the model it stood for when its agent's rows say it, and
 a group of an alias whose model is not known has `"alias": true` (`docs/usage.md`, "The
 model"). Split by `session`, the key is
 the session's id, with its `title` (`null` when it has none); the groups come the costliest first,

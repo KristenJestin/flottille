@@ -139,7 +139,7 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
     }
     let mut rows =
         daemon.read(|store| store.turn_usage_between(asked.project.as_deref(), since, until))?;
-    let aliases = resolve_aliases(&daemon.read(|store| store.turn_models())?, &mut rows);
+    let aliases = resolve_aliases(&daemon.read(|store| store.turn_models(ALIASED))?, &mut rows);
     // The workspaces' branches and the merged pull requests are read once for the whole answer.
     let (branches, merged) = daemon.read(|store| {
         Ok((
@@ -258,20 +258,27 @@ struct Read {
     aliases: HashSet<String>,
 }
 
-/// What an alias a turn recorded stood for (`docs/usage.md`, "The model"): an alias is a model id
-/// that is a word of another (`opus` of `claude-opus-5-5`), and a row of it takes the one model
-/// of its agent's turns it is a word of. With none or several, the row keeps the alias, and the
-/// alias is in the set returned.
+/// The provider whose rows may hold an alias: its bridge recorded the one a session was started
+/// on before it recorded the model that answered. Another provider's `o3` beside its `o3-mini`
+/// is two models.
+const ALIASED: &str = "claude";
+
+/// What an alias a turn recorded stood for (`docs/usage.md`, "The model"): of [`ALIASED`]'s rows
+/// alone, an alias is a model id of one word that is a word of another (`opus` of
+/// `claude-opus-5-5`; Claude's own ids are never one word), and a row of it takes the one model of
+/// its agent's turns it is a word of. With none or several, the row keeps the alias, and the alias
+/// is in the set returned.
 fn resolve_aliases(models: &[(String, String)], rows: &mut [TurnUsage]) -> HashSet<String> {
-    let stands_for =
-        |alias: &str, model: &str| model != alias && model.split('-').any(|word| word == alias);
+    let stands_for = |alias: &str, model: &str| {
+        !alias.contains('-') && model != alias && model.split('-').any(|word| word == alias)
+    };
     let aliases: HashSet<&str> = models
         .iter()
         .map(|(_, alias)| alias.as_str())
         .filter(|alias| models.iter().any(|(_, model)| stands_for(alias, model)))
         .collect();
     let mut kept = HashSet::new();
-    for row in rows {
+    for row in rows.iter_mut().filter(|row| row.provider == ALIASED) {
         let Some(alias) = row
             .used
             .model
