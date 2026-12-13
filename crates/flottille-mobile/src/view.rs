@@ -865,8 +865,12 @@ impl View {
                     *title = text(&data["title"]);
                 }
             }
+            // When its machine held it, which never changes: never when the phone read it, which
+            // a link again or a replay moves.
             "approval.requested" if data["held_by"] == "user" => {
-                self.requested(machine, data, now_millis());
+                let held = data["created_at"].as_u64().filter(|held| *held > 0);
+                let at = held.or((at > 0).then_some(at)).unwrap_or_else(now_millis);
+                self.requested(machine, data, at);
             }
             "approval.decided" | "approval.cancelled" | "approval.settled" => {
                 if let Some(number) = data["number"].as_u64() {
@@ -875,10 +879,13 @@ impl View {
             }
             "agent.asked" if data["to"] == "user" => {
                 if let Some(asked) = event["seq"].as_u64() {
+                    let asked_at = (at > 0).then_some(at);
                     let at = self
                         .asks
                         .get(&(machine.to_owned(), asked))
-                        .map_or_else(now_millis, |ask| ask.at);
+                        .map(|ask| ask.at)
+                        .or(asked_at)
+                        .unwrap_or_else(now_millis);
                     self.asks.insert(
                         (machine.to_owned(), asked),
                         ask_view(machine, &agent, asked, data, at),
