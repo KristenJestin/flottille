@@ -1041,6 +1041,24 @@ fn desktop_update(user: &User, from: &str, to: &str) {
     std::fs::remove_dir_all(user.path(&format!("home/.local/share/desk/versions/{from}"))).unwrap();
 }
 
+/// What a desktop's update that changes the git settings does: [`desktop_update`], the new
+/// version's settings saying another name.
+fn desktop_update_saying(user: &User, from: &str, to: &str, name: &str) {
+    desktop_update(user, from, to);
+    std::fs::write(
+        desktop_version_file(user, to),
+        format!("[user]\n\tname = {name}\n"),
+    )
+    .unwrap();
+}
+
+/// Where the desktop's version `hash` holds the git settings.
+fn desktop_version_file(user: &User, hash: &str) -> PathBuf {
+    user.path(&format!(
+        "home/.local/share/desk/versions/{hash}/config/.config/git/config"
+    ))
+}
+
 #[test]
 fn a_git_config_symlink_retargeted_by_an_update_does_not_refuse_the_push() {
     if skipped_without_user_namespaces() {
@@ -1074,6 +1092,70 @@ fn the_daemon_s_restart_reads_the_git_config_again() {
 
     // The next update is read again too: the restart started from the version of then.
     desktop_update(&user, "bbb", "ccc");
+    let (lent, warnings) = lent(&user);
+    assert!(lent, "{warnings}");
+}
+
+#[test]
+fn a_git_config_that_is_a_link_moved_to_a_new_version_folder_lets_the_push_go() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    assert!(lent(&user).0, "{}", lent(&user).1);
+
+    // The update changes the settings: no copy taken at the start holds the same.
+    desktop_update_saying(&user, "aaa", "bbb", "Changed");
+
+    let (lent, warnings) = lent(&user);
+    assert!(lent, "{warnings}");
+}
+
+#[test]
+fn a_git_config_replaced_by_another_file_is_still_refused() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    assert!(lent(&user).0, "{}", lent(&user).1);
+
+    // The link moved to a file out of the desktop's folder, which a run can write.
+    let planted = user.path("home/planted/config");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    std::fs::write(&planted, "[core]\n\tsshCommand = ./run-me\n").unwrap();
+    let link = user.path("home/.config/git/config");
+    let new = user.path("home/.config/git/config.new");
+    std::os::unix::fs::symlink(&planted, &new).unwrap();
+    std::fs::rename(&new, &link).unwrap();
+    let (lent_to_a_planted_file, warnings) = lent(&user);
+    assert!(!lent_to_a_planted_file, "{warnings}");
+    assert!(warnings.contains(".config/git/config"), "{warnings}");
+
+    // The link replaced by a file of its own, saying another thing.
+    std::fs::remove_file(&link).unwrap();
+    std::fs::write(&link, "[core]\n\tsshCommand = ./run-me\n").unwrap();
+    let (lent_to_a_file, warnings) = lent(&user);
+    assert!(!lent_to_a_file, "{warnings}");
+}
+
+#[test]
+fn after_a_daemon_restart_the_push_goes() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    desktop_update_saying(&user, "aaa", "bbb", "Second");
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    started(&user);
+    let (lent_after_restart, warnings) = lent(&user);
+    assert!(lent_after_restart, "{warnings}");
+
+    // And the next update that changes the settings, after the restart.
+    desktop_update_saying(&user, "bbb", "ccc", "Third");
     let (lent, warnings) = lent(&user);
     assert!(lent, "{warnings}");
 }
