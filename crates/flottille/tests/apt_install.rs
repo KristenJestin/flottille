@@ -13,7 +13,8 @@ fn repo(name: &str) -> PathBuf {
 
 /// A folder holding a fake `sudo` (runs what it is given) and a fake `apt-get` that logs each call
 /// to `calls` and fails the first `FAKE_APT_FAILS` installs with the error apt gives on a broken
-/// index (or every `update` for `FAKE_APT_UPDATE_FAILS`, when set).
+/// index (or every `update` for `FAKE_APT_UPDATE_FAILS`, when set, and with the errors of
+/// `update-errors` when a test writes it).
 struct FakeApt {
     dir: tempfile::TempDir,
 }
@@ -45,6 +46,7 @@ echo "$*" >> "$(dirname "$0")/calls"
 case " $* " in
   *" update "*)
     if [ -n "$FAKE_APT_UPDATE_FAILS" ]; then echo "E: Failed to fetch the index" >&2; exit 100; fi
+    if [ -f "$(dirname "$0")/update-errors" ]; then cat "$(dirname "$0")/update-errors" >&2; exit 100; fi
     ;;
   *" install "*)
     done=$(grep -c ' install ' "$(dirname "$0")/calls")
@@ -75,6 +77,11 @@ esac
             command.env("FAKE_APT_UPDATE_FAILS", "1");
         }
         command.output().unwrap()
+    }
+
+    /// The errors every `update` prints before it exits with apt's 100.
+    fn update_errors(&self, errors: &str) {
+        std::fs::write(self.dir.path().join("update-errors"), errors).unwrap();
     }
 
     fn calls(&self) -> Vec<String> {
@@ -211,6 +218,69 @@ fn no_workflow_job_runs_on_ubuntu_latest() {
 fn a_runner_without_the_ubuntu_archive_is_said_not_retried() {
     let apt = FakeApt::new();
     // The sources of an `ubuntu-26.04` runner: the update succeeds, on a vendor's repository only.
+    std::fs::write(
+        apt.dir.path().join("policy"),
+        " 500 https://packages.example.test/ubuntu/26.04/prod resolute/main amd64 Packages\n",
+    )
+    .unwrap();
+    let output = apt.run(0, false);
+    assert!(!output.status.success(), "{output:?}");
+    let calls = apt.calls();
+    assert_eq!(count(&calls, "update"), 1, "{calls:?}");
+    assert_eq!(count(&calls, "install"), 0, "{calls:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no Ubuntu archive"), "{stderr}");
+}
+
+/// What apt prints when the runner image's Microsoft repository refuses (2026-12-11 and -13).
+const THIRD_PARTY_REFUSED: &str = "\
+E: Failed to fetch https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/InRelease  403  Forbidden [IP: 192.0.2.10 443]
+E: The repository 'https://packages.microsoft.com/ubuntu/24.04/prod noble InRelease' is no longer signed.
+E: Some index files failed to download. They have been ignored, or old ones used instead.
+";
+
+#[test]
+fn a_third_party_source_failing_the_update_does_not_stop_the_install() {
+    let apt = FakeApt::new();
+    apt.update_errors(THIRD_PARTY_REFUSED);
+    let output = apt.run(0, false);
+    assert!(output.status.success(), "{output:?}");
+    let calls = apt.calls();
+    assert_eq!(count(&calls, "update"), 1, "{calls:?}");
+    assert_eq!(count(&calls, "install"), 1, "{calls:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("packages.microsoft.com"), "{stderr}");
+    assert!(stderr.contains("not an Ubuntu archive"), "{stderr}");
+}
+
+#[test]
+fn an_incomplete_ubuntu_index_beside_a_third_party_failure_is_tried_again() {
+    let apt = FakeApt::new();
+    apt.update_errors(THIRD_PARTY_REFUSED);
+    let output = apt.run(2, false);
+    assert!(output.status.success(), "{output:?}");
+    let calls = apt.calls();
+    assert_eq!(count(&calls, "update"), 3, "{calls:?}");
+    assert_eq!(count(&calls, "install"), 3, "{calls:?}");
+}
+
+#[test]
+fn an_ubuntu_source_failing_the_update_beside_a_third_party_one_is_tried_again() {
+    let apt = FakeApt::new();
+    apt.update_errors(&format!(
+        "E: Failed to fetch http://azure.archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-amd64/Packages.xz  File has unexpected size\n{THIRD_PARTY_REFUSED}"
+    ));
+    let output = apt.run(0, false);
+    assert!(!output.status.success(), "{output:?}");
+    let calls = apt.calls();
+    assert_eq!(count(&calls, "update"), 3, "{calls:?}");
+    assert_eq!(count(&calls, "install"), 0, "{calls:?}");
+}
+
+#[test]
+fn a_third_party_failure_on_a_runner_without_the_ubuntu_archive_is_said_not_retried() {
+    let apt = FakeApt::new();
+    apt.update_errors(THIRD_PARTY_REFUSED);
     std::fs::write(
         apt.dir.path().join("policy"),
         " 500 https://packages.example.test/ubuntu/26.04/prod resolute/main amd64 Packages\n",
