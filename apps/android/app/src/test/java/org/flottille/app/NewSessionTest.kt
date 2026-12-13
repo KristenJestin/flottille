@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import java.time.Instant
 import java.time.ZoneOffset
@@ -81,6 +82,11 @@ class NewSessionTest {
     /** The block [tag] says [text]: its words are a label inside it. */
     private fun says(tag: String, text: String) {
         rule.onNode(hasTestTag(tag) and hasAnyDescendant(hasText(text, substring = true))).assertExists()
+    }
+
+    /** Taps [tag], scrolled into the sheet first: the form may be taller than it. */
+    private fun tap(tag: String) {
+        rule.onNodeWithTag(tag).performScrollTo().performClick()
     }
 
     private fun exists(tag: String) = rule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
@@ -305,7 +311,7 @@ class NewSessionTest {
         pick("server", "atlas")
 
         // As the window's place menu: "New workspace…" is no place, it opens the form.
-        rule.onNodeWithTag("place:new").performClick()
+        tap("place:new")
         rule.waitForIdle()
         says("new-workspace", "base: main, else master")
         says("new-workspace", "base: the project's rule")
@@ -313,7 +319,7 @@ class NewSessionTest {
         rule.onNodeWithTag("new-workspace-create").assertIsNotEnabled()
         rule.onNodeWithTag("new-workspace-name").performTextInput("login-fix")
         rule.onNodeWithTag("new-workspace-base:api").performTextInput("release")
-        rule.onNodeWithTag("new-workspace-create").performClick()
+        tap("new-workspace-create")
         rule.waitForIdle()
         assertEquals(listOf(FakePhone.Made("server", "atlas", "login-fix", null, mapOf("api" to "release"))), phone.made)
 
@@ -327,7 +333,7 @@ class NewSessionTest {
         phone.workspaceReady("server", "atlas", "login-fix")
         rule.waitForIdle()
         assertTrue("nothing said once it is ready", !exists("new-session-error"))
-        rule.onNodeWithTag("new-session-start").assertIsEnabled().performClick()
+        rule.onNodeWithTag("new-session-start").performScrollTo().assertIsEnabled().performClick()
         rule.waitForIdle()
         assertEquals("login-fix", phone.started.single().workspace)
     }
@@ -338,11 +344,11 @@ class NewSessionTest {
         phone.refusals["createWorkspace"] = "the project has a workspace named login-fix"
         start(phone)
         pick("server", "atlas")
-        rule.onNodeWithTag("place:new").performClick()
+        tap("place:new")
         rule.waitForIdle()
         rule.onNodeWithTag("new-workspace-name").performTextInput("login-fix")
         rule.onNodeWithTag("new-workspace-branch").performTextInput("feat/login")
-        rule.onNodeWithTag("new-workspace-create").performClick()
+        tap("new-workspace-create")
         rule.waitForIdle()
         says("new-workspace-error", "the project has a workspace named login-fix")
         // The form stays, with what was typed; the place is still the project's folder.
