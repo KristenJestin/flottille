@@ -465,6 +465,79 @@ class NeedsYouTest {
         rule.onAllNodesWithText("Show all").assertCountEquals(0)
     }
 
+    /** The cards of three requests and a question, each held at its own time. */
+    private val four = joined(
+        requests = listOf(
+            request("server", 4, "a1", "cargo build", at = 100),
+            request("server", 5, "a1", "git push", at = 300),
+            request("laptop", 2, "b1", "pnpm test", at = 300),
+        ),
+        asks = listOf(ask("laptop", "b1", 7, "Ship it tonight?", at = 200)),
+    )
+
+    private val fourInOrder = listOf("needs:request:laptop:2", "needs:request:server:5", "needs:ask:laptop:7", "needs:request:server:4")
+
+    @Test
+    fun the_needs_you_cards_keep_their_order_across_refreshes_with_nothing_new() {
+        val phone = FakePhone(four)
+        start(phone)
+        rule.waitForIdle()
+        assertEquals(fourInOrder, cards())
+
+        // The view comes again, each second, as the machines report: the lists in another order,
+        // a request and the question read again with a later time. No card moves.
+        repeat(3) { refresh ->
+            phone.state.value = four.copy(
+                requests = four.requests.reversed().map { it.copy(at = it.at + 1_000L * (refresh + 1)) },
+                asks = four.asks.map { it.copy(at = it.at + 2_000L * (refresh + 1)) },
+                machines = four.machines.map { it.copy(since = refresh + 1L) },
+            )
+            rule.waitForIdle()
+            assertEquals(fourInOrder, cards())
+        }
+    }
+
+    @Test
+    fun a_new_request_comes_in_at_its_place_the_others_do_not_move() {
+        val phone = FakePhone(four)
+        start(phone)
+        rule.waitForIdle()
+
+        // Held after every other: it comes first, the others keep their order below it.
+        phone.state.value = four.copy(requests = four.requests + request("server", 6, "a1", "cargo fmt", at = 500))
+        rule.waitForIdle()
+        assertEquals(listOf("needs:request:server:6") + fourInOrder, cards())
+
+        // Held between two: it comes between them.
+        phone.state.value = phone.state.value.copy(requests = phone.state.value.requests + request("laptop", 3, "b1", "pnpm lint", at = 250))
+        rule.waitForIdle()
+        assertEquals(
+            listOf("needs:request:server:6", "needs:request:laptop:2", "needs:request:server:5", "needs:request:laptop:3", "needs:ask:laptop:7", "needs:request:server:4"),
+            cards(),
+        )
+    }
+
+    @Test
+    fun a_refresh_with_nothing_new_rebuilds_no_card() {
+        val phone = FakePhone(four)
+        start(phone)
+        rule.waitForIdle()
+        fun nodes() = rule.onAllNodes(tagged("needs:")).fetchSemanticsNodes().associate { it.config[SemanticsProperties.TestTag] to (it.id to it.positionInRoot) }
+        val before = nodes()
+
+        // The view is read again, equal in what it says of the cards: on each frame after it, every
+        // card is the same node at the same place, none unfolds or slides again.
+        rule.mainClock.autoAdvance = false
+        phone.state.value = four.copy(
+            requests = four.requests.reversed(),
+            machines = four.machines.map { it.copy(since = 9) },
+        )
+        repeat(10) {
+            rule.mainClock.advanceTimeByFrame()
+            assertEquals(before, nodes())
+        }
+    }
+
     @Test
     fun needs_you_lists_its_cards_from_the_top() {
         val long = (1..40).joinToString("\n") { "line $it of the message" }
