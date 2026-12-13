@@ -82,6 +82,19 @@ impl TaskParam {
             },
             ParamKind::String => {
                 let pattern = self.pattern.as_deref().unwrap_or_default();
+                // Before the pattern, whatever it allows: a value is always an argument, never
+                // an option of the program (`--mirror`, `--upload-pack=…`), and one line.
+                if let Some(text) = value.as_str() {
+                    if text.chars().any(char::is_control) {
+                        return Err(format!("{name} must not hold a control character"));
+                    }
+                    if text.starts_with('-') {
+                        return Err(format!(
+                            "{name} must not start with a dash: a value is never an option of \
+                             the program"
+                        ));
+                    }
+                }
                 match value.as_str() {
                     Some(text) if anchored(pattern).is_ok_and(|p| p.is_match(text)) => {
                         Ok(Some(text.to_owned()))
@@ -152,6 +165,11 @@ pub fn check(params: &[TaskParam]) -> Result<(), String> {
                 for (index, value) in param.values.iter().enumerate() {
                     if value.is_empty() {
                         return Err(format!("{key}.values[{index}]: must not be empty"));
+                    }
+                    if value.chars().any(char::is_control) {
+                        return Err(format!(
+                            "{key}.values[{index}]: must not hold a control character"
+                        ));
                     }
                     if param.values[..index].contains(value) {
                         return Err(format!("{key}.values[{index}]: {value} is there twice"));
@@ -422,6 +440,55 @@ mod tests {
             arguments("e2e", &required, json!({"scenario": "signup"}).as_object()),
             Err("refused: scenario must be one of login, checkout".into())
         );
+    }
+
+    #[test]
+    fn a_string_value_starting_with_a_dash_is_refused_positional_or_flagged() {
+        let params: Vec<TaskParam> = serde_json::from_value(json!([
+            {"name": "branch", "kind": "string", "pattern": ".+", "position": 1},
+            {"name": "from", "kind": "string", "pattern": ".+", "flag": "--from", "optional": true},
+        ]))
+        .unwrap();
+        for given in [
+            json!({"branch": "--mirror"}),
+            json!({"branch": "-f"}),
+            json!({"branch": "main", "from": "--upload-pack=evil"}),
+        ] {
+            let error = args(&params, given.clone()).unwrap_err();
+            assert!(
+                error.contains("must not start with a dash"),
+                "{given}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_choice_s_own_value_may_start_with_a_dash() {
+        let params: Vec<TaskParam> = serde_json::from_value(json!([
+            {"name": "mode", "kind": "choice", "values": ["--fast", "--full"], "position": 1},
+        ]))
+        .unwrap();
+        assert_eq!(
+            args(&params, json!({"mode": "--fast"})),
+            Ok(vec!["--fast".into()])
+        );
+    }
+
+    #[test]
+    fn a_value_holding_a_control_character_is_refused() {
+        let params: Vec<TaskParam> = serde_json::from_value(
+            json!([{"name": "name", "kind": "string", "pattern": "(?s).+", "position": 1}]),
+        )
+        .unwrap();
+        for value in ["app\nrm", "app\rx", "app\u{0}x", "a\tb"] {
+            let error = args(&params, json!({"name": value})).unwrap_err();
+            assert!(error.contains("control character"), "{value:?}: {error}");
+        }
+        let choice: Vec<TaskParam> = serde_json::from_value(
+            json!([{"name": "x", "kind": "choice", "values": ["a\nb"], "position": 1}]),
+        )
+        .unwrap();
+        assert!(check(&choice).unwrap_err().contains("control character"));
     }
 
     #[test]

@@ -3567,7 +3567,7 @@ pub(crate) fn classified_in(
             .map(|(name, task)| (name.as_str(), task)),
         (_, None) => None,
     };
-    decided(
+    let verdict = decided(
         daemon,
         grant,
         project,
@@ -3575,7 +3575,62 @@ pub(crate) fn classified_in(
         args,
         (&words, &paths, command),
         sets.is_some(),
-    )
+    );
+    // A task is judged as it is declared, but what the gate refuses whatever its class (a
+    // launcher, a login's place, a forbidden path) and what the project never allows are read
+    // on the line as it runs, its parameters' values after it: a value never makes a line the
+    // gate would refuse or hold.
+    let values = match tool {
+        "run" => runs::values_of(daemon, &grant.place, args),
+        _ => Vec::new(),
+    };
+    if values.is_empty() || matches!(verdict, gate::Verdict::Deny(_)) {
+        return verdict;
+    }
+    let whole = [words.clone(), values].concat();
+    let never = match decided(
+        daemon,
+        grant,
+        project,
+        tool,
+        args,
+        (&whole, &paths, command),
+        false,
+    ) {
+        gate::Verdict::Deny(why) => return gate::Verdict::Deny(why),
+        gate::Verdict::Ask(ask) => ask
+            .reasons
+            .into_iter()
+            .filter(|reason| reason.starts_with(gate::NEVER_HOLDS))
+            .collect::<Vec<_>>(),
+        gate::Verdict::Allow => Vec::new(),
+    };
+    let never: Vec<String> = match &verdict {
+        gate::Verdict::Ask(ask) => never
+            .into_iter()
+            .filter(|reason| !ask.reasons.contains(reason))
+            .collect(),
+        _ => never,
+    };
+    if never.is_empty() {
+        return verdict;
+    }
+    match verdict {
+        gate::Verdict::Ask(mut ask) => {
+            let held = never.len();
+            ask.reasons.splice(0..0, never);
+            ask.base += held;
+            ask.class = gate::Class::Base;
+            gate::Verdict::Ask(ask)
+        }
+        _ => gate::Verdict::Ask(gate::Ask {
+            base: never.len(),
+            reasons: never,
+            class: gate::Class::Base,
+            kind: flottille_core::approval::Kind::Call,
+            pin: None,
+        }),
+    }
 }
 
 /// The gate's verdict on a call as it was resolved: the words of the line it starts, the folders

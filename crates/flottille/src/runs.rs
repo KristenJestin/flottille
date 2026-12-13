@@ -528,6 +528,20 @@ pub fn reaches(
         })
 }
 
+/// The arguments the values of a call to `run` put after its task's line, as the run will have
+/// them; none for a call without values or that does not fit (the tool refuses it).
+pub fn values_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
+    serde_json::from_value::<RunArguments>(args.clone())
+        .ok()
+        .filter(|args| {
+            args.params
+                .as_ref()
+                .is_some_and(|params| !params.is_empty())
+        })
+        .and_then(|args| request(daemon, place, args).ok())
+        .map_or_else(Vec::new, |request| request.args)
+}
+
 /// The services a call to `run` would start first: those its task needs; none for a call that does
 /// not fit.
 pub fn needs_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
@@ -588,6 +602,9 @@ pub async fn run(
     };
     // A parameter's value is a whole argument as it was given: never split nor templated.
     let line = flottille_core::params::shown(&line, &args);
+    // Whether it pushes, and so is lent the user's credentials, is the task's as declared: a
+    // value never makes a line a push.
+    let declared_push = gate::is_push(&words);
     let words = [words, args].concat();
     if notify && ready.is_none() {
         return says_no_ready(name.as_deref());
@@ -680,7 +697,7 @@ pub async fn run(
     // may have written: git takes the first it reads, the repository's, so only the line's own
     // option wins over it (the gate refuses the agent's).
     // In Full, a push is a run of the user's own as any other: never lent (`own_environment`).
-    let pushing = approved && !full && gate::is_push(&words);
+    let pushing = approved && !full && declared_push && gate::is_push(&words);
     // The words added to it below (its probe's `--dry-run`) must be read as options of their own.
     if pushing && let Err(refusal) = crate::message_checks::push_options(&words) {
         return Outcome::Refused(refusal);
