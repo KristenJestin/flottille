@@ -2010,7 +2010,15 @@ fn no_task_run_folds_the_runs_section_away(cx: &mut TestAppContext) {
     list_runs(&shell, vec![], cx);
     assert!(!has(cx, "rail-runs"));
 
-    list.update(cx, |list, cx| list.set_tasks(vec!["server".into()], cx));
+    list.update(cx, |list, cx| {
+        list.set_tasks(
+            vec![flottille_window::tasks::TaskInfo {
+                name: "server".into(),
+                ..Default::default()
+            }],
+            cx,
+        )
+    });
     settle(cx);
     assert!(
         has(cx, "rail-runs") && has(cx, "rail-run-task"),

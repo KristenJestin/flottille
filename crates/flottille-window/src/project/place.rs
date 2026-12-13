@@ -463,9 +463,11 @@ impl PlaceBlock {
                     ElementId::Name(format!("place-run-{name}-{}", info.name).into()),
                     info.name.clone(),
                     None,
-                    move |_, cx| {
+                    move |window, cx| {
                         tasks
-                            .update(cx, |tasks, cx| tasks.run(&task, workspace.clone(), cx))
+                            .update(cx, |tasks, cx| {
+                                tasks.run(&task, workspace.clone(), window, cx)
+                            })
                             .ok();
                     },
                 );

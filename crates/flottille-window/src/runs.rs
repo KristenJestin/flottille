@@ -37,7 +37,7 @@ use crate::conversation::{CommandCard, Ending, Stopper};
 use crate::services::ServicesPage;
 use crate::session::{SessionPage, THE_CONVERSATION, seconds};
 use crate::shell::now_ms;
-use crate::tasks::ProjectTasks;
+use crate::tasks::{ProjectTasks, TaskInfo};
 use crate::tunnels::TunnelLines;
 
 /// Where a list of commands and its panel are: a session's rail, a project page, which lists
@@ -108,10 +108,12 @@ impl Owner {
         };
     }
 
-    /// The user runs a project's task from the list: a session's page runs it in its place.
-    fn run_task(&self, name: &str, cx: &mut App) {
+    /// The user runs a project's task from the list: a session's page runs it in its place, the
+    /// values of its parameters asked first.
+    fn run_task(&self, task: &TaskInfo, window: &mut Window, cx: &mut App) {
         if let Owner::Session(page) = self {
-            page.update(cx, |page, cx| page.run_task(name, cx)).ok();
+            page.update(cx, |page, cx| page.run_task(task, window, cx))
+                .ok();
         }
     }
 
@@ -862,7 +864,7 @@ pub struct CommandList {
     /// Draws the time again each second, while a command runs.
     ticker: Option<Task<()>>,
     /// The project's tasks, which Run a task offers.
-    tasks: Vec<String>,
+    tasks: Vec<TaskInfo>,
     /// Run a task's button and the list it opens, made again when the tasks change.
     picker: Option<Entity<Menu>>,
     /// The tunnels held to the runs, each said under its run.
@@ -895,7 +897,7 @@ impl CommandList {
     }
 
     /// The project's tasks, offered by Run a task: the section stays for them when nothing ran.
-    pub fn set_tasks(&mut self, tasks: Vec<String>, cx: &mut Context<Self>) {
+    pub fn set_tasks(&mut self, tasks: Vec<TaskInfo>, cx: &mut Context<Self>) {
         if self.tasks != tasks {
             self.picker = None;
             self.tasks = tasks;
@@ -915,15 +917,15 @@ impl CommandList {
             let menu = Menu::new("rail-run-task", "Run a task", cx)
                 .glyph(Icon::Play)
                 .width(px(220.));
-            tasks.into_iter().fold(menu, |menu, name| {
+            tasks.into_iter().fold(menu, |menu, task| {
                 let list = list.clone();
-                let task = name.clone();
+                let name = task.name.clone();
                 menu.entry(
                     ElementId::Name(format!("rail-run-task-{name}").into()),
                     name,
                     None,
-                    move |_, cx| {
-                        list.update(cx, |list, cx| list.page.run_task(&task, cx))
+                    move |window, cx| {
+                        list.update(cx, |list, cx| list.page.run_task(&task, window, cx))
                             .ok();
                     },
                 )
