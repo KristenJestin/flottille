@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
-    ContentBlock, Implementation, InitializeRequest, NewSessionRequest, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SessionConfigOptionValue, SessionNotification, SetSessionConfigOptionRequest, TextContent,
+    ContentBlock, Implementation, InitializeRequest, McpServer, NewSessionRequest,
+    PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOptionValue,
+    SessionNotification, SetSessionConfigOptionRequest, TextContent,
 };
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, Lines};
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
@@ -956,6 +957,27 @@ pub async fn one_turn(
     prompt: &str,
     counted: &Counted<'_>,
 ) -> Result<Turned, String> {
+    one_turn_served(daemon, model, folder, instructions, prompt, counted, None).await
+}
+
+/// Flottille's MCP server as one turn of a model is served it: its address and token, and the
+/// tools it may call, by Flottille's names (the memory writer's, `crate::memory_writer`).
+pub struct Served {
+    pub server: crate::acp::Server,
+    pub tools: Vec<&'static str>,
+}
+
+/// [`one_turn`], with Flottille's MCP server when `served` says one: its tools are the only ones
+/// the model may call, and its requests to call them are allowed; any other is refused.
+pub async fn one_turn_served(
+    daemon: &Daemon,
+    model: &Model<'_>,
+    folder: &str,
+    instructions: &str,
+    prompt: &str,
+    counted: &Counted<'_>,
+    served: Option<Served>,
+) -> Result<Turned, String> {
     let provider = providers::get(model.provider)
         .ok_or_else(|| format!("there is no provider {}", model.provider))?;
     let paths = daemon.paths.clone();
@@ -1007,9 +1029,19 @@ pub async fn one_turn(
     let saying = said.clone();
     let tool = Arc::new(Mutex::new(false));
     let (calling, asking) = (tool.clone(), tool.clone());
-    let meta = (provider.session_meta)(instructions, &[])
+    let allowed: Vec<String> = served
+        .iter()
+        .flat_map(|served| served.tools.iter())
+        .map(|tool| format!("{}{tool}", provider.tool_prefix))
+        .collect();
+    let servers: Vec<McpServer> = served
+        .map(|served| crate::acp::mcp_server(&served.server))
+        .into_iter()
+        .collect();
+    let meta = (provider.session_meta)(instructions, &allowed)
         .as_object()
         .cloned();
+    let asked_tools = allowed.clone();
     let result = Client
         .builder()
         .name("flottille-judge")
@@ -1031,18 +1063,35 @@ pub async fn one_turn(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            // The judge has no tool: whatever it asks to run is refused.
-            async move |_request: RequestPermissionRequest, responder, _cx| {
-                *asking.lock().unwrap() = true;
-                responder.respond(RequestPermissionResponse::new(
-                    RequestPermissionOutcome::Cancelled,
-                ))
+            // The judge has no tool: whatever it asks to run is refused. A model served
+            // Flottille's tools is allowed those, and nothing else.
+            async move |request: RequestPermissionRequest, responder, _cx| {
+                let call = serde_json::to_value(&request.tool_call).unwrap_or_default();
+                let named = (provider.stated_tool)(&call);
+                let allowed = named.is_some_and(|name| asked_tools.iter().any(|tool| tool == name));
+                let option = request
+                    .options
+                    .iter()
+                    .find(|option| option.kind == PermissionOptionKind::AllowOnce);
+                match (allowed, option) {
+                    (true, Some(option)) => responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                            option.option_id.clone(),
+                        )),
+                    )),
+                    _ => {
+                        *asking.lock().unwrap() = true;
+                        responder.respond(RequestPermissionResponse::new(
+                            RequestPermissionOutcome::Cancelled,
+                        ))
+                    }
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
             let started_at = flottille_core::store::now_ms();
-            let answer = session(cx, &folder, meta, model, prompt).await;
+            let answer = session(cx, &folder, meta, servers, model, prompt).await;
             if let Ok(answer) = &answer {
                 record(daemon, name, model, counted, started_at, answer);
             }
@@ -1134,6 +1183,7 @@ async fn session(
     cx: ConnectionTo<AcpAgent>,
     folder: &Path,
     meta: Option<serde_json::Map<String, Value>>,
+    servers: Vec<McpServer>,
     chosen: &Model<'_>,
     prompt: &str,
 ) -> Result<Value, String> {
@@ -1144,11 +1194,11 @@ async fn session(
     .block_task()
     .await
     .map_err(|e| format!("it refused to start: {e}"))?;
-    // No MCP server: the judge has nothing to call.
+    // No MCP server for the judge, which has nothing to call; the memory writer's, its tools.
     let opened = cx
         .send_request(
             NewSessionRequest::new(folder)
-                .mcp_servers(Vec::new())
+                .mcp_servers(servers)
                 .meta(meta),
         )
         .block_task()

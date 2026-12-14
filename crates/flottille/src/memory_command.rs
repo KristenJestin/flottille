@@ -63,14 +63,38 @@ pub enum MemoryAction {
         #[arg(long)]
         json: bool,
     },
-    /// Turn the memory on or off on this machine, or in a project
+    /// Turn the memory on or off on this machine, or in a project; choose the memory writer's
+    /// model
+    #[command(group(clap::ArgGroup::new("what").required(true).multiple(true)
+        .args(["on", "off", "writer"])))]
     Set {
         #[arg(long)]
         project: Option<String>,
-        #[arg(long, conflicts_with = "off", required_unless_present = "off")]
+        #[arg(long, conflicts_with = "off")]
         on: bool,
         #[arg(long)]
         off: bool,
+        /// The memory writer's provider (claude, codex…), this machine's
+        #[arg(long, value_name = "PROVIDER", conflicts_with = "project")]
+        writer: Option<String>,
+        /// The memory writer's model; its provider's default when left out
+        #[arg(long, requires = "writer")]
+        model: Option<String>,
+        /// The memory writer's effort; its model's default when left out
+        #[arg(long, requires = "writer")]
+        effort: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The notes the memory writer has not filed yet, and why they wait
+    Notes {
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// File the notes waiting now, whatever failed before
+    File {
         #[arg(long)]
         json: bool,
     },
@@ -235,22 +259,98 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             project,
             on,
             off,
+            writer,
+            model,
+            effort,
             json,
         } => {
-            let _ = off;
-            let set = client()?.request("memory.set", json!({"project": project, "on": on}))?;
+            let mut params = json!({"project": project});
+            if on || off {
+                params["on"] = json!(on);
+            }
+            if let Some(provider) = writer {
+                params["writer"] = json!({"provider": provider, "model": model, "effort": effort});
+            }
+            let set = client()?.request("memory.set", params)?;
             say(json, &set, || {
                 let state = |on: &Value| if on == true { "on" } else { "off" };
-                match set["project"]["name"].as_str() {
+                let mut text = match set["project"]["name"].as_str() {
                     Some(name) => {
                         format!("The memory is {} in {name}.", state(&set["project"]["on"]))
                     }
                     None => format!("The memory is {} on this machine.", state(&set["on"])),
+                };
+                if let Some(writer) = set["writer"].as_object() {
+                    text.push_str(&format!("\nThe memory writer: {}.", writer_line(writer)));
+                }
+                text
+            });
+        }
+        MemoryAction::Notes { project, json } => {
+            let notes = client()?.request("memory.notes", json!({"project": project}))?;
+            say(json, &notes, || {
+                let listed = notes["notes"].as_array().map_or(&[][..], Vec::as_slice);
+                if listed.is_empty() {
+                    return "No note waiting.".into();
+                }
+                let mut lines: Vec<String> = listed
+                    .iter()
+                    .map(|note| {
+                        format!(
+                            "{:<7}{}  {:<14}{}",
+                            note["id"].as_str().unwrap_or_default(),
+                            local(&note["at"]),
+                            note["agent"].as_str().unwrap_or_default(),
+                            note["text"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect();
+                if let Some(projects) = notes["projects"].as_object() {
+                    for (name, waiting) in projects {
+                        if let Some(why) = waiting["why"].as_str() {
+                            lines.push(format!("{name}: waiting: {why}"));
+                        }
+                    }
+                }
+                lines.join("\n")
+            });
+        }
+        MemoryAction::File { json } => {
+            let filed = client()?.request("memory.file_now", json!({}))?;
+            say(json, &filed, || {
+                let projects: Vec<&str> = filed["projects"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                match projects.is_empty() {
+                    true => "No note to file.".to_owned(),
+                    false => format!("Filing the notes of {}.", projects.join(", ")),
                 }
             });
         }
     }
     Ok(())
+}
+
+fn writer_line(writer: &Map<String, Value>) -> String {
+    let mut line = writer["provider"].as_str().unwrap_or_default().to_owned();
+    if let Some(model) = writer["model"].as_str() {
+        line.push_str(&format!(" {model}"));
+    }
+    if let Some(effort) = writer["effort"].as_str() {
+        line.push_str(&format!(", effort {effort}"));
+    }
+    if writer["picked"] == true {
+        line.push_str(" (picked by Flottille)");
+    }
+    line
 }
 
 fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {

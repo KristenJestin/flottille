@@ -212,6 +212,14 @@ pub const COMMANDS: &[(&str, Place)] = &[
         "memory set",
         Script("until #1906 gives it the memory's tab of Settings"),
     ),
+    (
+        "memory notes",
+        Script("until #1906 gives it the memory's tab of Settings"),
+    ),
+    (
+        "memory file",
+        Script("until #1906 gives it File now in the memory's tab of Settings"),
+    ),
     ("inbox", Window(&["notifications.list"])),
     ("notifications", Window(&["notifications.list"])),
     ("notifications read", Window(&["notifications.read"])),
@@ -355,14 +363,14 @@ fn every_cli_command_has_its_place_in_the_window() {
     }
 
     // The script-only list stays short: a command is for scripts when it is not a user's act.
-    // The three of the memory wait for its window (#1906), which takes them out and this back to
+    // The five of the memory wait for its window (#1906), which takes them out and this back to
     // 12.
     let scripts = COMMANDS
         .iter()
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 15,
+        scripts <= 17,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }

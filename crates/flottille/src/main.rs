@@ -69,6 +69,8 @@ mod locks;
 mod mcp;
 mod memory;
 mod memory_command;
+mod memory_tool;
+mod memory_writer;
 mod message_checks;
 mod models;
 mod mounts;

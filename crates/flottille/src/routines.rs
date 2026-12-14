@@ -1343,6 +1343,8 @@ pub fn reads(tool: &str, args: &Value) -> bool {
         "setup" | "vault" => action == "list",
         crate::routine_tool::TOOL => crate::routine_tool::reads(args),
         "project" => matches!(action, "settings" | "rules"),
+        // A note is a write; recall, show and types read (`docs/memory.md`, "The gate").
+        crate::memory_tool::TOOL => matches!(action, "recall" | "show" | "types"),
         // A bodiless GET of no one's: headers can make it another method
         // (`X-HTTP-Method-Override`), and an entry signs it in as the user, where such a GET
         // writes on many APIs. The tracker and the forge are read through their own tools.
@@ -1502,6 +1504,15 @@ mod tests {
             "cron 0 7 * * *",
         ] {
             assert!(Schedule::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_routine_cannot_note() {
+        // A note is a write of the memory; reading it is not (`docs/memory.md`, "The gate").
+        assert!(!reads("memory", &json!({"action": "note", "text": "x"})));
+        for action in ["recall", "show", "types"] {
+            assert!(reads("memory", &json!({"action": action})), "{action}");
         }
     }
 

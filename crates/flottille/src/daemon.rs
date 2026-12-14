@@ -1004,6 +1004,10 @@ async fn serve(
         daemon.clone(),
         daemon.stopping.subscribe(),
     ));
+    tokio::spawn(crate::memory_writer::run(
+        daemon.clone(),
+        daemon.stopping.subscribe(),
+    ));
     tokio::spawn(crate::blocked::run(
         daemon.clone(),
         daemon.stopping.subscribe(),
