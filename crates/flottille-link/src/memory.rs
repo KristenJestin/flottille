@@ -32,8 +32,11 @@ use crate::{KeyError, MachineKey, Members, PublicKey, Role, Signature};
 const DOMAIN: &[u8] = b"flottille-memory-v1\0";
 const REMOVED: &[u8] = b"flottille-memory-removed-v1\0";
 
-/// The most copies the hub keeps: the user's global entries and types together.
+/// The most copies the hub keeps, the user's global entries and types together, and the most
+/// tombstones.
 pub const MOST_ENTRIES: usize = 1000;
+/// The size of a machine's box in a seal: a key of 32 bytes and its tag.
+const SEALED_KEY: usize = 48;
 /// The most a copy holds, its entry and its boxes together: the hub refuses a larger one.
 pub const ENTRY_LIMIT: usize = 8 * 1024;
 /// The most copies and tombstones one page of `ToDevice::Memory` holds: at their largest, a page
@@ -125,7 +128,7 @@ impl Remembered {
         machine: &MachineKey,
     ) -> Result<Remembered, KeyError> {
         let (ephemeral, boxes, data) = seal_for(&associated(id, at), plain, to)?;
-        let mut sealed = Remembered {
+        Remembered {
             id: id.to_owned(),
             at,
             from: machine.public(),
@@ -133,12 +136,18 @@ impl Remembered {
             boxes,
             data,
             sig: Signature([0; 64]),
-        };
-        let bytes = sealed
+        }
+        .resign(machine)
+    }
+
+    /// This copy as it is, signed with `machine`, which it names as its sealer.
+    pub fn resign(mut self, machine: &MachineKey) -> Result<Remembered, KeyError> {
+        self.from = machine.public();
+        let bytes = self
             .signed_bytes()
             .ok_or_else(|| KeyError("this entry is too large to seal".to_owned()))?;
-        sealed.sig = Signature(machine.0.sign(&bytes).to_bytes());
-        Ok(sealed)
+        self.sig = Signature(machine.0.sign(&bytes).to_bytes());
+        Ok(self)
     }
 
     /// What the signature covers (the module's documentation); none for a field past its length
@@ -179,12 +188,24 @@ impl Remembered {
     }
 
     /// Whether it may be kept, by the hub and by each machine that takes it: an id the hub keeps,
-    /// a seal's key of 32 bytes, at most [`ENTRY_LIMIT`] bytes, and the signature of a member's
-    /// machine whose role may write (a runner's or a controller's). Why not, in a sentence.
+    /// a seal's key of 32 bytes, a box of 48 bytes for each machine, each machine once (so that
+    /// what is counted is what is sent: a page of the largest copies fits a line), at most
+    /// [`ENTRY_LIMIT`] bytes, and the signature of a member's machine whose role may write (a
+    /// runner's or a controller's). Why not, in a sentence.
     pub fn check(&self, members: &Members) -> Result<(), String> {
         check_memory_id(&self.id)?;
         if self.ephemeral.0.len() != 32 {
             return Err("an entry's seal holds a key of 32 bytes".to_owned());
+        }
+        for (at, sealed) in self.boxes.iter().enumerate() {
+            if sealed.key.0.len() != SEALED_KEY {
+                return Err(format!(
+                    "an entry's seal holds a box of {SEALED_KEY} bytes for each machine"
+                ));
+            }
+            if self.boxes[..at].iter().any(|before| before.to == sealed.to) {
+                return Err("an entry's seal names each machine once".to_owned());
+            }
         }
         if self.size() > ENTRY_LIMIT {
             return Err(format!(
@@ -364,14 +385,23 @@ mod tests {
         }
     }
 
+    /// The most a page holds: copies of the most machines a copy can be sealed for, each box the
+    /// size a sealed key is, the entry as short as it can be.
     #[test]
     fn the_largest_page_of_entries_fits_the_line_the_hub_sends_it_in() {
-        let (_a, pc) = machine();
-        let widest = vec![b'x'; ENTRY_LIMIT - 1024];
-        let sealed = Remembered::seal("G-7Q2MXK4D", 1, &widest, &[pc.public()], &pc).unwrap();
-        assert!(sealed.size() <= ENTRY_LIMIT, "{}", sealed.size());
+        let folder = tempfile::tempdir().unwrap();
+        let machines: Vec<MachineKey> = (0..ENTRY_LIMIT / (32 + SEALED_KEY))
+            .map(|n| MachineKey::load_or_make(&folder.path().join(n.to_string())).unwrap())
+            .collect();
+        let to: Vec<PublicKey> = machines.iter().map(MachineKey::public).collect();
+        let mut sealed = Remembered::seal("G-7Q2MXK4D", 1, b"", &to, &machines[0]).unwrap();
+        while sealed.size() > ENTRY_LIMIT {
+            sealed.boxes.pop();
+        }
+        assert!(sealed.boxes.len() > 90, "{}", sealed.boxes.len());
 
         let page = crate::ToDevice::Memory {
+            epoch: "0".repeat(32),
             since: u64::MAX,
             until: u64::MAX,
             entries: vec![sealed; crate::MEMORY_PAGE],

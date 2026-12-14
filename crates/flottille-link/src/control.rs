@@ -610,9 +610,10 @@ pub enum Ask {
     /// A global entry, or type, removed: the hub drops its copy and keeps the tombstone. Asked only
     /// of a hub whose welcome said `memory`.
     Forget { removed: Forgotten },
-    /// This session takes the user's global memory: what the hub kept after its mark `since` (0
-    /// for all of it), then each change. Asked only of a hub whose welcome said `memory`.
-    Memory { since: u64 },
+    /// This session takes the user's global memory: what the hub kept after its mark `since` of
+    /// its memory `epoch` (as the last page said them; `0` and an empty epoch for all of it), then
+    /// each change. Asked only of a hub whose welcome said `memory`.
+    Memory { since: u64, epoch: String },
 }
 
 /// What a runner tells the user's phones through the hub: a kind and ids, never a title, an
@@ -769,9 +770,11 @@ pub enum ToDevice {
     Shared(Vec<Sealed>),
     /// A page of what changed in the user's global memory, to a session that asked for it: the
     /// copies and the tombstones the hub kept after its mark `since`, up to its mark `until`, which
-    /// the machine asks from next time. A `since` lower than the machine asked from is the hub
-    /// starting again from there (`0`: it was reset, and holds only what it was given since).
+    /// the machine asks from next time with `epoch`. The epoch is made again when the hub is
+    /// reset: asked from another, the hub answers from `0`, and holds only what it was given
+    /// since, which the machine gives again.
     Memory {
+        epoch: String,
         since: u64,
         until: u64,
         entries: Vec<Remembered>,
@@ -953,6 +956,7 @@ pub enum Pushed {
     Shared(Vec<Sealed>),
     /// A page of what changed in the user's global memory (`ToDevice::Memory`).
     Memory {
+        epoch: String,
         since: u64,
         until: u64,
         entries: Vec<Remembered>,
@@ -1853,8 +1857,8 @@ async fn drive(
                     }
                     Some(Ok(ToDevice::Facts(facts))) => { let _ = pushing.send(Pushed::Facts(facts)); }
                     Some(Ok(ToDevice::Shared(shared))) => { let _ = pushing.send(Pushed::Shared(shared)); }
-                    Some(Ok(ToDevice::Memory { since, until, entries, removed })) => {
-                        let _ = pushing.send(Pushed::Memory { since, until, entries, removed });
+                    Some(Ok(ToDevice::Memory { epoch, since, until, entries, removed })) => {
+                        let _ = pushing.send(Pushed::Memory { epoch, since, until, entries, removed });
                     }
                     Some(Ok(ToDevice::List(list))) => { let _ = pushing.send(Pushed::List(list)); }
                     Some(Ok(ToDevice::Addresses(_))) => {}
@@ -2301,9 +2305,15 @@ mod tests {
 
         let (old, mut sent) = asker(false);
         let wait = Duration::from_secs(5);
-        match tokio::time::timeout(wait, old.ask(Ask::Memory { since: 0 }))
-            .await
-            .unwrap()
+        match tokio::time::timeout(
+            wait,
+            old.ask(Ask::Memory {
+                since: 0,
+                epoch: String::new(),
+            }),
+        )
+        .await
+        .unwrap()
         {
             Err(ControlError::Refused { reason, .. }) => {
                 assert!(reason.contains("keeps no global memory"), "{reason}")
@@ -2313,9 +2323,15 @@ mod tests {
         assert!(sent.try_recv().is_err());
 
         let (new, mut sent) = asker(true);
-        let asked = tokio::spawn(async move { new.ask(Ask::Memory { since: 3 }).await });
+        let asked = tokio::spawn(async move {
+            new.ask(Ask::Memory {
+                since: 3,
+                epoch: "e".to_owned(),
+            })
+            .await
+        });
         let (ask, answer) = sent.recv().await.unwrap();
-        assert!(matches!(ask, Ask::Memory { since: 3 }));
+        assert!(matches!(ask, Ask::Memory { since: 3, .. }));
         answer.send(Ok(())).unwrap();
         assert!(asked.await.unwrap().is_ok());
     }

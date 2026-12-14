@@ -199,6 +199,9 @@ pub struct Hub<C: Clock = SystemClock> {
 #[serde(deny_unknown_fields)]
 struct Memory {
     version: u32,
+    /// Made at random when the file is, and again when the hub is reset: a mark of another epoch
+    /// was not given by this memory.
+    epoch: String,
     /// The last mark given.
     last: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -276,6 +279,7 @@ impl<C: Clock> Hub<C> {
             }
             None => Memory {
                 version: VERSION,
+                epoch: epoch()?,
                 ..Memory::default()
             },
         };
@@ -817,6 +821,11 @@ impl<C: Clock> Hub<C> {
         let mark = memory.next_mark(self.clock.now());
         memory.entries.retain(|kept| kept.copy.id != removed.id);
         memory.removed.retain(|gone| gone.removal.id != removed.id);
+        if memory.removed.len() >= MOST_ENTRIES {
+            return Err(refused(format!(
+                "the hub keeps {MOST_ENTRIES} removals at most, each a year: try again later"
+            )));
+        }
         memory.removed.push(KeptRemoval {
             mark,
             removal: removed,
@@ -825,14 +834,15 @@ impl<C: Clock> Hub<C> {
         Ok(true)
     }
 
-    /// What the hub kept of the global memory after its mark `since`, oldest first, in pages of
-    /// [`MEMORY_PAGE`]: each page goes from the mark the one before it reached. None when nothing
-    /// changed since. A `since` the hub never gave (it was reset since) is answered from the start,
-    /// a first page from `0` saying so, even empty.
-    pub fn memory_pages(&self, since: u64) -> Vec<ToDevice> {
-        let from = match since > self.memory.last {
-            true => 0,
-            false => since,
+    /// What the hub kept of the global memory after its mark `since` of its `epoch`, oldest
+    /// first, in pages of [`MEMORY_PAGE`]: each page goes from the mark the one before it reached.
+    /// None when nothing changed since. A mark of another epoch (the hub was reset since, and its
+    /// marks may have passed it) is answered from the start, a first page from `0` saying so, even
+    /// empty.
+    pub fn memory_pages(&self, since: u64, epoch: &str) -> Vec<ToDevice> {
+        let from = match epoch == self.memory.epoch && since <= self.memory.last {
+            true => since,
+            false => 0,
         };
         let now = self.clock.now();
         let mut changed: Vec<(u64, Result<&Remembered, &Forgotten>)> = self
@@ -859,6 +869,7 @@ impl<C: Clock> Hub<C> {
             let since = mark;
             mark = page.last().map_or(mark, |(mark, _)| *mark);
             pages.push(ToDevice::Memory {
+                epoch: self.memory.epoch.clone(),
                 since,
                 until: mark,
                 entries: page
@@ -873,6 +884,7 @@ impl<C: Clock> Hub<C> {
         }
         if pages.is_empty() {
             pages.push(ToDevice::Memory {
+                epoch: self.memory.epoch.clone(),
                 since: 0,
                 until: 0,
                 entries: Vec::new(),
@@ -880,6 +892,11 @@ impl<C: Clock> Hub<C> {
             });
         }
         pages
+    }
+
+    /// The epoch of the global memory, which each page says.
+    pub fn memory_epoch(&self) -> String {
+        self.memory.epoch.clone()
     }
 
     /// Refuses a time past the hub's clock, which would hold its id for ever: a machine's clock
@@ -1026,6 +1043,14 @@ impl<C: Clock> Hub<C> {
         self.recent.retain(|(_, at)| now < at + AN_HOUR);
         now
     }
+}
+
+/// A new epoch of the global memory: 16 random bytes, in hex.
+fn epoch() -> Result<String, HubError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| HubError(format!("no random bytes for the memory: {error}")))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// `flottille-hub reset` (`docs/remote.md`, "Recovery"): empties the member list of the state

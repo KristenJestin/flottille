@@ -144,7 +144,16 @@ fn error<T: std::fmt::Debug>(result: Result<T, HubError>) -> String {
 /// What the hub kept after its mark `since`, its pages joined: the marks it went from and to,
 /// the copies and the tombstones.
 fn changes(hub: &Hub<Time>, since: u64) -> (u64, u64, Vec<Remembered>, Vec<Forgotten>) {
-    let pages = hub.memory_pages(since);
+    changes_of(hub, since, &hub.memory_epoch())
+}
+
+/// [`changes`], asked from a mark of the memory's `epoch`.
+fn changes_of(
+    hub: &Hub<Time>,
+    since: u64,
+    epoch: &str,
+) -> (u64, u64, Vec<Remembered>, Vec<Forgotten>) {
+    let pages = hub.memory_pages(since, epoch);
     let (mut from, mut to, mut all, mut gone) = (None, since, Vec::new(), Vec::new());
     for page in pages {
         let ToDevice::Memory {
@@ -152,6 +161,7 @@ fn changes(hub: &Hub<Time>, since: u64) -> (u64, u64, Vec<Remembered>, Vec<Forgo
             until,
             entries,
             removed,
+            ..
         } = page
         else {
             panic!("{page:?}");
@@ -459,7 +469,7 @@ fn a_machine_back_from_a_week_off_is_given_only_what_changed() {
     assert_eq!(ids, ["G-AAAAAAAA", "G-CCCCCCCC"]);
     assert_eq!(removed[0].id, "G-BBBBBBBB");
     // Nothing more since.
-    assert!(hub.memory_pages(until).is_empty());
+    assert!(hub.memory_pages(until, &hub.memory_epoch()).is_empty());
 }
 
 #[test]
@@ -469,15 +479,104 @@ fn a_hub_reset_starts_the_list_again_from_nothing() {
     hub.remember(seal("G-7Q2MXK4D", START_MS, "x", &[pc.public()], &pc))
         .unwrap();
     let (_, mark, _, _) = changes(&hub, 0);
+    let epoch = hub.memory_epoch();
     drop(hub);
 
     reset(&place.folder()).unwrap();
     let hub = place.open(&time);
 
     // A machine that asks from its mark is told the hub starts from nothing: it gives what it has.
-    let (from, until, entries, removed) = changes(&hub, mark);
+    assert_ne!(hub.memory_epoch(), epoch);
+    let (from, until, entries, removed) = changes_of(&hub, mark, &epoch);
     assert_eq!((from, until), (0, 0));
     assert!(entries.is_empty() && removed.is_empty());
+}
+
+/// After a reset, the hub's marks pass the old ones as soon as anything is written: the epoch, not
+/// the mark, tells a machine of before the reset.
+#[test]
+fn a_machine_with_a_mark_from_before_a_reset_is_given_everything() {
+    let (place, time) = (Place::new(), Time::new());
+    let (mut hub, a) = hub_with_pc(&place, &time);
+    let b = place.machine("laptop");
+    with_machine(&mut hub, &key(2), &b, Role::Runner);
+    let both = [a.public(), b.public()];
+    hub.remember(seal("G-AAAAAAAA", START_MS, "a", &both, &a))
+        .unwrap();
+    let (_, mark, _, _) = changes(&hub, 0);
+    let epoch = hub.memory_epoch();
+    drop(hub);
+
+    reset(&place.folder()).unwrap();
+    time.pass(DAY);
+    let mut hub = place.open(&time);
+    with_machine(&mut hub, &key(1), &a, Role::Runner);
+    with_machine(&mut hub, &key(2), &b, Role::Runner);
+    let now = (START + DAY) * 1000;
+    hub.remember(seal("G-BBBBBBBB", now, "b", &both, &a))
+        .unwrap();
+    assert!(changes(&hub, 0).1 > mark);
+
+    let (from, _, entries, _) = changes_of(&hub, mark, &epoch);
+
+    assert_eq!(from, 0);
+    let ids: Vec<_> = entries.iter().map(|copy| copy.id.as_str()).collect();
+    assert_eq!(ids, ["G-BBBBBBBB"]);
+}
+
+/// What is counted is what is sent: a seal whose boxes are not a sealed key each, or that names a
+/// machine twice, is refused, or a page of them would not fit a line.
+#[test]
+fn a_seal_with_forged_boxes_is_refused() {
+    let (place, time) = (Place::new(), Time::new());
+    let (mut hub, pc) = hub_with_pc(&place, &time);
+    let server = place.machine("server");
+    let copy = seal(
+        "G-7Q2MXK4D",
+        START_MS,
+        "x",
+        &[pc.public(), server.public()],
+        &pc,
+    );
+    let resigned = |boxes: Vec<flottille_link::SealedKey>| {
+        let mut forged = copy.clone();
+        forged.boxes = boxes;
+        forged.resign(&pc).unwrap()
+    };
+
+    let empty = resigned(
+        (0..200)
+            .map(|_| flottille_link::SealedKey {
+                to: pc.public(),
+                key: flottille_link::Bytes(Vec::new()),
+            })
+            .collect(),
+    );
+    let refused = error(hub.remember(empty));
+    assert!(refused.contains("48 bytes"), "{refused}");
+    let twice = resigned(vec![copy.boxes[0].clone(), copy.boxes[0].clone()]);
+    let refused = error(hub.remember(twice));
+    assert!(refused.contains("each machine once"), "{refused}");
+    assert!(kept(&hub).is_empty());
+}
+
+#[test]
+fn the_hub_keeps_a_thousand_removals_at_most() {
+    let (place, time) = (Place::new(), Time::new());
+    let (mut hub, pc) = hub_with_pc(&place, &time);
+    let id = |n: usize| format!("G-{n:08}");
+    for n in 0..MOST_ENTRIES {
+        hub.forget(Forgotten::sign(&id(n), START_MS, &pc)).unwrap();
+    }
+
+    let refused = error(hub.forget(Forgotten::sign(&id(MOST_ENTRIES), START_MS, &pc)));
+
+    assert!(refused.contains("1000 removals at most"), "{refused}");
+    // A removal kept is still moved later.
+    assert!(
+        hub.forget(Forgotten::sign(&id(0), START_MS + 1, &pc))
+            .unwrap()
+    );
 }
 
 #[test]
@@ -496,7 +595,7 @@ fn the_whole_memory_comes_in_pages_that_each_fit_a_line() {
         .unwrap();
     }
 
-    let pages = hub.memory_pages(0);
+    let pages = hub.memory_pages(0, &hub.memory_epoch());
 
     assert_eq!(pages.len(), 2);
     let mut mark = 0;
@@ -524,12 +623,13 @@ async fn paired(
     device: &DeviceKey,
     machine: &MachineKey,
     name: &str,
+    role: Role,
 ) -> Session {
     let at = served.address();
     let code = served.with_hub(|hub| hub.open_pairing(&format!("http://{at}"), None).unwrap().1);
     let mut pairing = Device::pair(
         &code,
-        proposed(device, name, Role::Runner),
+        proposed(device, name, role),
         machine,
         &hello(),
         &Tls::System,
@@ -551,16 +651,17 @@ async fn paired(
 }
 
 /// The next page of the memory this session is given, within a few seconds.
-async fn next_page(session: &mut Session) -> (u64, u64, Vec<Remembered>, Vec<Forgotten>) {
+async fn next_page(session: &mut Session) -> (String, u64, u64, Vec<Remembered>, Vec<Forgotten>) {
     let waited = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match session.next().await {
                 Some(Pushed::Memory {
+                    epoch,
                     since,
                     until,
                     entries,
                     removed,
-                }) => return (since, until, entries, removed),
+                }) => return (epoch, since, until, entries, removed),
                 Some(_) => continue,
                 None => panic!("the session ended: {}", session.ended()),
             }
@@ -576,8 +677,8 @@ async fn a_machine_is_given_the_global_memory_then_each_change() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let served = flottille_hub::serve(hub, listener, None, hello()).unwrap();
     let (pc, laptop) = (place.machine("pc"), place.machine("laptop"));
-    let mut pc_session = paired(&served, &key(1), &pc, "pc").await;
-    let mut laptop_session = paired(&served, &key(2), &laptop, "laptop").await;
+    let mut pc_session = paired(&served, &key(1), &pc, "pc", Role::Runner).await;
+    let mut laptop_session = paired(&served, &key(2), &laptop, "laptop", Role::Runner).await;
     let (pc_asker, laptop_asker) = (pc_session.asker(), laptop_session.asker());
     assert!(pc_asker.takes_memory());
     let now = std::time::SystemTime::now()
@@ -588,10 +689,14 @@ async fn a_machine_is_given_the_global_memory_then_each_change() {
 
     // Nothing yet: the laptop is told so, from the start.
     laptop_asker
-        .ask(flottille_link::Ask::Memory { since: 0 })
+        .ask(flottille_link::Ask::Memory {
+            since: 0,
+            epoch: String::new(),
+        })
         .await
         .unwrap();
-    let (since, mark, entries, _) = next_page(&mut laptop_session).await;
+    let (epoch, since, mark, entries, _) = next_page(&mut laptop_session).await;
+    assert!(!epoch.is_empty());
     assert_eq!((since, entries.len()), (0, 0));
 
     // The pc writes one: the laptop is given it at once.
@@ -602,7 +707,7 @@ async fn a_machine_is_given_the_global_memory_then_each_change() {
         })
         .await
         .unwrap();
-    let (since, until, entries, _) = next_page(&mut laptop_session).await;
+    let (_, since, until, entries, _) = next_page(&mut laptop_session).await;
     assert_eq!(since, mark);
     assert_eq!(entries, [copy]);
     assert_eq!(
@@ -626,15 +731,60 @@ async fn a_machine_is_given_the_global_memory_then_each_change() {
         })
         .await
         .unwrap();
-    let (_, _, entries, removed) = next_page(&mut laptop_session).await;
+    let (_, _, _, entries, removed) = next_page(&mut laptop_session).await;
     assert!(entries.is_empty());
     assert_eq!(removed[0].id, "G-7Q2MXK4D");
     pc_asker
-        .ask(flottille_link::Ask::Memory { since: until })
+        .ask(flottille_link::Ask::Memory {
+            since: until,
+            epoch: epoch.clone(),
+        })
         .await
         .unwrap();
-    let (since, _, entries, removed) = next_page(&mut pc_session).await;
+    let (_, since, _, entries, removed) = next_page(&mut pc_session).await;
     assert_eq!(since, until);
     assert!(entries.is_empty());
     assert_eq!(removed.len(), 1);
+}
+
+/// A viewer's session keeps and removes nothing, whoever signed what it gives: only a runner's or
+/// a controller's machine writes the user's memory.
+#[tokio::test]
+async fn a_viewers_session_neither_keeps_nor_removes_an_entry() {
+    let place = Place::new();
+    let hub = Hub::open(&place.folder(), SystemClock).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let served = flottille_hub::serve(hub, listener, None, hello()).unwrap();
+    let (pc, phone) = (place.machine("pc"), place.machine("phone"));
+    let _pc_session = paired(&served, &key(1), &pc, "pc", Role::Runner).await;
+    let phone_session = paired(&served, &key(3), &phone, "phone", Role::Viewer).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    // A copy the pc signed, given by the viewer.
+    let copy = seal("G-7Q2MXK4D", now, "x", &[pc.public()], &pc);
+    let asker = phone_session.asker();
+
+    let refused = asker
+        .ask(flottille_link::Ask::Remember { sealed: copy })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("may only view"), "{refused}");
+    let refused = asker
+        .ask(flottille_link::Ask::Forget {
+            removed: Forgotten::sign("G-7Q2MXK4D", now, &pc),
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("may only view"), "{refused}");
+    let empty = served.with_hub(|hub| {
+        hub.memory_pages(0, "").into_iter().all(|page| {
+            matches!(page, ToDevice::Memory { entries, removed, .. }
+                if entries.is_empty() && removed.is_empty())
+        })
+    });
+    assert!(empty);
 }
