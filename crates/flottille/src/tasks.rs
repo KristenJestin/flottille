@@ -4,9 +4,10 @@
 
 use std::sync::Arc;
 
+use flottille_core::params::{ParamKind, TaskParam};
 use flottille_core::project::{Down, Project, Ready, Task, TaskUrl};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::daemon::Daemon;
 use crate::projects::{self, Failure};
@@ -33,6 +34,9 @@ struct ToRun {
     name: String,
     /// The workspace of the session whose rail ran it; the project folder without.
     workspace: Option<String>,
+    /// The values of its parameters.
+    #[serde(default)]
+    params: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +72,8 @@ struct Add {
     url: Option<Option<Box<TaskUrl>>>,
     #[serde(default)]
     needs: Vec<String>,
+    #[serde(default)]
+    params: Vec<TaskParam>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +100,8 @@ struct Edit {
     url: Option<Option<Box<TaskUrl>>>,
     /// The services it needs, all of them; left out: unchanged.
     needs: Option<Vec<String>>,
+    /// Its parameters, all of them; left out: unchanged.
+    params: Option<Vec<TaskParam>>,
 }
 
 /// A field given, `null` and `""` being none.
@@ -152,6 +160,9 @@ impl Edit {
         if let Some(needs) = &self.needs {
             edited.needs = needs.clone().into();
         }
+        if let Some(params) = &self.params {
+            edited.params = params.clone().into();
+        }
         edited
     }
 }
@@ -186,6 +197,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                 added_by: None,
                 down: asked.down.flatten(),
                 needs: asked.needs.into(),
+                params: asked.params.into(),
                 ready: asked.ready.flatten(),
                 url: asked.url.flatten(),
             };
@@ -279,9 +291,15 @@ pub async fn run(daemon: &Arc<Daemon>, params: Value) -> Answer {
     let asked: ToRun = serde_json::from_value(params)?;
     let project = projects::load_project(daemon, &asked.project)?;
     find(&project, &asked.name)?;
-    let run = crate::runs::run_for_user(daemon, &project, &asked.name, asked.workspace.as_deref())
-        .await
-        .map_err(Failure::refused)?;
+    let run = crate::runs::run_for_user(
+        daemon,
+        &project,
+        &asked.name,
+        asked.workspace.as_deref(),
+        &asked.params,
+    )
+    .await
+    .map_err(|why| Failure::refused(why.strip_prefix("refused: ").unwrap_or(&why)))?;
     Ok(json!({"project": project.name, "name": asked.name, "run": run}))
 }
 
@@ -397,7 +415,43 @@ fn write(
             toml_edit::value(task.needs.iter().collect::<toml_edit::Array>()),
         );
     }
+    // An array of inline tables, as the user writes them: `{ name = "from", kind = "string", … }`.
+    if task.params.is_empty() {
+        entry.remove("params");
+    } else {
+        let params: toml_edit::Array = task.params.iter().map(param_table).collect();
+        entry.insert("params", toml_edit::value(params));
+    }
     Ok(())
+}
+
+/// A parameter as an inline table, its keys in the order the user reads them.
+fn param_table(param: &TaskParam) -> toml_edit::Value {
+    let mut table = toml_edit::InlineTable::new();
+    table.insert("name", param.name.as_str().into());
+    let kind = match param.kind {
+        ParamKind::String => "string",
+        ParamKind::Boolean => "boolean",
+        ParamKind::Choice => "choice",
+    };
+    table.insert("kind", kind.into());
+    if let Some(pattern) = &param.pattern {
+        table.insert("pattern", pattern.as_str().into());
+    }
+    if !param.values.is_empty() {
+        let values: toml_edit::Array = param.values.iter().collect();
+        table.insert("values", values.into());
+    }
+    if let Some(position) = param.position {
+        table.insert("position", i64::from(position).into());
+    }
+    if let Some(flag) = &param.flag {
+        table.insert("flag", flag.as_str().into());
+    }
+    if param.optional {
+        table.insert("optional", true.into());
+    }
+    toml_edit::Value::InlineTable(table)
 }
 
 /// `{ <key> = "<text>" }`.
@@ -421,5 +475,6 @@ pub fn to_json(name: &str, task: &Task) -> Value {
         "down": task.down,
         "url": task.url,
         "needs": task.needs,
+        "params": task.params,
     })
 }

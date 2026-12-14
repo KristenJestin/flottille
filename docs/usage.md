@@ -161,7 +161,11 @@ part. Two splits joined (`purpose,effort`, `purpose,model`) split each part of t
 second: a table of the one by the other. The Usage tab shows the cost of a review beside the cost
 per merged task, a bar per purpose with its share of the total, the costliest sessions, each
 opening its session, and the tool calls refused or failed each week, so that the effect of a
-project's rule can be seen.
+project's rule can be seen. Under each week, folded, its ten most frequent reasons: by tool and by
+the first sentence of what the agent was told, masked, with their count, each opening the session
+of one of its calls, so that the rule or the tool that wastes turns is named. A reason is found by
+the call's key, which only Claude gives today: the refusals of another provider's agents, and
+those whose answer the agent never reported, are counted under **No reason recorded**.
 
 ## Defaults taken, to confirm
 

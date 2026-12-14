@@ -1152,8 +1152,15 @@ browser shown on screen is not stopped while it is shown: its time counts from w
 hidden. Its card folds away as its browser ends, and the next call starts it again on its
 profile, which keeps its sign-ins, its answer ending with `Flottille: the browser was stopped
 after <n> minutes with no call; it started again on its profile, which keeps its sign-ins`.
-agent-browser's server, whose browser outlives it (below), and a server with no browser keep the
-rule above. **A
+agent-browser's browser (#1865) stops the same way, each Chrome on its own time: the server's own
+and each `--session` an agent opened count from the last call that used them, with the same idle
+time, unless the browser is shown. The daemon closes one past its time through the server that
+runs (`agent_browser_close`, with that session for one of its own, a command that starts no
+Chrome), its card folds away, and the next call to it starts it again on its profile and says so
+in the same sentence. Its server stops once none of the Chromes it used is left and its idle time
+has passed since its last call; one stopped for anything else (a review, an edit) leaves the
+browser running, which the next server finds (below). A server with no browser keeps the rule
+above. **A
 session's browser tabs close with it** (#1846). Each tab records the agents that acted in it, and
 when unsure it records more of them, never fewer: too many only delay a close, too few would close
 a tab another agent or the user still uses. An agent acted in each tab opened while its action
@@ -1188,7 +1195,7 @@ and a tab whose last agent it was is closed, by the daemon's own call under the 
 after the call that runs (one whose agent ended as it ran records its tabs, then closes them):
 `browser_run_code_unsafe` closing the pages it marked for Playwright's, `agent_browser_tab_close`
 with each id for agent-browser's, or agent-browser's command line (`tab close <id>`, with
-`--session`) when its server idled and its browser outlived it, only in a Chrome that still runs
+`--session`) when its server stopped and its browser outlived it, only in a Chrome that still runs
 (a command would start one that ended). The look after it takes them out of the card. A browser
 left with no tab open stops at once, its server with it, rather than after its idle time. For
 agent-browser's, a session whose every tab was closed so is closed whole: one of its own by
@@ -2016,7 +2023,7 @@ way in:
   shown browser when one runs (the running server's, else the one a stopped server left) and is
   headless otherwise, and the browser
   agent-browser's daemon runs, which outlives the command that started it (a login's or the
-  server's, an idle server's included), keeps the folder it was started with: the next server or
+  server's, a reviewed server's included), keeps the folder it was started with: the next server or
   login is given that folder again, never one made again at its path, which Landlock, holding a
   folder by its inode, would keep out of the browser's reach (#1040). It is closed (`agent-browser close`, on
   that socket folder) when the server is stopped (an edit of what trust is given to, turning it off, removing it), when a call asks the other mode and when

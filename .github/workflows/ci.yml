@@ -573,8 +573,21 @@ jobs:
           sudo npm install --global @playwright/mcp@0.0.86
           echo "FLOTTILLE_TEST_PLAYWRIGHT=$(command -v playwright-mcp)" >> "$GITHUB_ENV"
           playwright-mcp --version
-          cd "$(npm root --global)/@playwright/mcp" && sudo npx playwright install-deps chromium
-          cd "$(npm root --global)/@playwright/mcp" && npx playwright install chromium
+          cd "$(npm root --global)/@playwright/mcp"
+          # `install-deps` runs an apt update of its own, which a third-party source refusing
+          # fails (#1877): its dry run names the packages Chromium needs (an exit 1 says some
+          # are missing, the apt index the step above updated is what it reads), and the script
+          # installs them.
+          status=0
+          out=$(npx playwright install-deps --dry-run chromium) || status=$?
+          echo "$out"
+          packages=$(sed -n 's/^  \([^ ]*\)$/\1/p' <<<"$out")
+          if [ -z "$packages" ] && [ "$status" -ne 0 ]; then
+            echo "playwright install-deps --dry-run failed without naming a package" >&2
+            exit 1
+          fi
+          printf '%s\n' "$packages" | xargs -r "$GITHUB_WORKSPACE/tools/apt-install.sh"
+          npx playwright install chromium
       # The distribution's own Chromium (#1763), which Playwright MCP drives by
       # `--executable-path`. Ubuntu packages it as a snap, which no confined process can start
       # (Landlock's no_new_privs keeps snap-confine from its privileges): a plain package of it.

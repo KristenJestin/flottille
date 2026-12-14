@@ -407,6 +407,8 @@ pub struct Shell {
     add_project: Entity<AddProject>,
     /// The dialog that renames a session.
     rename: Entity<RenameSession>,
+    /// The dialog that asks the values of a task's parameters before it runs.
+    run_params: Entity<crate::run_params::RunParams>,
     /// The dialog that makes a group of projects.
     group_form: Entity<GroupName>,
     /// The user's order and groups of projects.
@@ -956,6 +958,7 @@ impl Shell {
         let bell = cx.new(|_| BellList::new(this.clone()));
         let toasts = cx.new(ToastStack::new);
         let connection_request = cx.new(|_| ConnectionRequest::new(this.clone().into()));
+        let run_params = cx.new(|_| crate::run_params::RunParams::new());
         // The dialogs of the window, in the order they are first drawn: each is the kit's modal,
         // and opens through the host over whichever page is shown.
         modals.update(cx, |modals, cx| {
@@ -993,6 +996,12 @@ impl Shell {
                 crate::machines_page::REMOVAL_DIALOG,
                 &removal,
                 RemovalDialog::is_open,
+                cx,
+            );
+            modals.add_view(
+                crate::run_params::MODAL,
+                &run_params,
+                crate::run_params::RunParams::is_open,
                 cx,
             );
         });
@@ -1140,6 +1149,7 @@ impl Shell {
             project_settings: None,
             add_project,
             rename,
+            run_params,
             group_form,
             arrangement: Arrangement::default(),
             switcher,
@@ -2558,6 +2568,11 @@ impl Shell {
                 },
             );
         }
+    }
+
+    /// The dialog that asks the values of a task's parameters before it runs.
+    pub fn run_params(&self) -> &Entity<crate::run_params::RunParams> {
+        &self.run_params
     }
 
     /// The dialog that renames a session.
@@ -5555,9 +5570,8 @@ impl Shell {
                     && page.read(cx).project() == project
                     && let Ok(tasks) = &listed
                 {
-                    let names = tasks.iter().map(|task| task.name.clone()).collect();
                     let list = page.read(cx).commands(cx);
-                    list.update(cx, |list, cx| list.set_tasks(names, cx));
+                    list.update(cx, |list, cx| list.set_tasks(tasks.clone(), cx));
                 }
                 if let Some(tasks) = self.project_tasks_of(&project, cx) {
                     tasks.update(cx, |tasks, cx| tasks.listed(listed, cx));

@@ -24,6 +24,17 @@ use crate::subscription::Subscription;
 use crate::workspace::{Action, Failure, Step, StepState, Workspace};
 use crate::{Error, Result};
 
+/// A tool call that ended `refused` or `failed` (`Store::unserved_calls_between`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnservedCall {
+    pub at: u64,
+    pub outcome: String,
+    pub agent: Option<String>,
+    pub tool: Option<String>,
+    /// The agent's report of the call that holds what it was told (`agent.tool_call`).
+    pub answer: Option<Value>,
+}
+
 /// The code of one repository that travelled for a launch (`travels`).
 mod routines;
 pub use routines::{Listed, NewRun};
@@ -1258,6 +1269,11 @@ const MIGRATIONS: &[&str] = &[
             json_extract(NEW.data, '$.branch'))
         ON CONFLICT (project, workspace) DO UPDATE SET branch = excluded.branch;
     END;
+",
+    "
+    -- The values a run of a task was given for its parameters (#1842), as a JSON object: a
+    -- restart gives them again. NULL for a run with none.
+    ALTER TABLE runs ADD COLUMN params TEXT;
 ",
     "
     -- The Claude account an agent's tree runs on, by its name, and the one each turn ran on
@@ -2743,6 +2759,28 @@ impl Store {
             params![id, by],
         )?;
         Ok(())
+    }
+
+    /// Keeps the values a run of a task was given for its parameters, as a JSON object.
+    pub fn set_run_params(&mut self, id: &str, params: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET params = ?2 WHERE id = ?1",
+            params![id, params],
+        )?;
+        Ok(())
+    }
+
+    /// The values a run of a task was given for its parameters, as a JSON object; none without.
+    pub fn run_params(&self, id: &str) -> Result<Option<String>> {
+        let given = self
+            .connection
+            .query_row(
+                "SELECT params FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(given.flatten())
     }
 
     /// Who stopped the run, when it was stopped.
@@ -5655,22 +5693,59 @@ impl Store {
     }
 
     /// The tool calls that ended `refused` or `failed` in `[since, until)` (`agent.tool_served`),
-    /// of `project`'s agents or of every agent: when each was answered and how, in no order.
+    /// of `project`'s agents or of every agent, in no order: when each was answered and how, its
+    /// agent and tool, and the agent's own report of the call that holds what it was told
+    /// (`agent.tool_call`), when it gave one.
     pub fn unserved_calls_between(
         &self,
         project: Option<&str>,
         since: u64,
         until: u64,
-    ) -> Result<Vec<(u64, String)>> {
+    ) -> Result<Vec<UnservedCall>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT u.at, u.outcome FROM unserved_calls u \
+            "SELECT u.seq, u.at, u.outcome, u.agent, json_extract(s.data, '$.tool'), \
+             json_extract(s.data, '$.call_key') FROM unserved_calls u \
+             JOIN events s ON s.seq = u.seq \
              LEFT JOIN agents a ON a.id = u.agent \
              WHERE u.at >= ?1 AND u.at < ?2 AND (?3 IS NULL OR a.project = ?3)",
         )?;
-        let rows = statement.query_map(params![since, until, project], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        // The report comes after the call was answered, among the agent's next reports: a call
+        // whose report is not in them (an agent that sends none) has no answer.
+        let mut answer = self.connection.prepare_cached(
+            "SELECT data FROM (SELECT e.data AS data FROM agent_events ae \
+             JOIN events e ON e.seq = ae.seq \
+             WHERE ae.agent = ?1 AND ae.name = 'agent.tool_call' AND ae.seq > ?2 \
+             ORDER BY ae.seq LIMIT 50) \
+             WHERE json_extract(data, '$.id') = ?3 AND json_extract(data, '$.update') \
+             AND (json_type(data, '$.content') IS NOT NULL \
+             OR json_type(data, '$.raw_output') IS NOT NULL) LIMIT 1",
+        )?;
+        let rows = statement
+            .query_map(params![since, until, project], |row| {
+                Ok((
+                    row.get::<_, u64>(0)?,
+                    UnservedCall {
+                        at: row.get(1)?,
+                        outcome: row.get(2)?,
+                        agent: row.get(3)?,
+                        tool: row.get(4)?,
+                        answer: None,
+                    },
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut calls = Vec::with_capacity(rows.len());
+        for (seq, mut call, key) in rows {
+            if let (Some(agent), Some(key)) = (&call.agent, key) {
+                call.answer = answer
+                    .query_row(params![agent, seq, key], |row| row.get::<_, String>(0))
+                    .optional()?
+                    .and_then(|data| serde_json::from_str(&data).ok());
+            }
+            calls.push(call);
+        }
+        Ok(calls)
     }
 
     fn turn_usage_where(
@@ -7565,7 +7640,12 @@ mod tests {
 
         let store = Store::prepare(connection, || {}).unwrap();
 
-        let mut calls = store.unserved_calls_between(None, 0, 100).unwrap();
+        let mut calls: Vec<(u64, String)> = store
+            .unserved_calls_between(None, 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|call| (call.at, call.outcome))
+            .collect();
         calls.sort();
         assert_eq!(calls, [(10, "refused".into()), (30, "failed".into())]);
         let branches = store.workspace_branches(Some("app")).unwrap();
@@ -7984,6 +8064,8 @@ mod tests {
                     repository: None,
                     action: Action::Run {
                         line: "make".into(),
+                        args: Vec::new(),
+                        refused: None,
                         task: None,
                         time_limit: 1800,
                     },
@@ -8099,6 +8181,8 @@ mod tests {
             3,
             Action::Run {
                 line: "git worktree prune".into(),
+                args: Vec::new(),
+                refused: None,
                 task: Some("worktree".into()),
                 time_limit: 60,
             },
@@ -9339,6 +9423,8 @@ mod tests {
             steps[0].action,
             Action::Run {
                 line: "make".into(),
+                args: Vec::new(),
+                refused: None,
                 task: Some("build".into()),
                 time_limit: 60
             }

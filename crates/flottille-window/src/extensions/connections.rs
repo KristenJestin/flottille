@@ -2029,7 +2029,7 @@ impl ConnectionsSection {
                 params["command"] = json!(words);
                 params["env"] = Value::Object(entries);
                 let idle = value(&fields.idle_minutes);
-                if !idle.is_empty() && runs_playwright(&line) {
+                if !idle.is_empty() && drives_a_browser(&line) {
                     let minutes = idle
                         .parse::<u64>()
                         .ok()
@@ -2038,7 +2038,7 @@ impl ConnectionsSection {
                     params["idle_minutes"] = json!(minutes);
                 } else if editing {
                     // An empty time in an edit gives the default back, as does a program that
-                    // drives no browser of Playwright's.
+                    // drives no browser that idles.
                     params["idle_minutes"] = json!("");
                 }
                 if editing {
@@ -3056,7 +3056,7 @@ impl ConnectionsSection {
                 presence(
                     "connection-idle-minutes-block",
                     self.reach == Reach::Command
-                        && runs_playwright(&fields.command.read(cx).value()),
+                        && drives_a_browser(&fields.command.read(cx).value()),
                     idle_minutes,
                 )
                 .space(space::LG),
@@ -4313,17 +4313,20 @@ impl Render for ConnectionsSection {
     }
 }
 
-/// Whether the command line runs Playwright MCP, its program or its package through a runner:
-/// the browser whose idle time a connection sets (#1765). It only decides whether the field is
-/// asked; the daemon decides what applies.
-fn runs_playwright(line: &str) -> bool {
+/// Whether the command line runs Playwright MCP or agent-browser, its program or its package
+/// through a runner: the browsers whose idle time a connection sets (#1765, #1865). It only
+/// decides whether the field is asked; the daemon decides what applies.
+fn drives_a_browser(line: &str) -> bool {
     flottille_core::command::split_line(line)
         .unwrap_or_default()
         .iter()
         .any(|word| {
-            word.rsplit('/').next() == Some("playwright-mcp")
+            let program = word.rsplit('/').next();
+            program == Some("playwright-mcp")
                 || word == "@playwright/mcp"
                 || word.starts_with("@playwright/mcp@")
+                || program == Some("agent-browser")
+                || word.starts_with("agent-browser@")
         })
 }
 
