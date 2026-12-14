@@ -191,6 +191,31 @@ fn every_workflow_installs_packages_through_the_script() {
     assert!(installs >= 2, "{installs}");
 }
 
+/// Playwright's own `install-deps` runs an `apt-get update` and an install of its own, outside the
+/// script: a third-party source refusing (#1877) fails it. Only its `--dry-run`, which names the
+/// packages Chromium needs and installs nothing, is run, and the script installs them.
+#[test]
+fn playwright_dependencies_go_through_the_script() {
+    let mut dry_runs = 0;
+    for path in workflow_files() {
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.starts_with('#') || !line.contains("install-deps") {
+                continue;
+            }
+            assert!(
+                line.contains("--dry-run"),
+                "{}:{} lets Playwright install system packages itself: {line}",
+                path.display(),
+                n + 1
+            );
+            dry_runs += 1;
+        }
+    }
+    assert!(dry_runs > 0);
+}
+
 #[test]
 fn no_workflow_job_runs_on_ubuntu_latest() {
     let mut jobs = 0;
