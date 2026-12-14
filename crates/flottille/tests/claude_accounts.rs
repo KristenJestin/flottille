@@ -353,6 +353,9 @@ fn a_folder_in_a_project_a_workspace_or_flottille_s_own_or_another_account_s_is_
             "a folder of Flottille's own",
         ),
         (work.clone(), "is the folder of the account Work 1 already"),
+        // A folder holding a project or Flottille's own: the home, say.
+        (user.path(""), "holds"),
+        (user.path("work"), "holds the project app"),
         (
             user.path("home/.claude"),
             "is the folder of the account Default already",
@@ -456,4 +459,98 @@ fn the_judge_runs_on_the_active_account() {
         judged().unwrap()["env"]["CLAUDE_CONFIG_DIR"],
         work.to_str().unwrap()
     );
+}
+
+#[test]
+fn an_account_in_use_cannot_be_removed_and_says_by_which_session() {
+    let user = User::with_fake_claude();
+    project(&user);
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+    activate(&user, "Work 1");
+    let id = session(&user, "hello");
+
+    let (_, message) = user
+        .call(
+            "provider.remove_account",
+            json!({"provider": "claude", "name": "Work 1"}),
+        )
+        .unwrap_err();
+
+    assert!(message.contains("in use by"), "{message}");
+    assert!(message.contains(&id), "{message}");
+    assert_eq!(accounts(&user).as_array().unwrap().len(), 2);
+    // Once the session ended, it goes.
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("the session ended", || {
+        agent(&user, &id)["state"] == "ended"
+    });
+    user.call(
+        "provider.remove_account",
+        json!({"provider": "claude", "name": "Work 1"}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_compactor_and_the_reading_of_the_models_run_on_the_active_account() {
+    // The sessions on OpenCode, the compactor and the reading of Claude's models on Claude,
+    // each standing on a fake ACP agent that records the folder it was given.
+    // The daemon of a test reads the models only where the test asks for it.
+    let user = User::with_fake_providers().with_env("FLOTTILLE_TEST_LIST_MODELS", "1");
+    let work = signed_in(&user, "claude-work");
+    // Chosen before the daemon starts: its first reading of the models already runs on it.
+    user.write_providers(&format!(
+        "[opencode]\nenabled = true\n\n[claude]\naccount = \"Work 1\"\n\n\
+         [[claude.accounts]]\nname = \"Work 1\"\nfolder = \"{}\"\n",
+        work.display()
+    ));
+    std::fs::write(
+        user.path("config/flottille/compaction.toml"),
+        "[compactor]\nprovider = \"claude\"\n",
+    )
+    .unwrap();
+    let details = "the form posts to the API and shows its errors. ".repeat(60);
+    user.provider_script(
+        "opencode",
+        json!({"turns": [{"when": "FULL", "times": 1, "do": [{"say": details},
+            {"usage": {"used": 150_000, "size": 200_000}}]}]}),
+    );
+    user.provider_script(
+        "claude",
+        json!({"turns": [{"when": "", "do": [{"say": "## Goal\nThe form."}]}]}),
+    );
+    project(&user);
+    eventually("Claude's models read", || {
+        user.call("provider.list", json!({})).unwrap()["providers"][0]["models"].is_array()
+    });
+
+    let id = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "provider": "opencode", "message": "add the form FULL"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    eventually("the compaction", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["name"] == "agent.compacted")
+    });
+    let folders: Vec<Value> = user
+        .provider_received("claude")
+        .iter()
+        .filter(|entry| entry["started"] == true)
+        .map(|entry| entry["env"]["CLAUDE_CONFIG_DIR"].clone())
+        .collect();
+    // The reading of the models, then the compactor: each on the active account.
+    assert!(folders.len() >= 2, "{folders:?}");
+    for folder in &folders {
+        assert_eq!(folder, work.to_str().unwrap(), "{folders:?}");
+    }
 }

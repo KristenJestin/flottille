@@ -162,8 +162,6 @@ fn tab(shell: &Entity<Shell>, cx: &mut VisualTestContext, key: &str) {
 fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
-    // Tall enough for every section of Agents, the Claude accounts' included (#1772).
-    cx.simulate_resize(size(px(1280.), px(4000.)));
     let page = open_settings(&shell, cx);
 
     for key in TABS {
@@ -177,16 +175,16 @@ fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
         cx.update(|window, _| window.find("settings-tabs-agents").selected()),
         Some(true)
     );
-    // Its sections, in order, each in view.
-    let mut above = None;
-    for id in [
+    // Its sections, in order, the Claude accounts' after the providers (#1772)…
+    let sections = [
         "providers-title",
         "accounts-title",
         "rules-title",
         "tool-results-title",
         "sessions-title",
-    ] {
-        assert!(visible(cx, id), "{id}");
+    ];
+    let mut above = None;
+    for id in sections {
         let top = cx.update(|window, _| window.find(id.to_owned()).bounds().top());
         assert!(
             above.is_none_or(|above| above < top),
@@ -194,6 +192,30 @@ fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
         );
         above = Some(top);
     }
+    // …each shown as the page is scrolled down to it.
+    assert!(visible(cx, "providers-title"));
+    for id in sections {
+        scroll_to(&shell, cx, id);
+    }
+}
+
+/// Scrolls the page of Settings down until `id` is in view, as the user scrolls to it.
+fn scroll_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    let over = cx.update(|window, _| window.find("settings-tabs-agents").bounds().center());
+    for _ in 0..40 {
+        if visible(cx, id) {
+            return;
+        }
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: gpui_kit::point(over.x, px(1200.)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.))),
+            ..Default::default()
+        });
+        settle(cx);
+    }
+    until(shell, cx, &format!("{id} scrolled into view"), |cx| {
+        visible(cx, id)
+    });
 }
 
 #[gpui_kit::test]

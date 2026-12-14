@@ -134,3 +134,68 @@ fn an_account_s_folder_is_a_login_s_place_in_every_mode() {
         }
     }
 }
+
+/// `refused` for a read of the sign-in in `folder`.
+fn read_refused(mcp: &Mcp, folder: &Path) {
+    let login = folder.join(".credentials.json");
+    let said = refused(mcp.call("fs_read", json!({"path": login})));
+    assert!(said.contains("login"), "{said}");
+}
+
+#[test]
+fn an_account_added_while_a_session_runs_is_guarded_at_once() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    let (mcp, _) = session(&user, "auto");
+    let account = user.path("accounts/later");
+    claude_folder(&account);
+
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": "Later", "folder": account}),
+    )
+    .unwrap();
+
+    read_refused(&mcp, &account);
+}
+
+#[test]
+fn a_removed_account_s_folder_stays_guarded_while_it_is_there() {
+    let (user, _, account) = user_with_folders();
+    let (mcp, _) = session(&user, "full");
+
+    user.call(
+        "provider.remove_account",
+        json!({"provider": "claude", "name": "Work"}),
+    )
+    .unwrap();
+
+    // Its sign-in is still on the disk: no agent reads it.
+    read_refused(&mcp, &account);
+    let text = std::fs::read_to_string(user.path("config/flottille/providers.toml")).unwrap();
+    assert!(text.contains("removed_folders"), "{text}");
+    // Gone from the disk, it is forgotten at the next change.
+    std::fs::remove_dir_all(&account).unwrap();
+    let other = user.path("accounts/other");
+    claude_folder(&other);
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": "Other", "folder": other}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(user.path("config/flottille/providers.toml")).unwrap();
+    assert!(!text.contains("removed_folders"), "{text}");
+}
+
+#[test]
+fn a_providers_toml_that_cannot_be_read_keeps_the_folders_guarded() {
+    let (user, _, account) = user_with_folders();
+    let (mcp, _) = session(&user, "full");
+    read_refused(&mcp, &account);
+
+    // A typo of the user's: the file is no longer settings Flottille can read.
+    let file = user.path("config/flottille/providers.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}\n[claude\n")).unwrap();
+
+    read_refused(&mcp, &account);
+}
