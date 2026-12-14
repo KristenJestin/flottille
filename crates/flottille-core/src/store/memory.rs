@@ -6,12 +6,16 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Value, json};
 
 use super::{Store, append_event, event_row, now_ms};
-use crate::memory::{Entry, Filter, Link, PAGE, PAGE_MAX, Recorded, Source, words_query};
+use crate::memory::{
+    CANDIDATES, Entry, Filter, Link, Note, PAGE, PAGE_MAX, Recorded, Source, Written, close_enough,
+    shared_words, title_words, words_query,
+};
 use crate::protocol::Event;
 use crate::{Error, Result};
 
 const ENTRY: &str = "e.n, e.id, e.project, e.type, e.at, e.written_at, e.updated_at, e.by, e.title, \
-    e.body, e.fields, e.files, e.commits, e.state, e.corrected, e.outside, e.filled, e.pinned";
+    e.body, e.fields, e.files, e.commits, e.state, e.corrected, e.outside, e.filled, e.pinned, \
+    e.noted_by";
 
 fn json_of(text: String) -> Value {
     serde_json::from_str(&text).unwrap_or(Value::Null)
@@ -37,6 +41,7 @@ fn entry_row(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
         outside: serde_json::from_str(&row.get::<_, String>(15)?).unwrap_or_default(),
         filled: row.get(16)?,
         pinned: row.get(17)?,
+        noted_by: json_of(row.get(18)?),
         sources: Vec::new(),
         links: Vec::new(),
     })
@@ -453,6 +458,535 @@ impl Store {
             }))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+const NOTE: &str = "id, project, agent, noted_by, at, text, why, sources, outside, batch";
+
+fn note_row(row: &rusqlite::Row) -> rusqlite::Result<Note> {
+    let sources: Vec<Value> = serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default();
+    Ok(Note {
+        id: row.get(0)?,
+        project: row.get(1)?,
+        agent: row.get(2)?,
+        noted_by: json_of(row.get(3)?),
+        at: row.get(4)?,
+        text: row.get(5)?,
+        why: row.get(6)?,
+        sources: sources
+            .iter()
+            .filter_map(|source| {
+                Some(Source::new(
+                    source["kind"].as_str()?,
+                    source["value"].as_str()?,
+                ))
+            })
+            .collect(),
+        outside: row.get(8)?,
+        batch: row.get(9)?,
+    })
+}
+
+fn sources_json(sources: &[Source]) -> Value {
+    Value::Array(
+        sources
+            .iter()
+            .map(|source| json!({"kind": source.kind, "value": source.value}))
+            .collect(),
+    )
+}
+
+fn entry_of(connection: &Connection, n: i64) -> Result<Entry> {
+    let entry = connection.query_row(
+        &format!("SELECT {ENTRY} FROM memory_entries e WHERE e.n = ?1"),
+        [n],
+        entry_row,
+    )?;
+    completed(connection, entry)
+}
+
+fn number_of(connection: &Connection, id: &str) -> Result<Option<i64>> {
+    Ok(connection
+        .query_row("SELECT n FROM memory_entries WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+fn link(connection: &Connection, from: i64, to: i64, kind: &str) -> Result<()> {
+    connection.execute(
+        "INSERT OR IGNORE INTO memory_links (from_entry, to_entry, kind) VALUES (?1, ?2, ?3)",
+        params![from, to, kind],
+    )?;
+    Ok(())
+}
+
+/// What the writer's failures in a project say: how many, the last error, and the settings it
+/// waits to see changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WriterState {
+    pub failures: u64,
+    pub error: Option<String>,
+    pub blocked: Option<String>,
+}
+
+impl Store {
+    /// Keeps a note, in one transaction with its event (`memory.noted`), unless its agent took
+    /// `cap` already: `None` then, and nothing kept.
+    pub fn add_memory_note(&mut self, note: &Note, cap: u64) -> Result<Option<(Note, Event)>> {
+        let transaction = self.connection.transaction()?;
+        let taken: u64 = transaction
+            .query_row(
+                "SELECT count FROM memory_noted WHERE agent = ?1",
+                [&note.agent],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if taken >= cap {
+            return Ok(None);
+        }
+        transaction.execute(
+            "INSERT INTO memory_noted (agent, count) VALUES (?1, 1) \
+             ON CONFLICT (agent) DO UPDATE SET count = count + 1",
+            [&note.agent],
+        )?;
+        let id: i64 = transaction.query_row(
+            "INSERT INTO memory_notes (project, agent, noted_by, at, text, why, sources, outside) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+            params![
+                note.project,
+                note.agent,
+                note.noted_by.to_string(),
+                note.at,
+                note.text,
+                note.why,
+                sources_json(&note.sources).to_string(),
+                note.outside
+            ],
+            |row| row.get(0),
+        )?;
+        let kept = Note {
+            id,
+            batch: None,
+            ..note.clone()
+        };
+        let event = append_event(
+            &transaction,
+            "memory.noted",
+            json!({"note": kept.name(), "agent": kept.agent, "project": kept.project,
+                "text": kept.text}),
+        )?;
+        transaction.commit()?;
+        Ok(Some((kept, event)))
+    }
+
+    /// The notes of `agent` whose turn ran, now of the batch `batch`: how many.
+    pub fn batch_memory_notes(&self, agent: &str, batch: u64) -> Result<usize> {
+        Ok(self.connection.execute(
+            "UPDATE memory_notes SET batch = ?2 WHERE agent = ?1 AND batch IS NULL",
+            params![agent, batch],
+        )?)
+    }
+
+    /// Every note whose turn was never said to end (a daemon stopped in it), now of the batch
+    /// `batch`.
+    pub fn batch_open_memory_notes(&self, batch: u64) -> Result<usize> {
+        Ok(self.connection.execute(
+            "UPDATE memory_notes SET batch = ?1 WHERE batch IS NULL",
+            [batch],
+        )?)
+    }
+
+    /// The notes of the project's oldest batch, oldest first.
+    pub fn memory_batch(&self, project: &str) -> Result<Vec<Note>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {NOTE} FROM memory_notes WHERE project = ?1 AND batch = \
+             (SELECT min(batch) FROM memory_notes WHERE project = ?1 AND batch IS NOT NULL) \
+             ORDER BY id"
+        ))?;
+        let rows = statement.query_map([project], note_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The projects with a batch of notes to file.
+    pub fn memory_projects_waiting(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT DISTINCT project FROM memory_notes WHERE batch IS NOT NULL ORDER BY project",
+        )?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The notes not filed yet, of a project or of all, oldest first.
+    pub fn memory_notes(&self, project: Option<&str>) -> Result<Vec<Note>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {NOTE} FROM memory_notes WHERE ?1 IS NULL OR project = ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map([project], note_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Files the notes `ids` (those still waiting): they leave the table, each with its
+    /// `memory.filed` event, `entry` and `how` (`filed`, `updated`) or `dropped` saying what
+    /// became of it.
+    pub fn file_memory_notes(
+        &mut self,
+        ids: &[i64],
+        entry: Option<(&str, &str)>,
+        dropped: Option<&str>,
+    ) -> Result<Vec<Event>> {
+        let transaction = self.connection.transaction()?;
+        let mut events = Vec::new();
+        for id in ids {
+            let known: Option<(String, String)> = transaction
+                .query_row(
+                    "DELETE FROM memory_notes WHERE id = ?1 RETURNING project, agent",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((project, agent)) = known else {
+                continue;
+            };
+            let mut data = json!({"note": format!("N-{id}"), "agent": agent, "project": project});
+            if let Some((entry, how)) = entry {
+                data["entry"] = entry.into();
+                data["how"] = how.into();
+            }
+            if let Some(why) = dropped {
+                data["dropped"] = why.into();
+            }
+            events.push(append_event(&transaction, "memory.filed", data)?);
+        }
+        transaction.commit()?;
+        Ok(events)
+    }
+
+    /// Writes an entry the memory writer filed, its sources and links, in one transaction with
+    /// its events: `memory.written`, and `memory.changed` `replaced` of the decision it replaces.
+    pub fn write_memory(&mut self, written: &Written) -> Result<(Entry, Vec<Event>)> {
+        let transaction = self.connection.transaction()?;
+        let now = now_ms();
+        let n: i64 = transaction.query_row(
+            "INSERT INTO memory_entries (id, project, type, at, written_at, updated_at, by, \
+             title, body, fields, files, outside, noted_by) \
+             VALUES ('M-new', ?1, ?2, ?3, ?4, ?4, '\"writer\"', ?5, ?6, ?7, ?8, ?9, ?10) \
+             RETURNING n",
+            params![
+                written.project,
+                written.kind,
+                written.at,
+                now,
+                written.title,
+                written.body,
+                written.fields.to_string(),
+                written.files.to_string(),
+                serde_json::to_string(&written.outside)?,
+                Value::Array(written.noted_by.clone()).to_string()
+            ],
+            |row| row.get(0),
+        )?;
+        transaction.execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
+        add_sources(&transaction, n, &written.sources)?;
+        for related in &written.related {
+            if let Some(other) = number_of(&transaction, related)? {
+                link(&transaction, n, other, "related")?;
+            }
+        }
+        let mut events = Vec::new();
+        let entry = entry_of(&transaction, n)?;
+        events.push(append_event(
+            &transaction,
+            "memory.written",
+            json!({"id": entry.id, "project": entry.project, "scope": entry.scope(),
+                "type": entry.kind, "by": entry.by}),
+        )?);
+        if let Some(replaced) = &written.replaces
+            && let Some(old) = number_of(&transaction, replaced)?
+        {
+            link(&transaction, n, old, "replaces")?;
+            transaction.execute(
+                "UPDATE memory_entries SET state = 'replaced', updated_at = ?2 WHERE n = ?1",
+                params![old, now],
+            )?;
+            events.push(append_event(
+                &transaction,
+                "memory.changed",
+                json!({"id": replaced, "project": entry.project, "scope": entry.scope(),
+                    "change": "replaced", "by": entry.id}),
+            )?);
+        }
+        let entry = entry_of(&transaction, n)?;
+        transaction.commit()?;
+        Ok((entry, events))
+    }
+
+    /// Rewrites the entry `id` as the writer updates it: its title, body and fields, the text it
+    /// had kept as a revision, its id, date and links kept; the sources, files, outside marks and
+    /// notes added to its own. With its `memory.changed` `updated` event.
+    pub fn update_memory(&mut self, id: &str, written: &Written) -> Result<(Entry, Event)> {
+        let transaction = self.connection.transaction()?;
+        let now = now_ms();
+        let n = number_of(&transaction, id)?
+            .ok_or_else(|| Error::Refused(format!("there is no entry {id}")))?;
+        let before = entry_of(&transaction, n)?;
+        transaction.execute(
+            "INSERT INTO memory_revisions (entry, at, by, title, body, fields) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                n,
+                before.updated_at,
+                serde_json::to_string(&json!({"by": before.by, "noted_by": before.noted_by}))?,
+                before.title,
+                before.body,
+                before.fields.to_string()
+            ],
+        )?;
+        let mut outside = before.outside.clone();
+        for field in &written.outside {
+            if !outside.contains(field) {
+                outside.push(field.clone());
+            }
+        }
+        let mut noted_by = before.noted_by.as_array().cloned().unwrap_or_default();
+        noted_by.extend(written.noted_by.iter().cloned());
+        let files = match (&before.files, &written.files) {
+            (Value::Object(had), Value::Object(new)) => {
+                let mut files = had.clone();
+                for (repository, paths) in new {
+                    let mut kept: Vec<Value> = files
+                        .get(repository)
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    for path in paths.as_array().into_iter().flatten() {
+                        if !kept.contains(path) {
+                            kept.push(path.clone());
+                        }
+                    }
+                    files.insert(repository.clone(), Value::Array(kept));
+                }
+                Value::Object(files)
+            }
+            (had, _) => had.clone(),
+        };
+        transaction.execute(
+            "UPDATE memory_entries SET title = ?2, body = ?3, fields = ?4, files = ?5, \
+             outside = ?6, noted_by = ?7, by = '\"writer\"', updated_at = ?8 WHERE n = ?1",
+            params![
+                n,
+                written.title,
+                written.body,
+                written.fields.to_string(),
+                files.to_string(),
+                serde_json::to_string(&outside)?,
+                Value::Array(noted_by).to_string(),
+                now
+            ],
+        )?;
+        add_sources(&transaction, n, &written.sources)?;
+        for related in &written.related {
+            if let Some(other) = number_of(&transaction, related)?
+                && other != n
+            {
+                link(&transaction, n, other, "related")?;
+            }
+        }
+        let entry = entry_of(&transaction, n)?;
+        let event = append_event(
+            &transaction,
+            "memory.changed",
+            json!({"id": entry.id, "project": entry.project, "scope": entry.scope(),
+                "change": "updated"}),
+        )?;
+        transaction.commit()?;
+        Ok((entry, event))
+    }
+
+    /// The texts an update of the entry `id` replaced, oldest first: `{at, by, title, body,
+    /// fields}`.
+    pub fn memory_revisions(&self, id: &str) -> Result<Vec<Value>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT r.at, r.by, r.title, r.body, r.fields FROM memory_revisions r \
+             JOIN memory_entries e ON e.n = r.entry WHERE e.id = ?1 ORDER BY r.id",
+        )?;
+        let rows = statement.query_map([id], |row| {
+            Ok(json!({
+                "at": row.get::<_, u64>(0)?,
+                "by": json_of(row.get(1)?),
+                "title": row.get::<_, String>(2)?,
+                "body": row.get::<_, String>(3)?,
+                "fields": json_of(row.get(4)?),
+            }))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The current entries of `project` of the type `kind` that may be the same thing as one
+    /// titled `title`, about `sources` and `files` (`docs/memory.md`, "Search first"): those whose
+    /// title shares enough of its words, or that name the same ticket, pull request or file. The
+    /// closest first, `CANDIDATES` at most.
+    pub fn memory_candidates(
+        &self,
+        project: &str,
+        kind: &str,
+        title: &str,
+        sources: &[Source],
+        files: &[String],
+    ) -> Result<Vec<Entry>> {
+        let words = title_words(title);
+        let mut found: Vec<(usize, bool, Entry)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if !words.is_empty() {
+            let query = format!(
+                "title : ({})",
+                words
+                    .iter()
+                    .map(|word| format!("\"{word}\"*"))
+                    .collect::<Vec<_>>()
+                    .join(" OR ")
+            );
+            let mut statement = self.connection.prepare_cached(&format!(
+                "SELECT {ENTRY} FROM memory_entries e JOIN memory_words ON memory_words.rowid = e.n \
+                 WHERE e.project = ?1 AND e.type = ?2 AND e.state = 'current' \
+                 AND memory_words MATCH ?3 ORDER BY bm25(memory_words) LIMIT 50"
+            ))?;
+            let rows = statement.query_map(params![project, kind, query], entry_row)?;
+            for entry in rows {
+                let entry = entry?;
+                let shared = shared_words(&words, &title_words(&entry.title));
+                if close_enough(shared, words.len()) && seen.insert(entry.n) {
+                    found.push((shared, false, entry));
+                }
+            }
+        }
+        let items: Vec<&Source> = sources
+            .iter()
+            .filter(|source| matches!(source.kind.as_str(), "ticket" | "pull"))
+            .collect();
+        if !items.is_empty() || !files.is_empty() {
+            let mut values: Vec<Sql> = vec![Sql::Text(project.into()), Sql::Text(kind.into())];
+            let mut conditions = Vec::new();
+            for source in &items {
+                values.push(Sql::Text(source.kind.clone()));
+                values.push(Sql::Text(source.value.clone()));
+                conditions.push(format!(
+                    "EXISTS (SELECT 1 FROM memory_sources s WHERE s.entry = e.n \
+                     AND s.kind = ?{} AND s.value = ?{})",
+                    values.len() - 1,
+                    values.len()
+                ));
+            }
+            for file in files {
+                values.push(Sql::Text(file.clone()));
+                conditions.push(format!(
+                    "EXISTS (SELECT 1 FROM json_tree(e.files) t WHERE t.type = 'text' \
+                     AND t.value = ?{})",
+                    values.len()
+                ));
+            }
+            let mut statement = self.connection.prepare(&format!(
+                "SELECT {ENTRY} FROM memory_entries e WHERE e.project = ?1 AND e.type = ?2 \
+                 AND e.state = 'current' AND ({}) ORDER BY e.at DESC LIMIT 50",
+                conditions.join(" OR ")
+            ))?;
+            let rows = statement.query_map(params_from_iter(values), entry_row)?;
+            for entry in rows {
+                let entry = entry?;
+                if seen.insert(entry.n) {
+                    let shared = shared_words(&words, &title_words(&entry.title));
+                    found.push((shared, true, entry));
+                }
+            }
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.at.cmp(&a.2.at)));
+        found
+            .into_iter()
+            .take(CANDIDATES)
+            .map(|(_, _, entry)| completed(&self.connection, entry))
+            .collect()
+    }
+
+    /// Defines a type the memory writer needs, with its `memory.type_changed` event.
+    pub fn define_memory_type(
+        &mut self,
+        name: &str,
+        when: &str,
+        scopes: &str,
+        fields: &Value,
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO memory_types (name, use_when, writers, scopes, fields, made_by) \
+             VALUES (?1, ?2, 'agents', ?3, ?4, 'writer')",
+            params![name, when, scopes, fields.to_string()],
+        )?;
+        let event = append_event(&transaction, "memory.type_changed", json!({"name": name}))?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
+    /// The writer's failures in `project`.
+    pub fn memory_writer_state(&self, project: &str) -> Result<WriterState> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT failures, error, blocked FROM memory_writer WHERE project = ?1",
+                [project],
+                |row| {
+                    Ok(WriterState {
+                        failures: row.get(0)?,
+                        error: row.get(1)?,
+                        blocked: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_memory_writer_state(&self, project: &str, state: &WriterState) -> Result<()> {
+        if *state == WriterState::default() {
+            self.connection
+                .execute("DELETE FROM memory_writer WHERE project = ?1", [project])?;
+            return Ok(());
+        }
+        self.connection.execute(
+            "INSERT INTO memory_writer (project, failures, error, blocked) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (project) DO UPDATE SET failures = excluded.failures, \
+             error = excluded.error, blocked = excluded.blocked",
+            params![project, state.failures, state.error, state.blocked],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets every project's failures: the user asked to file now.
+    pub fn clear_memory_writer_states(&self) -> Result<()> {
+        self.connection.execute("DELETE FROM memory_writer", [])?;
+        Ok(())
+    }
+
+    /// When the last message of the user that a batch of `session` was filed with was sent.
+    pub fn memory_filed_upto(&self, session: &str) -> Result<u64> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT upto FROM memory_filed WHERE session = ?1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    pub fn set_memory_filed_upto(&self, session: &str, upto: u64) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO memory_filed (session, upto) VALUES (?1, ?2) \
+             ON CONFLICT (session) DO UPDATE SET upto = max(upto, excluded.upto)",
+            params![session, upto],
+        )?;
+        Ok(())
     }
 }
 

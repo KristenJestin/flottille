@@ -11,6 +11,21 @@ pub const PAGE: usize = 50;
 pub const TITLE_MAX: usize = 120;
 /// The longest body, in characters.
 pub const BODY_MAX: usize = 2_000;
+/// The longest field of a type (`why`, `set_aside`, `user_said`…), in characters.
+pub const FIELD_MAX: usize = 1_000;
+/// The longest text of a note, and its why, in characters.
+pub const NOTE_TEXT_MAX: usize = 2_000;
+pub const NOTE_WHY_MAX: usize = 1_000;
+/// The notes an agent may take in its session.
+pub const NOTES_PER_AGENT: u64 = 20;
+/// The entries the memory writer files, new or updated, in one batch.
+pub const ENTRIES_PER_BATCH: usize = 10;
+/// The types the memory writer may define.
+pub const WRITER_TYPES_MAX: usize = 20;
+/// The entries a write close to them is answered with, at most.
+pub const CANDIDATES: usize = 5;
+/// The paths an entry is about, at most.
+pub const FILES_MAX: usize = 20;
 
 /// One entry of the memory.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,8 +41,11 @@ pub struct Entry {
     pub at: u64,
     pub written_at: u64,
     pub updated_at: u64,
-    /// `"flottille"`, `"user"`, or the agent that wrote it.
+    /// `"flottille"`, `"writer"` or `"user"`.
     pub by: Value,
+    /// For an entry the memory writer filed: the notes it was filed and updated from, each with
+    /// its agent, its session and the session's title, its role, kept when the session is gone.
+    pub noted_by: Value,
     pub title: String,
     pub body: String,
     /// The type's own fields.
@@ -94,6 +112,7 @@ impl Entry {
             "written_at": self.written_at,
             "updated_at": self.updated_at,
             "by": self.by,
+            "noted_by": self.noted_by,
             "title": self.title,
             "body": self.body,
             "fields": self.fields,
@@ -128,6 +147,109 @@ pub struct Recorded {
     pub outside: Vec<String>,
     pub sources: Vec<Source>,
     pub filled: bool,
+}
+
+/// What an agent handed the memory (`docs/memory.md`, "Who writes"), until the memory writer
+/// files it in an entry or drops it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub id: i64,
+    pub project: String,
+    pub agent: String,
+    /// Who noted it: `{agent, session, title, role, place, branch}`.
+    pub noted_by: Value,
+    pub at: u64,
+    pub text: String,
+    pub why: String,
+    /// The ticket, pull request, files and commit the agent named.
+    pub sources: Vec<Source>,
+    /// Taken in a turn in which its agent read a text from outside Flottille.
+    pub outside: bool,
+    /// The end of the turn it was taken in, which makes it part of a batch; `None` while that
+    /// turn runs.
+    pub batch: Option<u64>,
+}
+
+impl Note {
+    /// How the writer and the user name it: `N-12`.
+    pub fn name(&self) -> String {
+        format!("N-{}", self.id)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.name(),
+            "project": self.project,
+            "agent": self.agent,
+            "noted_by": self.noted_by,
+            "at": self.at,
+            "text": self.text,
+            "why": self.why,
+            "sources": self.sources.iter()
+                .map(|source| json!({"kind": source.kind, "value": source.value}))
+                .collect::<Vec<_>>(),
+            "outside": self.outside,
+            "batch": self.batch,
+        })
+    }
+}
+
+/// The number of a note named `N-12` (or `12`).
+pub fn note_number(name: &str) -> Option<i64> {
+    name.strip_prefix("N-").unwrap_or(name).parse().ok()
+}
+
+/// An entry the memory writer files from notes.
+#[derive(Clone, Debug, Default)]
+pub struct Written {
+    pub project: String,
+    pub kind: String,
+    pub at: u64,
+    pub title: String,
+    pub body: String,
+    /// The type's own fields, by name.
+    pub fields: Value,
+    /// The paths it is about, per repository.
+    pub files: Value,
+    pub sources: Vec<Source>,
+    pub outside: Vec<String>,
+    pub noted_by: Vec<Value>,
+    /// The entries about the same work.
+    pub related: Vec<String>,
+    /// The decision it changes, which becomes `replaced`.
+    pub replaces: Option<String>,
+}
+
+/// The words of a title that say something, lower-cased: what two titles of the same thing share.
+pub fn title_words(title: &str) -> Vec<String> {
+    const SMALL: &[&str] = &[
+        "the", "and", "for", "with", "not", "but", "are", "was", "from", "that", "this", "into",
+        "when", "then", "than", "its", "has", "have", "of", "to", "in", "on", "an", "a", "is",
+    ];
+    let mut words: Vec<String> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|word| word.chars().count() >= 3 && !SMALL.contains(&word.as_str()))
+        .collect();
+    words.sort();
+    words.dedup();
+    words
+}
+
+/// How many words of `a` are in `b`, a word and its longer form (`upload`, `uploads`) the same.
+pub fn shared_words(a: &[String], b: &[String]) -> usize {
+    let same = |x: &str, y: &str| {
+        x == y || (x.len().min(y.len()) >= 4 && (x.starts_with(y) || y.starts_with(x)))
+    };
+    a.iter()
+        .filter(|word| b.iter().any(|other| same(word, other)))
+        .count()
+}
+
+/// Whether a title sharing `shared` of the `of` words of another is close enough to be the same
+/// thing: two words, or one of a title of one or two.
+pub fn close_enough(shared: usize, of: usize) -> bool {
+    shared >= 2 || (shared >= 1 && of <= 2)
 }
 
 /// Which entries `Store::memory_entries` gives.
@@ -201,6 +323,17 @@ mod tests {
             Some("\"token\"* \"format\"* \"OR\"* \"x\"*")
         );
         assert_eq!(words_query("  -- "), None);
+    }
+
+    #[test]
+    fn titles_of_the_same_thing_share_their_words() {
+        let a = title_words("A fixed backoff for the upload retry");
+        let b = title_words("Upload retries use a fixed backoff of 20 s");
+        assert!(close_enough(shared_words(&a, &b), a.len()));
+        let c = title_words("Thumbnails are resized on the server");
+        assert!(!close_enough(shared_words(&a, &c), a.len()));
+        assert_eq!(note_number("N-12"), Some(12));
+        assert_eq!(note_number("x"), None);
     }
 
     #[test]
