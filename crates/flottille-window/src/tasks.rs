@@ -57,6 +57,8 @@ pub struct TaskInfo {
     pub needs: Vec<String>,
     /// Its parameters, whose values a run asks first.
     pub params: Vec<TaskParam>,
+    /// The served tasks a run of it restarts once it exits with 0 (`then.restart`).
+    pub restart: Vec<String>,
 }
 
 /// How a task says it is ready (`docs/projects.md`, "Tasks").
@@ -197,6 +199,7 @@ impl TaskInfo {
             },
             needs: names_of(&value["needs"]),
             params: serde_json::from_value(value["params"].clone()).unwrap_or_default(),
+            restart: names_of(&value["then"]["restart"]),
         }
     }
 
@@ -308,6 +311,8 @@ struct Fields {
     line: Entity<InputState>,
     /// What the picker of needs searches the services with.
     needs: Entity<InputState>,
+    /// What the picker of the served tasks it restarts searches them with.
+    restart: Entity<InputState>,
     ready: ReadyFields,
     /// The text that says a ready run is down: offered while it says when it is ready.
     down: Entity<InputState>,
@@ -579,6 +584,22 @@ impl TasksSection {
         cx.notify();
     }
 
+    /// The served tasks the form says the task restarts once it succeeds.
+    pub fn restart(&self) -> &[String] {
+        &self.flags.restart
+    }
+
+    /// The field the picker of the served tasks it restarts searches them with.
+    pub fn restart_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.restart)
+    }
+
+    /// The served tasks it restarts, as the picker gives them: in the order they were added.
+    pub fn set_restart(&mut self, restart: Vec<String>, cx: &mut Context<Self>) {
+        self.flags.restart = restart;
+        cx.notify();
+    }
+
     /// The kind of ready the form says, none when it says nothing.
     pub fn ready_kind(&self) -> Option<ReadyKind> {
         self.flags.ready.as_ref().map(|(kind, _)| *kind)
@@ -645,6 +666,7 @@ impl TasksSection {
             let name = line_field("test", window, cx);
             let line = line_field("pnpm test", window, cx);
             let needs = line_field("Add a service…", window, cx);
+            let restart = line_field("Add a server…", window, cx);
             let ready = ReadyFields::new(false, window, cx);
             let down = line_field(DOWN_FIELD.1, window, cx);
             let param = ParamFields {
@@ -682,6 +704,7 @@ impl TasksSection {
                 name,
                 line,
                 needs,
+                restart,
                 ready,
                 down,
                 param,
@@ -704,6 +727,9 @@ impl TasksSection {
             .down
             .update(cx, |f, cx| f.set_value(down, window, cx));
         fields.needs.update(cx, |f, cx| f.set_value("", window, cx));
+        fields
+            .restart
+            .update(cx, |f, cx| f.set_value("", window, cx));
         // The services a task may need: the file is the user's to edit by hand too.
         perform_later(&self.shell, Command::Services, cx);
         self.flags = shown;
@@ -786,6 +812,11 @@ impl TasksSection {
             false => "".into(),
         };
         params["needs"] = json!(self.flags.needs);
+        // None is `""`, as for `ready`: the link drops a `null`.
+        params["then"] = match self.flags.restart.is_empty() {
+            true => "".into(),
+            false => json!({"restart": self.flags.restart}),
+        };
         params["params"] = json!(self.flags.params);
         let (method, writing) = match original {
             Some(_) => ("task.edit", Writing::Saved(name)),
@@ -1368,6 +1399,18 @@ impl TasksSection {
                 &info.needs,
             ));
         }
+        if !info.restart.is_empty() {
+            let said = info.restart.join(", ");
+            row = row.below(
+                LabelledLine::new(
+                    ElementId::Name(format!("task-restart-{}", info.name).into()),
+                    Icon::Restart,
+                    "Restarts",
+                    SharedString::from(said.clone()),
+                )
+                .child(SharedString::from(said)),
+            );
+        }
         let edit = info.clone();
         row.on_click(cx.listener(move |this, _, window, cx| this.open(Some(&edit), window, cx)))
     }
@@ -1534,6 +1577,15 @@ impl TasksSection {
             None => boxed_short("task-name", Input::new(&fields.name), cx).into_any_element(),
         };
         let needs = fields.needs.clone();
+        let restart = fields.restart.clone();
+        // The project's served tasks, the one being edited aside: what a run of it may restart.
+        let servers: Vec<(String, String)> = self
+            .listed
+            .iter()
+            .flatten()
+            .filter(|task| task.serve && Some(&task.name) != original.as_ref())
+            .map(|task| (task.name.clone(), task.line.clone()))
+            .collect();
         let body = div()
             .id("task-form")
             .flex()
@@ -1608,6 +1660,7 @@ impl TasksSection {
                         |this: &mut Self, needs, cx| this.set_needs(needs, cx),
                         cx,
                     ))
+                    .child(restart_field(&restart, &servers, &self.flags.restart, cx))
                     .child(ready_and_url(
                         "task",
                         false,
@@ -1630,6 +1683,56 @@ impl TasksSection {
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
         )
     }
+}
+
+/// The served tasks a task restarts once a run of it exits with 0, chosen from the project's
+/// (`task-restart`: its chips, its search field, its menu): `servers` by name, with their lines.
+fn restart_field(
+    search: &Entity<InputState>,
+    servers: &[(String, String)],
+    chosen: &[String],
+    cx: &mut Context<TasksSection>,
+) -> AnyElement {
+    let p = palette(cx);
+    let options: Vec<ChipOption> = servers
+        .iter()
+        .map(|(name, line)| ChipOption::new(name.clone(), name.clone()).detail(line.clone()))
+        .collect();
+    // Built on every frame: it folds away once the list brings a server.
+    let said = SharedString::from("No server to restart: a task that keeps running is one.");
+    let none = div()
+        .id("task-no-restart")
+        .aria_label(said.clone())
+        .text_size(px(12.5))
+        .text_color(p.faint)
+        .child(said)
+        .test_support();
+    let empty = options.is_empty();
+    let this = cx.entity().downgrade();
+    let picker = ChipPicker::new(
+        "task-restart",
+        "Restarts",
+        search,
+        options,
+        chosen.iter().cloned().map(SharedString::from),
+    )
+    .placeholder("Add a server…")
+    .on_change(move |keys, _, cx| {
+        let restart = keys.iter().map(ToString::to_string).collect();
+        this.update(cx, |this, cx| this.set_restart(restart, cx))
+            .ok();
+    });
+    stack(space::SM)
+        .child(spaced(space::SM, picker))
+        .child(spaced(
+            space::SM,
+            div()
+                .text_size(px(12.))
+                .text_color(p.faint)
+                .child("Once it succeeds, their runs in the same place start again."),
+        ))
+        .child(presence("task-no-restart-block", empty, none).space(space::SM))
+        .into_any_element()
 }
 
 /// What a task or a service needs, as a row says it under its line: `Needs mongo, redis`.
