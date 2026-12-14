@@ -361,19 +361,21 @@ impl Default for SetupStep {
 }
 
 impl SetupStep {
-    /// What a creation names it by: its label, or its kind and target (`copy .env`, `run pnpm
-    /// install`, `task db-own`). A step of a checked project holds one kind.
-    pub fn name(&self) -> String {
-        if let Some(label) = &self.label {
-            return label.clone();
-        }
-        match self.kinds().first() {
+    /// What it is called without a label: its kind and target, and the repository it is done in
+    /// when it names one (`copy .env`, `run pnpm install in api`, `task db-own`). A step of a
+    /// checked project holds one kind.
+    pub fn derived_name(&self) -> String {
+        let named = match self.kinds().first() {
             Some(StepKind::Copy(globs)) => format!("copy {}", globs.join(" ")),
             Some(StepKind::Link(path)) => format!("link {path}"),
             Some(StepKind::RootEntries) => "root entries".to_owned(),
             Some(StepKind::Run(line)) => format!("run {line}"),
             Some(StepKind::Task(name)) => format!("task {name}"),
             None => "a step of no kind".to_owned(),
+        };
+        match &self.repository {
+            Some(repository) => format!("{named} in {repository}"),
+            None => named,
         }
     }
 
@@ -1071,17 +1073,8 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
 
     for (index, step) in setup.iter().enumerate() {
         check_step(&format!("setup[{index}]"), step, &known, &tasks)?;
-        if let Some(label) = &step.label
-            && setup[..index]
-                .iter()
-                .any(|other| other.label.as_ref() == Some(label))
-        {
-            return Err(format!(
-                "setup[{index}].label: another step is labelled \"{label}\": a creation names a \
-                 step by its label"
-            ));
-        }
     }
+    check_setup_names(&setup)?;
     for (index, step) in file.teardown.iter().enumerate() {
         check_teardown_step(&format!("teardown[{index}]"), step, &known, &tasks)?;
         if file.teardown[..index].iter().any(|s| s.label == step.label) {
@@ -1407,6 +1400,57 @@ pub fn check_path(path: &str) -> Result<(), String> {
     }
     if path.split('/').any(|part| part == ".git") {
         return Err(".path: must not go through a .git folder".into());
+    }
+    Ok(())
+}
+
+/// What a creation names each step of `setup` by: its label, or its derived name
+/// ([`SetupStep::derived_name`]); a derived name another step's already took is numbered from
+/// the second (`run make (2)`), so that each names one step.
+pub fn setup_names(setup: &[SetupStep]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for step in setup {
+        let name = match &step.label {
+            Some(label) => label.clone(),
+            None => {
+                let derived = step.derived_name();
+                let mut name = derived.clone();
+                let mut again = 1;
+                while names.contains(&name) {
+                    again += 1;
+                    name = format!("{derived} ({again})");
+                }
+                name
+            }
+        };
+        names.push(name);
+    }
+    names
+}
+
+/// The steps of `setup` each named by one name: a label is no other step's name, labelled or
+/// not.
+pub fn check_setup_names(setup: &[SetupStep]) -> Result<(), String> {
+    let names = setup_names(setup);
+    for (index, step) in setup.iter().enumerate() {
+        // Another label, or the name of a step without one, numbered or not.
+        let taken = names
+            .iter()
+            .zip(setup)
+            .enumerate()
+            .any(|(other, (name, step))| {
+                // Two labels alike are said at the second.
+                other != index
+                    && ((*name == names[index] && (other < index || step.label.is_none()))
+                        || (step.label.is_none() && step.derived_name() == names[index]))
+            });
+        if step.label.is_some() && taken {
+            return Err(format!(
+                "setup[{index}].label: another step is named \"{}\": a creation names a step by \
+                 its label or, without one, by its kind and target",
+                names[index]
+            ));
+        }
     }
     Ok(())
 }
@@ -3010,11 +3054,11 @@ line = \"serve\"
         let (copy, install) = (&project.setup[0], &project.setup[1]);
         assert!(copy.checked, "checked when left out");
         assert_eq!(copy.label, None);
-        assert_eq!(copy.name(), "copy .env");
         assert!(!install.checked);
-        assert_eq!(install.name(), "Install");
-        let named =
-            |step: &str| parse(&format!("{TWO}\n[[setup]]\n{step}\n")).unwrap().setup[0].name();
+        assert_eq!(setup_names(&project.setup), ["copy .env", "Install"]);
+        let named = |step: &str| {
+            setup_names(&parse(&format!("{TWO}\n[[setup]]\n{step}\n")).unwrap().setup)[0].clone()
+        };
         assert_eq!(named("run = \"pnpm install\""), "run pnpm install");
         assert_eq!(named("task = \"install\""), "task install");
         assert_eq!(named("link = \"node_modules\""), "link node_modules");
@@ -3023,7 +3067,37 @@ line = \"serve\"
     }
 
     #[test]
-    fn a_setup_step_s_label_says_something_and_is_no_other_step_s() {
+    fn two_steps_doing_the_same_are_each_named_by_one_name() {
+        let text = format!(
+            r#"{TWO}
+            [[setup]]
+            run = "pnpm install"
+            repository = "."
+            [[setup]]
+            run = "pnpm install"
+            repository = "api"
+            [[setup]]
+            run = "make"
+            [[setup]]
+            run = "make"
+            "#
+        );
+
+        let project = parse(&text).unwrap();
+
+        assert_eq!(
+            setup_names(&project.setup),
+            [
+                "run pnpm install in .",
+                "run pnpm install in api",
+                "run make",
+                "run make (2)"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_setup_step_s_label_says_something_and_is_no_other_step_s_name() {
         let refused = |text: String| parse(&text).unwrap_err().to_string();
         assert_eq!(
             refused(format!("{TWO}\n[[setup]]\nrun = \"make\"\nlabel = \" \"\n")),
@@ -3034,9 +3108,23 @@ line = \"serve\"
             refused(format!(
                 "{TWO}\n[[setup]]\nlabel = \"x\"\nrun = \"a\"\n[[setup]]\nlabel = \"x\"\nrun = \"b\"\n"
             )),
-            "projects/app.toml: setup[1].label: another step is labelled \"x\": a creation names a \
-             step by its label"
+            "projects/app.toml: setup[1].label: another step is named \"x\": a creation names a \
+             step by its label or, without one, by its kind and target"
         );
+        // A label that is another step's name without one, before it or after it.
+        for text in [
+            format!(
+                "{TWO}\n[[setup]]\nrun = \"make\"\n[[setup]]\nlabel = \"run make\"\nrun = \"b\"\n"
+            ),
+            format!(
+                "{TWO}\n[[setup]]\nlabel = \"run make\"\nrun = \"b\"\n[[setup]]\nrun = \"make\"\n"
+            ),
+        ] {
+            assert!(
+                refused(text).contains("another step is named \"run make\""),
+                "a label took a step's name"
+            );
+        }
     }
 
     #[test]

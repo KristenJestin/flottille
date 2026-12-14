@@ -1595,7 +1595,7 @@ pub fn chosen_setup(project: &Project, labels: Option<&[String]>) -> Result<Vec<
     let Some(labels) = labels else {
         return Ok(project.setup.iter().map(|step| step.checked).collect());
     };
-    let names: Vec<String> = project.setup.iter().map(SetupStep::name).collect();
+    let names = flottille_core::project::setup_names(&project.setup);
     if let Some(label) = labels.iter().find(|label| !names.contains(label)) {
         let its = match names.is_empty() {
             true => "it has no setup".to_owned(),

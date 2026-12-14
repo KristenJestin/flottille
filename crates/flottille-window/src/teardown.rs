@@ -72,8 +72,9 @@ impl TeardownBox {
     pub fn of_setup(steps: &[flottille_core::project::SetupStep]) -> Vec<TeardownBox> {
         steps
             .iter()
-            .map(|step| TeardownBox {
-                label: step.name(),
+            .zip(flottille_core::project::setup_names(steps))
+            .map(|(step, name)| TeardownBox {
+                label: name,
                 line: crate::setup::said(step),
                 checked: step.checked,
             })

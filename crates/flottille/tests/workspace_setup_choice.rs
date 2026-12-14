@@ -327,6 +327,38 @@ fn a_step_for_each_repository_is_one_choice_for_all_its_repositories() {
 }
 
 #[test]
+fn two_steps_alike_in_two_repositories_are_two_choices() {
+    let user = User::new();
+    two_repositories(&user);
+    let fake = recorder(&user);
+    let line = format!("sh {} install", fake.display());
+    for repository in ["lib", "api"] {
+        step(&user, json!({"run": line, "repository": repository}));
+    }
+    let listed = user.call("setup.list", json!({"project": "app"})).unwrap();
+    let names: Vec<&str> = listed["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [format!("run {line} in lib"), format!("run {line} in api")]
+    );
+
+    let shown = ready(
+        &user,
+        "login",
+        json!({"steps": [format!("run {line} in api")]}),
+    );
+
+    assert_eq!(states(&shown), ["skipped", "done"]);
+    assert_eq!(recorded_in(&user, "login", "lib"), Vec::<String>::new());
+    assert_eq!(recorded_in(&user, "login", "api"), ["install"]);
+}
+
+#[test]
 fn the_setup_methods_write_label_and_checked() {
     let user = User::new();
     project(&user);
@@ -361,8 +393,8 @@ fn the_setup_methods_write_label_and_checked() {
     assert_eq!(code, "refused");
     assert_eq!(
         message,
-        "setup[2].label: another step is labelled \"Own db\": a creation names a step by its \
-         label"
+        "setup[2].label: another step is named \"Own db\": a creation names a step by its \
+         label or, without one, by its kind and target"
     );
 }
 

@@ -4,7 +4,8 @@
 //! above it, and moves with them.
 
 use flottille_core::project::{
-    OnFailure, Project, SetupStep, StepKind, TeardownStep, check_step, check_teardown_step,
+    OnFailure, Project, SetupStep, StepKind, TeardownStep, check_setup_names, check_step,
+    check_teardown_step, setup_names,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -115,16 +116,13 @@ impl Part {
             false => {
                 let step: SetupStep = serde_json::from_value(step.clone()).map_err(refused)?;
                 check_step(&key, &step, &known, &project.tasks).map_err(Failure::refused)?;
-                if let Some(label) = &step.label
-                    && project.setup.iter().enumerate().any(|(index, other)| {
-                        Some(index + 1) != replacing && other.label.as_ref() == Some(label)
-                    })
-                {
-                    return Err(Failure::refused(format!(
-                        "{key}.label: another step is labelled \"{label}\": a creation names a \
-                         step by its label"
-                    )));
+                // Each step stays named by one name, this one in its place.
+                let mut setup = project.setup.clone();
+                match replacing {
+                    Some(at) => setup[at - 1] = step.clone(),
+                    None => setup.insert(number - 1, step.clone()),
                 }
+                check_setup_names(&setup).map_err(Failure::refused)?;
                 Ok(table_of(&step))
             }
             true => {
@@ -256,8 +254,9 @@ pub fn numbered(project: &Project, number: usize) -> Result<&SetupStep, Failure>
 }
 
 fn listed(project: &Project) -> Value {
-    json!({"project": project.name, "steps": project.setup.iter().enumerate()
-        .map(|(index, step)| to_json(index + 1, step))
+    let names = setup_names(&project.setup);
+    json!({"project": project.name, "steps": project.setup.iter().zip(names).enumerate()
+        .map(|(index, (step, name))| to_json(index + 1, step, &name))
         .collect::<Vec<_>>(),
         "teardown": project.teardown.iter().enumerate()
         .map(|(index, step)| teardown_json(index + 1, step))
@@ -276,11 +275,11 @@ pub fn teardown_json(number: usize, step: &TeardownStep) -> Value {
 
 /// A step as the protocol shows it: its number, then its keys as the file has them, `checked`
 /// always said, and `name`, what a creation names it by.
-pub fn to_json(number: usize, step: &SetupStep) -> Value {
+pub fn to_json(number: usize, step: &SetupStep, name: &str) -> Value {
     let mut shown = serde_json::to_value(step).expect("a step is JSON");
     shown["number"] = number.into();
     shown["checked"] = step.checked.into();
-    shown["name"] = step.name().into();
+    shown["name"] = name.into();
     shown
 }
 

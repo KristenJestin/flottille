@@ -2456,11 +2456,13 @@ async fn workspace_says(
                 daemon,
                 &grant.place,
                 project,
-                name,
-                &call.repositories,
-                call.branch.as_deref(),
-                &bases_of(project, call.base.clone(), call.repositories.as_deref())?,
-                call.steps.as_deref(),
+                &Creation {
+                    name,
+                    repositories: &call.repositories,
+                    branch: call.branch.as_deref(),
+                    bases: &bases_of(project, call.base.clone(), call.repositories.as_deref())?,
+                    steps: call.steps.as_deref(),
+                },
             )
             .await?;
             if let Some(Some(ticket)) = &call.ticket {
@@ -2559,19 +2561,33 @@ fn bases_of(
     )
 }
 
+/// A workspace a call creates, as `workspace create` and `agent_launch` with `new_workspace`
+/// name it.
+struct Creation<'a> {
+    name: &'a str,
+    repositories: &'a Option<Vec<String>>,
+    branch: Option<&'a str>,
+    bases: &'a BTreeMap<String, String>,
+    /// The labels of the setup steps it runs; those checked by default when none.
+    steps: Option<&'a [String]>,
+}
+
 /// What creating a workspace does, in words, or the refusal of one that cannot be made: the
-/// workspace, then each step of the setup it plays and the services a task's step starts first.
-#[allow(clippy::too_many_arguments)]
+/// workspace, then each step of the setup, checked or not, and the services a task's step starts
+/// first.
 async fn create_says(
     daemon: &Daemon,
     place: &Place,
     project: &Project,
-    name: &str,
-    repositories: &Option<Vec<String>>,
-    branch: Option<&str>,
-    bases: &BTreeMap<String, String>,
-    steps: Option<&[String]>,
+    creation: &Creation<'_>,
 ) -> Result<Vec<String>, Outcome> {
+    let Creation {
+        name,
+        repositories,
+        branch,
+        bases,
+        steps,
+    } = *creation;
     if !flottille_core::project::valid_name(name) {
         return Err(Outcome::Refused(format!(
             "refused: {name} is not a name for a workspace: use 1 to 64 letters, digits, dots, \
@@ -2646,12 +2662,13 @@ async fn create_says(
         false => {
             says.push("Its setup then runs, without the gate, the steps checked:".into());
             // One line a step, checked or not: the user's answer chooses them again.
-            for (step, chosen) in project.setup.iter().zip(chosen) {
+            let names = flottille_core::project::setup_names(&project.setup);
+            for ((step, name), chosen) in project.setup.iter().zip(names).zip(chosen) {
                 let checked = match chosen {
                     true => SETUP_CHECKED,
                     false => SETUP_UNCHECKED,
                 };
-                let mut said = format!("{checked}“{}”: {}", step.name(), step_said(step));
+                let mut said = format!("{checked}“{name}”: {}", step_said(step));
                 if let StepKind::Task(task) = step.kind() {
                     let run = json!({"task": task});
                     for starts in crate::services::starts_said(daemon, place, "run", &run) {
@@ -2704,11 +2721,13 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
                 daemon,
                 &grant.place,
                 &project,
-                name,
-                &repositories,
-                branch,
-                &bases,
-                steps.as_deref(),
+                &Creation {
+                    name,
+                    repositories: &repositories,
+                    branch,
+                    bases: &bases,
+                    steps: steps.as_deref(),
+                },
             )
             .await?;
             let whose = match args["kind"].as_str() {
@@ -2796,11 +2815,13 @@ async fn launch_elsewhere_says(
                 daemon,
                 &crate::place::Place::main(&project, project.folder.clone()),
                 &project,
-                name,
-                &repositories,
-                args["branch"].as_str(),
-                &bases,
-                steps.as_deref(),
+                &Creation {
+                    name,
+                    repositories: &repositories,
+                    branch: args["branch"].as_str(),
+                    bases: &bases,
+                    steps: steps.as_deref(),
+                },
             )
             .await?;
             says[0] = format!("{} of project {}", says[0], project.name);
