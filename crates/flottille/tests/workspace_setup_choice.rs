@@ -530,6 +530,30 @@ fn a_step_the_user_checks_on_the_card_is_judged_and_a_refused_line_stays_refused
 }
 
 #[test]
+fn a_setup_task_rewritten_while_the_creation_is_held_is_a_change_of_situation() {
+    let user = User::with_fake_agent().with_fake_escalation();
+    project(&user);
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}\n[tasks.db]\nline = \"make db\"\n")).unwrap();
+    step(&user, json!({"task": "db"}));
+    let mcp = root(&user);
+    let number = held(mcp.call("workspace", json!({"action": "create", "name": "login"})));
+
+    // The task the step runs is rewritten while the request waits: the card says the same.
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("\"make db\"", "\"sudo make db\"")).unwrap();
+    let body = approve(&user, number, &[]).body;
+
+    assert!(
+        body.contains("the situation changed since you allowed it"),
+        "{body}"
+    );
+    assert!(body.contains("sudo"), "{body}");
+    assert!(workspace(&user, "login").is_err(), "the workspace was made");
+}
+
+#[test]
 fn agent_launch_with_new_workspace_and_steps_runs_those_and_its_card_lists_them() {
     let user = User::with_fake_agent().with_fake_escalation();
     project(&user);

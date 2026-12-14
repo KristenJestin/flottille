@@ -714,12 +714,14 @@ pub const SETUP_UNCHECKED: &str = "Setup step, unchecked: ";
 /// setup, run …`.
 pub const SETUP_REASON: &str = "of the setup";
 
-/// Whether a reason of the gate is a setup step's (`step 2 of the setup, …`).
-pub fn is_setup_reason(reason: &str) -> bool {
-    reason
-        .strip_prefix("step ")
-        .map(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
-        .is_some_and(|rest| rest.starts_with(&format!(" {SETUP_REASON}, ")))
+/// The number of the setup step a reason of the gate is about (`step 2 of the setup, …`), if
+/// it is about one.
+pub fn setup_reason_of(reason: &str) -> Option<usize> {
+    let rest = reason.strip_prefix("step ")?;
+    let (number, rest) = rest.split_once(' ')?;
+    rest.starts_with(&format!("{SETUP_REASON}, "))
+        .then(|| number.parse().ok())
+        .flatten()
 }
 
 /// What of a card the user's answer holds to: all of it but the commands a removal of the
@@ -2288,15 +2290,12 @@ pub const CHILD_WORKSPACES: &str = "refused: the agent the user talks to manages
 /// one (`workspace prepare`) the steps it does again. `None` for any other call, and for one that
 /// does not fit (the tool refuses it).
 ///
-/// Each with the arguments its task's values froze when the workspace was made (`prepare`), which
-/// the step's line runs with: the gate judges it with them. A step of the project's setup (a new
-/// workspace) gives its values in its `params`.
-pub fn plays(
-    daemon: &Daemon,
-    grant: &Grant,
-    tool: &str,
-    args: &Value,
-) -> Option<Vec<(SetupStep, Vec<String>)>> {
+/// Each with its number, its place in the project's setup for a creation (the steps left out
+/// keep theirs, so that a step's number names it whatever is chosen), its place among those it
+/// does again for a resumption; and with the arguments its task's values froze when the
+/// workspace was made (`prepare`), which the step's line runs with: the gate judges it with them.
+/// A step of the project's setup (a new workspace) gives its values in its `params`.
+pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option<Vec<Played>> {
     let creates = match tool {
         "workspace" => match args["action"].as_str()? {
             "create" => true,
@@ -2317,18 +2316,27 @@ pub fn plays(
                 .setup
                 .into_iter()
                 .zip(chosen)
-                .filter(|(_, chosen)| *chosen)
-                .map(|(step, _)| (step, Vec::new()))
+                .enumerate()
+                .filter(|(_, (_, chosen))| *chosen)
+                .map(|(at, (step, _))| (at + 1, step, Vec::new()))
                 .collect(),
         );
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
-    Some(
-        again(&workspace)
-            .into_iter()
-            .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
-            .collect(),
-    )
+    Some(numbered_again(&workspace))
+}
+
+/// A setup step a call plays: its number, the step, and the arguments its values froze.
+pub type Played = (usize, SetupStep, Vec<String>);
+
+/// The steps resuming a workspace does again, numbered from 1.
+fn numbered_again(workspace: &Workspace) -> Vec<Played> {
+    again(workspace)
+        .into_iter()
+        .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+        .enumerate()
+        .map(|(at, (step, args))| (at + 1, step, args))
+        .collect()
 }
 
 /// The arguments a step's task's values froze after its line.
@@ -2358,11 +2366,10 @@ pub fn plays_said(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> V
         .unwrap_or_default()
 }
 
-fn numbered(steps: &[(SetupStep, Vec<String>)]) -> Vec<String> {
+fn numbered(steps: &[Played]) -> Vec<String> {
     steps
         .iter()
-        .enumerate()
-        .map(|(at, (step, args))| format!("{}. {}", at + 1, played_said(step, args)))
+        .map(|(number, step, args)| format!("{number}. {}", played_said(step, args)))
         .collect()
 }
 
@@ -2500,10 +2507,7 @@ async fn workspace_says(
                              it"
                         )));
                     }
-                    let again: Vec<(SetupStep, Vec<String>)> = again(&workspace)
-                        .into_iter()
-                        .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
-                        .collect();
+                    let again = numbered_again(&workspace);
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });

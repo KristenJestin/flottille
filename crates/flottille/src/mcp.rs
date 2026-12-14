@@ -3436,10 +3436,9 @@ fn verdict_of(
     let mut base = Vec::new();
     let mut judge = Vec::new();
     let set = crate::actions::asked("setup");
-    for (at, (step, frozen)) in steps.iter().enumerate() {
+    for (number, step, frozen) in &steps {
         let said = format!(
-            "step {} {}, {}",
-            at + 1,
+            "step {number} {}, {}",
             crate::actions::SETUP_REASON,
             crate::actions::played_said(step, frozen)
         );

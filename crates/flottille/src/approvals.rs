@@ -466,6 +466,37 @@ fn removes_a_workspace(request: &Request) -> bool {
     request.tool == "workspace" && request.arguments["action"] == "remove"
 }
 
+/// The numbers of the setup steps of a creation the user's answer checked and the agent's call
+/// did not, as the gate numbers them (their place in the setup): none for any other request, and
+/// when the answer chose none.
+fn added_steps(daemon: &Daemon, agent: &Agent, request: &Request) -> Vec<usize> {
+    if !creates_a_workspace(request) {
+        return Vec::new();
+    }
+    let Ok(Some(asked)) = daemon.read(|store| store.request(request.number)) else {
+        return Vec::new();
+    };
+    let project = request.arguments["project"]
+        .as_str()
+        .filter(|project| !project.trim().is_empty())
+        .unwrap_or(&agent.project);
+    let Ok(project) = crate::projects::load_project(daemon, project) else {
+        return Vec::new();
+    };
+    let chosen = |arguments: &Value| {
+        let steps: Option<Vec<String>> =
+            serde_json::from_value(arguments["steps"].clone()).unwrap_or_default();
+        crate::workspaces::chosen_setup(&project, steps.as_deref()).unwrap_or_default()
+    };
+    let (theirs, ours) = (chosen(&asked.arguments), chosen(&request.arguments));
+    ours.iter()
+        .zip(theirs.iter().chain(std::iter::repeat(&false)))
+        .enumerate()
+        .filter(|(_, (ours, theirs))| **ours && !**theirs)
+        .map(|(at, _)| at + 1)
+        .collect()
+}
+
 /// A request that makes a workspace, and plays the setup steps the user's answer may choose.
 fn creates_a_workspace(request: &Request) -> bool {
     match request.tool.as_str() {
@@ -574,7 +605,7 @@ async fn performed(
     // The situation may have changed since the request was made. A creation is judged with the
     // setup steps the user's answer chose: a line refused outright is still refused.
     let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &request.arguments).await;
-    let creates = creates_a_workspace(request);
+    let added = added_steps(daemon, &agent, request);
     // A connection's write compares once more, where it writes, what it does with what the user
     // read: the words go with it.
     let first = match tool {
@@ -589,9 +620,11 @@ async fn performed(
                 .iter()
                 .map(|reason| mcp::masked(reason, &grant.place))
                 .filter(|reason| !request.reasons.contains(reason))
-                // A setup step the user's answer checked asks for what the user just gave, each
+                // A setup step the user's answer added asks for what the user just gave, the
                 // step read on the card, which `prepared` below holds to.
-                .filter(|reason| !(creates && crate::actions::is_setup_reason(reason)))
+                .filter(|reason| {
+                    !crate::actions::setup_reason_of(reason).is_some_and(|n| added.contains(&n))
+                })
                 .collect();
             (!new.is_empty()).then(|| {
                 format!(
