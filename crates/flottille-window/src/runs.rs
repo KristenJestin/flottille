@@ -621,12 +621,19 @@ pub(crate) fn ended_row(
 /// agent is not named: its conversation is the page the rail is on, so the name says nothing.
 fn who(row: &CommandRow, names: &HashMap<String, String>) -> Option<String> {
     // A server that says when it is ready says that instead of who started it. Its green dot
-    // says it is ready, so only a server still starting says so here.
+    // says it is ready, so only a server still starting says so here. One of another agent of
+    // the tree, a child or a session it leads, still says whose it is (#1887).
     if let (Some(name), Some(ready)) = (&row.name, row.readiness()) {
-        return Some(match ready {
+        let said = match ready {
             "ready" => format!("task {name}"),
             ready => format!("task {name} · {ready}"),
-        });
+        };
+        return Some(
+            match names.get(&row.agent).filter(|by| *by != THE_CONVERSATION) {
+                Some(by) => format!("{said} · {by}"),
+                None => said,
+            },
+        );
     }
     let agent = match row.agent.as_str() {
         "" => Some("you".to_owned()),
@@ -2331,6 +2338,30 @@ mod tests {
         let row = CommandRow::of(&serde_json::json!({"run": "r1", "state": "interrupted",
             "stopped_by": "daemon"}));
         assert_eq!(row.ending().said(), "interrupted when Flottille stopped");
+    }
+
+    #[test]
+    fn a_ready_server_of_another_agent_of_the_tree_says_whose_it_is() {
+        let names = HashMap::from([
+            ("a".to_owned(), crate::session::THE_CONVERSATION.to_owned()),
+            ("b".to_owned(), "Docs".to_owned()),
+        ]);
+        let mut run = row("r1", "running", 1, None);
+        run.name = Some("web".into());
+        run.ready = Some("ready".into());
+        assert_eq!(who(&run, &names).as_deref(), Some("task web"));
+        run.agent = "b".into();
+        assert_eq!(who(&run, &names).as_deref(), Some("task web · Docs"));
+        run.ready = Some("starting".into());
+        assert_eq!(
+            who(&run, &names).as_deref(),
+            Some("task web · starting · Docs")
+        );
+        // A list that names no agent, the project page's, says the task alone.
+        assert_eq!(
+            who(&run, &HashMap::new()).as_deref(),
+            Some("task web · starting")
+        );
     }
 
     #[test]

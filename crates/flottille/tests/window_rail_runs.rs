@@ -35,7 +35,8 @@ fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
         {"when": "begin the docs session", "do": [{"mcp": {"tool": "agent_launch",
-            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}}]},
+            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led",
+                "workspace": "d"}}}]},
         {"when": "Write the docs", "do": [
             {"mcp": {"tool": "run", "arguments": {"task": "web"}}},
             {"say": "The docs server runs."}]},
@@ -60,7 +61,8 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The project `atlas`, its servers committed, its tasks in its file.
+/// The project `atlas`, its servers committed, its tasks in its file, and its workspaces `w`
+/// and `d`.
 fn project(user: &User) {
     let folder = user.path("work/atlas");
     user.git_init(&folder);
@@ -72,12 +74,36 @@ fn project(user: &User) {
     }
     user.git(&folder, &["add", "."]);
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path("remotes/atlas.git");
+    user.git(
+        &user.path(""),
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    user.git(
+        &folder,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    user.git(&folder, &["push", "--quiet", "origin", "main"]);
     user.call("project.add", json!({"folder": folder, "name": "atlas"}))
         .unwrap();
     let file = user.project_file("atlas");
     let mut text = std::fs::read_to_string(&file).unwrap();
     text.push_str(CATALOGUE);
     std::fs::write(&file, text).unwrap();
+    // A task in the project folder is the judge's: the sessions work in workspaces, the pilot
+    // in `w`, the session it leads in `d`.
+    for name in ["w", "d"] {
+        user.call(
+            "workspace.create",
+            json!({"project": "atlas", "name": name}),
+        )
+        .unwrap();
+        eventually("the workspace", || {
+            user.call("workspace.show", json!({"project": "atlas", "name": name}))
+                .unwrap()["state"]
+                == "ready"
+        });
+    }
 }
 
 fn agents(user: &User) -> Vec<Value> {
@@ -109,19 +135,21 @@ fn run_of(user: &User, task: &str) -> String {
         .to_owned()
 }
 
-/// Allows the one request held for the user.
-fn allow(user: &User) {
-    eventually("the launch is held", || {
-        !user.call("approval.list", json!({})).unwrap()["requests"]
+/// Allows the launch when it is held for the user: the session exists once it is allowed.
+fn allow_launch(user: &User) {
+    let requests = || {
+        user.call("approval.list", json!({})).unwrap()["requests"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .clone()
+    };
+    eventually("the launch is held or done", || {
+        !requests().is_empty() || agents(user).len() == 2
     });
-    let number = user.call("approval.list", json!({})).unwrap()["requests"][0]["number"]
-        .as_u64()
-        .unwrap();
-    user.call("approval.approve", json!({"number": number}))
-        .unwrap();
+    if let Some(number) = requests().first().and_then(|r| r["number"].as_u64()) {
+        user.call("approval.approve", json!({"number": number}))
+            .unwrap();
+    }
 }
 
 /// The pilot the user started in `atlas` and the session it leads, which runs `web`: their ids
@@ -131,13 +159,13 @@ fn pilot_and_led(user: &User) -> (String, String, String) {
     let pilot = user
         .call(
             "agent.start",
-            json!({"project": "atlas", "message": "begin the docs session"}),
+            json!({"project": "atlas", "workspace": "w", "message": "begin the docs session"}),
         )
         .unwrap()["agent"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    allow(user);
+    allow_launch(user);
     eventually("the session exists", || agents(user).len() == 2);
     let led = agents(user)
         .into_iter()
@@ -335,7 +363,7 @@ fn a_child_s_run_is_listed_in_its_parent_s_rail_marked_with_its_title(cx: &mut T
     let lead = user
         .call(
             "agent.start",
-            json!({"project": "atlas", "message": "launch the builder"}),
+            json!({"project": "atlas", "workspace": "w", "message": "launch the builder"}),
         )
         .unwrap()["agent"]["id"]
         .as_str()
