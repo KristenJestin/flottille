@@ -597,8 +597,10 @@ A memory carried from session to session can be wrong (an agent misread), or sto
 2. **Stale is read from git (D12, to confirm).** A project entry with `files` and `commits` is stale
    once a commit of the repository's base, after the entry's commit, touched one of its files (`git
    rev-list --count <commit>..<base> -- <files>`, the user's own `git`, without a shell). It is read
-   when an entry is shown, and kept per entry and base tip. A commit the repository no longer has
-   says `its commit is gone`. Stale is a mark, never a removal.
+   when an entry is shown, and kept per entry and base tip. The base is the first branch of the
+   repository's base rule with a tracking ref, as last fetched, else the first it has itself: a
+   read never fetches. A commit the repository no longer has (or has not fetched yet) says `its
+   commit is gone`. Stale is a mark, never a removal.
 3. **Updated or replaced, never lost (D14, to confirm).** An update keeps the text it replaced as a
    revision; a replaced decision stays, linked to the one that replaced it.
 4. **The user corrects.** The user edits, moves or removes any entry ("In the window"); an entry

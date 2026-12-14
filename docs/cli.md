@@ -1647,7 +1647,8 @@ pull requests, tickets, requests and answers, dated, with no agent and no token.
 ### `flottille memory list [--project <project>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
 
 The entries, newest first (best matched first with `--words`), each on a line: its id, its date
-in local time, its type and its title. With `--project`, the project's entries and the global
+in local time, its type and its title, then `(stale)` when a commit of its base changed one of its
+files since, or `(its commit is gone)`. With `--project`, the project's entries and the global
 ones (`--global` alone: the global ones only); without, the global ones. `--since` and `--until`
 take a day (`2026-11-01`, in UTC) or an instant (`2026-11-12T13:00Z`); `--all` adds the replaced
 entries. A page holds 50 entries (`--limit`, 200 at most); the next page's cursor is said under
@@ -1662,7 +1663,8 @@ M-205  2026-11-08 10:41  pull     Merged #205 "Upload client keeps one connectio
 ### `flottille memory show <id> [--json]`
 
 One entry whole: its scope, type, date and author, its title and body, its sources and links,
-and its marks (`filled in`, `outside` for a title from a forge or a tracker).
+its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
+since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
 ### `flottille memory set [--project <project>] (--on | --off) [--json]`
 
