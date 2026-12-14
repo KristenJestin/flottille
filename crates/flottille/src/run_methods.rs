@@ -184,8 +184,8 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
     Ok(json!({"commands": shown(daemon, commands)?}))
 }
 
-/// The root of `agent`'s tree and the ids of its agents, the root first, ended ones too, by the
-/// index on their parent; `None` when there is no such agent of this machine.
+/// The root of `agent`'s tree and the ids of its agents, ended ones too, in one query; `None`
+/// when there is no such agent of this machine.
 fn tree_of(store: &Store, agent: &str) -> flottille_core::Result<Option<(Agent, Vec<String>)>> {
     // A caller of another machine stood in for here is no agent of this machine's.
     if agent.contains('@') {
@@ -203,12 +203,13 @@ fn tree_of(store: &Store, agent: &str) -> flottille_core::Result<Option<(Agent, 
             None => break,
         }
     }
-    let mut ids = vec![root.id.clone()];
-    let mut at = 0;
-    while let Some(parent) = ids.get(at).cloned() {
-        ids.extend(store.children(&parent)?.into_iter().map(|child| child.id));
-        at += 1;
-    }
+    // The tree `agent.tree` shows: the sessions an agent of it leads are of it (#1887), so a
+    // pilot's page lists what they run.
+    let ids = store
+        .tree_agents(&root.id)?
+        .into_iter()
+        .map(|agent| agent.id)
+        .collect();
     Ok(Some((root, ids)))
 }
 
