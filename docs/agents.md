@@ -176,11 +176,14 @@ no agent is told of the accounts nor can change one (bare mode does not move).
 
   A name is said once (`Default` is taken), a folder is a full path (`~/…` is the daemon's home),
   kept where it leads (every link followed). A folder is refused when another account has it, or
-  when it is in a project, a project's workspaces or a workspace (where agents work), or in one of
-  Flottille's own folders. Flottille provides no login of its own: the user signs an account in in a terminal (`CLAUDE_CONFIG_DIR=<folder> claude`, then
+  when it is in or holds a project, a project's workspaces or a workspace (where agents work), or
+  one of Flottille's own folders (the home itself is refused so). Flottille provides no login of its own: the user signs an account in in a terminal (`CLAUDE_CONFIG_DIR=<folder> claude`, then
   `/login`), as the window says, and Flottille checks only that its sign-in file
   (`<folder>/.credentials.json`) is there, never opening it. Removing an account forgets it, not
-  its folder; the first one stays.
+  its folder; the first one stays. An account a live agent runs on is not removed (the refusal
+  names the agents). The folder of a removed account is kept under `removed_folders` and still
+  guarded as a login's place while it is on the disk: its sign-in may still be there; once the
+  folder is gone, the next change forgets it.
 - **The active account** (`account` under `[claude]`; Default when the file says none) is the
   user's choice (`provider.set_account`), one per program. A session the user starts, or the pilot
   door starts, runs on it. A child, and a session an agent starts, take the account of their
@@ -206,7 +209,10 @@ no agent is told of the accounts nor can change one (bare mode does not move).
   environment"), and Claude Code signs in with it whatever the account's folder holds. The window
   says so on the section while one is set.
 - **An account's folder is a login's place** for the gate, as `~/.claude` is, whatever its name: the
-  daemon's own `$CLAUDE_CONFIG_DIR` and every account's folder, as written and where it leads. An
+  daemon's own `$CLAUDE_CONFIG_DIR`, every account's folder and every removed one still there, as
+  written and where it leads, from the moment it is added, sessions already running included. A
+  `providers.toml` that cannot be read (a typo) leaves the folders of the last one that could be;
+  with none read since the daemon started, the folders it names are read alone. An
   agent never reads nor writes in it (its sign-in, its `settings.json` and hooks), in any mode,
   Full included, nor runs a line that reads every file below a folder that holds one
   (`docs/design.md` §7.1).

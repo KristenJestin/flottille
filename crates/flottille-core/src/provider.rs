@@ -109,6 +109,9 @@ pub struct Settings {
     pub accounts: Vec<Account>,
     /// The account new sessions start on (`account` under `[claude]`); none is the first one.
     pub account: Option<String>,
+    /// The folders of accounts the user removed (`removed_folders` under `[claude]`): their sign-in
+    /// may still be there, so the gate keeps guarding each while it is on the disk.
+    pub removed_folders: Vec<std::path::PathBuf>,
 }
 
 /// The provider, model and effort a new session starts on, as `[new_session]` holds them. The
@@ -184,6 +187,7 @@ struct Entry {
     allow_unqualified_version: Option<bool>,
     account: Option<String>,
     accounts: Option<Vec<Account>>,
+    removed_folders: Option<Vec<std::path::PathBuf>>,
 }
 
 impl Default for Settings {
@@ -201,6 +205,7 @@ impl Default for Settings {
             new_session_mode: GateMode::default(),
             accounts: Vec::new(),
             account: None,
+            removed_folders: Vec::new(),
         }
     }
 }
@@ -322,7 +327,10 @@ impl Settings {
             if let Some(enabled) = entry.enabled {
                 settings.enabled.insert(known, enabled);
             }
-            if entry.account.is_some() || entry.accounts.is_some() {
+            if entry.account.is_some()
+                || entry.accounts.is_some()
+                || entry.removed_folders.is_some()
+            {
                 if !WITH_ACCOUNTS.contains(known) {
                     return Err(refuse(format!("{name}: only Claude has accounts")));
                 }
@@ -342,6 +350,7 @@ impl Settings {
                     )));
                 }
                 settings.accounts = accounts;
+                settings.removed_folders = entry.removed_folders.unwrap_or_default();
                 settings.account = entry.account.filter(|active| active != DEFAULT_ACCOUNT);
             }
             if let Some(allow) = entry.allow_unqualified_version {
@@ -363,6 +372,31 @@ impl Settings {
         }
         Ok(settings)
     }
+}
+
+/// The folders of Claude's accounts that `text` names, added and removed, read without checking
+/// anything else of it: what the gate keeps guarding when the file cannot be read as settings.
+/// Nothing when it is not TOML at all.
+pub fn account_folders_of(text: &str) -> Vec<std::path::PathBuf> {
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(claude) = table.get("claude").and_then(toml::Value::as_table) else {
+        return Vec::new();
+    };
+    let added = claude
+        .get("accounts")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|account| account.get("folder")?.as_str());
+    let removed = claude
+        .get("removed_folders")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str);
+    added.chain(removed).map(std::path::PathBuf::from).collect()
 }
 
 /// `$XDG_CONFIG_HOME/flottille/providers.toml`.

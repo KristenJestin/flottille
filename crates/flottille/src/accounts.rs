@@ -44,7 +44,8 @@ static PATHS: OnceLock<Paths> = OnceLock::new();
 /// The state of `providers.toml` (its time and size), `None` when it is not there.
 type FileState = Option<(SystemTime, u64)>;
 
-/// The settings last read, with the state of `providers.toml` they were read from.
+/// What was last read of `providers.toml`: the state it was read in, and the last settings that
+/// could be read, kept while the file cannot be.
 static READ: Mutex<Option<(FileState, Settings)>> = Mutex::new(None);
 
 /// Sets this machine's folders: the daemon's start, once.
@@ -53,10 +54,13 @@ pub fn init(paths: &Paths) {
 }
 
 /// The settings as `providers.toml` says them now, read again only when the file changed
-/// (its time and size); `None` before [`init`] (a test of a part alone) or when it cannot be read.
+/// (its time and size); `None` before [`init`] (a test of a part alone). A file that cannot be read
+/// as settings (a typo of the user's) leaves the last settings that could be: the accounts' folders
+/// stay guarded. With none read yet, the folders it names are read without checking the rest.
 fn known() -> Option<Settings> {
     let paths = PATHS.get()?;
-    let state = std::fs::metadata(provider::file(paths))
+    let file = provider::file(paths);
+    let state = std::fs::metadata(&file)
         .ok()
         .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
     let mut read = READ.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -65,7 +69,18 @@ fn known() -> Option<Settings> {
     {
         return Some(settings.clone());
     }
-    let settings = Settings::load(paths).ok()?;
+    let settings = match Settings::load(paths) {
+        Ok(settings) => settings,
+        Err(_) => match read.take() {
+            Some((_, last)) => last,
+            None => {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                let mut leniently = Settings::default();
+                leniently.removed_folders = provider::account_folders_of(&text);
+                leniently
+            }
+        },
+    };
     *read = Some((state, settings.clone()));
     Some(settings)
 }
@@ -86,6 +101,13 @@ pub fn login_folders() -> Vec<PathBuf> {
         .collect();
     if let Some(settings) = known() {
         folders.extend(settings.accounts.into_iter().map(|account| account.folder));
+        // A removed account's sign-in may still be there: guarded while its folder is.
+        folders.extend(
+            settings
+                .removed_folders
+                .into_iter()
+                .filter(|folder| folder.symlink_metadata().is_ok()),
+        );
     }
     let real: Vec<PathBuf> = folders
         .iter()
@@ -128,46 +150,55 @@ fn real(folder: &Path) -> PathBuf {
 }
 
 /// Why `folder` cannot be an account's: in a project, a workspace or a folder of Flottille's own,
-/// where an agent works or Flottille keeps its state.
+/// where an agent works or Flottille keeps its state, or holding one (the home itself): the gate
+/// guards an account's folder whole, and what is in it would be out of every agent's reach.
 fn misplaced(daemon: &Daemon, folder: &Path) -> Option<String> {
-    let paths = &daemon.paths;
-    let own = [&paths.data, &paths.state, &paths.config, &paths.runtime];
-    if own.iter().any(|own| folder.starts_with(real(own))) {
-        return Some(format!(
-            "{} is in a folder of Flottille's own: an account's folder is one of yours",
+    let said = |relation: &str, what: String| {
+        Some(format!(
+            "{} {relation} {what}: an account's folder is a folder of its own, outside every \
+             project and Flottille's folders",
             folder.display()
-        ));
-    }
-    for project in crate::projects::all(daemon) {
-        for (place, what) in [
-            (&project.folder, "the project"),
-            (&project.workspaces_root, "the workspaces of the project"),
-        ] {
-            if folder.starts_with(real(place)) {
-                return Some(format!(
-                    "{} is in {what} {}, where agents work: an account's folder is outside every \
-                     project",
-                    folder.display(),
-                    project.name
-                ));
-            }
+        ))
+    };
+    let paths = &daemon.paths;
+    for own in [&paths.data, &paths.state, &paths.config, &paths.runtime] {
+        let own = real(own);
+        if folder.starts_with(&own) {
+            return said("is in", "a folder of Flottille's own".into());
         }
+        if own.starts_with(folder) {
+            return said("holds", format!("Flottille's folder {}", own.display()));
+        }
+    }
+    let mut places: Vec<(PathBuf, String)> = Vec::new();
+    for project in crate::projects::all(daemon) {
+        places.push((
+            real(&project.folder),
+            format!("the project {}", project.name),
+        ));
+        places.push((
+            real(&project.workspaces_root),
+            format!("the workspaces of the project {}", project.name),
+        ));
     }
     let workspaces = daemon
         .read(|store| store.workspaces(None))
         .unwrap_or_default();
-    workspaces
-        .iter()
-        .find(|workspace| folder.starts_with(real(&workspace.folder)))
-        .map(|workspace| {
-            format!(
-                "{} is in the workspace {} of {}, where agents work: an account's folder is \
-                 outside every project",
-                folder.display(),
-                workspace.name,
-                workspace.project
-            )
-        })
+    places.extend(workspaces.iter().map(|workspace| {
+        (
+            real(&workspace.folder),
+            format!("the workspace {} of {}", workspace.name, workspace.project),
+        )
+    }));
+    for (place, what) in places {
+        if folder.starts_with(&place) {
+            return said("is in", format!("{what}, where agents work"));
+        }
+        if place.starts_with(folder) {
+            return said("holds", format!("{what}, where agents work"));
+        }
+    }
+    None
 }
 
 /// Every account of this machine, the first one first: its name and its folder.
@@ -306,26 +337,53 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                         folder.display()
                     )));
                 }
+                // A folder removed before is an account's again.
+                settings
+                    .removed_folders
+                    .retain(|removed| real(removed) != folder);
                 settings.accounts.push(Account { name, folder });
                 Ok(true)
             })?
         }
-        "provider.remove_account" => edit(&daemon.paths, &provider, |settings| {
+        "provider.remove_account" => {
             if name == DEFAULT_ACCOUNT {
                 return Err(Failure::refused(
                     "the first account stays: it is the folder Claude Code uses on its own",
                 ));
             }
-            let before = settings.accounts.len();
-            settings.accounts.retain(|account| account.name != name);
-            if settings.accounts.len() == before {
-                return Err(no_account(&name));
+            // Its folder would leave the gate's guard while a session still signs in from it.
+            let running: Vec<String> = daemon
+                .read(|store| store.live_agents())
+                .map_err(|error| Failure::new("unavailable", error.to_string()))?
+                .into_iter()
+                .filter(|agent| agent.account.as_deref() == Some(name.as_str()))
+                .map(|agent| match &agent.title {
+                    Some(title) => format!("{} ({title})", agent.id),
+                    None => agent.id,
+                })
+                .collect();
+            if !running.is_empty() {
+                return Err(Failure::refused(format!(
+                    "the account {name} is in use by {}: stop {} first",
+                    running.join(", "),
+                    if running.len() == 1 { "it" } else { "them" }
+                )));
             }
-            if settings.account.as_deref() == Some(name.as_str()) {
-                settings.account = None;
-            }
-            Ok(true)
-        })?,
+            edit(&daemon.paths, &provider, |settings| {
+                let Some(at) = settings.accounts.iter().position(|a| a.name == name) else {
+                    return Err(no_account(&name));
+                };
+                // Its sign-in may still be there: the gate keeps guarding the folder while it is.
+                let gone = settings.accounts.remove(at);
+                if !settings.removed_folders.contains(&gone.folder) {
+                    settings.removed_folders.push(gone.folder);
+                }
+                if settings.account.as_deref() == Some(name.as_str()) {
+                    settings.account = None;
+                }
+                Ok(true)
+            })?
+        }
         _ => edit(&daemon.paths, &provider, |settings| {
             if name != DEFAULT_ACCOUNT && !settings.accounts.iter().any(|a| a.name == name) {
                 return Err(no_account(&name));
@@ -392,6 +450,19 @@ fn edit(
             None => {
                 table.remove("account");
             }
+        }
+        // A removed folder that is gone holds no sign-in any more: it is forgotten.
+        settings
+            .removed_folders
+            .retain(|folder| folder.symlink_metadata().is_ok());
+        if settings.removed_folders.is_empty() {
+            table.remove("removed_folders");
+        } else {
+            let mut removed = toml_edit::Array::new();
+            for folder in &settings.removed_folders {
+                removed.push(folder.to_string_lossy().as_ref());
+            }
+            table.insert("removed_folders", toml_edit::value(removed));
         }
         if settings.accounts.is_empty() {
             table.remove("accounts");

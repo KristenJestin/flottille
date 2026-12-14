@@ -3322,9 +3322,11 @@ gives them. Removing the active account makes the first one active again; a sess
 an account keeps it, whatever becomes of it. When this changes the file it emits
 `provider.accounts_changed` (`docs/events.md`). `refused` for a provider without accounts (only
 Claude has them), a name that is empty or taken (`Default` is the first one's), a folder that is
-not a full path (`~/…` is the daemon's home), that another account has, or that is in a project, a
-project's workspaces, a workspace or one of Flottille's own folders (a folder is kept where it
-leads, every link followed), the removal of the first account; `not-found` for an account of no such name;
+not a full path (`~/…` is the daemon's home), that another account has, or that is in or holds a
+project, a project's workspaces, a workspace or one of Flottille's own folders (a folder is kept
+where it leads, every link followed), the removal of the first account, and the removal of an
+account a live agent runs on (the sentence names them); a removed account's folder is kept under
+`removed_folders` and still guarded while it is on the disk; `not-found` for an account of no such name;
 `invalid-config` when `providers.toml` cannot be read. The user's door alone reaches them: no
 tool of an agent sees or chooses an account.
 
