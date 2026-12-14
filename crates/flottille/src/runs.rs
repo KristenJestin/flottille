@@ -642,7 +642,7 @@ pub async fn run(
             .cloned()
     {
         if notify {
-            going.notify.store(true, Ordering::SeqCst);
+            notify_when_ready(daemon, &going);
         }
         crate::mcp::started_run(&going.run.id);
         let described = describe(daemon, &going.run.id, (None, None), false, true);
@@ -1035,6 +1035,23 @@ pub async fn run_for_user(
     )?;
     keep_params(daemon, &id, params);
     Ok(id)
+}
+
+/// The agent asks to be told when the run is ready: kept, for the run a daemon's next start
+/// starts again in its place.
+fn notify_when_ready(daemon: &Daemon, going: &Going) {
+    going.notify.store(true, Ordering::SeqCst);
+    let kept = daemon.write(|store| {
+        store
+            .set_run_notify(&going.run.id)
+            .map(|()| ((), None::<flottille_core::protocol::Event>))
+    });
+    if let Err(error) = kept {
+        eprintln!(
+            "flottille daemon: keeping run {}'s notify: {error}",
+            going.run.id
+        );
+    }
 }
 
 /// The values of a run's parameters, which a restart gives again.
@@ -1519,6 +1536,9 @@ fn start(
         "ready": run.ready.map(Readiness::as_str), "url": run.url, "url_error": run.url_error});
     let store = |store: &mut Store| {
         let event = store.create_run(&run, ("run.started", event))?;
+        if readying.notify {
+            store.set_run_notify(&run.id)?;
+        }
         if let Some(started) = start_time(pid) {
             store.add_run_process(pid, started, &run.id, crate::children::boot())?;
         }
@@ -2381,16 +2401,29 @@ pub async fn restart_by_user(
     daemon: &Arc<Daemon>,
     old: &Run,
 ) -> Result<(Run, Option<String>), String> {
-    restart(daemon, old, None).await
+    restart(daemon, old, Again::User).await
 }
 
-/// Restarts the run as `restart_by_user` does; `asked` is the task whose run asked for it
-/// (`then.restart`), which the agent is told in place of the user. Its line is not judged again:
-/// it, and its values, were judged when it first ran.
+/// Who starts a run again.
+#[derive(Clone, Copy)]
+enum Again<'a> {
+    /// The user (`run.restart`).
+    User,
+    /// The task whose run succeeded (`then.restart`), which the agent is told in place of the
+    /// user.
+    Task(&'a str),
+    /// The daemon's start, for a run the previous one's stop interrupted
+    /// (`restart_after_stop`): its agent is told by the caller, with why it stopped, and is told
+    /// when it is ready again if it had asked.
+    Start,
+}
+
+/// Restarts the run as `restart_by_user` does, for `asked`. Its line is not judged again: it,
+/// and its values, were judged when it first ran.
 async fn restart(
     daemon: &Arc<Daemon>,
     old: &Run,
-    asked: Option<&str>,
+    asked: Again<'_>,
 ) -> Result<(Run, Option<String>), String> {
     let _restarting = Restarting::begin(&daemon.mcp.runs, &old.id)?;
     // All is read before the run is stopped: a refusal leaves it running.
@@ -2407,10 +2440,15 @@ async fn restart(
         .map(|agent| crate::mcp::grant_of(daemon, agent))
     {
         Some(Ok(grant)) => grant.place,
-        Some(Err(why)) if alive.is_some() => return Err(why),
+        // Nobody asked for it at the daemon's start: an ended agent's place that is gone never
+        // becomes the project's main folder.
+        Some(Err(why)) if alive.is_some() || matches!(asked, Again::Start) => return Err(why),
         // A task the user ran from a session's rail runs again in its workspace.
         _ => user_place(daemon, &project, old.workspace.as_deref())?,
     };
+    if matches!(asked, Again::Start) && !old.folder.is_dir() {
+        return Err(format!("its folder {} is gone", old.folder.display()));
+    }
     let notice = old.agent.as_ref().filter(|_| alive.is_none()).map(|agent| {
         format!("agent {agent} has ended: the command now runs as yours, with no agent to tell")
     });
@@ -2528,8 +2566,8 @@ async fn restart(
     if let Some(going) = &going {
         going.restarted.store(true, Ordering::SeqCst);
         let by = match asked {
-            Some(_) => StoppedBy::Restart,
-            None => StoppedBy::User,
+            Again::Task(_) => StoppedBy::Restart,
+            Again::User | Again::Start => StoppedBy::User,
         };
         stop(daemon, &old.id, by).await;
     }
@@ -2568,9 +2606,14 @@ async fn restart(
     let readying = Readying {
         probe,
         down,
-        notify: going
-            .as_ref()
-            .is_some_and(|going| going.notify.load(Ordering::SeqCst)),
+        notify: match asked {
+            Again::Start => daemon
+                .read(|store| store.run_notify(&old.id))
+                .unwrap_or(false),
+            Again::User | Again::Task(_) => going
+                .as_ref()
+                .is_some_and(|going| going.notify.load(Ordering::SeqCst)),
+        },
     };
     let guarded = match owner {
         Some(_) => guard(daemon, &place, &run).await.map(Some),
@@ -2595,8 +2638,10 @@ async fn restart(
         // The stop was the user's and its end was not told: the agent hears of both.
         if stopped && let Some(agent) = &owner {
             let who = match asked {
-                Some(task) => format!("was stopped to be restarted, as {task} asks"),
-                None => "was stopped by the user, who restarted it".to_owned(),
+                Again::Task(task) => format!("was stopped to be restarted, as {task} asks"),
+                Again::User | Again::Start => {
+                    "was stopped by the user, who restarted it".to_owned()
+                }
             };
             let body = format!(
                 "Your command `{}` (run {}) {who}, but it could not start again: {why}. Nothing \
@@ -2615,10 +2660,12 @@ async fn restart(
         return Err(why);
     }
     keep_params(daemon, &id, &params);
-    if let Some(agent) = &owner {
+    if let Some(agent) = &owner
+        && !matches!(asked, Again::Start)
+    {
         let who = match asked {
-            Some(task) => format!("as {task} asks"),
-            None => "by the user".to_owned(),
+            Again::Task(task) => format!("as {task} asks"),
+            Again::User | Again::Start => "by the user".to_owned(),
         };
         let body = format!(
             "Your command `{}` (run {}) was restarted {who}: it now runs as run {id}, still \
@@ -2685,7 +2732,7 @@ pub(crate) async fn restart_served(
             said.push(format!("{name} was not running here: nothing restarted"));
         }
         for run in here {
-            said.push(match restart(daemon, &run, Some(by)).await {
+            said.push(match restart(daemon, &run, Again::Task(by)).await {
                 Ok((new, _)) => format!("Restarted {name} (run {}), as {by} asks", new.id),
                 Err(why) => format!("{name} (run {}) could not be restarted: {why}", run.id),
             });
@@ -2782,7 +2829,7 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
             }
             let going = daemon.mcp.runs.runs.lock().unwrap().get(&run.id).cloned();
             if let Some(going) = going {
-                going.notify.store(true, Ordering::SeqCst);
+                notify_when_ready(daemon, &going);
             }
             Outcome::Done(describe(daemon, &run.id, (Some(1), None), false, false))
         }
@@ -3844,6 +3891,134 @@ pub async fn settle_at_start(daemon: &Daemon) {
             )?;
             Ok(((), event))
         });
+    }
+}
+
+/// At the daemon's start, once it serves the agents' tools: each run the previous daemon's stop,
+/// or this one's cleanup after a crash, interrupted is dealt with once (`docs/tools.md`, "Runs are
+/// records"). A run of a task that asks (`restart_after_stop`) is started again as `run.restart`
+/// does, for the same owner, with its values and its `notify`, not judged again. The agent whose
+/// run it was, unless it ended or failed, is told, with the new run or how to start it again; a
+/// run of the user's tells nobody. `updated`: the daemon that stopped was another version.
+pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
+    let runs = match daemon.read(Store::runs_after_stop) {
+        Ok(runs) => runs,
+        Err(error) => {
+            eprintln!("flottille daemon: reading the runs a stop interrupted: {error}");
+            return;
+        }
+    };
+    let why = match updated {
+        true => format!(
+            "when Flottille stopped (updated to {})",
+            crate::update::VERSION
+        ),
+        false => "when Flottille stopped (stopped)".to_owned(),
+    };
+    for run in runs {
+        // Dealt with before anything starts: a daemon that dies meanwhile never starts it twice.
+        let cleared = daemon.write(|store| {
+            store
+                .clear_after_stop(&run.id)
+                .map(|()| ((), None::<flottille_core::protocol::Event>))
+        });
+        if let Err(error) = cleared {
+            eprintln!("flottille daemon: run {}: {error}", run.id);
+            continue;
+        }
+        // A service's run is of no project: its service says what it does after a stop.
+        if run.project.is_empty() {
+            continue;
+        }
+        let again = match &run.name {
+            Some(name) => match projects::load_project(&daemon, &run.project) {
+                Ok(project) => match project.tasks.get(name) {
+                    Some(task) if task.restart_after_stop => Some(
+                        restart(&daemon, &run, Again::Start)
+                            .await
+                            .map(|(new, _)| new.id),
+                    ),
+                    Some(_) => None,
+                    None => Some(Err(format!("the project has no task {name} any more"))),
+                },
+                Err(failure) => Some(Err(failure.message)),
+            },
+            None => None,
+        };
+        let owner = run
+            .agent
+            .as_ref()
+            .and_then(|id| daemon.read(|store| store.agent(id)).ok().flatten())
+            .filter(|agent| !matches!(agent.state, AgentState::Ended | AgentState::Failed));
+        let Some(owner) = owner else {
+            if let Some(Err(why)) = &again {
+                eprintln!(
+                    "flottille daemon: run {} was not started again: {why}",
+                    run.id
+                );
+            }
+            continue;
+        };
+        let what = match &run.name {
+            Some(name) => name.clone(),
+            None => format!("`{}`", run.line),
+        };
+        let then = match again {
+            Some(Ok(new)) => format!(
+                "It was started again as run {new}, still yours (read it with run_status \
+                 {{\"run\": \"{new}\"}})."
+            ),
+            Some(Err(why)) => format!("It could not start again: {why}. Nothing runs it now."),
+            None => format!("Start it again: run {}.", run_again(&daemon, &run)),
+        };
+        // A daemon that stopped says who stopped its runs; the cleanup after a crash does not.
+        let stopped_by = daemon
+            .read(|store| store.run_stopped_by(&run.id))
+            .ok()
+            .flatten();
+        let when = match stopped_by.as_deref() {
+            Some("daemon") => why.as_str(),
+            _ => "when Flottille stopped unexpectedly",
+        };
+        let body = format!(
+            "run {}: {what} was stopped {when}, at {}. {then}",
+            run.id,
+            time_said(run.ended_at.unwrap_or(run.started_at)),
+        );
+        deliveries::deliver(
+            &daemon,
+            &owner.id,
+            "command-ended",
+            Some(format!("command-after-stop-{}", run.id)),
+            &body,
+            approval::URGENT,
+        );
+    }
+}
+
+/// The call of `run` that starts the run again: its task with its values, or its line.
+fn run_again(daemon: &Daemon, run: &Run) -> String {
+    let Some(name) = &run.name else {
+        return format!("{{\"line\": {}}}", json!(run.line));
+    };
+    let params: Map<String, Value> = daemon
+        .read(|store| store.run_params(&run.id))
+        .ok()
+        .flatten()
+        .and_then(|params| serde_json::from_str(&params).ok())
+        .unwrap_or_default();
+    // Spaced as the tools' descriptions write a call.
+    let values: Vec<String> = params
+        .iter()
+        .map(|(key, value)| format!("{}: {value}", json!(key)))
+        .collect();
+    match values.is_empty() {
+        true => format!("{{\"task\": {}}}", json!(name)),
+        false => format!(
+            "{{\"task\": {}, \"params\": {{{}}}}}",
+            json!(name),
+            values.join(", ")
+        ),
     }
 }
 

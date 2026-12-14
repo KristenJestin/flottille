@@ -62,6 +62,8 @@ struct Add {
     read_only: bool,
     #[serde(default)]
     ask_before_running: bool,
+    #[serde(default)]
+    restart_after_stop: bool,
     /// `null` or `""`: none.
     #[serde(default, deserialize_with = "present_or_empty")]
     ready: Option<Option<Box<Ready>>>,
@@ -92,6 +94,7 @@ struct Edit {
     check: Option<bool>,
     read_only: Option<bool>,
     ask_before_running: Option<bool>,
+    restart_after_stop: Option<bool>,
     /// Left out: unchanged; `null` or `""` (what the window sends, which drops a `null`):
     /// removed.
     #[serde(default, deserialize_with = "present_or_empty")]
@@ -145,6 +148,7 @@ impl Edit {
             (&mut edited.check, self.check),
             (&mut edited.read_only, self.read_only),
             (&mut edited.ask_before_running, self.ask_before_running),
+            (&mut edited.restart_after_stop, self.restart_after_stop),
         ] {
             if let Some(value) = value {
                 *field = value;
@@ -203,6 +207,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                 check: asked.check,
                 read_only: asked.read_only,
                 ask_before_running: asked.ask_before_running,
+                restart_after_stop: asked.restart_after_stop,
                 added_by: None,
                 then: asked.then.flatten().filter(|then| !then.restart.is_empty()),
                 down: asked.down.flatten(),
@@ -390,6 +395,7 @@ fn write(
         ("check", task.check),
         ("read_only", task.read_only),
         ("ask_before_running", task.ask_before_running),
+        ("restart_after_stop", task.restart_after_stop),
     ] {
         if set {
             entry.insert(key, toml_edit::value(true));
@@ -508,6 +514,7 @@ pub fn to_json(name: &str, task: &Task) -> Value {
         "check": task.check,
         "read_only": task.read_only,
         "ask_before_running": task.ask_before_running,
+        "restart_after_stop": task.restart_after_stop,
         "ready": task.ready,
         "down": task.down,
         "url": task.url,
