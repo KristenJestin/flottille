@@ -78,6 +78,13 @@ Rows recorded before the purpose and the effort were read as `unknown`, in both 
 none, nor as a session. The window names that part **Not recorded**, and says that its turns come
 from before Flottille recorded what a turn was for; a period that starts after has none.
 
+## The account
+
+Each turn records the Claude account it ran on, by its name (`agents.md`, "Accounts"): its tree's,
+`Default` for the first one, the judge and the compactor included. A turn of another provider
+records none, empty. Rows recorded before the account was read as `unknown`. The split by account
+says what each account spent, so that the user sees where a quota went.
+
 ## The model
 
 A turn records the model the provider answered with: the id an alias resolved to
@@ -148,7 +155,7 @@ says no write, so its 0 tells nothing of a prompt's length.
 
 `usage.stats` ([`protocol.md`](protocol.md)), `flottille usage` ([`cli.md`](cli.md)) and the
 **Usage** tab of Settings read the same numbers, over a period, of every project or of one, split
-by day, model, provider, role, tuning, effort, purpose or session. A split by session lists the
+by day, model, provider, role, tuning, effort, purpose, account or session. A split by session lists the
 sessions that cost the most, by title, the costliest first: the first 20, the rest summed in one
 part. Two splits joined (`purpose,effort`, `purpose,model`) split each part of the first by the
 second: a table of the one by the other. The Usage tab shows the cost of a review beside the cost

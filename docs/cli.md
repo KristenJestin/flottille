@@ -1738,7 +1738,8 @@ merged, and what a review cost: how many, one on average, its agents and efforts
 a merged task. `--since` reads from a number of days back (`7d`) or from a day (`2026-11-01`), the
 last 30 days without; `--project` keeps one project; `--by` splits the tokens by `day` (the
 default), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
-`session`, `review`, `judge`, `compaction`, `routine`, `spec`) or `session` (the 20 costliest,
+`session`, `review`, `judge`, `compaction`, `routine`, `spec`), `account` (the Claude account the
+turn ran on, `docs/agents.md`, "Accounts") or `session` (the 20 costliest,
 the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
 by the second. A part whose prompts were all too short for the model to cache says so instead of
 its 0 % of cache reads (`docs/usage.md`, "The small model and the cache"). `--json` prints

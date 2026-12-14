@@ -755,6 +755,7 @@ fn session(
             launched_by: None,
             led: false,
             launched: None,
+            account: None,
         },
     )
     .map_err(|f| f.message)?;

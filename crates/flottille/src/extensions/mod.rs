@@ -1242,6 +1242,7 @@ pub fn start_session(
             launched_by: None,
             led: false,
             launched: None,
+            account: None,
         },
     )?;
     before(&agent)?;

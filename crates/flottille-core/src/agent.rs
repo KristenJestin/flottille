@@ -89,6 +89,11 @@ pub struct Agent {
     /// is cleared; `None` for a session never detached.
     #[serde(default)]
     pub detached_from: Option<String>,
+    /// The Claude account its tree runs on, by its name (`docs/agents.md`, "Accounts"): a root's
+    /// is the account active when it started, a child's and a session an agent started their
+    /// launcher's. `None` for an agent of before, which runs on the first account.
+    #[serde(default)]
+    pub account: Option<String>,
     /// The system prompt, frozen at creation, with its cache boundary.
     pub instructions: String,
     /// The exact names of its tools, frozen at creation (the prompt cache depends on it).
@@ -176,6 +181,9 @@ pub struct TurnUsage {
     pub purpose: Option<String>,
     /// The pilot of the review a turn of `review` is of: one review's agents share it.
     pub review: Option<String>,
+    /// The Claude account it ran on, by its name; empty for another provider's turn; `None` for a
+    /// row recorded before the account was.
+    pub account: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

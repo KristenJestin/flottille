@@ -107,6 +107,17 @@ model whose efforts are not known while it lists, and reads the providers again.
 | `name` | The provider's name. |
 | `learning` | Whether the listing runs. |
 
+### `provider.accounts_changed`
+
+The user added or removed an account of a provider's program, or chose the active one, through
+the daemon (`provider.add_account`, `provider.remove_account`, `provider.set_account`). An edit of
+`providers.toml` by hand is not announced. The window reads the providers again.
+
+| Field | |
+|---|---|
+| `provider` | The provider's name. |
+| `accounts` | Its accounts, as `provider.list` gives them. |
+
 ### `provider.new_session_changed`
 
 The user chose what a new session starts on, or no choice, through the daemon

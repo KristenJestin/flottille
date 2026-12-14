@@ -45,6 +45,40 @@ pub fn default_model<'a>(
 /// smallest model is not known for sure.
 pub const SMALLEST: [(&str, &str); 1] = [("claude", "haiku")];
 
+/// The name of a provider's first account: the folder its program keeps its sign-in in by default
+/// (`docs/agents.md`, "Accounts").
+pub const DEFAULT_ACCOUNT: &str = "Default";
+
+/// The providers that have accounts the user adds: a folder each, where the program keeps its
+/// sign-in.
+pub const WITH_ACCOUNTS: [&str; 1] = ["claude"];
+
+/// An account the user added: its name, and the folder its program keeps its sign-in in.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Account {
+    pub name: String,
+    pub folder: std::path::PathBuf,
+}
+
+/// Why `name` cannot be a new account's beside `accounts`, and why `folder` cannot be its folder.
+pub fn refuse_account(
+    accounts: &[Account],
+    name: &str,
+    folder: &std::path::Path,
+) -> Option<String> {
+    if name.trim().is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+        return Some("an account has a name, without spaces around it".into());
+    }
+    if name == DEFAULT_ACCOUNT || accounts.iter().any(|account| account.name == name) {
+        return Some(format!("there is an account named {name} already"));
+    }
+    if !folder.is_absolute() {
+        return Some("the folder of an account is a full path, or one under ~".into());
+    }
+    None
+}
+
 /// The effort a model runs with when its provider does not say one: the middle of the levels it
 /// offers (the upper one of the two middles), `default` aside.
 pub fn middle_effort<S: AsRef<str>>(levels: &[S]) -> Option<&S> {
@@ -71,6 +105,10 @@ pub struct Settings {
     /// The mode a session the user starts is in (`new_session_mode`): the user's choice, Auto when
     /// the file says none. A session an agent starts, and a child, keep their own rules.
     pub new_session_mode: GateMode,
+    /// Claude's accounts the user added (`[[claude.accounts]]`), after its first one.
+    pub accounts: Vec<Account>,
+    /// The account new sessions start on (`account` under `[claude]`); none is the first one.
+    pub account: Option<String>,
 }
 
 /// The provider, model and effort a new session starts on, as `[new_session]` holds them. The
@@ -144,6 +182,8 @@ impl Judge {
 struct Entry {
     enabled: Option<bool>,
     allow_unqualified_version: Option<bool>,
+    account: Option<String>,
+    accounts: Option<Vec<Account>>,
 }
 
 impl Default for Settings {
@@ -159,6 +199,8 @@ impl Default for Settings {
             judge_from_all: false,
             new_session: None,
             new_session_mode: GateMode::default(),
+            accounts: Vec::new(),
+            account: None,
         }
     }
 }
@@ -166,6 +208,11 @@ impl Default for Settings {
 impl Settings {
     pub fn enabled(&self, name: &str) -> bool {
         self.enabled.get(name).copied().unwrap_or(false)
+    }
+
+    /// The name of the account new sessions start on.
+    pub fn active_account(&self) -> &str {
+        self.account.as_deref().unwrap_or(DEFAULT_ACCOUNT)
     }
 
     /// Whether the user allows the provider's agents on a version other than the qualified one.
@@ -274,6 +321,28 @@ impl Settings {
             })?;
             if let Some(enabled) = entry.enabled {
                 settings.enabled.insert(known, enabled);
+            }
+            if entry.account.is_some() || entry.accounts.is_some() {
+                if !WITH_ACCOUNTS.contains(known) {
+                    return Err(refuse(format!("{name}: only Claude has accounts")));
+                }
+                let mut accounts: Vec<Account> = Vec::new();
+                for account in entry.accounts.unwrap_or_default() {
+                    if let Some(why) = refuse_account(&accounts, &account.name, &account.folder) {
+                        return Err(refuse(format!("{name}.accounts: {why}")));
+                    }
+                    accounts.push(account);
+                }
+                if let Some(active) = &entry.account
+                    && active != DEFAULT_ACCOUNT
+                    && !accounts.iter().any(|account| &account.name == active)
+                {
+                    return Err(refuse(format!(
+                        "{name}.account: there is no account named {active}"
+                    )));
+                }
+                settings.accounts = accounts;
+                settings.account = entry.account.filter(|active| active != DEFAULT_ACCOUNT);
             }
             if let Some(allow) = entry.allow_unqualified_version {
                 if !QUALIFIED_ONLY.contains(known) {

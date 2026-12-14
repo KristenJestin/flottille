@@ -1114,6 +1114,8 @@ fn record(
             effort: Some(model.effort.unwrap_or_default().to_owned()),
             purpose: Some(counted.purpose.as_str().to_owned()),
             review: counted.review.map(str::to_owned),
+            // Flottille's own question runs on the first account (`docs/agents.md`, "Accounts").
+            account: Some(crate::accounts::counted(model.provider, None)),
         })
         .collect();
     if let Err(error) = daemon.write(|store| Ok((store.record_turn_usage(&rows)?, None))) {
@@ -1246,6 +1248,7 @@ fn as_agent(folder: &Path, instructions: &str) -> Agent {
         led: false,
         detached_from: None,
         titled_by: None,
+        account: None,
     }
 }
 

@@ -3,6 +3,7 @@
 //! daemon gives, as the daemon gives it.
 
 pub mod about;
+pub mod accounts;
 pub mod actions;
 pub mod add_project;
 pub mod all_settings;

@@ -33,11 +33,12 @@ use crate::commands::ShellOf;
 pub const PERIODS: [(&str, &str); 3] = [("7", "7 days"), ("30", "30 days"), ("90", "90 days")];
 
 /// The splits the tab shows, in order; the first is the call's own, the others come `also`.
-pub const SPLITS: [(&str, &str); 5] = [
+pub const SPLITS: [(&str, &str); 6] = [
     ("day", "By day"),
     ("model", "By model"),
     ("tuning", "By tuning"),
     ("purpose", "By purpose"),
+    ("account", "By account"),
     ("session", "By session"),
 ];
 
@@ -102,7 +103,7 @@ pub struct UsageSection {
     reading: u64,
     /// The last answer.
     read: Option<Result<Value, String>>,
-    rows: [Listing<Part>; 5],
+    rows: [Listing<Part>; 6],
     /// The weeks of refused and failed calls, the newest first.
     weeks: Listing<Week>,
 }
@@ -428,6 +429,8 @@ impl UsageSection {
                 ("session", _, Some(title), None) => title.clone(),
                 ("purpose", UNKNOWN, _, _) => "Not recorded".to_owned(),
                 ("purpose", key, _, _) => purpose_name(key),
+                ("account", UNKNOWN, _, _) => "Not recorded".to_owned(),
+                ("account", "", _, _) => "Other providers".to_owned(),
                 ("tuning", "", _, _) => "None on".to_owned(),
                 (_, "", _, _) => "Not said".to_owned(),
                 _ => key.clone(),
@@ -442,6 +445,10 @@ impl UsageSection {
                     share * 100.0
                 ),
                 "purpose" => format!("{:.0}% of the total", share * 100.0),
+                "account" if key == UNKNOWN => format!(
+                    "From before Flottille recorded the account · {}",
+                    cache_line(&part)
+                ),
                 "model" if part.alias => {
                     format!("An alias; its model is not known · {}", cache_line(&part))
                 }
@@ -481,6 +488,9 @@ impl UsageSection {
                  a review, the Auto judge, a compaction, a routine or a spec."
             }
             "session" => "The sessions that cost the most, with all they launched.",
+            "account" => {
+                "Weighted tokens of each Claude account the agents ran on, the most used first."
+            }
             _ => {
                 "Weighted tokens with each set of optimisations on, to compare a period with \
                   and without one."

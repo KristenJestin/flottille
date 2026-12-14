@@ -171,6 +171,11 @@ pub enum Command {
     SetNewSessionMode {
         mode: String,
     },
+    /// Adds a Claude account, removes one, or chooses the one new sessions start on
+    /// (`provider.add_account`, `provider.remove_account`, `provider.set_account`).
+    AccountWrite {
+        write: AccountWrite,
+    },
     /// Reads the providers again: `providers.toml` is the user's to edit by hand too.
     ReadProviders,
     /// What the user says of themselves, which every agent reads (`about.show`).
@@ -895,6 +900,14 @@ impl ClaudeKind {
     }
 }
 
+/// A change to Claude's accounts, as the daemon takes it (`docs/agents.md`, "Accounts").
+#[derive(Clone, Debug, PartialEq)]
+pub enum AccountWrite {
+    Add { name: String, folder: String },
+    Remove { name: String },
+    Choose { name: String },
+}
+
 /// A change to a project's skills, as the daemon takes it: a skill is a path or a text.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SkillWrite {
@@ -1292,6 +1305,10 @@ pub enum Outcome {
     },
     /// The mode new sessions start in was chosen, or the daemon refused with why.
     NewSessionModeSet {
+        refused: Option<String>,
+    },
+    /// A Claude account was added, removed or chosen, or the daemon refused with why.
+    AccountWritten {
         refused: Option<String>,
     },
     ProviderSet {
@@ -3131,6 +3148,27 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::NewSessionModeSet { refused }
+        }
+        Command::AccountWrite { write } => {
+            let (method, params) = match write {
+                AccountWrite::Add { name, folder } => (
+                    "provider.add_account",
+                    json!({"provider": "claude", "name": name, "folder": folder}),
+                ),
+                AccountWrite::Remove { name } => (
+                    "provider.remove_account",
+                    json!({"provider": "claude", "name": name}),
+                ),
+                AccountWrite::Choose { name } => (
+                    "provider.set_account",
+                    json!({"provider": "claude", "name": name}),
+                ),
+            };
+            let refused = match ask_alone(connect, method, params, bounds.quick) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::AccountWritten { refused }
         }
         Command::JudgeNoticed => {
             // Shown or not, the notice goes once it was seen: the providers say it.

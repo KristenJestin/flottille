@@ -659,6 +659,7 @@ fn settings_of(
         cx.new(|_| crate::travelled_folder::TravelledFolder::new(asks.clone(), modals.clone()));
     let vault = cx.new(|_| VaultSection::new(asks.clone(), modals.clone()));
     let sign_in = cx.new(|_| crate::sign_in::SignInSection::new(asks.clone(), modals.clone()));
+    let accounts = cx.new(|_| crate::accounts::AccountsSection::new(asks.clone(), modals.clone()));
     let hidden = cx.new(|_| crate::hidden_projects::HiddenProjects::new(asks.clone()));
     let connections =
         cx.new(|_| ConnectionsSection::new(asks.clone(), vault.clone(), modals.clone()));
@@ -685,6 +686,7 @@ fn settings_of(
             shared.machines.clone(),
             shared.version.clone(),
             sign_in.clone(),
+            accounts.clone(),
             hidden,
             filing,
             check,
@@ -732,6 +734,14 @@ fn settings_of(
             |section, window, cx| section.dialog(window, cx),
             crate::sign_in::SignInSection::is_open,
             crate::sign_in::SignInSection::focus_handle,
+            cx,
+        );
+        modals.add(
+            crate::accounts::MODAL,
+            &accounts,
+            |section, window, cx| section.dialog(window, cx),
+            crate::accounts::AccountsSection::is_open,
+            crate::accounts::AccountsSection::focus_handle,
             cx,
         );
         modals.add(
@@ -1303,6 +1313,7 @@ impl Shell {
                 let owners = [
                     settings.vault().entity_id(),
                     settings.sign_in().entity_id(),
+                    settings.accounts().entity_id(),
                     settings.connections().entity_id(),
                     settings.about().entity_id(),
                     settings.travelled_folder().entity_id(),
@@ -4793,6 +4804,13 @@ impl Shell {
                 }
                 self.settings
                     .update(cx, |page, cx| page.new_session_answered(refused, cx));
+            }
+            Outcome::AccountWritten { refused } => {
+                if refused.is_none() {
+                    self.actions.send(Command::ReadProviders);
+                }
+                let section = self.settings.read(cx).accounts().clone();
+                section.update(cx, |section, cx| section.written(refused, cx));
             }
             Outcome::NewSessionModeSet { refused } => {
                 if refused.is_none() {

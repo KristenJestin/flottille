@@ -399,5 +399,6 @@ fn as_agent(provider: &Provider, folder: &Path) -> Agent {
         led: false,
         detached_from: None,
         titled_by: None,
+        account: None,
     }
 }

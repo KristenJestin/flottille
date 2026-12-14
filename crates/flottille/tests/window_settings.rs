@@ -175,15 +175,26 @@ fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
         cx.update(|window, _| window.find("settings-tabs-agents").selected()),
         Some(true)
     );
-    // Its four sections, in order.
+    // Its sections, in order: the first ones in view, the last ones further down the page,
+    // which scrolls.
+    let mut above = None;
     for id in [
         "providers-title",
+        "accounts-title",
         "rules-title",
         "tool-results-title",
         "sessions-title",
     ] {
-        assert!(visible(cx, id), "{id}");
+        assert!(present(cx, id), "{id}");
+        let top = cx.update(|window, _| window.find(id.to_owned()).bounds().top());
+        assert!(
+            above.is_none_or(|above| above < top),
+            "{id} after the one above"
+        );
+        above = Some(top);
     }
+    assert!(visible(cx, "providers-title"));
+    assert!(visible(cx, "accounts-title"));
 }
 
 #[gpui_kit::test]

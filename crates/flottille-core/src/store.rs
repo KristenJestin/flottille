@@ -1259,6 +1259,12 @@ const MIGRATIONS: &[&str] = &[
         ON CONFLICT (project, workspace) DO UPDATE SET branch = excluded.branch;
     END;
 ",
+    "
+    -- The Claude account an agent's tree runs on, by its name, and the one each turn ran on
+    -- (`docs/agents.md`, \"Accounts\"): NULL for an agent and a turn of before.
+    ALTER TABLE agents ADD COLUMN account TEXT;
+    ALTER TABLE turn_usage ADD COLUMN account TEXT;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -1437,7 +1443,7 @@ const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, sta
     created_at, updated_at, active_at, ended_at, chosen_model, chosen_effort, chosen_mode, \
     taken_model, taken_effort, taken_mode, native_id, agent_version, instructions, tools, parent, \
     depth, epoch, title, brief, reported_at, quiet_turns, waiting_on_answer, reopens, images, gate_mode, \
-    launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by";
+    launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by, account";
 
 const DELIVERY_COLUMNS: &str =
     "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands";
@@ -2030,7 +2036,8 @@ impl Store {
             &format!(
                 "INSERT INTO agents ({AGENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, \
-                 ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40)"
+                 ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, \
+                 ?41)"
             ),
             params![
                 agent.id,
@@ -2073,6 +2080,7 @@ impl Store {
                 agent.led,
                 agent.detached_from,
                 agent.titled_by,
+                agent.account,
             ],
         )?;
         // A child of a session that may write nothing may write nothing either, whatever becomes
@@ -5580,9 +5588,9 @@ impl Store {
             let mut statement = transaction.prepare_cached(
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
-                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review) \
+                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review, account) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-                 ?18, ?19, ?20, ?21)",
+                 ?18, ?19, ?20, ?21, ?22)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -5607,7 +5615,8 @@ impl Store {
                     row.tuning,
                     row.effort,
                     row.purpose,
-                    row.review
+                    row.review,
+                    row.account
                 ])?;
             }
         }
@@ -5672,7 +5681,7 @@ impl Store {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
              ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
-             tuning, effort, purpose, review FROM turn_usage WHERE {filter} ORDER BY id"
+             tuning, effort, purpose, review, account FROM turn_usage WHERE {filter} ORDER BY id"
         ))?;
         let rows = statement.query_map(values, |row| {
             Ok(TurnUsage {
@@ -5699,6 +5708,7 @@ impl Store {
                 effort: row.get(18)?,
                 purpose: row.get(19)?,
                 review: row.get(20)?,
+                account: row.get(21)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -7172,6 +7182,7 @@ fn agent_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Agent>> {
         led: row.get(37)?,
         detached_from: text(38)?,
         titled_by: text(39)?,
+        account: text(40)?,
     }))
 }
 
@@ -8620,6 +8631,7 @@ mod tests {
             led: false,
             detached_from: None,
             titled_by: None,
+            account: None,
         }
     }
 
@@ -11607,6 +11619,7 @@ mod tests {
             effort: Some("xhigh".into()),
             purpose: Some("review".into()),
             review: Some("p1".into()),
+            account: Some("Work 1".into()),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -11674,6 +11687,7 @@ mod tests {
             effort: Some(String::new()),
             purpose: Some(purpose.into()),
             review: None,
+            account: None,
         };
         store
             .record_turn_usage(&[

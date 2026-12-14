@@ -219,6 +219,7 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         depth: caller.depth,
         copied: crate::travelled::copied(&project, &repositories),
         tools: crate::across::carried(daemon, caller),
+        account: caller.account.clone(),
     };
     let judged = remote
         .send(
@@ -1256,6 +1257,8 @@ async fn with_agent(
             launched_by: pilot,
             led,
             launched: None,
+            // The account of the caller's tree, by its name: this machine's of that name.
+            account: asked.account.clone(),
         },
     )
     .map_err(|failure| failure.message)?;

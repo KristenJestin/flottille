@@ -1,6 +1,6 @@
 //! `usage.stats` (`docs/usage.md`, `docs/protocol.md`): the weighted tokens the agents of this
-//! machine used over a period, split by day, model, provider, role, tuning, effort, purpose or
-//! session, or by two of them, and the tasks they went to, with the cost per merged task and the
+//! machine used over a period, split by day, model, provider, role, tuning, effort, purpose,
+//! account or session, or by two of them, and the tasks they went to, with the cost per merged task and the
 //! cost of a review.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -32,10 +32,11 @@ pub enum By {
     Tuning,
     Effort,
     Purpose,
+    Account,
     Session,
 }
 
-const BYS: [By; 8] = [
+const BYS: [By; 9] = [
     By::Day,
     By::Model,
     By::Provider,
@@ -43,6 +44,7 @@ const BYS: [By; 8] = [
     By::Tuning,
     By::Effort,
     By::Purpose,
+    By::Account,
     By::Session,
 ];
 
@@ -60,8 +62,8 @@ impl TryFrom<String> for Split {
                 .find(|by| by_name(*by) == name)
                 .ok_or_else(|| {
                     format!(
-                        "no split `{name}`: day, model, provider, role, tuning, effort, purpose \
-                         or session"
+                        "no split `{name}`: day, model, provider, role, tuning, effort, purpose, \
+                         account or session"
                     )
                 })
         };
@@ -409,6 +411,7 @@ fn by_name(by: By) -> &'static str {
         By::Tuning => "tuning",
         By::Effort => "effort",
         By::Purpose => "purpose",
+        By::Account => "account",
         By::Session => "session",
     }
 }
@@ -425,6 +428,7 @@ fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
         By::Tuning => row.tuning.clone(),
         By::Effort => row.effort.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
         By::Purpose => row.purpose.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
+        By::Account => row.account.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
         By::Session => row.session.clone(),
     }
 }
