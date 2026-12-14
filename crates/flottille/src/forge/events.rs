@@ -355,6 +355,7 @@ pub(crate) fn offer(
             state: "open",
             head: String::new(),
             head_commit: None,
+            merge_commit: None,
             base: String::new(),
             cross: false,
             url: String::new(),

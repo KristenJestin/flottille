@@ -88,13 +88,81 @@ fn local(at: &Value) -> String {
 }
 
 fn line(entry: &Value) -> String {
+    let mark = match (&entry["stale"]["stale"], &entry["stale"]["gone"]) {
+        (_, Value::Bool(true)) => "  (its commit is gone)",
+        (Value::Bool(true), _) => "  (stale)",
+        _ => "",
+    };
     format!(
-        "{:<7}{}  {:<9}{}",
+        "{:<7}{}  {:<9}{}{mark}",
         entry["id"].as_str().unwrap_or_default(),
         local(&entry["at"]),
         entry["type"].as_str().unwrap_or_default(),
         entry["title"].as_str().unwrap_or_default()
     )
+}
+
+/// What the stale check read of each repository of an entry: `stale: 2 commits of origin/main
+/// changed its files since`, `its commit is gone from api`.
+fn stale_lines(entry: &Value) -> Vec<String> {
+    let Some(repositories) = entry["stale"]["repositories"].as_array() else {
+        return Vec::new();
+    };
+    repositories
+        .iter()
+        .filter_map(|read| {
+            let path = read["path"].as_str().unwrap_or(".");
+            let base = read["base"].as_str().unwrap_or_default();
+            let place = match path {
+                "." => String::new(),
+                path => format!(" ({path})"),
+            };
+            if read["gone"] == true {
+                return Some(format!(
+                    "its commit is gone{place}: not in the repository, removed or not fetched yet"
+                ));
+            }
+            match read["commits"].as_u64()? {
+                0 => None,
+                1 => Some(format!(
+                    "stale: 1 commit of {base}{place} changed its files since"
+                )),
+                n => Some(format!(
+                    "stale: {n} commits of {base}{place} changed its files since"
+                )),
+            }
+        })
+        .collect()
+}
+
+/// An entry's files and commits per repository, one line each.
+fn place_lines(entry: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    let prefix = |path: &str| match path {
+        "." => String::new(),
+        path => format!("{path}: "),
+    };
+    if let Some(files) = entry["files"].as_object() {
+        for (path, files) in files {
+            let files: Vec<&str> = files
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            lines.push(format!("files: {}{}", prefix(path), files.join(", ")));
+        }
+    }
+    if let Some(commits) = entry["commits"].as_object() {
+        for (path, commit) in commits {
+            lines.push(format!(
+                "commit: {}{}",
+                prefix(path),
+                commit.as_str().unwrap_or_default()
+            ));
+        }
+    }
+    lines
 }
 
 fn by(entry: &Value) -> String {
@@ -150,6 +218,9 @@ fn shown(entry: &Value) -> String {
     let links = listed("links");
     if !links.is_empty() {
         out.push_str(&format!("\n  links: {}", links.join(", ")));
+    }
+    for line in place_lines(entry).into_iter().chain(stale_lines(entry)) {
+        out.push_str(&format!("\n  {line}"));
     }
     let mut marks = Vec::new();
     if entry["filled"] == true {

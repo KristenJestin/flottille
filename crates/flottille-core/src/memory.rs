@@ -11,6 +11,8 @@ pub const PAGE: usize = 50;
 pub const TITLE_MAX: usize = 120;
 /// The longest body, in characters.
 pub const BODY_MAX: usize = 2_000;
+/// The most paths an entry is about.
+pub const FILES_MAX: usize = 20;
 
 /// One entry of the memory.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +130,10 @@ pub struct Recorded {
     pub outside: Vec<String>,
     pub sources: Vec<Source>,
     pub filled: bool,
+    /// The paths it is about, per repository: `{"<path>": ["<file>", …]}`; none is `{}`.
+    pub files: Value,
+    /// The commit it was true at, per repository: `{"<path>": "<hash>"}`; none is `{}`.
+    pub commits: Value,
 }
 
 /// Which entries `Store::memory_entries` gives.
