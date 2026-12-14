@@ -655,8 +655,9 @@ fn the_window_draws_no_frame_at_rest_on_a_week_s_refusal_reasons(cx: &mut TestAp
         .unwrap()
         .to_owned();
     let (shell, cx) = window(&user, cx);
-    // Tall enough for the calls, the tab's last section, to be on screen.
-    cx.simulate_resize(size(px(1280.), px(2400.)));
+    // Tall enough for the calls, below the trend, where the tokens go and the costliest tasks,
+    // to be on screen.
+    cx.simulate_resize(size(px(1280.), px(4800.)));
     until(&shell, cx, "the project is known", |cx| {
         shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
     });
