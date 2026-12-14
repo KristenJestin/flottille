@@ -51,43 +51,67 @@ static READ: Mutex<Option<(FileState, Settings)>> = Mutex::new(None);
 /// Sets this machine's folders: the daemon's start, once.
 pub fn init(paths: &Paths) {
     let _ = PATHS.set(paths.clone());
+    // Read once now: a file broken later still leaves these settings to the gate.
+    known();
 }
 
 /// The settings as `providers.toml` says them now, read again only when the file changed
 /// (its time and size); `None` before [`init`] (a test of a part alone). A file that cannot be read
-/// as settings (a typo of the user's) leaves the last settings that could be: the accounts' folders
-/// stay guarded. With none read yet, the folders it names are read without checking the rest.
+/// as settings (a typo of the user's) leaves the last settings that could be, which [`init`] read
+/// first and every change read again at once, with the folders the file names besides, read
+/// without checking the rest: the accounts' folders stay guarded.
 fn known() -> Option<Settings> {
     let paths = PATHS.get()?;
-    let file = provider::file(paths);
-    let state = std::fs::metadata(&file)
-        .ok()
-        .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
     let mut read = READ.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = file_state(paths);
     if let Some((was, settings)) = read.as_ref()
         && *was == state
     {
         return Some(settings.clone());
     }
-    let settings = match Settings::load(paths) {
-        Ok(settings) => settings,
-        Err(_) => match read.take() {
-            Some((_, last)) => last,
-            None => {
-                let text = std::fs::read_to_string(&file).unwrap_or_default();
-                let mut leniently = Settings::default();
-                leniently.removed_folders = provider::account_folders_of(&text);
-                leniently
-            }
-        },
-    };
-    *read = Some((state, settings.clone()));
-    Some(settings)
+    Some(read_again(paths, &mut read, state))
 }
 
-/// Forgets the settings read: a write of the daemon's own may keep the file's time and size.
-fn forget() {
-    *READ.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+/// The state of `providers.toml`.
+fn file_state(paths: &Paths) -> FileState {
+    std::fs::metadata(provider::file(paths))
+        .ok()
+        .and_then(|meta| Some((meta.modified().ok()?, meta.len())))
+}
+
+/// Reads `providers.toml` into `read`, its state `state`: the last settings, and the folders the
+/// file names, when it cannot be read as settings.
+fn read_again(
+    paths: &Paths,
+    read: &mut Option<(FileState, Settings)>,
+    state: FileState,
+) -> Settings {
+    let settings = match Settings::load(paths) {
+        Ok(settings) => settings,
+        Err(_) => {
+            let mut kept = read.take().map(|(_, last)| last).unwrap_or_default();
+            let text = std::fs::read_to_string(provider::file(paths)).unwrap_or_default();
+            for folder in provider::account_folders_of(&text) {
+                if !kept.removed_folders.contains(&folder) {
+                    kept.removed_folders.push(folder);
+                }
+            }
+            kept
+        }
+    };
+    *read = Some((state, settings.clone()));
+    settings
+}
+
+/// Reads the settings again at once after a write of the daemon's own, which may keep the file's
+/// time and size: the gate is never left without them.
+fn reread() {
+    let Some(paths) = PATHS.get() else {
+        return;
+    };
+    let mut read = READ.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = file_state(paths);
+    read_again(paths, &mut read, state);
 }
 
 /// The folders where Claude Code keeps a sign-in other than `~/.claude`, which the gate knows by
@@ -101,13 +125,8 @@ pub fn login_folders() -> Vec<PathBuf> {
         .collect();
     if let Some(settings) = known() {
         folders.extend(settings.accounts.into_iter().map(|account| account.folder));
-        // A removed account's sign-in may still be there: guarded while its folder is.
-        folders.extend(
-            settings
-                .removed_folders
-                .into_iter()
-                .filter(|folder| folder.symlink_metadata().is_ok()),
-        );
+        // A removed account's sign-in may still be there, or come back with its drive: guarded.
+        folders.extend(settings.removed_folders);
     }
     let real: Vec<PathBuf> = folders
         .iter()
@@ -351,38 +370,34 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     "the first account stays: it is the folder Claude Code uses on its own",
                 ));
             }
-            // Its folder would leave the gate's guard while a session still signs in from it.
-            let running: Vec<String> = daemon
-                .read(|store| store.live_agents())
-                .map_err(|error| Failure::new("unavailable", error.to_string()))?
-                .into_iter()
-                .filter(|agent| agent.account.as_deref() == Some(name.as_str()))
-                .map(|agent| match &agent.title {
-                    Some(title) => format!("{} ({title})", agent.id),
-                    None => agent.id,
+            // Its folder would leave the gate's guard while a session still signs in from it. The
+            // check and the removal are one step under the store's lock, which an agent made
+            // takes to be written: none starts on it in between.
+            let paths = daemon.paths.clone();
+            daemon
+                .write(|store| {
+                    let running: Vec<String> = store
+                        .live_agents()?
+                        .into_iter()
+                        .filter(|agent| agent.account.as_deref() == Some(name.as_str()))
+                        .map(|agent| match &agent.title {
+                            Some(title) => format!("{} ({title})", agent.id),
+                            None => agent.id,
+                        })
+                        .collect();
+                    if !running.is_empty() {
+                        return Ok((
+                            Err(Failure::refused(format!(
+                                "the account {name} is in use by {}: stop {} first",
+                                running.join(", "),
+                                if running.len() == 1 { "it" } else { "them" }
+                            ))),
+                            None,
+                        ));
+                    }
+                    Ok((remove(&paths, &provider, &name), None))
                 })
-                .collect();
-            if !running.is_empty() {
-                return Err(Failure::refused(format!(
-                    "the account {name} is in use by {}: stop {} first",
-                    running.join(", "),
-                    if running.len() == 1 { "it" } else { "them" }
-                )));
-            }
-            edit(&daemon.paths, &provider, |settings| {
-                let Some(at) = settings.accounts.iter().position(|a| a.name == name) else {
-                    return Err(no_account(&name));
-                };
-                // Its sign-in may still be there: the gate keeps guarding the folder while it is.
-                let gone = settings.accounts.remove(at);
-                if !settings.removed_folders.contains(&gone.folder) {
-                    settings.removed_folders.push(gone.folder);
-                }
-                if settings.account.as_deref() == Some(name.as_str()) {
-                    settings.account = None;
-                }
-                Ok(true)
-            })?
+                .map_err(|error| Failure::new("unavailable", error.to_string()))??
         }
         _ => edit(&daemon.paths, &provider, |settings| {
             if name != DEFAULT_ACCOUNT && !settings.accounts.iter().any(|a| a.name == name) {
@@ -396,7 +411,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             Ok(true)
         })?,
     };
-    forget();
+    reread();
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
     let accounts = listed(&settings);
@@ -409,6 +424,24 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             .map_err(|error| Failure::new("unavailable", error.to_string()))?;
     }
     Ok(json!({"accounts": accounts}))
+}
+
+/// Removes the account `name` of `provider`: its folder is kept among the removed ones, which the
+/// gate keeps guarding, since its sign-in may still be there.
+fn remove(paths: &Paths, provider: &str, name: &str) -> Result<bool, Failure> {
+    edit(paths, provider, |settings| {
+        let Some(at) = settings.accounts.iter().position(|a| a.name == name) else {
+            return Err(no_account(name));
+        };
+        let gone = settings.accounts.remove(at);
+        if !settings.removed_folders.contains(&gone.folder) {
+            settings.removed_folders.push(gone.folder);
+        }
+        if settings.account.as_deref() == Some(name) {
+            settings.account = None;
+        }
+        Ok(true)
+    })
 }
 
 fn no_account(name: &str) -> Failure {
@@ -451,10 +484,6 @@ fn edit(
                 table.remove("account");
             }
         }
-        // A removed folder that is gone holds no sign-in any more: it is forgotten.
-        settings
-            .removed_folders
-            .retain(|folder| folder.symlink_metadata().is_ok());
         if settings.removed_folders.is_empty() {
             table.remove("removed_folders");
         } else {

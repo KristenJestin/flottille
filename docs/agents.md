@@ -181,9 +181,9 @@ no agent is told of the accounts nor can change one (bare mode does not move).
   `/login`), as the window says, and Flottille checks only that its sign-in file
   (`<folder>/.credentials.json`) is there, never opening it. Removing an account forgets it, not
   its folder; the first one stays. An account a live agent runs on is not removed (the refusal
-  names the agents). The folder of a removed account is kept under `removed_folders` and still
-  guarded as a login's place while it is on the disk: its sign-in may still be there; once the
-  folder is gone, the next change forgets it.
+  names the agents; the check and the removal are one step, no agent starting on it between). The
+  folder of a removed account is kept under `removed_folders` and still guarded as a login's place:
+  its sign-in may still be there, or come back with a drive that was not mounted.
 - **The active account** (`account` under `[claude]`; Default when the file says none) is the
   user's choice (`provider.set_account`), one per program. A session the user starts, or the pilot
   door starts, runs on it. A child, and a session an agent starts, take the account of their
@@ -211,8 +211,9 @@ no agent is told of the accounts nor can change one (bare mode does not move).
 - **An account's folder is a login's place** for the gate, as `~/.claude` is, whatever its name: the
   daemon's own `$CLAUDE_CONFIG_DIR`, every account's folder and every removed one still there, as
   written and where it leads, from the moment it is added, sessions already running included. A
-  `providers.toml` that cannot be read (a typo) leaves the folders of the last one that could be;
-  with none read since the daemon started, the folders it names are read alone. An
+  `providers.toml` that cannot be read (a typo) leaves the settings last read (the daemon reads them
+  at its start and again at once after each change of the accounts), with every folder the file
+  names besides, read without the rest (every full path it quotes when it is not TOML at all). An
   agent never reads nor writes in it (its sign-in, its `settings.json` and hooks), in any mode,
   Full included, nor runs a line that reads every file below a folder that holds one
   (`docs/design.md` §7.1).

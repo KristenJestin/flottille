@@ -376,10 +376,17 @@ impl Settings {
 
 /// The folders of Claude's accounts that `text` names, added and removed, read without checking
 /// anything else of it: what the gate keeps guarding when the file cannot be read as settings.
-/// Nothing when it is not TOML at all.
+/// When it is not TOML at all, every full path it quotes is taken for one: the file holds no
+/// other.
 pub fn account_folders_of(text: &str) -> Vec<std::path::PathBuf> {
     let Ok(table) = text.parse::<toml::Table>() else {
-        return Vec::new();
+        return text
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|quoted| quoted.starts_with('/'))
+            .map(std::path::PathBuf::from)
+            .collect();
     };
     let Some(claude) = table.get("claude").and_then(toml::Value::as_table) else {
         return Vec::new();
