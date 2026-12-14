@@ -376,3 +376,24 @@ fn the_usage_page_splits_by_account(cx: &mut TestAppContext) {
     // A turn of before the account was recorded is said so.
     assert!(present(cx, "usage-account-unknown"));
 }
+
+#[gpui_kit::test]
+fn an_api_key_where_flottille_runs_is_said_to_override_every_account(cx: &mut TestAppContext) {
+    let user = user().with_env("ANTHROPIC_API_KEY", "not-a-real-key");
+    let (_shell, cx) = on_accounts(&user, cx);
+
+    let said = label(cx, "accounts-api-key").unwrap();
+    assert_eq!(
+        said,
+        flottille_window::accounts::api_key_line("ANTHROPIC_API_KEY")
+    );
+    assert!(!said.contains("not-a-real-key"), "{said}");
+}
+
+#[gpui_kit::test]
+fn no_api_key_line_without_one(cx: &mut TestAppContext) {
+    let user = user();
+    let (_shell, cx) = on_accounts(&user, cx);
+
+    assert!(!present(cx, "accounts-api-key"));
+}

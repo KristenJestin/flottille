@@ -583,6 +583,44 @@ fn the_window_draws_no_frame_at_rest_on_the_findings_with_their_kinds(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_with_claude_accounts(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    // Two accounts: one signed in, one whose sign-in command shows, and the choice between them.
+    for (name, signed_in) in [("Work", true), ("Client", false)] {
+        let folder = user.path(&format!("claude-{name}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        if signed_in {
+            std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
+        }
+        user.call(
+            "provider.add_account",
+            json!({"provider": "claude", "name": name, "folder": folder}),
+        )
+        .unwrap();
+    }
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the accounts are listed", |cx| {
+        cx.update(|window, _| {
+            window.try_find("account-Client").is_some()
+                && window.try_find("account-sign-in-Client").is_some()
+                && window.try_find("account-active").is_some()
+        })
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_settings_usage(cx: &mut TestAppContext) {
     // The session's turn is a row of the usage: the tab has a day, a model and a tuning to show.
     let user = User::with_fake_agent();

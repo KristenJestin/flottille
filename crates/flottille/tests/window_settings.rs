@@ -162,6 +162,8 @@ fn tab(shell: &Entity<Shell>, cx: &mut VisualTestContext, key: &str) {
 fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
+    // Tall enough for every section of Agents, the Claude accounts' included (#1772).
+    cx.simulate_resize(size(px(1280.), px(4000.)));
     let page = open_settings(&shell, cx);
 
     for key in TABS {
@@ -175,8 +177,7 @@ fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
         cx.update(|window, _| window.find("settings-tabs-agents").selected()),
         Some(true)
     );
-    // Its sections, in order: the first ones in view, the last ones further down the page,
-    // which scrolls.
+    // Its sections, in order, each in view.
     let mut above = None;
     for id in [
         "providers-title",
@@ -185,7 +186,7 @@ fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
         "tool-results-title",
         "sessions-title",
     ] {
-        assert!(present(cx, id), "{id}");
+        assert!(visible(cx, id), "{id}");
         let top = cx.update(|window, _| window.find(id.to_owned()).bounds().top());
         assert!(
             above.is_none_or(|above| above < top),
@@ -193,8 +194,6 @@ fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
         );
         above = Some(top);
     }
-    assert!(visible(cx, "providers-title"));
-    assert!(visible(cx, "accounts-title"));
 }
 
 #[gpui_kit::test]

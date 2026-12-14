@@ -303,3 +303,157 @@ fn a_session_whose_account_is_not_signed_in_here_says_so_instead_of_starting() {
     );
     assert!(user.claude_starts().is_empty());
 }
+
+/// Why adding an account of `folder` is refused.
+fn refused_folder(user: &User, folder: &std::path::Path) -> String {
+    let (_, message) = user
+        .call(
+            "provider.add_account",
+            json!({"provider": "claude", "name": "Other", "folder": folder}),
+        )
+        .unwrap_err();
+    message
+}
+
+#[test]
+fn a_folder_in_a_project_a_workspace_or_flottille_s_own_or_another_account_s_is_refused() {
+    let user = User::with_fake_claude();
+    project(&user);
+    // The project's workspaces in a folder of the user's, not in Flottille's data folder.
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        format!(
+            "workspaces_root = \"{}\"\n{text}",
+            user.path("work/app-work").display()
+        ),
+    )
+    .unwrap();
+    user.call("project.list", json!({})).unwrap();
+    let made = user
+        .call("workspace.create", json!({"project": "app", "name": "w"}))
+        .unwrap();
+    let workspace = PathBuf::from(made["folder"].as_str().unwrap());
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+
+    for (folder, said) in [
+        (user.path("work/app/.claude-work"), "is in the project app"),
+        (
+            workspace.join("claude"),
+            "the workspaces of the project app",
+        ),
+        (
+            user.path("data/flottille/claude"),
+            "a folder of Flottille's own",
+        ),
+        (
+            user.path("state/flottille/claude"),
+            "a folder of Flottille's own",
+        ),
+        (work.clone(), "is the folder of the account Work 1 already"),
+        (
+            user.path("home/.claude"),
+            "is the folder of the account Default already",
+        ),
+    ] {
+        let message = refused_folder(&user, &folder);
+        assert!(message.contains(said), "{}: {message}", folder.display());
+    }
+    // A link is followed: to another account's folder, or into a project.
+    std::os::unix::fs::symlink(&work, user.path("work-link")).unwrap();
+    let message = refused_folder(&user, &user.path("work-link"));
+    assert!(message.contains("account Work 1 already"), "{message}");
+    std::os::unix::fs::symlink(user.path("work/app"), user.path("app-link")).unwrap();
+    let message = refused_folder(&user, &user.path("app-link/claude"));
+    assert!(message.contains("is in the project app"), "{message}");
+    assert_eq!(accounts(&user).as_array().unwrap().len(), 2);
+
+    // A folder through a link is kept where it leads.
+    let real = signed_in(&user, "elsewhere/claude-other");
+    std::os::unix::fs::symlink(user.path("elsewhere"), user.path("other-link")).unwrap();
+    add(&user, "Other", &user.path("other-link/claude-other"));
+    assert_eq!(accounts(&user)[2]["folder"], json!(real));
+}
+
+#[test]
+fn a_sign_in_file_that_is_a_link_to_nothing_is_no_sign_in() {
+    let user = User::with_fake_claude();
+    let work = user.path("claude-work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::os::unix::fs::symlink(user.path("nowhere"), work.join(".credentials.json")).unwrap();
+
+    add(&user, "Work 1", &work);
+
+    assert_eq!(accounts(&user)[1]["signed_in"], false);
+}
+
+#[test]
+fn a_child_of_an_agent_of_before_the_accounts_stays_on_the_first_account() {
+    let user = User::with_fake_claude();
+    user.claude_script(json!({"turns": [
+        {"when": "LEAD", "do": [{"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+            "title": "tests", "brief": "CHILD write the tests"}}}]}
+    ]}));
+    project(&user);
+    let root = session(&user, "hello");
+    // The root as a daemon of before kept it: no account.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    store
+        .execute(
+            "UPDATE agents SET account = NULL WHERE id = ?1",
+            rusqlite::params![root],
+        )
+        .unwrap();
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+    activate(&user, "Work 1");
+
+    user.call("agent.send", json!({"agent": root, "message": "LEAD go"}))
+        .unwrap();
+
+    let child = || {
+        user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["parent"] == root.as_str())
+            .cloned()
+    };
+    eventually("the child", || child().is_some());
+    let child = child().unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(agent(&user, &child)["account"], "Default");
+}
+
+#[test]
+fn the_judge_runs_on_the_active_account() {
+    let user = User::with_fake_claude();
+    user.write_providers("[judge]\nprovider = \"claude\"\nmodel = \"haiku\"\n");
+    user.claude_script(json!({"turns": [
+        {"when": "WRITE", "do": [{"mcp": {"tool": "fs_write",
+            "arguments": {"path": "notes.txt", "content": "made-up notes"}}}]}
+    ]}));
+    project(&user);
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+    activate(&user, "Work 1");
+
+    session(&user, "WRITE the notes");
+
+    // The judge's own `claude`, in its folder of the state, not the project's.
+    let judged = || {
+        user.claude_starts().into_iter().find(|start| {
+            start["cwd"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("/judge")
+        })
+    };
+    eventually("the judge's start", || judged().is_some());
+    assert_eq!(
+        judged().unwrap()["env"]["CLAUDE_CONFIG_DIR"],
+        work.to_str().unwrap()
+    );
+}

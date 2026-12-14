@@ -9,6 +9,8 @@ mod common;
 
 #[path = "../about.rs"]
 mod about;
+#[path = "../account_folders.rs"]
+mod account_folders;
 #[path = "../agent_actions.rs"]
 mod agent_actions;
 #[path = "../agent_runs_on.rs"]
