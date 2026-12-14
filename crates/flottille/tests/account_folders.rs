@@ -173,8 +173,9 @@ fn a_removed_account_s_folder_stays_guarded_while_it_is_there() {
     read_refused(&mcp, &account);
     let text = std::fs::read_to_string(user.path("config/flottille/providers.toml")).unwrap();
     assert!(text.contains("removed_folders"), "{text}");
-    // Gone from the disk, it is forgotten at the next change.
-    std::fs::remove_dir_all(&account).unwrap();
+    // Missing for a while (a drive not mounted), it is kept: it may come back with its sign-in.
+    let away = user.path("accounts/away");
+    std::fs::rename(&account, &away).unwrap();
     let other = user.path("accounts/other");
     claude_folder(&other);
     user.call(
@@ -183,19 +184,47 @@ fn a_removed_account_s_folder_stays_guarded_while_it_is_there() {
     )
     .unwrap();
     let text = std::fs::read_to_string(user.path("config/flottille/providers.toml")).unwrap();
-    assert!(!text.contains("removed_folders"), "{text}");
+    assert!(text.contains("removed_folders"), "{text}");
+    std::fs::rename(&away, &account).unwrap();
+    read_refused(&mcp, &account);
 }
 
 #[test]
 fn a_providers_toml_that_cannot_be_read_keeps_the_folders_guarded() {
     let (user, _, account) = user_with_folders();
     let (mcp, _) = session(&user, "full");
-    read_refused(&mcp, &account);
 
-    // A typo of the user's: the file is no longer settings Flottille can read.
+    // The active account changes, and right after, before anything reads the accounts again, a
+    // typo of the user's leaves the file no TOML at all.
+    user.call(
+        "provider.set_account",
+        json!({"provider": "claude", "name": "Work"}),
+    )
+    .unwrap();
     let file = user.path("config/flottille/providers.toml");
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("{text}\n[claude\n")).unwrap();
 
     read_refused(&mcp, &account);
+}
+
+#[test]
+fn a_providers_toml_that_cannot_be_read_from_the_daemon_s_start_keeps_the_folders_guarded() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    let account = user.path("accounts/work");
+    claude_folder(&account);
+    let (mcp, _) = session(&user, "full");
+    // The account added by hand while the daemon runs, the file right away no TOML: nothing of
+    // Flottille read it in between.
+    user.write_providers(&format!(
+        "[[claude.accounts]]\nname = \"Work\"\nfolder = \"{}\"\n\n[claude\n",
+        account.display()
+    ));
+
+    // Its folders are read from the file alone.
+    let said = refused(mcp.call(
+        "fs_read",
+        json!({"path": account.join(".credentials.json")}),
+    ));
+    assert!(said.contains("login"), "{said}");
 }
