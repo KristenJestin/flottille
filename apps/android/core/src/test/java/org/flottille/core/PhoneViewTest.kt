@@ -1,0 +1,261 @@
+package org.flottille.core
+
+import org.flottille.core.ffi.ArgumentView
+import org.flottille.core.ffi.AskView
+import org.flottille.core.ffi.BlockedView
+import org.flottille.core.ffi.MachineView
+import org.flottille.core.ffi.MemberView
+import org.flottille.core.ffi.ProjectView
+import org.flottille.core.ffi.RequestView
+import org.flottille.core.ffi.SessionView
+import org.flottille.core.ffi.SubjectView
+import org.flottille.core.ffi.TunnelView
+import org.flottille.core.ffi.ViewState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * What the screens read is not the generated bindings' view state but the module's own types: a
+ * session that waits for the user (a request or a question of its agent is open) says so, a
+ * machine's state is a state and no sentence, and a phone that claims no role has joined no hub.
+ */
+class PhoneViewTest {
+    private fun machine(name: String, state: String) =
+        MachineView(
+            name = name, role = "runner", online = state == "online", throughHub = false, state = state, since = 5uL, why = "",
+        )
+
+    private fun session(machine: String, agent: String, pilotMachine: String = "", pilot: String = "") =
+        SessionView(
+            machine = machine, agent = agent, title = "t", state = "idle", last = 7uL, created = 3uL,
+            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false, blocked = null,
+        )
+
+    private fun state(
+        machines: List<MachineView> = emptyList(),
+        projects: List<ProjectView> = emptyList(),
+        requests: List<RequestView> = emptyList(),
+        asks: List<AskView> = emptyList(),
+        role: String = "controller",
+        tunnels: List<TunnelView> = emptyList(),
+        ended: List<org.flottille.core.ffi.TunnelEnd> = emptyList(),
+        notices: List<org.flottille.core.ffi.NoticeView> = emptyList(),
+        dismissed: List<org.flottille.core.ffi.DismissedView> = emptyList(),
+        listed: List<org.flottille.core.ffi.ListedProjectView> = emptyList(),
+        workspaces: List<org.flottille.core.ffi.WorkspaceView> = emptyList(),
+    ) = ViewState(
+        role = role,
+        name = "pixel",
+        hub = "",
+        reconnecting = false,
+        machines = machines,
+        members = listOf(
+            MemberView(name = "pixel", role = role, icon = "phone", colour = "blue", you = true, addedBy = "the hub"),
+        ),
+        projects = projects,
+        conversation = null,
+        requests = requests,
+        asks = asks,
+        tunnels = tunnels,
+        tunnelsEnded = ended,
+        notices = notices,
+        dismissed = dismissed,
+        said = emptyList(),
+        listed = listed,
+        workspaces = workspaces,
+    )
+
+    @Test
+    fun a_workspace_s_state_is_its_machine_s() {
+        val view = state(
+            workspaces = listOf(
+                org.flottille.core.ffi.WorkspaceView(machine = "server", project = "atlas", name = "login-fix", state = "preparing"),
+            ),
+        ).toPhoneView()
+        assertEquals(listOf(WorkspaceState("server", "atlas", "login-fix", "preparing")), view.workspaces)
+    }
+
+    @Test
+    fun every_project_of_every_machine_is_listed_with_its_machine_in_the_core_s_order() {
+        val view = state(
+            listed = listOf(
+                org.flottille.core.ffi.ListedProjectView(machine = "laptop", name = "shop", last = 900uL),
+                org.flottille.core.ffi.ListedProjectView(machine = "server", name = "atlas", last = 0uL),
+            ),
+        ).toPhoneView()
+        assertEquals(listOf(ListedProject("laptop", "shop", 900), ListedProject("server", "atlas", 0)), view.listed)
+    }
+
+    @Test
+    fun a_notice_and_a_dismissal_are_the_runner_s_numbers() {
+        val view = state(
+            notices = listOf(
+                org.flottille.core.ffi.NoticeView(
+                    machine = "server", notification = 12uL, kind = "request", session = "a1",
+                    title = "Request #7 waits for you", excerpt = "Run make", request = 7uL,
+                ),
+            ),
+            dismissed = listOf(org.flottille.core.ffi.DismissedView(machine = "server", notification = 11uL)),
+        ).toPhoneView()
+        assertEquals(listOf(Notice("server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7)), view.notices)
+        assertEquals(listOf(Dismissed("server", 11)), view.dismissed)
+    }
+
+    @Test
+    fun a_machine_s_state_is_a_state_and_its_since_a_time() {
+        val view = state(
+            machines = listOf(machine("a", "online"), machine("b", "offline"), machine("c", "needs an update")),
+        ).toPhoneView()
+        assertEquals(
+            listOf(MachineState.Online, MachineState.Offline, MachineState.NeedsUpdate),
+            view.machines.map { it.state },
+        )
+        assertEquals(5L, view.machines[0].since)
+    }
+
+    @Test
+    fun a_session_with_a_request_or_a_question_open_waits_for_the_user() {
+        val view = state(
+            projects = listOf(
+                ProjectView("alpha", listOf(session("server", "a1"), session("server", "a2"), session("laptop", "a1"))),
+            ),
+            requests = listOf(
+                RequestView(
+                    machine = "server", number = 3uL, agent = "a1", tool = "shell", kind = "call",
+                    call = "shell", base = false, says = emptyList(), judgement = "", why = "", always = "", source = "",
+                    at = 0uL, session = "a1", child = "", sessionMachine = "server", arguments = emptyList(),
+                ),
+            ),
+            asks = listOf(
+                AskView(machine = "server", agent = "a2", asked = 9uL, question = "which one?", questions = emptyList(), at = 0uL),
+            ),
+        ).toPhoneView()
+        val waiting = view.projects[0].sessions.map { Triple(it.machine, it.agent, it.waiting) }
+        // The agent's name alone is not enough: laptop's a1 is another session than server's.
+        assertEquals(
+            listOf(Triple("server", "a1", true), Triple("server", "a2", true), Triple("laptop", "a1", false)),
+            waiting,
+        )
+    }
+
+    @Test
+    fun a_session_s_subject_reaches_the_screens() {
+        val said = session("server", "a1").copy(subject = SubjectView("ticket", "SHOP-60", "Refunds in the export"), renamed = true)
+        val free = session("server", "a2").copy(subject = SubjectView("free", "", "Free · nothing in hand"))
+        val view = state(projects = listOf(ProjectView("alpha", listOf(said, free, session("server", "a3"))))).toPhoneView()
+        assertEquals(
+            listOf(
+                Subject("SHOP-60", "Refunds in the export") to true,
+                Subject("", "Free · nothing in hand", free = true) to false,
+                null to false,
+            ),
+            view.projects[0].sessions.map { it.subject to it.renamed },
+        )
+    }
+
+    @Test
+    fun a_session_s_wait_on_someone_else_reaches_the_screens() {
+        val blocked = session("server", "a1").copy(blocked = BlockedView(listOf("Maya", "Noor"), "review of #12", 1_700uL))
+        val view = state(projects = listOf(ProjectView("alpha", listOf(blocked, session("server", "a2"))))).toPhoneView()
+        assertEquals(
+            listOf(Blocked(listOf("Maya", "Noor"), "review of #12", 1_700L), null),
+            view.projects[0].sessions.map { it.blocked },
+        )
+    }
+
+    @Test
+    fun a_session_s_pilot_and_its_machine_reach_the_screens() {
+        val led = session("server", "s1", pilotMachine = "laptop", pilot = "r1")
+        val view = state(projects = listOf(ProjectView("alpha", listOf(led, session("server", "u1"))))).toPhoneView()
+        assertEquals(
+            listOf(("laptop" to "r1"), ("" to "")),
+            view.projects[0].sessions.map { it.pilotMachine to it.pilot },
+        )
+    }
+
+    @Test
+    fun a_phone_that_claims_no_role_has_joined_no_hub() {
+        assertTrue(state().toPhoneView().joined)
+        assertFalse(state(role = "").toPhoneView().joined)
+        val me = state().toPhoneView().members.single()
+        assertEquals(Member("pixel", "controller", "phone", "blue", you = true, addedBy = "the hub"), me)
+    }
+
+    @Test
+    fun a_conversation_its_requests_and_its_asks_are_the_module_s_own_types() {
+        val view = state().copy(
+            conversation = org.flottille.core.ffi.ConversationView(
+                machine = "server", agent = "a1", title = "Fix the login", mode = "full", state = "working", working = true,
+                child = false, ended = false, more = true,
+                entries = listOf(
+                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = ""),
+                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = ""),
+                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass"),
+                ),
+                children = listOf(
+                    org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u),
+                ),
+                runs = listOf(org.flottille.core.ffi.RunView(run = "r1", line = "pnpm dev", url = "http://localhost:5173/")),
+            ),
+            requests = listOf(
+                RequestView(
+                    machine = "server", number = 4uL, agent = "c1", tool = "connections", kind = "action",
+                    call = "rm -rf build", base = true, says = listOf("Adds docs."), judgement = "The judge asks you: x",
+                    why = "It deletes.", always = "It always asks.", source = "asked by Check · #4",
+                    at = 1_700uL, session = "a1", child = "Check", sessionMachine = "laptop",
+                    arguments = listOf(ArgumentView("command", "rm -rf build")),
+                ),
+            ),
+            asks = listOf(
+                AskView(
+                    machine = "server", agent = "a1", asked = 12uL, question = "Push?",
+                    questions = listOf(
+                        org.flottille.core.ffi.AskQuestion(
+                            question = "Push?", options = listOf(org.flottille.core.ffi.AskOption("Yes", "Squash first")), multiple = true,
+                        ),
+                    ),
+                    at = 1_800uL,
+                ),
+            ),
+        ).toPhoneView()
+
+        val page = view.conversation!!
+        assertEquals(
+            Conversation(
+                "server", "a1", "Fix the login", "full", true, false, false, true, page.entries, page.children,
+                listOf(Run("r1", "pnpm dev", "http://localhost:5173/")),
+            ),
+            page,
+        )
+        assertEquals(Entry(3, "user", "look [Image 1: shot.png]", listOf("shot.png")), page.entries.first())
+        assertEquals(Entry(4, "link", "The app", emptyList(), "http://localhost:5173/"), page.entries[1])
+        assertEquals(Entry(5, "delivery", "Done.", delivery = "report", summary = "Report from docs-pass"), page.entries.last())
+        assertEquals(Child("c1", "Check", "running", "worker", 1), page.children.single())
+        assertEquals(
+            Request(
+                "server", 4, "c1", "connections", "action", "rm -rf build", true, "The judge asks you: x", "It deletes.",
+                "It always asks.", "asked by Check · #4", listOf("Adds docs."), at = 1_700, session = "a1", child = "Check", sessionMachine = "laptop",
+                arguments = listOf(Argument("command", "rm -rf build")),
+            ),
+            view.requests.single(),
+        )
+        val ask = view.asks.single()
+        assertEquals(12L, ask.asked)
+        assertEquals(1_800L, ask.at)
+        assertEquals(AskQuestion("Push?", listOf(AskOption("Yes", "Squash first")), multiple = true), ask.questions.single())
+    }
+
+    @Test
+    fun the_tunnels_and_why_they_ended_are_the_module_s_types() {
+        val view = state(
+            tunnels = listOf(TunnelView(tunnel = "t1", machine = "server", run = "r1", port = 5173u, localPort = 5174u)),
+            ended = listOf(
+                org.flottille.core.ffi.TunnelEnd(tunnel = "t0", machine = "server", run = "r0", reason = "run r0 ended"),
+            ),
+        ).toPhoneView()
+        assertEquals(Tunnel("t1", "server", "r1", 5173, 5174), view.tunnels.single())
+        assertEquals(TunnelEnd("t0", "server", "r0", "run r0 ended"), view.tunnelsEnded.single())
+    }
+}

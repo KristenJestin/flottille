@@ -2,7 +2,7 @@
 //! pilot door (`tests/pilot.rs`) through `flottille agent start|send|show|read|stop|list|tree` and
 //! `flottille inbox`, all with `--json`. Against the real daemon with the fake ACP agent.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::process::{Child, ChildStdin, ExitStatus, Output, Stdio};
@@ -178,11 +178,9 @@ fn the_cli_starts_a_root_agent_sends_it_a_message_reads_it_sees_its_child_reads_
         refused.contains("only its parent") && refused.contains(&root),
         "{refused}"
     );
-    let refused = failure_of(user.run(&["agent", "stop", &child]));
-    assert!(
-        refused.contains("only its parent") && refused.contains(&root),
-        "{refused}"
-    );
+    // The user stops a child alone, as from its bar in the window (#1537).
+    let stopped = json_of(user.run(&["agent", "stop", &child, "--json"]));
+    assert_eq!(stopped["agent"]["state"], "ended");
 
     let stopped = json_of(user.run(&["agent", "stop", &root, "--json"]));
     assert_eq!(stopped["agent"]["state"], "ended");

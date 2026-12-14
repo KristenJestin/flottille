@@ -2,7 +2,7 @@
 //! (`docs/reference/acp.md`, "What a turn used"), from the fake ACP agent and the fake `claude` and
 //! `codex` behind Flottille's bridges. No real agent ever runs here.
 
-mod common;
+use crate::common;
 
 use common::User;
 use flottille_core::agent::{TurnUsage, Used};
@@ -184,6 +184,44 @@ fn a_turn_with_several_models_records_one_row_per_model() {
 }
 
 #[test]
+fn a_session_started_with_an_alias_records_the_resolved_model() {
+    let user = User::with_fake_claude().with_env("FLOTTILLE_IDLE_RELEASE_MS", "300");
+    let two = json!({"claude-fake-1": claude_used(100, 20, 1000, 50, 0.0125),
+        "claude-fake-small": claude_used(400, 30, 0, 200, 0.001)});
+    user.claude_script(json!({"turns": [{"when": "hello", "used": two},
+        {"when": "again", "used": two, "do": [{"say": "Again."}]}]}));
+    project(&user);
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "hello", "model": "fable"}),
+        )
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    user.watch(&["--after", &answer["after"].to_string()])
+        .until(|e| e["data"]["agent"] == id.as_str() && e["name"] == "agent.released");
+    // The bridge kept no totals of the session: its next turn is told from the turn's own
+    // `usage`, which names no model, and the session used two.
+    for entry in std::fs::read_dir(user.path("state/flottille/bridge/claude")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with(".totals.json") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    send(&user, &id, "again");
+
+    let rows = rows(&user);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    // Not the alias the session was started with: the model the provider answered with.
+    assert_eq!(
+        rows[2].used.model.as_deref(),
+        Some("claude-fake-1"),
+        "{rows:?}"
+    );
+}
+
+#[test]
 fn a_codex_turn_records_its_tokens_and_its_model() {
     let user = User::with_fake_codex();
     user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
@@ -296,4 +334,227 @@ fn a_cancelled_turn_records_what_it_used() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].stop_reason, "cancelled");
     assert_eq!(rows[0].used, claude_default());
+}
+
+/// The `tuning` of each turn recorded, in order, as the store keeps it.
+fn tunings(user: &User) -> Vec<String> {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .prepare("SELECT tuning FROM turn_usage ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn switch(user: &User, settings: Value) {
+    user.call("tool_results.set", settings).unwrap();
+}
+
+#[test]
+fn a_turn_records_the_tuning_that_was_on() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    run(&user, "hello");
+
+    // The optimisations on during the turn, a sorted list of names: the filters and the outline
+    // are on until the user turns them off.
+    assert_eq!(tunings(&user), ["filters,outline"]);
+}
+
+#[test]
+fn a_turn_with_filters_on_records_them_in_tuning() {
+    let user = User::with_fake_agent();
+    project(&user);
+    switch(&user, json!({"filters": true, "outline": false}));
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"filters": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["filters", ""]);
+}
+
+#[test]
+fn a_turn_with_outline_on_records_it_in_tuning() {
+    let user = User::with_fake_agent();
+    project(&user);
+    switch(&user, json!({"filters": false, "outline": true}));
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"outline": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["outline", ""]);
+}
+
+#[test]
+fn a_turn_with_unchanged_on_records_it_in_tuning() {
+    // Only the Claude bridge can be told a file is unchanged (`docs/tools.md`): its turns record
+    // the switch, another provider's do not.
+    let user = User::with_fake_claude();
+    project(&user);
+    switch(
+        &user,
+        json!({"filters": false, "outline": false, "unchanged": true}),
+    );
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"unchanged": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["unchanged", ""]);
+
+    let other = User::with_fake_codex();
+    other.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    project(&other);
+    switch(
+        &other,
+        json!({"filters": false, "outline": false, "unchanged": true}),
+    );
+    run(&other, "hello");
+    assert_eq!(tunings(&other), [""]);
+}
+
+#[test]
+fn a_turn_keeps_the_effort_its_agent_ran_with() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"models": ["fake-small"], "efforts": ["low", "high"]}));
+    project(&user);
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "hello", "effort": "high"}),
+        )
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    turn_ended(&user, &id, answer["after"].as_u64().unwrap());
+
+    let rows = rows(&user);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].effort.as_deref(), Some("high"), "{rows:?}");
+    // The user's own session: its purpose.
+    assert_eq!(rows[0].purpose.as_deref(), Some("session"), "{rows:?}");
+    assert_eq!(rows[0].review, None, "{rows:?}");
+}
+
+#[test]
+fn a_turn_of_an_agent_with_no_effort_keeps_none() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    run(&user, "hello");
+
+    let rows = rows(&user);
+    assert_eq!(rows[0].effort.as_deref(), Some(""), "{rows:?}");
+}
+
+/// What filled each turn's context, as the store keeps it: instructions, files read, tool outputs,
+/// the agent's own replies, compactions, in estimated tokens.
+fn filled(user: &User) -> Vec<[Option<u64>; 5]> {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .prepare(
+            "SELECT filled_instructions, filled_files, filled_tools, filled_replies, \
+             filled_compaction FROM turn_usage ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok([
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ])
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// #1770: a turn records what its agent's context holds at its end, from what is known of it: its
+/// instructions and tool list and the prompts it was sent, the results of `fs_read` (files read)
+/// and of its other tools (tool outputs), its own output of the turns before, as 4 characters a
+/// token.
+#[test]
+fn a_turn_records_what_filled_its_agent_s_context() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "read", "answer_usage": {"totalTokens": 40, "inputTokens": 10, "outputTokens": 30}, "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": "notes.md"}}},
+            {"mcp": {"tool": "fs_list", "arguments": {}}}]},
+        {"when": "again", "answer_usage": {"totalTokens": 15, "inputTokens": 10, "outputTokens": 5},
+            "do": [{"say": "ok"}]}
+    ]}));
+    project(&user);
+    std::fs::write(
+        user.path("work/app/notes.md"),
+        "A line of the notes, forty characters.\n".repeat(100),
+    )
+    .unwrap();
+
+    let id = run(&user, "read the notes");
+    send(&user, &id, "again");
+
+    let filled = filled(&user);
+    assert_eq!(filled.len(), 2, "{filled:?}");
+    let [instructions, files, tools, replies, compaction] = filled[0].map(Option::unwrap);
+    // The instructions and the tool list are thousands of tokens.
+    assert!(instructions > 1000, "{filled:?}");
+    // The 4,000 characters of the file, about a thousand tokens.
+    assert!((900..=1500).contains(&files), "{filled:?}");
+    assert!(tools > 0 && tools < files, "{filled:?}");
+    // The turn's own output is its replies' cost, not yet its context.
+    assert_eq!((replies, compaction), (0, 0), "{filled:?}");
+    let [
+        later_instructions,
+        later_files,
+        later_tools,
+        later_replies,
+        _,
+    ] = filled[1].map(Option::unwrap);
+    // The second prompt adds to the instructions; the first turn's output is in the context now.
+    assert!(later_instructions > instructions, "{filled:?}");
+    assert_eq!((later_files, later_tools), (files, tools), "{filled:?}");
+    assert_eq!(later_replies, 30, "{filled:?}");
+}
+
+/// #1770: the CLI's own compaction (`agent.compacted`, as the Claude adapter reports one) says no
+/// size: the context starts again from what the agent was given, the file it read before gone.
+#[test]
+fn a_cli_s_own_compaction_starts_the_context_again() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "read", "do": [{"mcp": {"tool": "fs_read", "arguments": {"path": "notes.md"}}}]},
+        {"when": "squash", "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": "notes.md"}}},
+            {"compaction": true}]}
+    ]}));
+    project(&user);
+    std::fs::write(
+        user.path("work/app/notes.md"),
+        "A line of the notes, forty characters.\n".repeat(100),
+    )
+    .unwrap();
+
+    let id = run(&user, "read the notes");
+    send(&user, &id, "squash it");
+
+    let filled = filled(&user);
+    assert_eq!(filled.len(), 2, "{filled:?}");
+    assert!(filled[0][1].unwrap() > 900, "{filled:?}");
+    let [instructions, files, tools, replies, compaction] = filled[1].map(Option::unwrap);
+    assert_eq!(
+        (files, tools, replies, compaction),
+        (0, 0, 0, 0),
+        "{filled:?}"
+    );
+    // What it was given, without the first prompt.
+    assert!(
+        instructions > 1000 && instructions < filled[0][0].unwrap(),
+        "{filled:?}"
+    );
 }

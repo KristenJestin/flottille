@@ -12,20 +12,21 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flottille_core::command::split_line;
 use flottille_core::glob;
-use flottille_core::project::{Project, RepositorySet, SetupStep, StepKind, valid_name};
+use flottille_core::project::{OnFailure, Project, RepositorySet, SetupStep, StepKind, valid_name};
 use flottille_core::protocol::{
-    WorkspaceCreate, WorkspaceList, WorkspaceName, WorkspaceRenameBranch,
+    WorkspaceCreate, WorkspaceList, WorkspaceName, WorkspaceRemove, WorkspaceRenameBranch,
 };
-use flottille_core::secrets;
 use flottille_core::store::{Store, now_ms};
 use flottille_core::variables::{self, Names};
 use flottille_core::workspace::{
-    Action, Base, Failure as StepFailure, State, Step, StepState, Workspace, Worktree,
+    Action, Base, Failure as StepFailure, Fetch, FetchOutcome, State, Step, StepState, Teardown,
+    Workspace, Worktree,
 };
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
@@ -76,9 +77,8 @@ impl StepLive {
     /// What it wrote, masked, and whether the start of it was cut.
     fn masked(&self) -> (String, bool) {
         let output = self.output.lock().unwrap();
-        let text = String::from_utf8_lossy(&output.kept);
         (
-            secrets::mask(&text, &self.env.lock().unwrap()),
+            output.masked(&self.env.lock().unwrap(), &[]),
             output.cut > 0,
         )
     }
@@ -198,47 +198,70 @@ fn find(daemon: &Daemon, asked: &WorkspaceName) -> Result<Workspace, Failure> {
 async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
     let (workspace, _) = follow(daemon, find(daemon, &asked)?).await;
     let mut shown = workspace.to_json();
+    // A few repositories read at once, each with its git calls together: a workspace of several
+    // waits for its slowest, and one of twenty does not start eighty gits.
+    let mut read = Vec::new();
+    for worktree in &workspace.repositories {
+        read.push(repository_read(&workspace, worktree));
+    }
+    let read: Vec<Value> = futures::stream::iter(read)
+        .buffered(READ_AT_ONCE)
+        .collect()
+        .await;
     if let Some(repositories) = shown["repositories"].as_array_mut() {
-        for (repository, worktree) in repositories.iter_mut().zip(&workspace.repositories) {
-            let folder = workspace.folder_of(&worktree.path);
-            let setup = copied_by_setup(&workspace, &worktree.path).await;
-            repository["changes"] = changes(&folder, &worktree.base.commit, &setup)
-                .await
-                .unwrap_or(Value::Null);
-            // Read only where the worktree is made: git would answer for the one around it.
-            let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
-            let read = async |args: &[&str]| match made {
-                true => git::output(&folder, args, Class::Read).await.ok(),
-                false => None,
-            };
-            repository["branch"] = read(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-                .await
-                .map_or(Value::Null, |branch| branch.trim().into());
-            let since = format!("{}..HEAD", worktree.base.commit);
-            repository["ahead"] = read(&["rev-list", "--count", "--end-of-options", &since])
-                .await
-                .and_then(|count| count.trim().parse::<u64>().ok())
-                .map_or(Value::Null, Value::from);
-            // Without the index's refresh: `status` would write it, as `diff` would.
-            let status = [
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-            ];
-            repository["uncommitted"] = read(&status).await.map_or(Value::Null, |status| {
-                uncommitted(&workspace, &folder, &status, &setup).into()
-            });
+        for (repository, read) in repositories.iter_mut().zip(read) {
+            if let (Value::Object(repository), Value::Object(read)) = (repository, read) {
+                repository.extend(read);
+            }
         }
     }
-    shown["ready_at"] = match shown["state"] == "ready" {
-        true => daemon
-            .read(|store| store.workspace_ready_at(workspace.id))?
-            .map_or(Value::Null, Value::from),
-        false => Value::Null,
+    let ready_at = match shown["state"] == "ready" {
+        true => daemon.read(|store| store.workspace_ready_at(workspace.id))?,
+        false => None,
     };
+    shown["ready_at"] = ready_at.map_or(Value::Null, Value::from);
+    // From the request to its readiness, both read off the wall clock: a monotonic clock would not
+    // span a restart of the daemon, and a preparation resumed after a failure counts the wait.
+    shown["total_ms"] = ready_at.map_or(Value::Null, |at| {
+        at.saturating_sub(workspace.created_at).into()
+    });
     Ok(shown)
+}
+
+/// What `workspace.show` says of one repository: its lines changed, its branch, its commits ahead
+/// of its base and its files not committed, its git calls run together.
+async fn repository_read(workspace: &Workspace, worktree: &Worktree) -> Value {
+    let folder = workspace.folder_of(&worktree.path);
+    let setup = copied_by_setup(workspace, &worktree.path).await;
+    // Read only where the worktree is made: git would answer for the one around it.
+    let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
+    let read = async |args: &[&str]| match made {
+        true => git::output(&folder, args, Class::Read).await.ok(),
+        false => None,
+    };
+    let since = format!("{}..HEAD", worktree.base.commit);
+    let ahead = ["rev-list", "--count", "--end-of-options", &since];
+    // Without the index's refresh: `status` would write it, as `diff` would.
+    let status = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+    ];
+    let (changes, branch, ahead, status) = futures::join!(
+        changes(&folder, &worktree.base.commit, &setup),
+        read(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        read(&ahead),
+        read(&status),
+    );
+    json!({
+        "changes": changes,
+        "branch": branch.map(|branch| branch.trim().to_owned()),
+        "ahead": ahead.and_then(|count| count.trim().parse::<u64>().ok()),
+        "uncommitted": status
+            .map(|status| uncommitted(workspace, &folder, &status, &setup)),
+    })
 }
 
 /// How many files of a worktree's `git status` hold work: the links Flottille made, the files
@@ -285,7 +308,7 @@ async fn copied_by_setup(workspace: &Workspace, place: &str) -> HashSet<PathBuf>
         .collect();
     let source = main_checkout(&workspace.project_folder, place);
     let target = workspace.folder_of(place);
-    tokio::task::spawn_blocking(move || {
+    crate::timings::spawn_blocking(move || {
         let mut same = HashSet::new();
         for globs in copies {
             for relative in copy_sources(&source, &globs).unwrap_or_default() {
@@ -314,6 +337,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// A new file larger than this is not read to count its lines.
 const COUNTED_FILE: u64 = 8 * 1024 * 1024;
+/// How many repositories `workspace.show` reads at once at most.
+const READ_AT_ONCE: usize = 4;
 /// How many new files, and how many of their bytes, are read at most: past them the count stops
 /// and says so (`capped`), rather than reading a dependency folder git does not ignore.
 const COUNTED_FILES: usize = 1000;
@@ -657,8 +682,8 @@ async fn pushed_to(folder: &Path, branch: &str) -> Option<String> {
             return Some(remote.to_owned());
         }
         let head = format!("refs/heads/{branch}");
-        let listed = ["ls-remote", "--heads", "--end-of-options", remote, &head];
-        if git::output(folder, &listed, Class::Read)
+        let listed = ["--heads", "--end-of-options", remote, &head];
+        if git::output_remote(folder, remote, "ls-remote", &listed, Class::Read)
             .await
             .is_ok_and(|listed| !listed.trim().is_empty())
         {
@@ -701,9 +726,127 @@ async fn rename_branch(daemon: &Daemon, asked: WorkspaceRenameBranch) -> Answer 
     Ok(answer)
 }
 
+/// The base of `repository` in the workspace moves from `from` to `to`, because the forge said
+/// where its pull request goes (`why`, in the words of the line that tells it): the record takes
+/// it, `workspace.base_changed` says so, and the sessions of the workspace are told, which is also
+/// the line in their history. `from` is the base the decision was made on: when the record holds
+/// another by the time it is written (another move in between), it is left and the sentence says
+/// so. The sentence said, or none when the base was `to` already or could not be recorded. Never
+/// called from what an agent or a remote says without the forge confirming.
+pub fn move_base(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    repository: &str,
+    (from, to): (&str, &str),
+    why: &str,
+) -> Option<String> {
+    // Read, compared and written in one transaction: a rename or another move in between is not
+    // undone.
+    let written = daemon.write(|store| {
+        let Some(fresh) = store.workspace(&workspace.project, &workspace.name)? else {
+            return Ok((BaseWrite::Nothing, None));
+        };
+        let mut repositories = fresh.repositories.clone();
+        let Some(worktree) = repositories.iter_mut().find(|w| w.path == repository) else {
+            return Ok((BaseWrite::Nothing, None));
+        };
+        if worktree.base.branch == to {
+            return Ok((BaseWrite::Nothing, None));
+        }
+        if worktree.base.branch != from {
+            return Ok((BaseWrite::Meanwhile(worktree.base.branch.clone()), None));
+        }
+        let was = std::mem::replace(&mut worktree.base.branch, to.to_owned());
+        // The tracking ref a review compares against follows the branch; a commit it started from
+        // is where it started, whatever its base is now.
+        if worktree.base.reference.starts_with("refs/remotes/") {
+            worktree.base.reference = format!("refs/remotes/{}/{to}", worktree.base.remote);
+        }
+        worktree.base.note = Some(format!("moved from {was}: {why}"));
+        let event = with(
+            about(&fresh),
+            json!({"repository": repository, "base": to, "was": was, "why": why}),
+        );
+        let event = store.set_workspace_repositories(
+            fresh.id,
+            &repositories,
+            ("workspace.base_changed", event),
+        )?;
+        Ok((BaseWrite::Moved(was), Some(event)))
+    });
+    let was = match written {
+        Ok(BaseWrite::Moved(was)) => was,
+        Ok(BaseWrite::Meanwhile(now)) => {
+            return Some(format!(
+                "The base of {repository} in the workspace {} is {now}, moved meanwhile: it was \
+                 not moved from {from} to {to}.",
+                workspace.name
+            ));
+        }
+        Ok(BaseWrite::Nothing) => return None,
+        Err(error) => {
+            eprintln!("flottille daemon: workspace.base_changed: {error}");
+            return None;
+        }
+    };
+    let said = format!(
+        "The base of {repository} in the workspace {} moved from {was} to {to}: {why}. Its pull \
+         requests go into {to} now.",
+        workspace.name
+    );
+    let sessions = daemon.read(|store| store.live_agents()).unwrap_or_default();
+    for agent in sessions.iter().filter(|agent| {
+        agent.parent_here().is_none()
+            && agent.project == workspace.project
+            && agent.workspace.as_deref() == Some(workspace.name.as_str())
+    }) {
+        crate::deliveries::deliver(
+            daemon,
+            &agent.id,
+            "workspace-base",
+            None,
+            &said,
+            flottille_core::approval::BETWEEN_TURNS,
+        );
+    }
+    Some(said)
+}
+
+/// What `move_base` found when it wrote.
+enum BaseWrite {
+    Nothing,
+    Moved(String),
+    /// The base was not the one the decision was made on: the one it is.
+    Meanwhile(String),
+}
+
 // Creation.
 
 async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
+    create_from(daemon, asked, None).await
+}
+
+/// What another machine sent a new workspace is made of (`docs/remote.md`, "What travels"): for
+/// each repository, by its path, the commit the sender's branch was on, its base here, and the
+/// sender's uncommitted work, laid on it.
+pub struct Travelled {
+    /// The machine it came from, as the base's note says it.
+    pub from: String,
+    pub repositories: BTreeMap<String, (String, String)>,
+    /// Whether its setup comes with it: only for a launch this machine's gate judged, which runs
+    /// it only once the launch is allowed (`launches::holds`).
+    pub setup: bool,
+}
+
+/// `workspace.create`, or the workspace made of what another machine sent: on the branch asked,
+/// which its caller found free, started at the sender's commits, and never fetched.
+pub async fn create_from(
+    daemon: Arc<Daemon>,
+    asked: WorkspaceCreate,
+    travelled: Option<Travelled>,
+) -> Answer {
+    // The request's own time: the fetches below are part of what the workspace took to be ready.
+    let requested_at = now_ms();
     let project = projects::load_project(&daemon, &asked.project)?;
     projects::refuse_removing(&daemon, &project.name)?;
     if !valid_name(&asked.name) {
@@ -744,7 +887,11 @@ async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
     }
     // A branch named that no repository has, nor its remote, would be started everywhere: refused
     // before anything is fetched.
-    if named && let Some(refusal) = outside_format() {
+    // A branch that came from another machine is the sender's name for it, whatever the format.
+    if named
+        && travelled.is_none()
+        && let Some(refusal) = outside_format()
+    {
         let mut anywhere = false;
         for path in &taken {
             let remote = project
@@ -778,6 +925,12 @@ async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
             folder.display()
         )));
     }
+    // A root the daemon cannot make, or write in, fails here with its reason, before any fetch or
+    // record: the session that asked says it, and nothing half made is left to resume.
+    let root = project.workspaces_root.clone();
+    blocking(move || crate::workspaces_folder::usable(&root))
+        .await
+        .map_err(Failure::refused)?;
 
     let mut repositories = Vec::new();
     for path in &taken {
@@ -787,6 +940,28 @@ async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
             .find(|r| &r.path == path)
             .expect("a repository taken is one of the project's");
         let main = main_checkout(&project.folder, path);
+        if let Some(travelled) = &travelled {
+            let (tip, snapshot) = travelled.repositories.get(path).ok_or_else(|| {
+                Failure::refused(format!("nothing of {path} came from {}", travelled.from))
+            })?;
+            repositories.push(Worktree {
+                path: path.clone(),
+                base: Base {
+                    branch: branch.clone(),
+                    remote: repository.remote.clone(),
+                    reference: tip.clone(),
+                    commit: tip.clone(),
+                    fetched_now: false,
+                    fetched_at: None,
+                    note: Some(format!("started from what {} sent", travelled.from)),
+                    fetch: None,
+                },
+                resumed: false,
+                resumed_branch: None,
+                laid: Some(snapshot.clone()),
+            });
+            continue;
+        }
         let rule = match asked.bases.get(path) {
             Some(chosen) => {
                 check_branch(&main, chosen).await?;
@@ -794,7 +969,21 @@ async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
             }
             None => repository.base.clone(),
         };
-        let base = up_to_date_base(&main, path, &repository.remote, &rule, asked.offline).await?;
+        let base = up_to_date_base(&main, path, &repository.remote, &rule, asked.offline)
+            .await
+            .map_err(|failure| match asked.bases.get(path) {
+                // A branch of its own that neither the remote nor the repository has: the rule
+                // it was to replace is what the agent can choose from.
+                Some(chosen) if failure.message.contains("has none of its base branches") => {
+                    Failure::refused(format!(
+                        "{chosen} is not a branch of the remote {} nor a local one in {path}: \
+                         the base rule of {path} is {}; nothing was created",
+                        repository.remote,
+                        repository.base.join(", ")
+                    ))
+                }
+                _ => failure,
+            })?;
         let local = commit_of(&main, &format!("refs/heads/{branch}"))
             .await?
             .is_some();
@@ -819,15 +1008,25 @@ async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
             base,
             resumed,
             resumed_branch: resumed.then(|| branch.clone()),
+            laid: None,
         });
     }
     // A branch resumed everywhere was named before the format: it is taken as it is.
-    if repositories.iter().any(|worktree| !worktree.resumed)
+    if travelled.is_none()
+        && repositories.iter().any(|worktree| !worktree.resumed)
         && let Some(refusal) = outside_format()
     {
         return Err(refusal);
     }
 
+    // Another machine's code runs nothing here but as part of a launch this machine's gate
+    // judged, which brings its setup: its worktrees alone otherwise.
+    let mut steps = snapshot(&project, &taken);
+    let mut teardown = teardown_snapshot(&project, &taken);
+    if travelled.as_ref().is_some_and(|travelled| !travelled.setup) {
+        steps.retain(|step| matches!(step.action, Action::Worktree));
+        teardown.clear();
+    }
     let workspace = Workspace {
         id: 0,
         project: project.name.clone(),
@@ -835,9 +1034,10 @@ async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
         branch,
         folder,
         project_folder: project.folder.clone(),
-        created_at: now_ms(),
+        created_at: requested_at,
         variables: project.variables.clone(),
-        steps: snapshot(&project, &taken),
+        steps,
+        teardown,
         repositories,
         ticket,
     };
@@ -857,7 +1057,34 @@ async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
     daemon.preparing.lock().unwrap().insert(id);
     tokio::spawn(prepare(daemon.clone(), id, Some(made)));
     let _ = worktrees.await;
-    Ok(daemon.read(|store| store.workspace_by_id(id))?.to_json())
+    let made = daemon.read(|store| store.workspace_by_id(id))?;
+    // Another machine's code is placed only whole: a worktree that failed fails the place, which
+    // its sender may then send again.
+    if travelled.is_some()
+        && let Some(step) = made
+            .steps
+            .iter()
+            .find(|step| step.action == Action::Worktree && step.state == StepState::Failed)
+    {
+        let why = step
+            .failure
+            .as_ref()
+            .map(|failure| format!("{}: {}", failure.doing, failure.output))
+            .unwrap_or_else(|| step.doing());
+        return Err(Failure::new(
+            "failed",
+            format!("the workspace {} could not be made: {why}", made.name),
+        ));
+    }
+    Ok(made.to_json())
+}
+
+/// Goes on preparing the workspace `id` from its first pending step: a launch of another
+/// machine's agent the user allowed, whose setup was held until then.
+pub fn go_on_preparing(daemon: &Arc<Daemon>, id: i64) {
+    if daemon.preparing.lock().unwrap().insert(id) {
+        tokio::spawn(prepare(daemon.clone(), id, None));
+    }
 }
 
 /// What a workspace made says of the repositories that started from their local branch, one
@@ -894,6 +1121,32 @@ pub async fn may_resume(project: &Project, asked: Option<&[String]>, branch: &st
         }
     }
     false
+}
+
+/// The base an agent chooses for a new workspace: one branch, taken from every repository the
+/// workspace takes, or a branch for each repository named, by path (`docs/tools.md`).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(untagged)]
+pub enum BaseChoice {
+    Every(String),
+    Each(BTreeMap<String, String>),
+}
+
+impl BaseChoice {
+    /// The branch of each repository, by path, as `workspace.create`'s `bases` takes it.
+    pub fn by_path(
+        self,
+        project: &Project,
+        repositories: Option<&[String]>,
+    ) -> Result<BTreeMap<String, String>, Failure> {
+        match self {
+            BaseChoice::Each(each) => Ok(each),
+            BaseChoice::Every(branch) => Ok(taken_repositories(project, repositories)?
+                .into_iter()
+                .map(|path| (path, branch.clone()))
+                .collect()),
+        }
+    }
 }
 
 pub fn taken_repositories(
@@ -989,9 +1242,11 @@ async fn on_remote(
         true => Err(String::new()),
         false => {
             let head = format!("refs/heads/{branch}");
-            git::output(
+            git::output_remote(
                 main,
-                &["ls-remote", "--heads", "--end-of-options", remote, &head],
+                remote,
+                "ls-remote",
+                &["--heads", "--end-of-options", remote, &head],
                 Class::Read,
             )
             .await
@@ -1001,15 +1256,8 @@ async fn on_remote(
         Ok(listed) if listed.trim().is_empty() => Ok(false),
         Ok(_) => {
             let refspec = format!("+refs/heads/{branch}:{tracking}");
-            let fetch = [
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--end-of-options",
-                remote,
-                &refspec,
-            ];
-            git::output(main, &fetch, Class::Read)
+            let fetch = ["--quiet", "--no-tags", "--end-of-options", remote, &refspec];
+            git::output_remote(main, remote, "fetch", &fetch, Class::Read)
                 .await
                 .map_err(|reason| {
                     Failure::refused(format!(
@@ -1037,9 +1285,11 @@ async fn exists_somewhere(main: &Path, remote: &str, branch: &str, offline: bool
     }
     let head = format!("refs/heads/{branch}");
     !offline
-        && git::output(
+        && git::output_remote(
             main,
-            &["ls-remote", "--heads", "--end-of-options", remote, &head],
+            remote,
+            "ls-remote",
+            &["--heads", "--end-of-options", remote, &head],
             Class::Read,
         )
         .await
@@ -1083,6 +1333,49 @@ async fn up_to_date_base(
     rule: &[String],
     offline: bool,
 ) -> Result<Base, Failure> {
+    let mut reach = Reach::default();
+    let mut base = reaching_base(main, path, remote, rule, offline, &mut reach).await?;
+    base.fetch = reach.timed(base.fetched_now);
+    Ok(base)
+}
+
+/// The time spent on the network to read a repository's remote: from the listing of its
+/// branches to the end of its fetch, whatever the answer, and not the lookups after a failure.
+#[derive(Default)]
+struct Reach(Option<(u64, Instant, Option<Duration>)>);
+
+impl Reach {
+    fn start(&mut self) {
+        self.0 = Some((now_ms(), Instant::now(), None));
+    }
+
+    fn stop(&mut self) {
+        if let Some((_, since, took)) = &mut self.0 {
+            took.get_or_insert_with(|| since.elapsed());
+        }
+    }
+
+    fn timed(&self, fetched: bool) -> Option<Fetch> {
+        let (started_at, _, took) = self.0.as_ref()?;
+        Some(Fetch {
+            started_at: *started_at,
+            duration_ms: took.unwrap_or_default().as_millis() as u64,
+            outcome: match fetched {
+                true => FetchOutcome::Fetched,
+                false => FetchOutcome::Failed,
+            },
+        })
+    }
+}
+
+async fn reaching_base(
+    main: &Path,
+    path: &str,
+    remote: &str,
+    rule: &[String],
+    offline: bool,
+    reach: &mut Reach,
+) -> Result<Base, Failure> {
     let tracking = |branch: &str| format!("refs/remotes/{remote}/{branch}");
     let has_remote = git::run(
         main,
@@ -1113,15 +1406,19 @@ async fn up_to_date_base(
             reason.split_whitespace().collect::<Vec<_>>().join(" ")
         )
     };
-    let heads = match git::output(
+    reach.start();
+    let heads = match git::output_remote(
         main,
-        &["ls-remote", "--heads", "--end-of-options", remote],
+        remote,
+        "ls-remote",
+        &["--heads", "--end-of-options", remote],
         Class::Read,
     )
     .await
     {
         Ok(heads) => heads,
         Err(reason) => {
+            reach.stop();
             return after_failed_fetch(main, path, remote, rule, cannot_fetch(reason)).await;
         }
     };
@@ -1134,11 +1431,12 @@ async fn up_to_date_base(
         })
         .collect();
     let Some(branch) = on_remote.first() else {
+        reach.stop();
         let why = format!("none of {} is on {remote}", rule.join(", "));
         return local_base(main, path, remote, rule, why).await;
     };
     // Every candidate there is, so that the tracking refs are fresh for a later offline creation.
-    let mut fetch: Vec<String> = ["fetch", "--quiet", "--no-tags", "--end-of-options", remote]
+    let mut fetch: Vec<String> = ["--quiet", "--no-tags", "--end-of-options", remote]
         .map(String::from)
         .into();
     fetch.extend(
@@ -1146,7 +1444,10 @@ async fn up_to_date_base(
             .iter()
             .map(|branch| format!("+refs/heads/{branch}:{}", tracking(branch))),
     );
-    if let Err(reason) = git::output(main, &fetch, Class::Read).await {
+    let fetch: Vec<&str> = fetch.iter().map(String::as_str).collect();
+    let fetched = git::output_remote(main, remote, "fetch", &fetch, Class::Read).await;
+    reach.stop();
+    if let Err(reason) = fetched {
         return after_failed_fetch(main, path, remote, rule, cannot_fetch(reason)).await;
     }
     let commit = commit_of(main, &tracking(branch)).await?.ok_or_else(|| {
@@ -1158,12 +1459,12 @@ async fn up_to_date_base(
     Ok(Base {
         branch: (*branch).clone(),
         remote: remote.to_owned(),
-        urls: forge::urls_of(main, remote).await,
         reference: tracking(branch),
         commit,
         fetched_now: true,
         fetched_at: Some(now_ms()),
         note: None,
+        fetch: None,
     })
 }
 
@@ -1196,12 +1497,12 @@ async fn tracked_base(main: &Path, remote: &str, rule: &[String]) -> Result<Opti
         return Ok(Some(Base {
             branch: branch.clone(),
             remote: remote.to_owned(),
-            urls: forge::urls_of(main, remote).await,
             reference,
             commit,
             fetched_now: false,
             fetched_at,
             note: None,
+            fetch: None,
         }));
     }
     Ok(None)
@@ -1243,12 +1544,12 @@ async fn local_base(
             return Ok(Base {
                 branch: branch.clone(),
                 remote: remote.to_owned(),
-                urls: forge::urls_of(main, remote).await,
                 reference,
                 commit,
                 fetched_now: false,
                 fetched_at: None,
                 note: Some(format!("{why}: started from the local {branch}")),
+                fetch: None,
             });
         }
     }
@@ -1256,6 +1557,31 @@ async fn local_base(
         "{path} has none of its base branches ({}) itself, and {why}; nothing was created",
         rule.join(", ")
     )))
+}
+
+/// The setup of the workspace `id`, made of another machine's code while its launch was held,
+/// taken again from its project as the launch laid it, once allowed, before any of it ran.
+pub(crate) fn resnapshot(daemon: &Daemon, id: i64) -> Result<(), String> {
+    let workspace = daemon
+        .read(|store| store.workspace_by_id(id))
+        .map_err(|error| error.to_string())?;
+    let project =
+        crate::projects::load_project(daemon, &workspace.project).map_err(|f| f.message)?;
+    let taken: Vec<String> = workspace
+        .repositories
+        .iter()
+        .map(|r| r.path.clone())
+        .collect();
+    let mut steps = snapshot(&project, &taken);
+    steps.retain(|step| !matches!(step.action, Action::Worktree));
+    daemon
+        .write(|store| {
+            store
+                .replace_pending_steps(id, &steps)
+                .map(|replaced| (replaced, None))
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// The steps of a new workspace: a worktree per repository, then the setup as it is now, a step
@@ -1295,6 +1621,56 @@ fn snapshot(project: &Project, taken: &[String]) -> Vec<Step> {
             failure: None,
             started_at: None,
             ended_at: None,
+            duration_ms: None,
+        })
+        .collect()
+}
+
+/// The teardown of a new workspace, as the project's is now: each step with the places it runs
+/// in, a step for each repository expanded in the setup's reverse order (dependents first), and a
+/// task's line.
+fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
+    // The mirror of the setup: what depends on a repository is undone before it.
+    let in_order: Vec<String> = project
+        .in_dependency_order()
+        .into_iter()
+        .rev()
+        .map(|r| r.path.clone())
+        .filter(|path| taken.contains(path))
+        .collect();
+    project
+        .teardown
+        .iter()
+        .map(|step| {
+            let (line, task) = match step.kind() {
+                StepKind::Task(name) => (project.tasks[name].line.clone(), Some(name.to_owned())),
+                StepKind::Run(line) => (line.to_owned(), None),
+                _ => unreachable!("a teardown step runs a line or a task"),
+            };
+            let (args, refused) = match task_args(project, task.as_deref(), &step.params) {
+                Ok(args) => (args, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
+            let places = if step.for_each_repository {
+                in_order.iter().cloned().map(Some).collect()
+            } else {
+                match (&task, &step.repository) {
+                    (_, Some(path)) => vec![Some(path.clone())],
+                    (Some(name), None) => vec![project.tasks[name].repository.clone()],
+                    _ => vec![None],
+                }
+            };
+            Teardown {
+                label: step.label.clone(),
+                checked: step.checked,
+                places,
+                line,
+                args,
+                refused,
+                task,
+                time_limit: step.time_limit.unwrap_or(project.run_time_limit),
+                on_failure: step.on_failure,
+            }
         })
         .collect()
 }
@@ -1316,14 +1692,40 @@ fn action_of(project: &Project, step: &SetupStep) -> Action {
         },
         StepKind::Run(line) => Action::Run {
             line: line.into(),
+            args: Vec::new(),
+            refused: None,
             task: None,
             time_limit,
         },
-        StepKind::Task(name) => Action::Run {
-            line: project.tasks[name].line.clone(),
-            task: Some(name.into()),
-            time_limit,
-        },
+        StepKind::Task(name) => {
+            let (args, refused) = match task_args(project, Some(name), &step.params) {
+                Ok(args) => (args, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
+            Action::Run {
+                line: project.tasks[name].line.clone(),
+                args,
+                refused,
+                task: Some(name.into()),
+                time_limit,
+            }
+        }
+    }
+}
+
+/// The arguments a step's values put after its task's line, as they are now, or why they do not fit:
+/// a checked project's step gives values within its task's bounds, and one that does not fails
+/// rather than run the line without them.
+fn task_args(
+    project: &Project,
+    task: Option<&str>,
+    params: &serde_json::Map<String, Value>,
+) -> Result<Vec<String>, String> {
+    match task {
+        Some(name) => {
+            flottille_core::params::arguments(name, &project.tasks[name].params, Some(params))
+        }
+        None => Ok(Vec::new()),
     }
 }
 
@@ -1364,13 +1766,23 @@ async fn prepare_steps(
             .find(|step| step.state == StepState::Pending)
             .cloned()
         else {
+            let total = now_ms().saturating_sub(workspace.created_at);
+            let said = with(
+                about(&workspace),
+                json!({"total_ms": total, "slowest": slowest(&workspace)}),
+            );
             daemon.write(|store| {
                 store
-                    .workspace_ready(id, Value::Object(about(&workspace)))
+                    .workspace_ready(id, said.clone())
                     .map(|event| ((), event))
             })?;
             return Ok(());
         };
+        // Code another machine sent runs its setup only once its launch is allowed, a start of
+        // the daemon included: held otherwise, whatever became of the launch.
+        if step.action != Action::Worktree && crate::launches::holds(daemon, &workspace) {
+            return Ok(());
+        }
         if step.action != Action::Worktree
             && let Some(made) = made.take()
         {
@@ -1385,6 +1797,9 @@ async fn prepare_steps(
                 "doing": step.doing(),
             }),
         );
+        // The measure starts with the step: what it waits for before running (its services, the
+        // agent folders put back after) is what it costs.
+        let started = Instant::now();
         daemon.write(|store| {
             store
                 .set_step(
@@ -1414,7 +1829,7 @@ async fn prepare_steps(
             Ok(guarded) => (
                 guarded,
                 match services_of(daemon, &workspace, &step).await {
-                    Ok(()) => run_step(&workspace, &step, &live).await,
+                    Ok(()) => run_step(daemon, &workspace, &step, &live).await,
                     Err(why) => Err(StepFailure {
                         doing: step.doing(),
                         output: why,
@@ -1440,12 +1855,35 @@ async fn prepare_steps(
             }
         }
 
+        // A task that succeeded restarts what it asks to in this workspace, as a run of it does:
+        // nothing at its creation, which runs nothing yet.
+        if let (
+            Ok(StepState::Done),
+            Action::Run {
+                task: Some(task), ..
+            },
+        ) = (&outcome, &step.action)
+        {
+            let said = crate::runs::restart_served(
+                daemon,
+                &workspace.project,
+                task,
+                Some(&workspace.name),
+                None,
+            )
+            .await;
+            for line in said {
+                live.push(format!("\nflottille: {line}\n").as_bytes());
+            }
+        }
         let (state, failure, name) = match outcome {
             Ok(StepState::Skipped) => (StepState::Skipped, None, "workspace.step_skipped"),
             Ok(_) => (StepState::Done, None, "workspace.step_done"),
             Err(failure) => (StepState::Failed, Some(failure), "workspace.step_failed"),
         };
+        let took = started.elapsed().as_millis() as u64;
         let mut data = described.clone();
+        data["duration_ms"] = took.into();
         if let Some(failure) = &failure {
             data["output"] = failure.output.clone().into();
         }
@@ -1458,6 +1896,7 @@ async fn prepare_steps(
         let (written, _) = live.masked();
         let result = daemon.write(|store| {
             store.set_step_output(id, step.position, &written)?;
+            store.set_step_duration(id, step.position, took)?;
             store
                 .set_step(id, step.position, state, failure.as_ref(), (name, data))
                 .map(|event| ((), event))
@@ -1472,6 +1911,49 @@ async fn prepare_steps(
             return Ok(());
         }
     }
+}
+
+/// How long a part of a workspace's making took, as people say it: `0.4 s`, `42 s`,
+/// `1 min 42 s`. Under ten seconds the tenths still tell a fetch from a copy.
+pub fn took_said(ms: u64) -> String {
+    match ms {
+        0..10_000 => format!("{:.1} s", ms as f64 / 1000.0),
+        _ => crate::forge::events::lasted(ms / 1000),
+    }
+}
+
+/// The three parts of a workspace's making that took longest, longest first: the repositories'
+/// fetches and the steps, each as the show says it.
+fn slowest(workspace: &Workspace) -> Vec<Value> {
+    let fetches = workspace.repositories.iter().filter_map(|worktree| {
+        let fetch = worktree.base.fetch.as_ref()?;
+        let (remote, path) = (&worktree.base.remote, &worktree.path);
+        // A failure may come from the listing as well as from the fetch: it is not called one.
+        let (doing, outcome) = match fetch.outcome {
+            FetchOutcome::Fetched => (format!("git fetch {remote} (in {path})"), "fetched"),
+            FetchOutcome::Failed => (format!("reaching {remote} failed (in {path})"), "failed"),
+        };
+        Some(json!({
+            "kind": "fetch",
+            "repository": path,
+            "doing": doing,
+            "outcome": outcome,
+            "duration_ms": fetch.duration_ms,
+        }))
+    });
+    let steps = workspace.steps.iter().filter_map(|step| {
+        Some(json!({
+            "position": step.position,
+            "kind": kind_name(&step.action),
+            "repository": step.repository,
+            "doing": step.doing(),
+            "duration_ms": step.duration_ms?,
+        }))
+    });
+    let mut parts: Vec<Value> = fetches.chain(steps).collect();
+    parts.sort_by_key(|part| std::cmp::Reverse(part["duration_ms"].as_u64()));
+    parts.truncate(3);
+    parts
 }
 
 fn kind_name(action: &Action) -> &'static str {
@@ -1509,6 +1991,7 @@ async fn services_of(
 
 /// Does one step: done, skipped, or its failure.
 async fn run_step(
+    daemon: &Daemon,
     workspace: &Workspace,
     step: &Step,
     live: &StepLive,
@@ -1553,10 +2036,25 @@ async fn run_step(
             .map_err(fail)?
         }
         Action::Run {
-            line, time_limit, ..
-        } => run_line(workspace, &place, line, &target, *time_limit, live)
-            .await
-            .map_err(fail)?,
+            refused: Some(why), ..
+        } => return Err(fail(why.clone())),
+        Action::Run {
+            line,
+            args,
+            time_limit,
+            ..
+        } => run_line(
+            daemon,
+            workspace,
+            &place,
+            line,
+            args,
+            &target,
+            *time_limit,
+            live,
+        )
+        .await
+        .map_err(fail)?,
     }
     Ok(StepState::Done)
 }
@@ -1569,6 +2067,15 @@ async fn guard_step(
     step: &Step,
 ) -> Result<(crate::agent_folders::Guard, Value), String> {
     let id = format!("setup-{}-{}-{}", workspace.id, step.position, now_ms());
+    guard_line(daemon, workspace, &id).await
+}
+
+/// The guard of the workspace's agent folders while a line of its own runs, `id` naming it.
+async fn guard_line(
+    daemon: &Daemon,
+    workspace: &Workspace,
+    id: &str,
+) -> Result<(crate::agent_folders::Guard, Value), String> {
     let tops: Vec<PathBuf> = workspace
         .repositories
         .iter()
@@ -1583,7 +2090,7 @@ async fn guard_step(
             &tops,
             std::env::var_os("HOME").map(PathBuf::from).as_deref(),
             &daemon.paths.state.join("agent-folders"),
-            &id,
+            id,
         )
         .await?;
     let about = json!({"agent": null, "project": workspace.project, "workspace": workspace.name,
@@ -1594,7 +2101,7 @@ async fn guard_step(
 async fn blocking(
     work: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(work)
+    crate::timings::spawn_blocking(work)
         .await
         .unwrap_or_else(|error| Err(format!("the step stopped: {error}")))
 }
@@ -1631,6 +2138,12 @@ async fn make_worktree(workspace: &Workspace, repository: &str) -> Result<(), St
     .await?
     .success;
     let target = target.to_string_lossy().into_owned();
+    // Another machine's code goes on a branch of its own, never on one made meanwhile.
+    if exists && worktree.laid.is_some() {
+        return Err(format!(
+            "the branch {branch} was made meanwhile: another machine's code is not put on it"
+        ));
+    }
     if exists {
         // Made by an earlier attempt: taken again, never made twice.
         git::output(
@@ -1683,11 +2196,14 @@ async fn make_worktree(workspace: &Workspace, repository: &str) -> Result<(), St
         )
         .await?;
     }
+    if let Some(snapshot) = &worktree.laid {
+        git::bundle::lay_snapshot(Path::new(&target), snapshot).await?;
+    }
     Ok(())
 }
 
 /// What the globs match in `source`, file by file, relative to it.
-fn copy_sources(source: &Path, globs: &[String]) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn copy_sources(source: &Path, globs: &[String]) -> Result<Vec<PathBuf>, String> {
     let cannot =
         |path: &Path, error: std::io::Error| format!("cannot read {}: {error}", path.display());
     let mut found = Vec::new();
@@ -1830,12 +2346,16 @@ fn root_entries(folder: &Path, root: &Path, except: &[String]) -> Result<Vec<Str
     Ok(left)
 }
 
-/// Runs one line in `dir`, with the workspace's variables, for at most `time_limit` seconds. The
+/// Runs one line in `dir`, in the environment of a run in the workspace and kept from what a run
+/// is kept from (an agent may have written what it runs), for at most `time_limit` seconds. The
 /// error is the last lines of its output, masked.
+#[allow(clippy::too_many_arguments)]
 async fn run_line(
+    daemon: &Daemon,
     workspace: &Workspace,
     repository: &str,
     line: &str,
+    args: &[String],
     dir: &Path,
     time_limit: u64,
     live: &StepLive,
@@ -1851,11 +2371,10 @@ async fn run_line(
     for word in split_line(line)? {
         words.push(variables::fill(&word, &names)?);
     }
-    let mut filled = BTreeMap::new();
-    for (name, template) in &workspace.variables {
-        filled.insert(name.clone(), variables::fill(template, &names)?);
-    }
-    let env = variables::environment(std::env::vars_os(), &[&filled]);
+    // A parameter's value is a whole argument as it was given: never split nor templated.
+    words.extend_from_slice(args);
+    let place = Place::of_workspace(workspace, workspace.folder.clone());
+    let env = crate::runs::environment(daemon, &place, repository)?;
     live.env.lock().unwrap().clone_from(&env);
 
     let (reader, writer) = std::io::pipe().map_err(|error| format!("cannot run it: {error}"))?;
@@ -1873,7 +2392,9 @@ async fn run_line(
         )
         .stderr(writer)
         .kill_on_drop(true);
-    let spawned = crate::children::spawn(crate::children::in_own_session(&mut command));
+    let spawned = crate::children::spawn(crate::landlock::confined(
+        crate::children::in_own_session(&mut command),
+    ));
     // The command holds the pipe's writing end: dropped, only the processes hold it.
     drop(command);
     let mut child = spawned.map_err(|error| format!("cannot run {}: {error}", words[0]))?;
@@ -1910,7 +2431,8 @@ async fn run_line(
         }
         live.push(&buffer[..read]);
     }
-    let kept = last_lines(&String::from_utf8_lossy(&live.output.lock().unwrap().kept));
+    // Masked whole before its last characters are taken.
+    let kept = last_lines(&live.masked().0);
     let Some(status) = status else {
         // Killed with its group: waited for until it has exited.
         let _ = child.wait().await;
@@ -1919,7 +2441,7 @@ async fn run_line(
         return Err(if kept.is_empty() {
             stopped
         } else {
-            format!("{}\n{stopped}", secrets::mask(&kept, &env))
+            format!("{kept}\n{stopped}")
         });
     };
     let status = status.map_err(|error| format!("cannot wait for {}: {error}", words[0]))?;
@@ -1934,7 +2456,7 @@ async fn run_line(
         live.note(&ended);
         ended
     } else {
-        secrets::mask(&kept, &env)
+        kept
     })
 }
 
@@ -1977,7 +2499,7 @@ async fn resume_held(
     workspace: &Workspace,
 ) -> Result<(Workspace, Value), Failure> {
     let checked = workspace.clone();
-    let redone = tokio::task::spawn_blocking(move || done_but_missing(&checked))
+    let redone = crate::timings::spawn_blocking(move || done_but_missing(&checked))
         .await
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
     let resumed = reset(daemon, workspace, redone)?;
@@ -2082,8 +2604,14 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
 
 // Removal.
 
-async fn remove(daemon: Arc<Daemon>, asked: WorkspaceName) -> Answer {
-    removed(daemon, asked, None, None, None, None).await
+async fn remove(daemon: Arc<Daemon>, asked: WorkspaceRemove) -> Answer {
+    let WorkspaceRemove {
+        project,
+        name,
+        steps,
+    } = asked;
+    let asked = WorkspaceName { project, name };
+    removed(daemon, asked, None, None, None, None, steps.as_deref()).await
 }
 
 /// The agent removing the workspace it works in: it then works in `main`.
@@ -2104,8 +2632,10 @@ async fn removed(
     digest: Option<&str>,
     moving: Option<&Moving<'_>>,
     by: Option<By<'_>>,
+    steps: Option<&[String]>,
 ) -> Answer {
     let workspace = find(&daemon, &asked)?;
+    let chosen = chosen_teardown(&workspace, steps)?;
     // Held for the whole removal, so that no preparation and no agent starts meanwhile.
     if !daemon.preparing.lock().unwrap().insert(workspace.id) {
         return Err(held(&daemon, &workspace));
@@ -2115,7 +2645,7 @@ async fn removed(
         .lock()
         .unwrap()
         .insert(workspace.id);
-    let removed = remove_held(&daemon, &workspace, approved, digest, moving, by).await;
+    let removed = remove_held(&daemon, &workspace, approved, digest, moving, by, &chosen).await;
     daemon
         .removing_workspaces
         .lock()
@@ -2195,6 +2725,9 @@ struct Checked<'a> {
     /// How many of `problems` are commits on no remote; the others are work not committed.
     unpushed: usize,
     ours: Vec<PathBuf>,
+    /// The worktrees (their paths) holding uncommitted work of another machine's agent, laid with
+    /// its launch and still as it was laid: no loss, though git counts it as a change.
+    laid: Vec<String>,
 }
 
 /// What removing the workspace `name` of the project would lose, each as a sentence: nothing when
@@ -2237,7 +2770,7 @@ pub async fn remove_with_project(
         name: workspace.name.clone(),
     };
     let (approved, digest) = discard.unzip();
-    removed(daemon, asked, approved, digest, None, None).await
+    removed(daemon, asked, approved, digest, None, None, None).await
 }
 
 /// The work of the workspace as read now: each worktree's commit, what `git status` says and the
@@ -2275,7 +2808,7 @@ pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
             }
             files.push(dir.join(path));
         }
-        let contents = tokio::task::spawn_blocking(move || {
+        let contents = crate::timings::spawn_blocking(move || {
             files
                 .iter()
                 .map(|file| match std::fs::symlink_metadata(file) {
@@ -2310,7 +2843,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
     let mut problems = {
         let made: Vec<PathBuf> = made.iter().map(|r| workspace.folder_of(&r.path)).collect();
         let workspace = workspace.clone();
-        tokio::task::spawn_blocking(move || outside_worktrees(&workspace, &made))
+        crate::timings::spawn_blocking(move || outside_worktrees(&workspace, &made))
             .await
             .map_err(|error| Failure::new("unavailable", error.to_string()))?
             .map_err(Failure::refused)?
@@ -2319,8 +2852,19 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
     let mut unpushed = 0;
     let mut read = None;
     let heads = heads(workspace).await;
+    // A workspace made of another machine's launch: what went back there is that machine's now,
+    // and so is the uncommitted work laid with it, as long as it is still as it was laid.
+    let returned = crate::travel::returned(daemon, workspace);
+    let laid_with = crate::travel::laid(daemon, workspace);
+    let mut laid = Vec::new();
     for worktree in &made {
         let dir = workspace.folder_of(&worktree.path);
+        let mut sent = Vec::new();
+        for (_, tip) in returned.iter().filter(|(path, _)| *path == worktree.path) {
+            if commit_of(&dir, tip).await.ok().flatten().is_some() {
+                sent.push(tip.as_str());
+            }
+        }
         let head = workspace
             .repositories
             .iter()
@@ -2330,30 +2874,24 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             Head::Detached(hash) => format!("on no branch (detached at {hash})"),
             head => format!("on its branch {}", head.branch_or(&workspace.branch)),
         };
-        let status = git::output(
-            &dir,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            Class::Work,
-        )
-        .await
-        .map_err(|error| cannot_check(&worktree.path, &error))?;
-        let mut entries = status.split('\0').filter(|entry| !entry.is_empty());
-        while let Some(entry) = entries.next() {
-            let (code, path) = entry.split_at(3.min(entry.len()));
-            // A rename or a copy names where it came from next.
-            if code.starts_with(['R', 'C']) {
-                entries.next();
-            }
-            let file = dir.join(path).components().collect::<PathBuf>();
-            if code == "?? " {
-                // Another worktree standing in this one: checked, then removed, by itself.
-                if made.iter().any(|r| workspace.folder_of(&r.path) == file) {
-                    continue;
+        let (changes, links) = own_changes(workspace, &made, &dir)
+            .await
+            .map_err(|error| cannot_check(&worktree.path, &error))?;
+        ours.extend(links);
+        let snapshot = laid_with
+            .iter()
+            .find(|(path, _)| *path == worktree.path)
+            .map(|(_, snapshot)| snapshot.as_str());
+        let as_laid = match snapshot {
+            Some(snapshot) => as_laid(&dir, snapshot, &changes).await,
+            None => vec![false; changes.len()],
+        };
+        for ((_, path), as_laid) in changes.iter().zip(as_laid) {
+            if as_laid {
+                if !laid.contains(&worktree.path) {
+                    laid.push(worktree.path.clone());
                 }
-                if made_link(workspace, &file) {
-                    ours.push(file);
-                    continue;
-                }
+                continue;
             }
             let shown = match worktree.path.as_str() {
                 "." => path.to_owned(),
@@ -2377,6 +2915,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             &["log", "--format=%h %s", "HEAD", "--not"][..],
             elsewhere,
             &[base],
+            &sent,
         ]
         .concat();
         let commits = git::output(&dir, &log, Class::Read)
@@ -2427,6 +2966,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
                 &["log", "--format=%h %s", &recorded, "--not"][..],
                 elsewhere,
                 &[base],
+                &sent,
             ]
             .concat();
             let left = git::output(&dir, &log, Class::Read)
@@ -2449,7 +2989,146 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         problems,
         unpushed,
         ours,
+        laid,
     })
+}
+
+/// What git counts as changed in the copy at `dir`, each entry's code (`XY `) and path, less the
+/// other copies of `made` standing in it, which are checked and removed by themselves, and the
+/// links Flottille made in it, given apart.
+async fn own_changes(
+    workspace: &Workspace,
+    made: &[&Worktree],
+    dir: &Path,
+) -> Result<(Vec<(String, String)>, Vec<PathBuf>), String> {
+    let status = git::output(
+        dir,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        Class::Work,
+    )
+    .await?;
+    let mut changes = Vec::new();
+    let mut links = Vec::new();
+    let mut entries = status.split('\0').filter(|entry| !entry.is_empty());
+    while let Some(entry) = entries.next() {
+        let (code, path) = entry.split_at(3.min(entry.len()));
+        // A rename or a copy names where it came from next.
+        if code.starts_with(['R', 'C']) {
+            entries.next();
+        }
+        let file = dir.join(path).components().collect::<PathBuf>();
+        if code == "?? " {
+            if made.iter().any(|r| workspace.folder_of(&r.path) == file) {
+                continue;
+            }
+            if made_link(workspace, &file) {
+                links.push(file);
+                continue;
+            }
+        }
+        changes.push((code.to_owned(), path.to_owned()));
+    }
+    Ok((changes, links))
+}
+
+/// For each of `changes`, which git says changed in the worktree at `dir`, whether it is as the
+/// snapshot `snapshot` laid it: unstaged, as `lay_snapshot` leaves the index at `HEAD`, and the
+/// same content, or absent from both. A staged change, a link, a snapshot git no longer has, or
+/// anything git cannot read, is not: without the snapshot nothing tells the change from work of
+/// the workspace's own. Three git processes for the whole worktree, not per file.
+async fn as_laid(dir: &Path, snapshot: &str, changes: &[(String, String)]) -> Vec<bool> {
+    let none = vec![false; changes.len()];
+    if changes.is_empty() {
+        return none;
+    }
+    let commit = format!("{snapshot}^{{commit}}");
+    let there = git::run(dir, &["cat-file", "-e", &commit], Class::Read).await;
+    if !there.is_ok_and(|there| there.success) {
+        return none;
+    }
+    let Ok(tree) = git::output(
+        dir,
+        &["ls-tree", "-r", "-z", "--full-tree", &commit],
+        Class::Read,
+    )
+    .await
+    else {
+        return none;
+    };
+    let blobs: BTreeMap<&str, &str> = tree
+        .split('\0')
+        .filter_map(|line| {
+            let (meta, path) = line.split_once('\t')?;
+            let mut meta = meta.split(' ');
+            let (_, kind, blob) = (meta.next()?, meta.next()?, meta.next()?);
+            (kind == "blob").then_some((path, blob))
+        })
+        .collect();
+    // `None`: a file of the worktree whose content is still to compare.
+    let seen: Vec<Option<bool>> = changes
+        .iter()
+        .map(|(code, path)| {
+            if !code.starts_with([' ', '?']) {
+                return Some(false);
+            }
+            match (
+                std::fs::symlink_metadata(dir.join(path)),
+                blobs.get(path.as_str()),
+            ) {
+                (Err(error), None) => Some(error.kind() == ErrorKind::NotFound),
+                (Ok(meta), Some(_)) if meta.is_file() => None,
+                _ => Some(false),
+            }
+        })
+        .collect();
+    let files: Vec<&str> = changes
+        .iter()
+        .zip(&seen)
+        .filter(|(_, seen)| seen.is_none())
+        .map(|((_, path), _)| path.as_str())
+        .collect();
+    let hashes = match files.is_empty() {
+        true => String::new(),
+        false => git::output(
+            dir,
+            &[&["hash-object", "--"][..], &files].concat(),
+            Class::Read,
+        )
+        .await
+        .unwrap_or_default(),
+    };
+    let mut hashes = hashes.lines();
+    changes
+        .iter()
+        .zip(seen)
+        .map(|((_, path), seen)| {
+            seen.unwrap_or_else(|| {
+                hashes
+                    .next()
+                    .is_some_and(|hash| blobs.get(path.as_str()) == Some(&hash.trim()))
+            })
+        })
+        .collect()
+}
+
+/// Whether the copy at `dir`, which `checked` found as the snapshot `snapshot` laid it, still is,
+/// read again right before it is removed with `--force`: a file written since is no longer
+/// forced away.
+async fn still_laid(workspace: &Workspace, made: &[&Worktree], dir: &Path, snapshot: &str) -> bool {
+    match own_changes(workspace, made, dir).await {
+        Ok((changes, _)) => as_laid(dir, snapshot, &changes)
+            .await
+            .into_iter()
+            .all(|as_laid| as_laid),
+        Err(_) => false,
+    }
+}
+
+/// Whether the copy of the repository at `worktree` is removed with `--force`: when the user
+/// approved what it loses, or when what it holds was laid from another machine, still changed to
+/// git, and loses nothing.
+fn forced(approved: bool, laid: &[String], worktree: &str) -> bool {
+    approved || laid.iter().any(|path| path == worktree)
 }
 
 async fn remove_held(
@@ -2459,12 +3138,14 @@ async fn remove_held(
     shown: Option<&str>,
     moving: Option<&Moving<'_>>,
     by: Option<By<'_>>,
+    chosen: &[&Teardown],
 ) -> Answer {
     refuse_in_use(daemon, workspace, by)?;
     let Checked {
         made,
         problems,
         ours,
+        laid,
         ..
     } = checked(daemon, workspace).await?;
     // The user discards what they were shown, not what appeared since.
@@ -2499,12 +3180,33 @@ async fn remove_held(
     // Checked again once the checks above, which take time, are done: nothing may have come to
     // work in it meanwhile.
     refuse_in_use(daemon, workspace, by)?;
+    // What the setup made outside goes first, while the workspace is all there: a forced
+    // removal, whose work the user said to discard, never stays stuck on a step that fails.
+    let discarding = approved.is_some_and(|approved| !approved.is_empty());
+    let teardown = tear_down(daemon, workspace, chosen, discarding).await?;
+    // A step that wrote in the workspace would stop `git worktree remove` halfway: what it left
+    // is checked as the work was, before any worktree is touched. A removal the user's answer
+    // allowed forces every worktree, and takes it.
+    if approved.is_none() && teardown.iter().any(|step| step["outcome"] != "skipped") {
+        let left = checked(daemon, workspace).await?.problems;
+        if !left.is_empty() {
+            return Err(Failure::refused(format!(
+                "the workspace {} of project {} is kept, its copies untouched: its teardown left \
+                 {}",
+                workspace.name,
+                workspace.project,
+                left.join("; ")
+            )));
+        }
+        refuse_in_use(daemon, workspace, by)?;
+    }
 
     for link in ours {
         std::fs::remove_file(&link).map_err(|error| {
             Failure::refused(format!("cannot remove {}: {error}", link.display()))
         })?;
     }
+    let laid_with = crate::travel::laid(daemon, workspace);
     // The deepest first: the others may stand inside the root one.
     let mut order = made.clone();
     order.sort_by_key(|r| std::cmp::Reverse(depth(&r.path)));
@@ -2512,11 +3214,29 @@ async fn remove_held(
         let main = main_checkout(&workspace.project_folder, &worktree.path);
         let dir = workspace.folder_of(&worktree.path);
         let dir = dir.to_string_lossy();
-        let force: &[&str] = if approved.is_some() {
+        let force: &[&str] = if forced(approved.is_some(), &laid, &worktree.path) {
             &["--force"]
         } else {
             &[]
         };
+        // Forced for what was laid, not approved: what came since the check is refused.
+        if approved.is_none()
+            && !force.is_empty()
+            && let Some((_, snapshot)) = laid_with.iter().find(|(path, _)| *path == worktree.path)
+            && !still_laid(
+                workspace,
+                &made,
+                &workspace.folder_of(&worktree.path),
+                snapshot,
+            )
+            .await
+        {
+            return Err(Failure::refused(format!(
+                "cannot remove the copy of {}: it holds work that is not committed, written \
+                 since it was checked",
+                worktree.path
+            )));
+        }
         let line = [
             &["worktree", "remove"][..],
             force,
@@ -2556,6 +3276,8 @@ async fn remove_held(
             workspace.folder.display()
         )));
     }
+    // What was laid in it is gone with it: the snapshots it was told from may go too.
+    crate::travel::forget_laid(daemon, workspace).await;
     for worktree in &workspace.repositories {
         let main = main_checkout(&workspace.project_folder, &worktree.path);
         let list = git::output(&main, &["worktree", "list", "--porcelain"], Class::Read)
@@ -2574,7 +3296,10 @@ async fn remove_held(
         }
     }
 
-    let event = Value::Object(about(workspace));
+    let mut event = Value::Object(about(workspace));
+    if !teardown.is_empty() {
+        event["teardown"] = json!(teardown);
+    }
     match moving {
         None => daemon.write(|store| {
             store
@@ -2633,7 +3358,134 @@ async fn remove_held(
         "project": workspace.project,
         "branch": workspace.branch,
         "branches": branches,
+        "teardown": teardown,
     }))
+}
+
+/// The teardown steps a removal runs: those `labels` names, in the workspace's order, or those
+/// checked by default when it names none. A label the workspace has no step for is refused,
+/// naming its steps, before anything is touched.
+pub fn chosen_teardown<'a>(
+    workspace: &'a Workspace,
+    labels: Option<&[String]>,
+) -> Result<Vec<&'a Teardown>, Failure> {
+    let Some(labels) = labels else {
+        return Ok(workspace
+            .teardown
+            .iter()
+            .filter(|step| step.checked)
+            .collect());
+    };
+    let unknown: Vec<&String> = labels
+        .iter()
+        .filter(|label| !workspace.teardown.iter().any(|step| &step.label == *label))
+        .collect();
+    if let Some(label) = unknown.first() {
+        let its = match workspace.teardown.is_empty() {
+            true => "it has no teardown step".to_owned(),
+            false => format!(
+                "its teardown steps are {}",
+                workspace
+                    .teardown
+                    .iter()
+                    .map(|step| format!("\"{}\"", step.label))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        return Err(Failure::refused(format!(
+            "workspace {} of project {} has no teardown step \"{label}\", nothing was touched: \
+             {its}",
+            workspace.name, workspace.project
+        )));
+    }
+    Ok(workspace
+        .teardown
+        .iter()
+        .filter(|step| labels.contains(&step.label))
+        .collect())
+}
+
+/// Runs the chosen teardown steps in order, each in its places, with the environment of a run in
+/// the workspace: `{label, outcome, output}` for each, `outcome` being `done`, `failed`, or
+/// `skipped` when the workspace has none of the places it runs in. A step
+/// that fails or passes its time limit is said and the next one runs; one that blocks refuses the
+/// removal instead, the worktrees untouched, unless it is `forced`.
+async fn tear_down(
+    daemon: &Daemon,
+    workspace: &Workspace,
+    chosen: &[&Teardown],
+    forced: bool,
+) -> Result<Vec<Value>, Failure> {
+    let mut said = Vec::new();
+    for step in chosen {
+        let mut failure = None;
+        let mut reached = false;
+        for place in &step.places {
+            // A repository the workspace does not take, or whose copy is gone, has nothing to undo.
+            if let Some(path) = place
+                && !workspace.repositories.iter().any(|r| &r.path == path)
+            {
+                continue;
+            }
+            let place = place.as_deref().unwrap_or(".");
+            let dir = workspace.folder_of(place);
+            if !dir.is_dir() {
+                continue;
+            }
+            reached = true;
+            if let Some(why) = &step.refused {
+                failure = Some(why.clone());
+                break;
+            }
+            let id = format!("teardown-{}-{}", workspace.id, now_ms());
+            let live = StepLive::default();
+            let ran = match guard_line(daemon, workspace, &id).await {
+                Err(why) => Err(format!("refused: {why}")),
+                Ok((guard, about)) => {
+                    let mut ran = run_line(
+                        daemon,
+                        workspace,
+                        place,
+                        &step.line,
+                        &step.args,
+                        &dir,
+                        step.time_limit,
+                        &live,
+                    )
+                    .await;
+                    if let Some(restored) = guard.leave().await {
+                        crate::runs::tell_put_back(daemon, &about, &restored);
+                        if let (Err(output), Some(said)) =
+                            (&mut ran, crate::agent_folders::said(&restored))
+                        {
+                            output.push_str(&said);
+                        }
+                    }
+                    ran
+                }
+            };
+            if let Err(output) = ran {
+                failure = Some(output);
+                break;
+            }
+        }
+        match failure {
+            None if !reached => said.push(json!({"label": step.label, "outcome": "skipped"})),
+            None => said.push(json!({"label": step.label, "outcome": "done"})),
+            Some(output) => {
+                if step.on_failure == OnFailure::Block && !forced {
+                    return Err(Failure::refused(format!(
+                        "the workspace {} of project {} is kept, its copies untouched: its \
+                         teardown step \"{}\" ({}) failed, and it blocks the removal: {output}",
+                        workspace.name, workspace.project, step.label, step.line
+                    )));
+                }
+                said.push(json!({"label": step.label, "outcome": "failed", "output": output}));
+            }
+        }
+    }
+    Ok(said)
 }
 
 /// Deletes, in each repository, the workspace's local branch once its work has landed: it holds
@@ -3046,6 +3898,7 @@ pub async fn workspace_remove(
     named: Option<&str>,
     approved: Option<&[String]>,
     digest: Option<&str>,
+    steps: Option<&[String]>,
 ) -> Outcome {
     let name = match workspace_named(daemon, place, named, "workspace remove") {
         Ok(name) => name,
@@ -3092,7 +3945,7 @@ pub async fn workspace_remove(
             Err(failure) => return Outcome::Failed(failure.message),
         };
         for run in runs {
-            crate::runs::stop_by_user(daemon, &run.id).await;
+            crate::runs::stop_by_removal(daemon, &run.id, agent).await;
         }
     }
     let removed = match removed(
@@ -3102,6 +3955,7 @@ pub async fn workspace_remove(
         digest,
         moving.as_ref(),
         Some(by),
+        steps,
     )
     .await
     {
@@ -3134,6 +3988,7 @@ pub async fn workspace_remove(
         said.push_str(" The user said to discard what would be lost: it was discarded.");
     }
     said.push_str(&branches_said(&workspace.branch, &removed["branches"]));
+    said.push_str(&teardown_said(&removed["teardown"]));
     if own {
         said.push_str(&format!(
             " The workspace {} is removed; you now work in the project's folder (main), {}: your \
@@ -3143,6 +3998,28 @@ pub async fn workspace_remove(
         ));
     }
     Outcome::Done(said)
+}
+
+/// What a removal's teardown did, in sentences after the removal's: each step done, each that
+/// failed with the end of its output. Nothing when it ran none.
+pub fn teardown_said(teardown: &Value) -> String {
+    let steps = teardown.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut said = String::new();
+    for step in steps {
+        let label = step["label"].as_str().unwrap_or_default();
+        match step["outcome"].as_str() {
+            Some("done") => said.push_str(&format!(" Its teardown step \"{label}\" is done.")),
+            Some("skipped") => said.push_str(&format!(
+                " Its teardown step \"{label}\" was skipped: the workspace has none of the \
+                 repositories it runs in."
+            )),
+            _ => said.push_str(&format!(
+                " Its teardown step \"{label}\" failed, and the removal went on: {}",
+                step["output"].as_str().unwrap_or_default()
+            )),
+        }
+    }
+    said
 }
 
 fn cannot_check(repository: &str, error: &str) -> Failure {
@@ -3211,6 +4088,48 @@ fn depth(path: &str) -> usize {
 mod tests {
     use super::*;
 
+    /// A project whose setup and teardown give the task `own` a value its bounds no longer take,
+    /// as no checked file would: written by hand, past the check.
+    fn unfitting() -> Project {
+        let data = std::env::temp_dir();
+        let mut project = Project::new("app", data.join("app"), vec![".".into()], &data);
+        let task: flottille_core::project::Task = serde_json::from_value(json!({
+            "line": "tools/db own",
+            "params": [{"name": "from", "kind": "string", "pattern": "app", "flag": "--from"}],
+        }))
+        .unwrap();
+        project.tasks.insert("own".into(), task);
+        let params = json!({"from": "prod"}).as_object().unwrap().clone();
+        project.setup.push(SetupStep {
+            task: Some("own".into()),
+            params: params.clone(),
+            ..SetupStep::default()
+        });
+        let mut teardown = flottille_core::project::TeardownStep::run("Drop", "x");
+        teardown.run = None;
+        teardown.task = Some("own".into());
+        teardown.params = params;
+        project.teardown.push(teardown);
+        project
+    }
+
+    #[test]
+    fn a_step_whose_values_no_longer_fit_its_task_fails_rather_than_run_the_bare_line() {
+        let project = unfitting();
+        let steps = snapshot(&project, &[".".into()]);
+        match &steps[1].action {
+            Action::Run { refused, args, .. } => {
+                assert!(args.is_empty());
+                let refused = refused.as_deref().unwrap_or_default();
+                assert!(refused.contains("from must match app"), "{refused}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let teardown = teardown_snapshot(&project, &[".".into()]);
+        let refused = teardown[0].refused.as_deref().unwrap_or_default();
+        assert!(refused.contains("from must match app"), "{refused}");
+    }
+
     /// Gives a few bytes, then fails.
     struct Failing(bool);
 
@@ -3222,6 +4141,101 @@ mod tests {
             buffer[..4].copy_from_slice(b"half");
             Ok(4)
         }
+    }
+
+    /// `git` in `dir`, as the tests' own user, which must succeed.
+    async fn git_ok(dir: &Path, args: &[&str]) -> String {
+        let line = [
+            &[
+                "-c",
+                "user.name=Ada",
+                "-c",
+                "user.email=ada@example.invalid",
+            ][..],
+            args,
+        ]
+        .concat();
+        let done = git::run(dir, &line, Class::Work).await.unwrap();
+        assert!(done.success, "git {args:?}: {}", done.stderr);
+        done.stdout.trim().to_owned()
+    }
+
+    /// [`as_laid`] for the one file `path`, with the code git gives it now.
+    async fn one_as_laid(dir: &Path, snapshot: &str, path: &str) -> bool {
+        let status = git::output(
+            dir,
+            &["status", "--porcelain=v1", "-z", "--", path],
+            Class::Read,
+        )
+        .await
+        .unwrap();
+        let code = status.get(..3).unwrap_or("   ").to_owned();
+        as_laid(dir, snapshot, &[(code, path.to_owned())]).await[0]
+    }
+
+    #[tokio::test]
+    async fn a_missing_snapshot_counts_every_change_as_a_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git_ok(repo, &["init", "--quiet"]).await;
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        git_ok(repo, &["add", "--all"]).await;
+        git_ok(repo, &["commit", "--quiet", "-m", "start"]).await;
+        // The snapshot laid it, then went: pruned, or never received whole.
+        let gone = "0123456789abcdef0123456789abcdef01234567";
+        std::fs::remove_file(repo.join("a.txt")).unwrap();
+        std::fs::write(repo.join("b.txt"), "changed\n").unwrap();
+
+        // Without the snapshot nothing tells the change from the work of the workspace: a loss.
+        assert!(!one_as_laid(repo, gone, "a.txt").await);
+        assert!(!one_as_laid(repo, gone, "b.txt").await);
+        assert!(!one_as_laid(repo, "not-a-commit", "a.txt").await);
+        // The snapshot there, a file it does not hold and the workspace deleted is as it laid it.
+        let snapshot = git_ok(repo, &["rev-parse", "HEAD"]).await;
+        git_ok(repo, &["rm", "--quiet", "--cached", "a.txt"]).await;
+        git_ok(repo, &["commit", "--quiet", "-m", "without a"]).await;
+        let without = git_ok(repo, &["rev-parse", "HEAD"]).await;
+        assert!(one_as_laid(repo, &without, "a.txt").await);
+        assert!(!one_as_laid(repo, &snapshot, "a.txt").await);
+    }
+
+    #[tokio::test]
+    async fn a_staged_change_put_back_on_disk_is_still_a_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git_ok(repo, &["init", "--quiet"]).await;
+        std::fs::write(repo.join("a.txt"), "start\n").unwrap();
+        git_ok(repo, &["add", "--all"]).await;
+        git_ok(repo, &["commit", "--quiet", "-m", "start"]).await;
+        std::fs::write(repo.join("a.txt"), "laid\n").unwrap();
+        git_ok(repo, &["commit", "--quiet", "--all", "-m", "snapshot"]).await;
+        let snapshot = git_ok(repo, &["rev-parse", "HEAD"]).await;
+        // Laid as `lay_snapshot` lays it: the file changed, the index left at `HEAD`.
+        git_ok(repo, &["reset", "--quiet", "HEAD^"]).await;
+        assert!(one_as_laid(repo, &snapshot, "a.txt").await);
+
+        // The agent stages its own content, then puts the file back as it was laid: the index
+        // holds work the snapshot never had, which a forced removal would lose.
+        std::fs::write(repo.join("a.txt"), "the agent's\n").unwrap();
+        git_ok(repo, &["add", "a.txt"]).await;
+        std::fs::write(repo.join("a.txt"), "laid\n").unwrap();
+
+        assert!(!one_as_laid(repo, &snapshot, "a.txt").await);
+    }
+
+    #[test]
+    fn only_the_worktree_holding_the_launcher_s_copy_is_forced() {
+        let laid = vec!["api".to_owned()];
+
+        // Its changes are all the launch's snapshot: forced, as git still counts them.
+        assert!(forced(false, &laid, "api"));
+        // Another copy of the workspace laid nothing: what git would refuse to remove stays.
+        assert!(!forced(false, &laid, "web"));
+        assert!(!forced(false, &[], "api"));
+        // What the user approved to lose goes, whatever was laid.
+        assert!(forced(true, &laid, "web"));
+        assert!(forced(true, &[], "web"));
     }
 
     #[test]

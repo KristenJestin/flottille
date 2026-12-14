@@ -1,4 +1,4 @@
-//! The session's mode in the composer's bar: a small Ask | Auto | Full control, which only the
+//! The session's mode in the composer's bar: a small Ask, Auto or Full select, which only the
 //! user changes (`agent.mode`). In Auto without a judge chosen, calls to judge come to the user as
 //! in Ask: a warning icon beside the control says so in a tooltip and leads to Settings. Full, where
 //! nothing is asked, is drawn in the alarm colour so that it is never on by mistake. The composer
@@ -6,7 +6,7 @@
 //! what the session starts in.
 
 use gpui_design_system::motion::PANEL;
-use gpui_design_system::{Button, Icon, Segmented, enter, fade, palette, space};
+use gpui_design_system::{Button, Icon, Select, SelectOption, Tone, enter, fade, palette, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -22,14 +22,35 @@ use crate::shell::Shell;
 pub const NO_JUDGE: &str =
     "Auto has no judge, so every call to judge comes to you, as in Ask. Choose one in Settings.";
 
-/// The modes, in the control's order.
-const MODES: [(&str, &str); 3] = [("ask", "Ask"), ("auto", "Auto"), ("full", "Full")];
-/// Full's place in [`MODES`].
-const FULL: usize = 2;
+/// The modes, in the select's order: the daemon's word, the word said, the line under it (what
+/// `docs/design.md` says of each) and how the pill is drawn while it is chosen. Full, where
+/// nothing is asked, is in the alarm colour so that it is never on by mistake.
+const MODES: [(&str, &str, &str, Tone); 3] = [
+    (
+        "ask",
+        "Ask",
+        "Every call to judge comes to you.",
+        Tone::Outline,
+    ),
+    (
+        "auto",
+        "Auto",
+        "The judge allows a call or asks you.",
+        Tone::Quiet,
+    ),
+    (
+        "full",
+        "Full",
+        "Nothing is held back: commands run as yours, with your keys, sign-ins and keyring, the vault included. They can also act as this machine: control Flottille, switch other sessions or machines.",
+        Tone::Fail,
+    ),
+];
 const AUTO: &str = "auto";
 
 pub struct ModeSwitch {
     shell: WeakEntity<Shell>,
+    /// How it asks its session's machine, given when its session's page is made (#1271).
+    asks: Option<crate::actions::Actions>,
     /// The ids of its elements, `reply-mode` or `start-mode`.
     prefix: &'static str,
     /// The root agent, whose mode its whole tree takes at its start; empty when the control is
@@ -41,12 +62,24 @@ pub struct ModeSwitch {
     pending: Option<String>,
     judge_chosen: bool,
     refused: Option<String>,
+    /// For the composer that starts a session: the mode the machine gives a new session
+    /// (`provider.set_new_session_mode`), Auto until it is read, and whether the user chose
+    /// another for this session, which the default then no longer moves.
+    default: String,
+    chosen_here: bool,
 }
 
 impl ModeSwitch {
+    /// Asks through `asks`, its session's machine's actions, whichever machine is shown.
+    pub fn asking(mut self, asks: crate::actions::Actions) -> Self {
+        self.asks = Some(asks);
+        self
+    }
+
     pub fn new(shell: WeakEntity<Shell>, session: String) -> Self {
         Self {
             shell,
+            asks: None,
             prefix: "reply-mode",
             session,
             mode: None,
@@ -54,11 +87,13 @@ impl ModeSwitch {
             // Until the providers are read, no sentence about a judge that may well be chosen.
             judge_chosen: true,
             refused: None,
+            default: AUTO.to_owned(),
+            chosen_here: false,
         }
     }
 
-    /// The control of the composer that starts a session: on Auto, and the mode chosen is the one
-    /// the session starts in.
+    /// The control of the composer that starts a session: on the machine's default mode (Auto
+    /// until it is read), and the mode chosen is the one the session starts in.
     pub fn local(shell: WeakEntity<Shell>) -> Self {
         Self {
             prefix: "start-mode",
@@ -67,14 +102,33 @@ impl ModeSwitch {
         }
     }
 
-    /// Back on Auto: a choice never waits for a later session.
+    /// Back on the default: a choice never waits for a later session.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
-        self.set_mode(Some(AUTO.to_owned()), cx);
+        self.chosen_here = false;
+        self.set_mode(Some(self.default.clone()), cx);
+    }
+
+    /// The mode the machine gives a new session, as the daemon last said it: shown as long as the
+    /// user chose none for this session.
+    pub fn set_default(&mut self, default: &str, cx: &mut Context<Self>) {
+        if self.default == default {
+            return;
+        }
+        self.default = default.to_owned();
+        if !self.chosen_here && self.session.is_empty() {
+            self.set_mode(Some(self.default.clone()), cx);
+        }
     }
 
     /// The mode shown: the one asked for while the daemon has not said it.
     pub fn mode(&self) -> Option<&str> {
         self.pending.as_deref().or(self.mode.as_deref())
+    }
+
+    /// The mode the user chose for the session this control starts: none until they choose, so
+    /// that a start leaves the mode to the machine's default, whatever this control last read.
+    pub fn chosen(&self) -> Option<&str> {
+        self.chosen_here.then(|| self.mode()).flatten()
     }
 
     /// What the daemon said when it refused the last change, shown beside the control.
@@ -124,6 +178,7 @@ impl ModeSwitch {
     pub fn choose(&mut self, wanted: &str, cx: &mut Context<Self>) {
         // Nothing runs yet: the choice is the mode the session starts in, and goes nowhere.
         if self.session.is_empty() {
+            self.chosen_here = true;
             return self.set_mode(Some(wanted.to_owned()), cx);
         }
         if self.pending.is_some() || self.mode.as_deref().is_none_or(|mode| mode == wanted) {
@@ -135,9 +190,7 @@ impl ModeSwitch {
             session: self.session.clone(),
             mode: wanted.to_owned(),
         };
-        self.shell
-            .update(cx, |shell, _| shell.perform(command))
-            .ok();
+        crate::commands::ask(&self.shell, &self.asks, command, cx);
         cx.notify();
     }
 }
@@ -147,12 +200,14 @@ impl Render for ModeSwitch {
         let p = palette(cx);
         let chosen = MODES
             .iter()
-            .position(|(mode, _)| self.mode() == Some(*mode))
+            .position(|(mode, ..)| self.mode() == Some(*mode))
             .unwrap_or(0);
         let prefix = self.prefix;
         let id = move |suffix: &str| SharedString::from(format!("{prefix}{suffix}"));
-        let control = Segmented::new(id(""), "Mode", MODES, chosen)
-            .alarm(FULL)
+        let options = MODES
+            .map(|(mode, title, line, tone)| SelectOption::new(mode, title).line(line).tone(tone));
+        let control = Select::new(id(""), options, chosen)
+            .compact()
             .disabled(self.mode.is_none() || self.pending.is_some())
             .on_choose({
                 let this = cx.entity().downgrade();
@@ -171,7 +226,15 @@ impl Render for ModeSwitch {
             .flex()
             .items_center()
             .text_size(px(12.5))
-            .child(control)
+            // A compact select sits at the start of its flex line: a column centres it in the bar.
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .child(control),
+            )
             .when(warn > 0.0, |d| {
                 d.child(
                     div()
@@ -206,5 +269,20 @@ impl Render for ModeSwitch {
                 ))
             })
             .test_support()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MODES;
+
+    #[test]
+    fn the_mode_picker_says_what_full_lends() {
+        let (_, said, line, _) = MODES.iter().find(|(word, ..)| *word == "full").unwrap();
+        assert_eq!(*said, "Full");
+        assert!(line.starts_with("Nothing is held back"), "{line}");
+        assert!(line.contains("commands run as yours"), "{line}");
+        assert!(line.contains("keyring, the vault included"), "{line}");
+        assert!(line.contains("act as this machine"), "{line}");
     }
 }

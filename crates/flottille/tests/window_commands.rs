@@ -2,7 +2,7 @@
 //! daemon whose agents are the fake ACP agent: the rail's Commands, the tree's icon, the output
 //! panel, and the card a command's result is in the conversation. No window opens on a screen.
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -13,16 +13,17 @@ use common::User;
 use common::mcp::{Answer, Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::actions::{RunAct, RunAnswer};
-use flottille_window::conversation::{Block, Ending};
+use flottille_window::conversation::{Block, Ending, Stopper};
 use flottille_window::runs::CommandRow;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::{project_commands_id, session_commands_id, session_id};
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
-const SCRIPTS: [(&str, &str); 8] = [
+const SCRIPTS: [(&str, &str); 9] = [
     // A server: prints a line a second.
     (
         "server.sh",
@@ -54,6 +55,13 @@ const SCRIPTS: [(&str, &str); 8] = [
         "booting.sh",
         "#!/bin/sh\necho booting\nwhile [ ! -e go ]; do sleep 0.1; done\necho 'ready in 12 ms'\nexec sleep 300\n",
     ),
+    // A server whose reloader stays when it crashes: up, then crashed once the test created
+    // `crash`, then up again once it created `again`.
+    (
+        "flaky.sh",
+        "#!/bin/sh\necho up\nwhile [ ! -e crash ]; do sleep 0.1; done\necho crashed\n\
+         while [ ! -e again ]; do sleep 0.1; done\necho up\nexec sleep 300\n",
+    ),
 ];
 
 const CATALOGUE: &str = "\n[commands.server]\nline = \"./server.sh\"\nserve = true\n\
@@ -63,7 +71,9 @@ const CATALOGUE: &str = "\n[commands.server]\nline = \"./server.sh\"\nserve = tr
     [commands.blip]\nline = \"./blip.sh\"\n\
     [commands.many]\nline = \"./many.sh\"\n\
     [tasks.web]\nline = \"./booting.sh\"\nserve = true\nready = { line = \"ready in\" }\n\
-    url = \"https://{workspace}.app.localhost/login\"\n";
+    url = \"https://{workspace}.app.localhost/login\"\n\
+    [tasks.flaky]\nline = \"./flaky.sh\"\nserve = true\nready = { line = \"up\" }\n\
+    down = { line = \"crashed\" }\nurl = \"https://{workspace}.app.localhost/login\"\n";
 
 fn user() -> User {
     let user = User::with_fake_agent();
@@ -319,6 +329,71 @@ fn the_rail_lists_a_running_command_with_its_line_who_started_it_and_its_last_li
     ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
 }
 
+/// How many `run.list` and `project.list` requests the daemon answered, once its timings file
+/// stopped growing: a line is written after its answer, by a thread of its own.
+fn lists_answered(user: &User) -> (usize, usize) {
+    let count = || {
+        let text =
+            std::fs::read_to_string(user.path("state/flottille/timings.jsonl")).unwrap_or_default();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let of = |method: &str| {
+            lines
+                .iter()
+                .filter(|line| line["kind"] == "request" && line["method"] == method)
+                .count()
+        };
+        (of("run.list"), of("project.list"))
+    };
+    let mut last = count();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = count();
+        if now == last {
+            return now;
+        }
+        last = now;
+    }
+}
+
+#[gpui_kit::test]
+fn a_session_view_with_a_running_command_but_no_open_output_does_not_poll_run_list(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (lead, mcp, workspace) = lead(&user);
+    let run = start(&mcp, "listener");
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+    let (shell, cx) = open_session(&user, &lead, cx);
+    until(
+        &shell,
+        cx,
+        "the rail shows the command's first line",
+        |cx| {
+            label(cx, &format!("command-last-{run}"))
+                .is_some_and(|line| line == "listening on 8080")
+        },
+    );
+    settle(cx);
+    let (runs_before, projects_before) = lists_answered(&user);
+
+    // Its last line moves on for two seconds, no output panel open.
+    std::fs::write(workspace.join("release"), "").unwrap();
+    until(&shell, cx, "the last line moves on twice", |cx| {
+        label(cx, &format!("command-last-{run}")).is_some_and(|line| line == "tick 2")
+    });
+    let (runs_after, projects_after) = lists_answered(&user);
+    // The overview reads the projects with each of its lists: any other list is the session's.
+    assert!(
+        runs_after - runs_before <= projects_after - projects_before,
+        "run.list {runs_before} → {runs_after}, project.list {projects_before} → {projects_after}"
+    );
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
 #[gpui_kit::test]
 fn a_command_row_of_the_root_agent_does_not_say_the_conversation(cx: &mut TestAppContext) {
     let user = user();
@@ -363,7 +438,7 @@ fn stop_stops_the_command_and_it_stays_listed_greyed_with_its_end(cx: &mut TestA
     assert_eq!(rows[0].state, "stopped");
     assert_eq!(
         label(cx, &format!("command-mark-{run}")).unwrap(),
-        "stopped"
+        "stopped by you"
     );
     assert!(
         cx.update(|window, _| window.try_find(format!("command-stop-{run}")).is_none()),
@@ -515,6 +590,17 @@ fn a_run_in_the_conversation_is_one_compact_line_and_its_output_is_in_the_panel_
     until(&shell, cx, "the line is in the conversation", |cx| {
         card_of(&page, cx).is_some()
     });
+    // What the agent read of the output is filtered, and is never the card's: its lines are the
+    // program's, from the daemon's list, and the first it ever holds already has the bytes.
+    let first_lines = std::cell::RefCell::new(None);
+    until(&shell, cx, "the card holds the program's lines", |cx| {
+        if let Some((_, Block::Command(card))) = card_of(&page, cx)
+            && !card.lines.is_empty()
+        {
+            first_lines.borrow_mut().get_or_insert(card.lines);
+        }
+        first_lines.borrow().is_some()
+    });
     settle(cx);
 
     let (at, Block::Command(card)) = card_of(&page, cx).unwrap() else {
@@ -527,6 +613,10 @@ fn a_run_in_the_conversation_is_one_compact_line_and_its_output_is_in_the_panel_
     assert!(
         card.lines[0].contains('\u{1b}'),
         "the model keeps the bytes"
+    );
+    assert!(
+        first_lines.borrow().as_ref().unwrap()[0].contains('\u{1b}'),
+        "the first output drawn already holds the program's bytes"
     );
     // The line says the command, how it ended and for how long; no output is drawn in the chat.
     assert_eq!(
@@ -746,13 +836,16 @@ fn a_card_whose_command_the_agent_stopped_itself_shows_it_stopped(cx: &mut TestA
     // No delivery tells the agent its own stop: the list of commands does.
     ok(mcp.call("run_status", json!({"run": card.run, "action": "stop"})));
     until(&shell, cx, "the card shows the stop", |cx| {
-        ending_of_card(&page, cx) == Some(Ending::Stopped)
+        ending_of_card(&page, cx) == Some(Ending::Stopped(Stopper::Agent))
     });
     settle(cx);
 
     let (at, _) = card_of(&page, cx).unwrap();
     unfold(&page, at, cx);
-    assert_eq!(label(cx, &format!("command-exit-{at}")).unwrap(), "stopped");
+    assert_eq!(
+        label(cx, &format!("command-exit-{at}")).unwrap(),
+        "stopped by the agent"
+    );
 }
 
 #[gpui_kit::test]
@@ -1420,6 +1513,77 @@ fn a_starting_server_shows_its_spinner_then_a_live_dot_once_ready(cx: &mut TestA
     ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
 }
 
+/// Moves the window's clock on by `by`, drawing a frame.
+fn advance(cx: &mut VisualTestContext, by: Duration) {
+    cx.executor().advance_clock(by);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+/// The height of the element `id` as drawn, `None` when it is not.
+fn height(cx: &mut VisualTestContext, id: &str) -> Option<f32> {
+    cx.update(|window, _| {
+        window
+            .try_find(id.to_owned())
+            .map(|found| f32::from(found.bounds().size.height))
+    })
+}
+
+// A ready server that stops answering, its process still running (#1840).
+
+#[gpui_kit::test]
+fn a_ready_server_that_goes_down_shows_its_error_dot_and_back_animated(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, mcp, workspace) = lead(&user);
+    let run = start(&mcp, "flaky");
+    let (shell, cx) = open_session(&user, &lead, cx);
+    let (mark, down, link) = (
+        format!("command-mark-{run}"),
+        format!("command-dot-{run}-down"),
+        format!("command-link-{run}"),
+    );
+    until(&shell, cx, "the row shows its ready dot", |cx| {
+        label(cx, &mark).as_deref() == Some("ready")
+    });
+    settle(cx);
+    assert!(
+        height(cx, &down).is_none(),
+        "no error dot while it is ready"
+    );
+
+    std::fs::write(workspace.join("crash"), "").unwrap();
+    until(&shell, cx, "the row says it is down", |cx| {
+        label(cx, &mark).as_deref() == Some("down")
+    });
+    advance(cx, PANEL / 3);
+
+    let coming = height(cx, &down).expect("the error dot comes");
+    assert!(0. < coming && coming < 8., "it grows in: {coming}");
+    settle(cx);
+    assert_eq!(height(cx, &down), Some(8.), "the error dot, whole");
+    assert!(label(cx, &link).is_some(), "its address is kept");
+    assert_eq!(
+        label(cx, &format!("command-who-{run}")).unwrap(),
+        "task flaky · down"
+    );
+
+    std::fs::write(workspace.join("again"), "").unwrap();
+    until(&shell, cx, "the row says it is ready again", |cx| {
+        label(cx, &mark).as_deref() == Some("ready")
+    });
+    advance(cx, PANEL / 3);
+
+    let going = height(cx, &down).expect("the error dot is still leaving");
+    assert!(0. < going && going < 8., "it shrinks away: {going}");
+    settle(cx);
+    assert!(height(cx, &down).is_none(), "the solid dot again");
+    assert!(
+        cx.update(|window, _| window.try_find(format!("command-dot-{run}")).is_some()),
+        "the live dot"
+    );
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
 #[gpui_kit::test]
 fn a_ready_runs_line_does_not_say_ready(cx: &mut TestAppContext) {
     let user = user();
@@ -1759,6 +1923,8 @@ fn run_of(run: &str, agent: &str, task: Option<&str>, running: bool, at: u64) ->
         ready: None,
         url: None,
         service: false,
+        needs_stopped: Vec::new(),
+        stopped_by: None,
     }
 }
 
@@ -1844,7 +2010,15 @@ fn no_task_run_folds_the_runs_section_away(cx: &mut TestAppContext) {
     list_runs(&shell, vec![], cx);
     assert!(!has(cx, "rail-runs"));
 
-    list.update(cx, |list, cx| list.set_tasks(vec!["server".into()], cx));
+    list.update(cx, |list, cx| {
+        list.set_tasks(
+            vec![flottille_window::tasks::TaskInfo {
+                name: "server".into(),
+                ..Default::default()
+            }],
+            cx,
+        )
+    });
     settle(cx);
     assert!(
         has(cx, "rail-runs") && has(cx, "rail-run-task"),
@@ -1904,14 +2078,15 @@ fn run_a_task_is_an_icon_button_at_the_end_of_the_runs_heading(cx: &mut TestAppC
     settle(cx);
 
     let button = bounds_of(cx, "rail-run-task").expect("the button is drawn");
-    let title = bounds_of(cx, "rail-runs-title").expect("the heading row is drawn");
+    let title = bounds_of(cx, "rail-runs-heading").expect("the heading row is drawn");
     assert_eq!(
         (f32::from(button.size.width), f32::from(button.size.height)),
         (28., 28.),
         "an icon button is a 28 px square, not a select that fills the row"
     );
     assert!(
-        (f32::from(title.right()) - f32::from(button.right())).abs() < 1.,
+        // Within the heading's padding, as every heading of the rail has it (#1690).
+        (f32::from(title.right()) - f32::from(button.right()) - 8.).abs() < 1.,
         "it ends the heading row: {button:?} in {title:?}"
     );
     assert!(
@@ -2104,4 +2279,63 @@ fn a_child_with_running_runs_says_so_in_the_agents_list(cx: &mut TestAppContext)
         !has(cx, &format!("rail-runs-count-{child}")),
         "nothing running: nothing said"
     );
+}
+
+/// What the commands section is taller than its header and its sentence, before its list arrives,
+/// as the page drew it before blocks held their own space (`origin/dev`, #884).
+const BEFORE_THE_LIST_BELOW_SENTENCE: f32 = 0.;
+
+#[gpui_kit::test]
+fn a_section_before_its_list_arrives_ends_under_its_sentence(cx: &mut TestAppContext) {
+    let user = user();
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let (_view, cx) = cx.add_window_view(|_, cx| {
+        let section = gpui_kit::AppContext::new(cx, |_| {
+            flottille_window::commands::CommandsSection::new(
+                gpui_kit::WeakEntity::new_invalid().into(),
+                "app".into(),
+            )
+        });
+        // The section's root is not an element the tests find: a probe right under it says where
+        // it ends.
+        Probe(section)
+    });
+    cx.simulate_resize(size(px(1280.), px(900.)));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    let below = cx.update(|window, _| {
+        window.find("commands-end".to_owned()).bounds().top()
+            - window
+                .find("commands-sentence".to_owned())
+                .bounds()
+                .bottom()
+    });
+    assert_eq!(
+        f32::from(below),
+        BEFORE_THE_LIST_BELOW_SENTENCE,
+        "blocks that are all folded take no room in their section"
+    );
+}
+
+struct Probe(Entity<flottille_window::commands::CommandsSection>);
+
+impl gpui_kit::Render for Probe {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{
+            InteractiveElement as _, ParentElement as _, Styled as _, TestSupportExt as _, div,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(self.0.clone())
+            .child(div().id("commands-end").h(px(1.)).test_support())
+    }
 }

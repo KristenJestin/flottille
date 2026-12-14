@@ -1,24 +1,23 @@
 //! The project's conventions in its Settings (`docs/projects.md`, "Branch format" and "Pull
 //! request template"): the regular expression its branches match, a field of the Branches
 //! section, and the description of a pull request opened without one, beside the message checks.
-//! Each is off when empty. The window writes nothing itself: Save is the daemon's
-//! (`project.set_conventions`), and the field shows what the daemon says next.
+//! Each is off when empty. The page says it and holds Edit, which opens its dialog (#1650): never a
+//! field typed on the page. The window writes nothing itself: Save is the daemon's
+//! (`project.set_conventions`), and the page shows what the daemon says next.
 
 use gpui_design_system::{
-    Button, Field, Section, Toast, Type as _, follow_theme, growing, palette, presence, space,
-    toast,
+    Button, Field, Modal, Section, Toast, Type as _, follow_theme, growing, palette, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _, WeakEntity,
+    App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _,
     Window, div, px,
 };
 
 use crate::actions::Command;
 use crate::commands::perform_later;
-use crate::project_settings::{field_frame, styled_input};
-use crate::shell::Shell;
+use crate::project_settings::{field_frame, styled_input, value_row};
 
 /// Which convention a section edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +56,21 @@ impl Kind {
                 "Off when empty: a pull request opened without a \
                                           description has none."
             }
+        }
+    }
+
+    /// What its row says when it is off.
+    fn empty(self) -> &'static str {
+        match self {
+            Kind::BranchFormat => "Any name",
+            Kind::PullRequestTemplate => "None",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Kind::BranchFormat => "Branch format",
+            Kind::PullRequestTemplate => "Pull request template",
         }
     }
 
@@ -109,6 +123,14 @@ impl Text {
         }
     }
 
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = match self {
+            Text::Line(field) => field.read(cx).focus_handle(cx),
+            Text::Area(field) => field.read(cx).focus_handle(cx),
+        };
+        window.focus(&focus, cx);
+    }
+
     fn set(&self, text: &str, window: &mut Window, cx: &mut App) {
         match self {
             Text::Line(field) => field.update(cx, |field, cx| field.set_value(text, window, cx)),
@@ -118,7 +140,7 @@ impl Text {
 }
 
 pub struct Convention {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
     kind: Kind,
     field: Option<Text>,
@@ -128,11 +150,13 @@ pub struct Convention {
     waiting: bool,
     /// Why the last save was refused, under the field until the text changes.
     problem: Option<SharedString>,
+    /// Its dialog is open.
+    editing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Convention {
-    pub fn new(shell: WeakEntity<Shell>, project: String, kind: Kind) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, project: String, kind: Kind) -> Self {
         Self {
             shell,
             project,
@@ -141,6 +165,7 @@ impl Convention {
             saved: None,
             waiting: false,
             problem: None,
+            editing: false,
             _subscriptions: Vec::new(),
         }
     }
@@ -168,6 +193,35 @@ impl Convention {
         if let Some(field) = &self.field {
             field.set(text, window, cx);
         }
+    }
+
+    /// Opens its dialog, the field holding what is kept.
+    pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = match self.field.clone() {
+            Some(field) => field,
+            None => self.make_field(window, cx),
+        };
+        field.set(self.saved.as_deref().unwrap_or_default(), window, cx);
+        // Its field takes the focus, as every form's dialog gives it.
+        field.focus(window, cx);
+        self.problem = None;
+        self.editing = true;
+        cx.notify();
+    }
+
+    /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped as it opens
+    /// again.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.editing {
+            self.editing = false;
+            self.problem = None;
+            cx.notify();
+        }
+    }
+
+    /// Whether its dialog is open.
+    pub fn is_open(&self) -> bool {
+        self.editing
     }
 
     /// Whether Save has something to write: the field differs from what the daemon last said.
@@ -220,6 +274,8 @@ impl Convention {
         match saved {
             Ok(value) => {
                 toast(self.kind.saved(&value), cx);
+                // Saved: its dialog closes.
+                self.editing = false;
                 if let Some(field) = self.field.clone() {
                     field.set(&value, window, cx);
                 }
@@ -274,8 +330,10 @@ impl Convention {
     }
 }
 
-impl Render for Convention {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Convention {
+    /// The dialog it is typed in, drawn beside the project's settings: open while editing. A
+    /// refusal is said under its field, and the dialog stays.
+    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let field = match self.field.clone() {
             Some(field) => field,
@@ -283,27 +341,8 @@ impl Render for Convention {
         };
         let (project, kind) = (self.project.clone(), self.kind);
         let id = |part: &str| ElementId::Name(format!("{}-{part}-{project}", kind.id()).into());
-        // Save unfolds beside the field once what is typed differs from what is kept (rule 4); a
-        // presence is as wide as its parent, so the button keeps its own width.
-        let save = div().flex_none().child(presence(
-            id("save-block"),
-            self.savable(cx),
-            Button::secondary(id("save"), "Save")
-                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-        ));
         let control = match field {
-            Text::Line(field) => div()
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(field_frame(id("input"), &field, cx)),
-                )
-                .child(save)
-                .into_any_element(),
+            Text::Line(field) => field_frame(id("input"), &field, cx).into_any_element(),
             Text::Area(field) => {
                 let text = div()
                     .id(id("text"))
@@ -318,19 +357,41 @@ impl Render for Convention {
                     .child(field)
                     .test_support();
                 // The field grows by a line as the template does, and its height eases there.
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .child(growing(id("text-height"), text))
-                    .child(div().flex().justify_end().child(save))
-                    .into_any_element()
+                growing(id("text-height"), text).into_any_element()
             }
         };
-        let field = Field::new(id("field"), kind.label(), control)
-            .optional()
-            .hint(kind.hint())
-            .error(self.problem.clone());
+        let this = cx.entity().downgrade();
+        crate::dialogs::modal(id("dialog"), kind.title(), self.editing, cx)
+            .on_close(move |_, cx| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+            })
+            .child(
+                Field::new(id("input-field"), kind.label(), control)
+                    .optional()
+                    .hint(kind.hint())
+                    .error(self.problem.clone()),
+            )
+            .action(
+                Button::primary(id("save"), "Save")
+                    .disabled(!self.savable(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            )
+    }
+}
+
+impl Render for Convention {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (project, kind) = (self.project.clone(), self.kind);
+        let id = |part: &str| ElementId::Name(format!("{}-{part}-{project}", kind.id()).into());
+        let edit = Button::secondary(id("edit"), "Edit")
+            .disabled(self.saved.is_none() || self.waiting)
+            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
+        let saved = self.saved.clone().unwrap_or_default();
+        let field = Field::new(
+            id("field"),
+            kind.label(),
+            value_row(id, &saved, kind.empty(), edit, cx),
+        );
         // The branch format is a field of the page's Branches section, beside the prefix.
         match kind {
             Kind::BranchFormat => field.into_any_element(),

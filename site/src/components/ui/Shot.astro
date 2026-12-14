@@ -1,0 +1,28 @@
+---
+/**
+ * One screenshot of the window, or a crop of one, in the window frame. A crop is never
+ * shown larger than its own pixels, so its text stays sharp.
+ */
+import type { Picture } from '@/data/shots';
+import WindowFrame from './WindowFrame.astro';
+
+interface Props {
+  picture: Picture;
+  alt: string;
+}
+
+const { picture, alt } = Astro.props;
+---
+
+<WindowFrame as="figure" class="mx-auto w-fit max-w-full">
+  <img
+    src={picture.src}
+    alt={alt}
+    width={picture.width}
+    height={picture.height}
+    loading="lazy"
+    decoding="async"
+    class="h-auto w-full rounded-xl"
+    style={`max-width: ${picture.width}px`}
+  />
+</WindowFrame>

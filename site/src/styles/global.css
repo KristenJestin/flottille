@@ -1,0 +1,261 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+@import './window-tokens.css';
+
+@custom-variant dark (&:is(.dark *));
+
+/* ---------------------------------------------------------------------------
+   Design tokens: the only place a colour, a radius, a shadow or a timing is
+   written. Components use them through Tailwind (`bg-surface`, `rounded-xl`,
+   `shadow-window`, `duration-(--motion-panel)`…) and never name a value.
+
+   Both themes are the window's own palettes (crates/flottille-ui/src/theme.rs):
+   light is `Palette::light`, dark is `Palette::base`, generated as `--w-*` in
+   window-tokens.css (`bun run tokens -- <flottille checkout>`). Each colour
+   is one role of the window, named on the right, and takes it one for one.
+   So do the radii, the motion and the body size. The glow, the grid, the
+   shadows and the bezel are the page's own.
+
+   A subtree can be forced to the dark palette with a `.dark` wrapper: that is
+   how the window mock-ups stay dark on a light page. The roles are declared
+   on `.dark` as well as on `:root`, so that each `var(--w-…)` is resolved
+   again inside the wrapper rather than inherited already resolved.
+--------------------------------------------------------------------------- */
+
+:root,
+.dark {
+  --background: var(--w-body); /* body */
+  --surface: var(--w-bg); /* bg */
+  --surface-2: var(--w-card); /* card */
+  --foreground: var(--w-text); /* text */
+  --muted-foreground: var(--w-mute); /* mute */
+  --faint: var(--w-faint); /* faint */
+  --border: var(--w-line); /* line */
+  --border-strong: var(--w-line2); /* line2 */
+
+  --primary: var(--w-acc); /* acc */
+  --primary-foreground: var(--w-on-acc); /* on_acc */
+
+  --run: var(--w-run); /* run */
+  --run-bg: var(--w-run-bg); /* run_bg */
+  --wait: var(--w-wait); /* wait */
+  --wait-bg: var(--w-wait-bg); /* wait_bg */
+  --ok: var(--w-ok); /* ok */
+  --ok-bg: var(--w-ok-bg); /* ok_bg */
+  --fail: var(--w-fail); /* fail */
+  --fail-bg: var(--w-fail-bg); /* fail_bg: fail at 15% over bg in dark */
+}
+
+:root {
+  /* The frame around a screenshot is the window's own body: dark in both themes. */
+  --bezel: #0b0b0b;
+  --glow: rgb(20 20 20 / 5%);
+  --grid-line: rgb(20 20 20 / 5%);
+  --shadow-window-color: rgb(0 0 0 / 15%);
+  --shadow-menu-color: rgb(0 0 0 / 10%);
+
+  color-scheme: light;
+}
+
+.dark {
+  --glow: rgb(236 236 236 / 7%);
+  --grid-line: rgb(255 255 255 / 4%);
+  --shadow-window-color: rgb(0 0 0 / 60%);
+  --shadow-menu-color: rgb(0 0 0 / 40%);
+
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', monospace;
+
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-run: var(--run);
+  --color-run-bg: var(--run-bg);
+  --color-wait: var(--wait);
+  --color-wait-bg: var(--wait-bg);
+  --color-ok: var(--ok);
+  --color-ok-bg: var(--ok-bg);
+  --color-fail: var(--fail);
+  --color-fail-bg: var(--fail-bg);
+  --color-bezel: var(--bezel);
+  --color-glow: var(--glow);
+  --color-grid-line: var(--grid-line);
+
+  --shadow-window: 0 25px 50px -12px var(--shadow-window-color);
+  --shadow-menu:
+    0 20px 25px -5px var(--shadow-menu-color), 0 8px 10px -6px var(--shadow-menu-color);
+}
+
+@theme {
+  /* The type scale. Without a line height of their own, these sizes keep the
+     one they inherit, as the page's prose expects. `ui` is the window's body
+     size (`typography::BODY`). */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-compact: 13px;
+  --text-ui: var(--w-text-body);
+  --text-point: 14.5px;
+  --text-body: 15px;
+  --text-lead: 17px;
+  --text-feature: 2.35rem;
+
+  /* Letter spacing of the mono capitals. */
+  --tracking-mark: 0.08em;
+  --tracking-caps: 0.12em;
+  --tracking-label: 0.16em;
+  --tracking-eyebrow: 0.18em;
+
+  /* The window's radii (`theme::radius`): a pill 5, a row or button 7, a field
+     11, a card 12, the composer 16. The mark's tile is a share of its size. */
+  --radius-sm: var(--w-radius-pill);
+  --radius-md: var(--w-radius-row);
+  --radius-lg: var(--w-radius-field);
+  --radius-xl: var(--w-radius-card);
+  --radius-2xl: var(--w-radius-composer);
+  --radius-mark: 28%;
+
+  /* The window's motion (`motion.rs`): ease-out cubic, a hover 140 ms, an
+     entrance 240 ms rising 6 px, a panel or state swap 280 ms, siblings 70 ms
+     apart. Every `transition-*` utility takes the hover timing unless it says
+     otherwise. */
+  --ease-out-cubic: var(--w-ease-out-cubic);
+  --motion-hover: var(--w-motion-hover);
+  --motion-enter: var(--w-motion-enter);
+  --motion-panel: var(--w-motion-panel);
+  --motion-stagger: var(--w-motion-stagger);
+  --motion-rise: var(--w-motion-rise);
+  --default-transition-duration: var(--motion-hover);
+  --default-transition-timing-function: var(--ease-out-cubic);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    /* Clears the sticky header for every in-page link. */
+    scroll-padding-top: 6rem;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    overflow-x: clip;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklch, var(--color-primary) 30%, transparent);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-muted-foreground) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 0.5rem;
+    height: 0.5rem;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: color-mix(in oklch, var(--color-muted-foreground) 40%, transparent);
+    border-radius: var(--radius-lg);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+
+  /* Inline code inside body copy: the `.rich` paragraphs fed from content.ts. */
+  .rich code {
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-surface-2);
+    padding-inline: 0.32em;
+    padding-block: 0.06em;
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    color: var(--color-foreground);
+  }
+}
+
+/* Reveal on scroll (src/scripts/reveal.ts). Only armed once the `js` class is
+   set, so a reader without scripts sees every section. Outside any layer, as it
+   must win over the utilities' own transitions; it keeps their colour change. */
+.js [data-reveal] {
+  opacity: 0;
+  translate: 0 var(--motion-rise);
+  transition:
+    opacity var(--motion-enter) var(--ease-out-cubic),
+    translate var(--motion-enter) var(--ease-out-cubic),
+    background-color var(--motion-hover) var(--ease-out-cubic);
+}
+.js [data-reveal='in'] {
+  opacity: 1;
+  translate: 0 0;
+}
+
+@utility container-page {
+  margin-inline: auto;
+  width: 100%;
+  max-width: 76rem;
+  padding-inline: 1.5rem;
+}
+
+/* Faint blueprint grid used behind the hero and the install band. */
+@utility bg-grid {
+  background-image:
+    linear-gradient(to right, var(--color-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--color-grid-line) 1px, transparent 1px);
+  background-size: 56px 56px;
+}
+
+/* The grid's fade (only the mask's alpha counts): from the top edge behind the
+   hero, around the middle of the install band. */
+@utility mask-fade-top {
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, black, transparent);
+}
+@utility mask-fade-center {
+  mask-image: radial-gradient(ellipse 65% 75% at 50% 40%, black, transparent);
+}
+
+/* Hairline that fades out at both ends, used as a divider. */
+@utility rule-fade {
+  height: 1px;
+  background: linear-gradient(to right, transparent, var(--color-border-strong), transparent);
+}

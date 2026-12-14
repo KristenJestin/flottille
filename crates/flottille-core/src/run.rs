@@ -49,6 +49,9 @@ pub enum Readiness {
     Ready,
     /// It ended before it was ready.
     Missed,
+    /// It was ready and is down, its process still running: its task's `down` line, or its
+    /// probe failed twice in a row. Ready again once it is.
+    Down,
 }
 
 impl Readiness {
@@ -57,13 +60,19 @@ impl Readiness {
             Readiness::Starting => "starting",
             Readiness::Ready => "ready",
             Readiness::Missed => "missed",
+            Readiness::Down => "down",
         }
     }
 
     pub fn parse(text: &str) -> Option<Readiness> {
-        [Readiness::Starting, Readiness::Ready, Readiness::Missed]
-            .into_iter()
-            .find(|ready| ready.as_str() == text)
+        [
+            Readiness::Starting,
+            Readiness::Ready,
+            Readiness::Missed,
+            Readiness::Down,
+        ]
+        .into_iter()
+        .find(|ready| ready.as_str() == text)
     }
 }
 
@@ -73,7 +82,9 @@ pub enum RunState {
     Running,
     /// Its process ended by itself, with an exit code or by a signal.
     Exited,
-    /// Ended by `run_status` with `action: stop`, or by the call that started it being stopped.
+    /// Ended by `run_status` with `action: stop`, the user, its session ending or its workspace
+    /// removed: who stopped it is kept beside it (`stopped_by`). A call given up never stops its
+    /// run.
     Stopped,
     /// The daemon that ran it stopped, or died.
     Interrupted,

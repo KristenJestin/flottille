@@ -7,8 +7,8 @@
 //! print Jira's REST project with its `versions` (assumed: its page gives no output), `workitem
 //! create --from-json`, whose `additionalAttributes` set a field outside its flags, and JQL's
 //! `fixVersion`. So the versions are read, a work item is created in one, a search filters by one,
-//! and every other write of a version is refused saying so, never done through Jira's REST API
-//! (the sprint's rule, `sprints.rs`: a work item's sprint is refused the same way).
+//! and every other write of a version is refused saying so; only a work item's own fix version
+//! is set, by `edit`, through Jira's REST API (#1067, `tickets.rs` `api_edit`).
 
 use flottille_core::declared::ProjectTracker;
 use flottille_core::project::Project;
@@ -25,14 +25,14 @@ pub(super) const IN_JIRA: &str = "the user does it in Jira, on the project's Rel
 #[derive(Clone)]
 pub(super) struct Version {
     pub project: String,
-    id: String,
+    pub id: String,
     /// As Jira holds it: what is looked up, put in JQL and sent back is this, never its masked
     /// form, which only what is shown uses (`shown`).
     pub name: String,
-    released: bool,
+    pub released: bool,
     /// The day it was released or is due, when it has one.
-    date: Option<String>,
-    archived: bool,
+    pub date: Option<String>,
+    pub archived: bool,
 }
 
 impl Version {
@@ -87,7 +87,7 @@ impl Version {
 }
 
 /// The versions of `project`, from the view `acli` prints of it.
-async fn read(project: &str) -> Result<Vec<Version>, String> {
+pub(super) async fn read(project: &str) -> Result<Vec<Version>, String> {
     let said = acli_run(&["jira", "project", "view", "--key", project, "--json"]).await?;
     let view: Value = serde_json::from_str(&said)
         .map_err(|error| format!("acli jira project view answered what is not JSON: {error}"))?;
@@ -193,8 +193,20 @@ pub(super) async fn listed(project: &Project, state: &str, asked: &TicketsCall) 
 
 /// The version a `create` puts a work item in, found in the project it is made in.
 pub(super) async fn chosen(site: &str, project: &str, named: &str) -> Result<Version, String> {
+    chosen_among(site, project, named)
+        .await
+        .and_then(|found| found)
+}
+
+/// The same, told apart: the outer `Err` is a read that failed (`acli` is down), the inner one a
+/// version the project has not.
+pub(super) async fn chosen_among(
+    site: &str,
+    project: &str,
+    named: &str,
+) -> Result<Result<Version, String>, String> {
     let all = of(site, &[project], "written").await?;
-    find(&all, &[project], named).cloned()
+    Ok(find(&all, &[project], named).cloned())
 }
 
 /// The version `named` says, for a list or a search to filter by: looked for in the project the

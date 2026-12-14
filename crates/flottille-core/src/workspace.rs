@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::project::OnFailure;
+
 /// The name of the project folder as a place: `agent_launch` with `root` names it as a
 /// workspace, so no workspace is made under it (`docs/workspaces.md`, "Main").
 pub const MAIN: &str = "main";
@@ -40,10 +42,36 @@ pub struct Workspace {
     /// The repositories it takes, the root one first, then in dependency order.
     pub repositories: Vec<Worktree>,
     pub steps: Vec<Step>,
+    /// The project's teardown as it was at creation: run, as chosen, when it is removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teardown: Vec<Teardown>,
     /// The ticket it is linked to, as `flottille_core::ticket::Key::text` writes it: `#123` or
     /// `ABC-123` (`docs/tickets.md`).
     #[serde(default)]
     pub ticket: Option<String>,
+}
+
+/// One step of a workspace's teardown, snapshotted from the project's when it was made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Teardown {
+    pub label: String,
+    /// Run when the removal names no steps.
+    pub checked: bool,
+    /// Where it runs, in order: a repository, or the workspace folder when none (`for_each_repository`
+    /// expanded, leaves first).
+    pub places: Vec<Option<String>>,
+    /// The line, a task's as it was then.
+    pub line: String,
+    /// The arguments its task's parameters put after the line, whole words never split.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Why it cannot run: the values it gives its task no longer fit their bounds. It fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub time_limit: u64,
+    pub on_failure: OnFailure,
 }
 
 /// One repository of a workspace and the base its branch starts from.
@@ -62,6 +90,10 @@ pub struct Worktree {
     /// was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_branch: Option<String>,
+    /// The uncommitted work of another machine's repository, a commit on top of the base, laid
+    /// on the worktree as uncommitted changes once it is made (`docs/remote.md`, "What travels").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laid: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,11 +101,6 @@ pub struct Base {
     /// The branch of the base rule that was taken.
     pub branch: String,
     pub remote: String,
-    /// Where the remote led when the workspace was created, credentials taken out: its fetch and
-    /// push URLs, sorted. A push and `forge`'s writes go only where it still leads; empty for a
-    /// workspace created before it was recorded.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub urls: Vec<String>,
     /// `refs/remotes/<remote>/<branch>`, or `refs/heads/<branch>` when it started from the local
     /// branch.
     #[serde(rename = "ref")]
@@ -88,6 +115,30 @@ pub struct Base {
     /// local main`. None when it started from the remote's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// How long reaching the remote took, when the creation did (not `--offline`, a remote there):
+    /// the listing of its branches and the fetch. None for a workspace made before it was timed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<Fetch>,
+}
+
+/// The time spent reaching a repository's remote when its workspace was made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fetch {
+    /// Milliseconds since the Unix epoch.
+    pub started_at: u64,
+    /// From a monotonic clock, in milliseconds.
+    pub duration_ms: u64,
+    pub outcome: FetchOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FetchOutcome {
+    /// The tracking refs are fresh.
+    Fetched,
+    /// The remote could not be listed or fetched, or holds none of the base branches: the base
+    /// is the one the `note` says.
+    Failed,
 }
 
 /// One step of a workspace's preparation.
@@ -109,6 +160,10 @@ pub struct Step {
     pub started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<u64>,
+    /// How long its last run took, in milliseconds from a monotonic clock (the two timestamps
+    /// above are the wall clock's, which can jump): none until it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// What a step does, snapshotted from the setup when the workspace was created.
@@ -131,6 +186,12 @@ pub enum Action {
     /// `time_limit` seconds.
     Run {
         line: String,
+        /// The arguments its task's parameters put after the line, whole words never split.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        /// Why it cannot run: the values it gives its task no longer fit their bounds. It fails.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
         time_limit: u64,
@@ -228,7 +289,9 @@ impl Step {
             Action::Copy { globs } => format!("copy {} in {place}", globs.join(" ")),
             Action::Link { path } => format!("link {path} in {place}"),
             Action::RootEntries { .. } => "link the project folder's entries".into(),
-            Action::Run { line, .. } => format!("{line} (in {place})"),
+            Action::Run { line, args, .. } => {
+                format!("{} (in {place})", crate::params::shown(line, args))
+            }
         }
     }
 }

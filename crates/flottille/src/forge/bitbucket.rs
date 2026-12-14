@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::ending::{Ending, Rerun};
 use super::{
     Branch, Comment, Deletion, Forge, ForgeCall, Gh, MERGE_METHODS, Pull, Reviewer, Seen, after,
-    blocks, commit_hash, masked, method_refused, run,
+    blocks, commit_hash, gh_time, masked, masked_cut, method_refused, run, run_within,
 };
 use crate::daemon::Daemon;
 use crate::mcp::Outcome;
@@ -34,15 +34,52 @@ const DIFFSTAT: usize = 500;
 
 /// `bkt <args>`: whether it succeeded, its output and its errors.
 async fn bkt(args: &[&str]) -> Result<(bool, String, String), Gh> {
-    run(
-        "bkt",
-        &[("NO_COLOR", "1")],
-        // It would print its requests, headers included.
-        &["BKT_HTTP_DEBUG"],
-        args,
-    )
-    .await
+    run("bkt", BKT_SET, BKT_REMOVE, args).await
 }
+
+/// What `bkt` is run with: no colour in what it prints.
+const BKT_SET: &[(&str, &str)] = &[("NO_COLOR", "1")];
+/// What `bkt` is run without: it would print its requests, headers included.
+const BKT_REMOVE: &[&str] = &["BKT_HTTP_DEBUG"];
+
+/// What `bkt pr merge` came to.
+enum Merging {
+    Merged,
+    /// It answered an error: what it said, masked.
+    Refused(String),
+    /// It did not answer in time, which says nothing of what the server did.
+    Slow,
+    /// It could not run.
+    Failed(String),
+}
+
+/// `bkt pr merge`, with a call that outlasts the time of the forge's calls told from one the
+/// server refused.
+async fn merging(args: &[&str]) -> Merging {
+    match run_within("bkt", gh_time(), BKT_SET, BKT_REMOVE, args).await {
+        Ok(Some((true, ..))) => Merging::Merged,
+        Ok(Some((false, stdout, stderr))) => {
+            // The whole message, as the server's reason may take several lines, and what it says
+            // on its output when it says nothing on its errors.
+            let said = if stderr.trim().is_empty() {
+                &stdout
+            } else {
+                &stderr
+            };
+            let said = masked(said.trim())
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            Merging::Refused(said.chars().take(MERGE_SAID).collect())
+        }
+        Ok(None) => Merging::Slow,
+        Err(Gh::Missing) => Merging::Failed(missing()),
+        Err(Gh::Failed(why)) => Merging::Failed(format!("bkt pr merge: {why}")),
+    }
+}
+
+/// How much of what a refused `bkt pr merge` said is kept.
+const MERGE_SAID: usize = 600;
 
 /// `bkt <args>`'s output, or a sentence saying why there is none, masked.
 pub(super) async fn text(args: &[&str]) -> Result<String, String> {
@@ -51,10 +88,7 @@ pub(super) async fn text(args: &[&str]) -> Result<String, String> {
         Ok((true, stdout, _)) => Ok(masked(&stdout)),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "bkt {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("bkt {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err(missing()),
         Err(Gh::Failed(why)) => Err(format!("bkt {shown}: {why}")),
@@ -94,7 +128,10 @@ impl Contexts {
     /// missing or has none.
     pub(super) async fn of(&mut self, forge: &Forge) -> Result<String, String> {
         if self.0.is_none() {
-            self.0 = Some(list().await);
+            self.0 = Some(list().await.map_err(|error| match error == missing() {
+                true => error,
+                false => super::unchecked("bkt", &error, false),
+            }));
         }
         let all = self.0.as_ref().unwrap().as_ref().map_err(Clone::clone)?;
         let Forge::Bitbucket { host, .. } = forge else {
@@ -106,6 +143,10 @@ impl Contexts {
             .filter(on_host)
             .find(|context| context.active)
             .or_else(|| all.iter().find(on_host));
+        // A failure through it is Atlassian's to say only on Cloud (`incidents`).
+        if let Some(context) = found {
+            crate::incidents::bitbucket_context(&context.name, host);
+        }
         found.map(|context| context.name.clone()).ok_or_else(|| {
             format!(
                 "bkt has no context for {host}: sign in with `bkt auth login https://{host}`, \
@@ -128,6 +169,25 @@ pub(crate) async fn has_context(host: &str) -> Result<bool, String> {
     Ok(list().await?.iter().any(|context| on_host(context, host)))
 }
 
+/// Whether `bkt context list --json`'s answer names a context on `host` (`sign_in`).
+pub(crate) fn lists_host(listed: &Value, host: &str) -> bool {
+    listed["contexts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|context| context["host"].as_str())
+        .any(|named| {
+            on_host(
+                &Context {
+                    name: String::new(),
+                    host: named.to_owned(),
+                    active: false,
+                },
+                host,
+            )
+        })
+}
+
 /// A host key without its port, lowercase.
 fn hostname(key: &str) -> String {
     key.split(':').next().unwrap_or(key).to_ascii_lowercase()
@@ -135,12 +195,8 @@ fn hostname(key: &str) -> String {
 
 /// `bkt context list --json`: names, hosts and defaults, no secret.
 async fn list() -> Result<Vec<Context>, String> {
-    let listed = json(&["context", "list", "--json"])
-        .await
-        .map_err(|error| match error == missing() {
-            true => error,
-            false => format!("{error}: run `bkt auth login <url>` to sign in"),
-        })?;
+    // A failure of the listing says nothing of who is signed in: never advice to sign in.
+    let listed = json(&["context", "list", "--json"]).await?;
     Ok(listed["contexts"]
         .as_array()
         .into_iter()
@@ -549,14 +605,16 @@ async fn detailed_with(
                 cloud_values(context, &comments_path, COMMENTS)
             );
             let page = page?;
-            let (comments, _) = comments?;
+            let (values, cut) = comments?;
             let closing = cloud_closing(found.state, &page);
-            Ok::<_, String>((cloud_reviewers(&page), cloud_comments(&comments), closing))
+            let comments = named_mentions(context, cloud_comments(&values)).await;
+            let threads = super::threads::cloud(&values, &comments);
+            Ok::<_, String>((cloud_reviewers(&page), comments, closing, (threads, cut)))
         } else {
             let Forge::Bitbucket { owner, name, .. } = forge else {
                 unreachable!()
             };
-            let activities = dc_values(
+            let (activities, cut) = dc_values_cut(
                 context,
                 &format!(
                     "/rest/api/1.0/projects/{owner}/repos/{name}/pull-requests/{id}/activities"
@@ -566,7 +624,9 @@ async fn detailed_with(
             )
             .await?;
             let closing = dc_closing(found.state, &activities);
-            Ok((found.reviewers.clone(), dc_comments(&activities), closing))
+            let comments = dc_comments(&activities);
+            let threads = super::threads::data_center(&activities, &comments);
+            Ok((found.reviewers.clone(), comments, closing, (threads, cut)))
         }
     };
     let (statuses, mergeable, people) = futures::join!(
@@ -582,10 +642,10 @@ async fn detailed_with(
         }
         _ => None,
     };
-    let (reviewers, comments, closing) = people?;
+    let (reviewers, comments, closing, threads) = people?;
     let jobs = checks_of_statuses(&statuses)
         .iter()
-        .filter(|check| check.state == "failing")
+        .filter(|check| matches!(check.state.as_str(), "failing" | "stopped"))
         .map(super::Job::of)
         .collect();
     let pull = Pull {
@@ -595,6 +655,7 @@ async fn detailed_with(
         head: found.branch,
         head_commit: found.head_commit,
         base: found.base,
+        cross: !found.own,
         url: found.url,
         description: found.description,
         mergeable,
@@ -608,6 +669,7 @@ async fn detailed_with(
         ci: None,
         closing,
         ended: None,
+        threads: Some(Ok(threads)),
     };
     Ok((pull, statuses))
 }
@@ -633,6 +695,7 @@ fn cheap(forge: &Forge, path: &str, found: Listed) -> crate::items::Fetched {
         head: found.branch,
         head_commit: found.head_commit,
         base: found.base,
+        cross: !found.own,
         url: found.url,
         description: found.description,
         mergeable: None,
@@ -646,6 +709,7 @@ fn cheap(forge: &Forge, path: &str, found: Listed) -> crate::items::Fetched {
         ci: None,
         closing: None,
         ended: None,
+        threads: None,
     };
     let mut fetched = super::fetched_pull(path, "bitbucket", &pull, false);
     if !cloud(forge) {
@@ -781,7 +845,7 @@ fn listed_of(item: &flottille_core::item::Item) -> Option<Listed> {
         base: text("base"),
         url: item.url.clone().unwrap_or_default(),
         description: text("description"),
-        own: true,
+        own: item.details["cross"] != true,
         updated: item
             .updated_at
             .as_deref()
@@ -884,7 +948,7 @@ fn checks_of_statuses(statuses: &[Value]) -> Vec<flottille_core::item::Check> {
                     .as_str()
                     .filter(|link| !link.is_empty())
                     .map(masked),
-                outcome: (state == "failing")
+                outcome: matches!(state, "failing" | "stopped")
                     .then(|| status["state"].as_str().map(str::to_ascii_lowercase))
                     .flatten(),
             }
@@ -925,14 +989,34 @@ async fn statuses_of(forge: &Forge, context: &str, id: &str) -> Result<Vec<Value
             ));
         }
     };
-    if statuses
+    let statuses = if statuses
         .iter()
         .any(|s| build_of(forge, s["url"].as_str()).is_some())
         && let Some(pipelines) = recent_pipelines(forge, context).await
     {
-        return Ok(counted(forge, statuses, &pipelines));
-    }
-    Ok(statuses)
+        counted(forge, statuses, &pipelines)
+    } else {
+        statuses
+    };
+    Ok(latest(forge, statuses))
+}
+
+/// Each check of the head once, its latest status (`super::latest`, by when it was made): another
+/// CI that posts a status per run of the same check. A pipeline's step is a check of that build
+/// alone: `counted` already keeps the latest build of each pipeline, and two pipelines that both
+/// count (a branch's and a pull request's, two destinations) are two checks.
+fn latest(forge: &Forge, statuses: Vec<Value>) -> Vec<Value> {
+    let check = |status: &Value| {
+        let build = build_of(forge, status["url"].as_str());
+        // By its key, which Bitbucket keeps one status of: two jobs showing one name are two checks.
+        let key = status["key"].as_str().or(status["name"].as_str());
+        format!("{}\0{build:?}", key.unwrap_or("check"))
+    };
+    let made = |status: &Value| match &status["created_on"] {
+        Value::String(at) => crate::session_read::form(at),
+        _ => status["dateAdded"].as_u64(),
+    };
+    super::latest(statuses, check, made)
 }
 
 /// The newest 50 pipelines of a Cloud repository, as the API gives them; none on Data Center and
@@ -957,6 +1041,30 @@ struct Pipeline {
     target: String,
     destination: String,
     pattern: String,
+}
+
+/// How a pipeline ended, in the word of a commit status, when it ended or stopped: its result when
+/// `COMPLETED`, `STOPPED` while it is `IN_PROGRESS` in the stage `STOPPING`. None for one that
+/// runs (a `PAUSED` or `HALTED` stage waits: it is not over) and for a result no status word says
+/// (`EXPIRED`).
+///
+/// `HALTED` is resumable (Bitbucket's API: the `pipeline:write` scope can "resume halted
+/// pipelines"; its pipeline `status` filter lists it beside `PAUSED`), so it stays pending and
+/// blocks. `STOPPING` is assumed to end `STOPPED`: it is not in Bitbucket's published API schema,
+/// which lists the stages `RUNNING` and `PAUSED` only.
+fn ended_of(pipeline: &Value) -> Option<&'static str> {
+    let state = &pipeline["state"];
+    match (state["name"].as_str(), state["stage"]["name"].as_str()) {
+        (Some("COMPLETED"), _) => match state["result"]["name"].as_str() {
+            Some("SUCCESSFUL") => Some("SUCCESSFUL"),
+            Some("FAILED") => Some("FAILED"),
+            Some("ERROR") => Some("ERROR"),
+            Some("STOPPED") => Some("STOPPED"),
+            _ => None,
+        },
+        (Some("IN_PROGRESS"), Some("STOPPING")) => Some("STOPPED"),
+        _ => None,
+    }
 }
 
 fn pipeline_of(pipeline: &Value) -> Pipeline {
@@ -994,48 +1102,79 @@ fn pipeline_of(pipeline: &Value) -> Pipeline {
 /// pattern, and with two (two destinations) it is not known which it ran for, so it replaces
 /// none and the failed one still counts.
 fn counted(forge: &Forge, statuses: Vec<Value>, pipelines: &[Value]) -> Vec<Value> {
-    let known: Vec<Option<(u64, Pipeline)>> = statuses
+    let known: Vec<Option<(u64, Pipeline, Option<&'static str>)>> = statuses
         .iter()
         .map(|status| {
             let build = build_of(forge, status["url"].as_str())?;
             let found = pipelines
                 .iter()
                 .find(|p| p["build_number"].as_u64() == Some(build))?;
-            Some((build, pipeline_of(found)))
+            Some((build, pipeline_of(found), ended_of(found)))
         })
         .collect();
     let own = |pattern: &str| {
         let destinations: std::collections::HashSet<&str> = known
             .iter()
             .flatten()
-            .filter(|(_, p)| p.target == "pull request" && p.pattern == pattern)
-            .map(|(_, p)| p.destination.as_str())
+            .filter(|(_, p, _)| p.target == "pull request" && p.pattern == pattern)
+            .map(|(_, p, _)| p.destination.as_str())
             .collect();
         (destinations.len() == 1).then(|| destinations.into_iter().next().unwrap().to_owned())
     };
-    let keyed: Vec<Option<(u64, Pipeline)>> = known
+    let keyed: Vec<Option<(u64, Pipeline, Option<&'static str>)>> = known
         .iter()
         .map(|known| {
-            let (build, mut pipeline) = known.clone()?;
+            let (build, mut pipeline, ended) = known.clone()?;
             if pipeline.target == "pull request rerun"
                 && let Some(destination) = own(&pipeline.pattern)
             {
                 pipeline.target = "pull request".to_owned();
                 pipeline.destination = destination;
             }
-            Some((build, pipeline))
+            Some((build, pipeline, ended))
         })
         .collect();
+    // A stop is not a verdict, but a failed step of a stopped build is: a build the user stopped,
+    // none of whose statuses failed, does not take the place of the latest build of its pipeline
+    // while another one, which ran to its end or still runs, has statuses on the head. A stopped
+    // build counts as the latest when it is the only one, or when one of its steps failed.
+    let failed: std::collections::HashSet<u64> = statuses
+        .iter()
+        .zip(&keyed)
+        .filter(|(status, _)| check_of(status).1 == "failing")
+        .filter_map(|(_, keyed)| keyed.as_ref().map(|(build, _, _)| *build))
+        .collect();
     let mut latest: std::collections::HashMap<&Pipeline, u64> = Default::default();
-    for (build, pipeline) in keyed.iter().flatten() {
-        let newest = latest.entry(pipeline).or_default();
+    let mut stopped: std::collections::HashMap<&Pipeline, u64> = Default::default();
+    for (build, pipeline, ended) in keyed.iter().flatten() {
+        let map = if *ended == Some("STOPPED") && !failed.contains(build) {
+            &mut stopped
+        } else {
+            &mut latest
+        };
+        let newest = map.entry(pipeline).or_default();
         *newest = (*newest).max(*build);
     }
     statuses
-        .iter()
+        .into_iter()
         .zip(&keyed)
-        .filter(|(_, keyed)| keyed.as_ref().is_none_or(|(build, p)| latest[p] == *build))
-        .map(|(status, _)| status.clone())
+        .filter_map(|(mut status, keyed)| {
+            let Some((build, pipeline, ended)) = keyed else {
+                return Some(status);
+            };
+            let counted = latest.get(pipeline).or(stopped.get(pipeline));
+            if counted != Some(build) {
+                return None;
+            }
+            // A status left at `INPROGRESS` by a build that ended or stopped: the pipeline's word
+            // is the truth (Bitbucket does not always settle its steps' statuses).
+            if let Some(word) = ended
+                && check_of(&status).1 == "pending"
+            {
+                status["state"] = json!(word);
+            }
+            Some(status)
+        })
         .collect()
 }
 
@@ -1091,12 +1230,13 @@ fn strategy(forge: &Forge, method: &str) -> Option<&'static str> {
 /// The methods the repository allows its pull request `id` to be merged by: Cloud says them on
 /// the pull request's destination branch, Data Center in the repository's pull request settings.
 /// Then the strategies it allows that no method reaches (`ff`, `squash-ff-only`, `fast_forward`…),
-/// as it names them.
+/// as it names them. None when the repository does not say its strategies (the field is absent or
+/// empty, and a shape that is assumed is not taken for "none allowed").
 async fn allowed(
     forge: &Forge,
     context: &str,
     id: &str,
-) -> Result<(Vec<&'static str>, Vec<String>), String> {
+) -> Result<Option<(Vec<&'static str>, Vec<String>)>, String> {
     let Forge::Bitbucket { owner, name, .. } = forge else {
         unreachable!()
     };
@@ -1119,6 +1259,9 @@ async fn allowed(
             .filter_map(|s| s["id"].as_str().map(str::to_owned))
             .collect()
     };
+    if strategies.is_empty() {
+        return Ok(None);
+    }
     let reached = |strategy: &String| {
         MERGE_METHODS
             .into_iter()
@@ -1129,7 +1272,7 @@ async fn allowed(
         .into_iter()
         .filter(|method| strategy(forge, method).is_some_and(|s| strategies.iter().any(|t| t == s)))
         .collect();
-    Ok((methods, others))
+    Ok(Some((methods, others)))
 }
 
 /// The path of a Cloud repository, for `bkt api`.
@@ -1305,7 +1448,7 @@ fn decision(reviewers: &[Reviewer]) -> Option<&'static str> {
 }
 
 /// A commit status of `bkt pr checks --json` (`statuses`): `SUCCESSFUL`, `FAILED`, `INPROGRESS`
-/// or `STOPPED`.
+/// or `STOPPED`, which is `stopped`: a stop is neither a failure nor a check that runs.
 fn check_of(status: &Value) -> (String, &'static str) {
     let name = status["name"]
         .as_str()
@@ -1318,7 +1461,8 @@ fn check_of(status: &Value) -> (String, &'static str) {
         .as_deref()
     {
         Some("SUCCESSFUL" | "SUCCESS") => "passing",
-        Some("FAILED" | "FAILURE" | "ERROR" | "STOPPED" | "CANCELLED") => "failing",
+        Some("STOPPED") => "stopped",
+        Some("FAILED" | "FAILURE" | "ERROR" | "CANCELLED") => "failing",
         _ => "pending",
     };
     (masked(name), state)
@@ -1364,6 +1508,75 @@ fn cloud_comments(comments: &[Value]) -> Vec<Comment> {
             recorded: false,
         })
         .collect()
+}
+
+/// How many accounts one pull request's mentions are looked up for; the others read as someone.
+const MENTIONED: usize = 30;
+
+/// The account ids a Cloud text mentions: Cloud writes a mention as `@{<account id>}`.
+fn mentioned_in(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("@{") {
+        let after = &rest[at + 2..];
+        let Some(end) = after.find('}') else { break };
+        found.push(&after[..end]);
+        rest = &after[end + 1..];
+    }
+    found
+}
+
+/// A Cloud comment's mentions written as the names of the accounts (`@Ada Lovelace`), as a person
+/// reads them: each account is asked of Cloud once (`GET /users/<account id>`), and one it does
+/// not give, or whose id is no account id, reads as `@someone`. Never an id in the text.
+async fn named_mentions(context: &str, mut comments: Vec<Comment>) -> Vec<Comment> {
+    let mut ids: Vec<String> = Vec::new();
+    for comment in &comments {
+        for id in mentioned_in(&comment.body) {
+            if !ids.iter().any(|known| known == id) && ids.len() < MENTIONED {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+    if ids.is_empty() {
+        return comments;
+    }
+    let asked = ids.iter().map(|id| async move {
+        // The id goes into a path: an account id is letters, digits, `:`, `-` and `_`.
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ":-_".contains(c))
+        {
+            return None;
+        }
+        let user = json(&["api", &format!("/users/{id}"), "--context", context])
+            .await
+            .ok()?;
+        let name = user["display_name"].as_str()?.trim();
+        (!name.is_empty()).then(|| masked(name).replace(['\n', '\r'], " "))
+    });
+    let names = futures::future::join_all(asked).await;
+    for comment in &mut comments {
+        let mut said = String::with_capacity(comment.body.len());
+        let mut rest = comment.body.as_str();
+        while let Some(at) = rest.find("@{") {
+            let after = &rest[at + 2..];
+            let Some(end) = after.find('}') else { break };
+            let name = ids
+                .iter()
+                .position(|id| id == &after[..end])
+                .and_then(|at| names[at].as_deref())
+                .unwrap_or("someone");
+            said.push_str(&rest[..at]);
+            said.push('@');
+            said.push_str(name);
+            rest = &after[end + 1..];
+        }
+        said.push_str(rest);
+        comment.body = said;
+    }
+    comments
 }
 
 /// A comment's number, as Bitbucket gives it, to tell it from another of the same words.
@@ -1430,6 +1643,51 @@ fn dc_closing(state: &str, activities: &[Value]) -> Option<Comment> {
             id: id_of(&a["comment"]["id"]),
             recorded: false,
         })
+}
+
+/// What the pull request `id` says of who closed, merged or reopened it, as the events of the
+/// history `who` reads (`event`, `at` in milliseconds, `actor.login`), oldest first. Cloud's page
+/// names who closed the pull request (`closed_by`, which `cloud_closing` reads too) and when it
+/// was last updated; Data Center's activities say `MERGED`, `DECLINED` and `REOPENED` with their
+/// user and time. What neither says is not here.
+pub(crate) async fn history(forge: &Forge, id: &str) -> Result<Vec<Value>, String> {
+    let context = Contexts::default().of(forge).await?;
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!()
+    };
+    let event = |event: &str, at: Option<u64>, login: String| json!({"event": event, "at": at, "actor": {"login": login, "type": "User"}});
+    if cloud(forge) {
+        let page = json(&["api", &cloud_page(forge, id), "--context", &context]).await?;
+        let closed = match page["state"].as_str() {
+            Some("MERGED") => "merged",
+            Some("DECLINED") => "closed",
+            _ => return Ok(Vec::new()),
+        };
+        if !page["closed_by"].is_object() {
+            return Ok(Vec::new());
+        }
+        let login = person(&page["closed_by"], &["display_name", "nickname"]);
+        let at = page["updated_on"]
+            .as_str()
+            .and_then(crate::session_read::form);
+        return Ok(vec![event(closed, at, login)]);
+    }
+    let path = format!("/rest/api/1.0/projects/{owner}/repos/{name}/pull-requests/{id}/activities");
+    let activities = dc_values(&context, &path, COMMENTS, &[]).await?;
+    Ok(activities
+        .iter()
+        .rev()
+        .filter_map(|activity| {
+            let named = match activity["action"].as_str()? {
+                "MERGED" => "merged",
+                "DECLINED" => "closed",
+                "REOPENED" => "reopened",
+                _ => return None,
+            };
+            let login = person(&activity["user"], &["displayName", "name"]);
+            Some(event(named, activity["createdDate"].as_u64(), login))
+        })
+        .collect())
 }
 
 /// The comments among a Data Center pull request's activities, replies after what they answer.
@@ -1548,6 +1806,57 @@ pub(super) async fn branch_exists(forge: &Forge, name: &str) -> Result<(), Strin
     json(&["api", &path, "--context", &context])
         .await
         .map(|_| ())
+}
+
+/// The path of a Data Center repository, for `bkt api`.
+fn dc_repository(forge: &Forge) -> String {
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!()
+    };
+    format!("/rest/api/1.0/projects/{owner}/repos/{name}")
+}
+
+/// Whether a Data Center repository has the branch `name`, among those the server lists as holding
+/// that text. A listing that fails, or is cut before the branch is seen, says nothing.
+pub(super) async fn dc_has_branch(forge: &Forge, name: &str) -> Result<bool, String> {
+    let context = Contexts::default().of(forge).await?;
+    let path = format!("{}/branches", dc_repository(forge));
+    let filter = format!("filterText={name}");
+    let (listed, cut) = dc_values_cut(&context, &path, ALL, &[&filter]).await?;
+    let found = listed.iter().any(|branch| branch["displayId"] == name);
+    match cut && !found {
+        true => Err(format!(
+            "{} lists too many branches to say whether it has {}",
+            forge.slug(),
+            masked(name)
+        )),
+        false => Ok(found),
+    }
+}
+
+/// The default branch of a repository, Cloud's `mainbranch` or Data Center's; none when it could
+/// not be read.
+pub(super) async fn default_branch(forge: &Forge) -> Option<String> {
+    let context = Contexts::default().of(forge).await.ok()?;
+    let (path, name) = match cloud(forge) {
+        true => (cloud_repository(forge), "/mainbranch/name"),
+        false => (
+            format!("{}/default-branch", dc_repository(forge)),
+            "/displayId",
+        ),
+    };
+    let said = json(&["api", &path, "--context", &context]).await.ok()?;
+    said.pointer(name)?.as_str().map(str::to_owned)
+}
+
+/// The base of the merged pull request of `branch`, from the repository itself.
+pub(super) async fn merged_into(forge: &Forge, branch: &str) -> Result<Option<String>, String> {
+    let context = Contexts::default().of(forge).await?;
+    Ok(pulls(forge, &context, "MERGED")
+        .await?
+        .into_iter()
+        .find(|pull| pull.own && pull.branch == branch)
+        .map(|pull| pull.base))
 }
 
 /// `forge` `create`, `merge` and `checks` for a Bitbucket repository, once the gate let it
@@ -1674,7 +1983,11 @@ pub(super) async fn write(
                 ));
             };
             let number = pull.id.to_string();
-            if asked.waive.is_none() {
+            // Bitbucket has no bypass of its own: an exception lifts Flottille's refusal for the
+            // pull request it is for, and the forge's merge checks still answer.
+            let held = asked.excepted.covers(path, branch, pull.id);
+            let reading = asked.excepted.reads();
+            if asked.waive.is_none() || held || reading {
                 let checks = match checks_of(forge, context, &number).await {
                     Ok(checks) => checks,
                     Err(why) => return Outcome::Failed(why),
@@ -1695,7 +2008,38 @@ pub(super) async fn write(
                     }
                     _ => None,
                 };
-                if let Some(blocks) = blocks(&checks, decision(&reviewers), starting.as_deref()) {
+                let blocked = blocks(&checks, decision(&reviewers), starting.as_deref());
+                if reading {
+                    return super::MergeRead {
+                        repository: path.to_owned(),
+                        slug: slug.to_string(),
+                        branch: branch.to_owned(),
+                        base: base.to_owned(),
+                        number: pull.id,
+                        head: pull.head_commit.clone(),
+                        blocks: blocked,
+                        bypass: false,
+                    }
+                    .said();
+                }
+                let covered = held
+                    && asked
+                        .excepted
+                        .as_read(pull.head_commit.as_deref(), blocked.as_deref());
+                if let Some(blocks) = &blocked
+                    && held
+                    && !covered
+                    && asked.waive.is_none()
+                {
+                    let slug = slug.to_string();
+                    return Outcome::Refused(
+                        asked.excepted.changed(&number, branch, &slug, blocks),
+                    );
+                }
+                if let Some(blocks) = blocked
+                    && !covered
+                    && asked.waive.is_none()
+                {
                     return Outcome::Refused(format!(
                         "refused: the pull request #{number} of {branch} in {slug} is not \
                          merged: {blocks}; wait for its checks, or have it waived by the user \
@@ -1714,20 +2058,59 @@ pub(super) async fn write(
                 flags.extend(["--message", message.as_str()]);
             }
             let args = command(forge, context, &["pr", "merge", &number], &flags);
-            match text(&args).await {
-                Ok(_) => Outcome::Done(format!(
-                    "The pull request #{number} of {branch} was merged by {method} into {base} \
-                     in {slug}{}.",
-                    kept.said(branch)
-                )),
-                // Refused by the server: when the repository forbids the method, say which ones
-                // it allows.
-                Err(why) => match allowed(forge, context, &number).await {
-                    Ok((allowed, others)) if !allowed.contains(&method) => {
-                        method_refused(&slug, method, &allowed, &others)
+            let merged = |daemon: &Daemon| {
+                let on = (project, "bitbucket", path, number.as_str());
+                crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
+            };
+            match merging(&args).await {
+                Merging::Merged => {
+                    merged(daemon);
+                    Outcome::Done(format!(
+                        "The pull request #{number} of {branch} was merged by {method} into \
+                         {base} in {slug}{}.",
+                        kept.said(branch)
+                    ))
+                }
+                Merging::Failed(why) => Outcome::Failed(why),
+                // It may have gone through: the page of the pull request tells before anything
+                // else is said.
+                Merging::Slow => {
+                    let slow = format!("the merge did not answer within {} s", gh_time().as_secs());
+                    let check = "it may have happened; check the pull request";
+                    match page_now(forge, pull.id).await {
+                        Ok(("merged", _)) => {
+                            merged(daemon);
+                            Outcome::Done(format!(
+                                "The pull request #{number} of {branch} was merged into {base} \
+                                 in {slug}: {slow}, and its page, read back, says merged."
+                            ))
+                        }
+                        Ok((state, _)) => Outcome::Failed(format!(
+                            "{slow}: {check}; its page, read back, says the pull request \
+                             #{number} is still {state}, so it was not merged (yet)"
+                        )),
+                        Err(why) => Outcome::Failed(format!(
+                            "{slow}: {check}; the pull request #{number} could not be read \
+                             back to tell whether it merged ({why})"
+                        )),
                     }
-                    _ => Outcome::Failed(why),
-                },
+                }
+                // Refused by the server: what it said comes first, then Flottille's reading of
+                // it, from the methods the repository allows.
+                Merging::Refused(said) => {
+                    let said = format!("bkt pr merge failed: {said}");
+                    match allowed(forge, context, &number).await {
+                        Ok(Some((allowed, others))) if !allowed.contains(&method) => {
+                            let reading = method_refused(&slug, method, &allowed, &others);
+                            Outcome::Refused(format!("refused: {said}; {reading}"))
+                        }
+                        Ok(Some(_)) => Outcome::Failed(said),
+                        _ => Outcome::Failed(format!(
+                            "{said}; which merge methods the repository allows could not be \
+                             read"
+                        )),
+                    }
+                }
             }
         }
         "checks" => {
@@ -1756,15 +2139,19 @@ pub(super) async fn write(
                 ));
             };
             let number = last["build_number"].as_u64().unwrap_or(0);
-            if !matches!(
-                last["state"]["result"]["name"].as_str(),
-                Some("FAILED" | "ERROR")
-            ) {
-                return Outcome::Refused(format!(
-                    "refused: the last pipeline of {branch} in {slug} (#{number}) did not fail: \
-                     there is nothing to re-run"
-                ));
-            }
+            // A stopped pipeline is run again too: nothing of it counts, and a lone one is what
+            // refuses the merge.
+            // As `counted` reads it, so that what the merge refusal calls stopped can be run again.
+            let ended = match ended_of(last) {
+                Some("FAILED" | "ERROR") => "failed",
+                Some("STOPPED") => "was stopped",
+                _ => {
+                    return Outcome::Refused(format!(
+                        "refused: the last pipeline of {branch} in {slug} (#{number}) neither \
+                         failed nor was stopped: there is nothing to re-run"
+                    ));
+                }
+            };
             // A pull request's pipeline is started again by its own selector.
             let pattern = last["target"]["selector"]["pattern"]
                 .as_str()
@@ -1781,7 +2168,7 @@ pub(super) async fn write(
             match text(&command(forge, context, &["pipeline", "run"], &flags)).await {
                 Ok(_) => Outcome::Done(format!(
                     "The pipeline of {branch} was started again in {slug}, after #{number} \
-                     failed."
+                     {ended}."
                 )),
                 Err(why) => Outcome::Failed(why),
             }

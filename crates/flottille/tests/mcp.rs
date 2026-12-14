@@ -2,7 +2,7 @@
 //! daemon gave a fake agent's session (`crates/flottille-fake-agent`), with throwaway
 //! repositories and temporary XDG folders. No real agent ever runs here.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::claude_drops::dropped;
 use common::mcp::{Answer, Mcp, post, server_of};
 use flottille_core::store::Store;
 use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion, SubscriptionFilter};
@@ -259,6 +260,7 @@ fn a_session_sees_only_its_tools() {
             "commands",
             "setup",
             "project",
+            "routine",
             "wake",
             "report",
             "ask",
@@ -326,6 +328,40 @@ fn tools_list_is_in_the_same_order_every_time_and_every_entry_carries_title_anno
     assert_eq!(hints("run_status"), (false, true));
 }
 
+#[test]
+fn every_tool_a_lead_or_a_worker_is_listed_is_one_a_claude_client_offers() {
+    let user = User::with_fake_agent();
+    project(&user);
+    workspace(&user);
+    // A tracked project: the forge's and the tracker's tools are listed too.
+    track(&user, true);
+    // The two things that change what is listed while the daemon runs: the developer mode adds
+    // actions to `services`, an entry of the vault gives the `vault` tool.
+    let on = user.run(&["developer", "on"]);
+    assert!(on.status.success(), "{on:?}");
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": "an-invented-secret"}),
+    )
+    .unwrap();
+    for role in ["lead", "worker"] {
+        let (_, url, authorization) = agent(&user, json!({"workspace": "w", "role": role}));
+        let tools = Mcp::initialize(&url, &authorization).tools();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for name in ["agent_launch", "services", "vault"] {
+            assert!(names.contains(&name), "{role}: {name}: {names:?}");
+        }
+        let services = tools.iter().find(|t| t["name"] == "services").unwrap();
+        let actions = &services["inputSchema"]["properties"]["action"]["enum"];
+        assert!(
+            actions.as_array().unwrap().contains(&json!("report")),
+            "{role}: {actions}"
+        );
+        let dropped = dropped(&tools);
+        assert!(dropped.is_empty(), "{role}: {dropped:#?}");
+    }
+}
+
 // Protocol revisions.
 
 #[test]
@@ -378,7 +414,7 @@ fn a_2026_07_28_client_with_server_discover_lists_and_calls_the_tools() {
     let (_, url, authorization) = agent(&user, json!({}));
 
     let mcp = Mcp::discover(&url, &authorization);
-    assert_eq!(mcp.names().len(), 28);
+    assert_eq!(mcp.names().len(), 29);
     assert!(ok(mcp.call("fs_list", json!({"path": "."}))).contains("README.md"));
 
     let meta = json!({
@@ -418,6 +454,114 @@ fn a_2026_07_28_client_with_server_discover_lists_and_calls_the_tools() {
 }
 
 // Files.
+
+#[test]
+fn a_rarely_used_family_reads_its_guidance_on_demand() {
+    let user = User::with_fake_agent();
+    let (mcp, _) = session(&user);
+
+    // Listed short: what it is, an example and where its guide is; the arguments by name and
+    // type, their sentences in the guide.
+    let tools = mcp.tools();
+    let services = tools.iter().find(|t| t["name"] == "services").unwrap();
+    let description = services["description"].as_str().unwrap();
+    assert!(
+        description.contains("{\"action\": \"guide\"}"),
+        "{description}"
+    );
+    assert!(
+        description.contains("{\"action\": \"start\""),
+        "{description}"
+    );
+    let properties = &services["inputSchema"]["properties"];
+    assert!(
+        properties["ask_before_running"]["description"].is_null(),
+        "{properties}"
+    );
+    assert_eq!(properties["ask_before_running"]["type"], "boolean");
+    let actions = properties["action"]["enum"].as_array().unwrap();
+    assert!(actions.contains(&json!("guide")), "{actions:?}");
+
+    // The first call works and brings the guide whole: the description and each argument's.
+    let (first, guide) = mcp.call_with_guide("services", json!({"action": "list"}));
+    assert!(!first.error, "{}", first.text);
+    let guide = guide.expect("the first call brings the guide");
+    for said in [
+        "stop is always held for the user",
+        "ask_before_running: add, edit: held for approval each time an agent starts it",
+    ] {
+        assert!(guide.contains(said), "{said}: {guide}");
+    }
+    let (again, guide) = mcp.call_with_guide("services", json!({"action": "list"}));
+    assert!(!again.error, "{}", again.text);
+    assert_eq!(again.text, first.text);
+    assert_eq!(guide, None, "given once");
+
+    // Asked for: the guide is the answer, judged by nobody, and the next call works without it.
+    let (asked, guide) = mcp.call_with_guide("setup", json!({"action": "guide"}));
+    assert!(!asked.error, "{}", asked.text);
+    assert_eq!(guide, None);
+    assert!(asked.text.contains("for_each_repository"), "{}", asked.text);
+    assert!(
+        asked.text.contains("to: move: its new number."),
+        "{}",
+        asked.text
+    );
+    let (listed, guide) = mcp.call_with_guide("setup", json!({"action": "list"}));
+    assert!(!listed.error, "{}", listed.text);
+    assert_eq!(guide, None, "already read");
+}
+
+#[test]
+fn a_launch_lists_its_rules_and_reads_its_arguments_on_demand() {
+    let user = User::with_fake_agent();
+    let (mcp, _) = session(&user);
+
+    // Listed short: the kinds, the example and the rules a first call needs; no argument's
+    // sentence, its guide coming with the first call.
+    let tools = mcp.tools();
+    let launch = tools.iter().find(|t| t["name"] == "agent_launch").unwrap();
+    let description = launch["description"].as_str().unwrap();
+    for said in [
+        "{\"kind\": \"child\"",
+        "a copy of your place with your uncommitted changes",
+        "held for the user",
+        "the repository's convention",
+    ] {
+        assert!(description.contains(said), "{said}: {description}");
+    }
+    let properties = &launch["inputSchema"]["properties"];
+    assert!(
+        properties["branch"]["description"].is_null(),
+        "{properties}"
+    );
+    assert_eq!(properties["branch"]["type"], "string");
+    assert_eq!(
+        launch["inputSchema"]["required"],
+        json!(["kind", "title", "brief"])
+    );
+
+    // The first call works and brings the guide whole: each argument's sentence.
+    let (first, guide) = mcp.call_with_guide(
+        "agent_launch",
+        json!({"kind": "child", "title": "worker", "brief": "Read the log."}),
+    );
+    assert!(!first.error, "{}", first.text);
+    let guide = guide.expect("the first call brings the guide");
+    for said in [
+        "machine: Another of the user's machines, by name",
+        "branch: With new_workspace: its branch, as workspace create takes it",
+        "role: worker by default.",
+    ] {
+        assert!(guide.contains(said), "{said}: {guide}");
+    }
+    let (again, guide) = mcp.call_with_guide(
+        "agent_launch",
+        json!({"kind": "child", "title": "second", "brief": "Read it again."}),
+    );
+    assert!(!again.error, "{}", again.text);
+    assert_eq!(guide, None, "given once");
+}
 
 #[test]
 fn writing_a_file_never_read_is_refused() {
@@ -946,7 +1090,10 @@ fn stubborn(folder: &Path, seconds: u32) -> Value {
 
 #[test]
 fn stopping_a_run_kills_after_the_grace_one_that_ignores_sigterm() {
-    let user = User::with_fake_agent().with_allowing_judge();
+    // A grace of two seconds, not five.
+    let user = User::with_fake_agent()
+        .with_allowing_judge()
+        .with_env("FLOTTILLE_TEST_RUN_GRACE_MS", "2000");
     let (mcp, folder) = session(&user);
     let run = run_id(&ok(mcp.call("run", stubborn(&folder, 300))));
     eventually("the shell's pid", || folder.join("pid-300").exists());
@@ -960,14 +1107,14 @@ fn stopping_a_run_kills_after_the_grace_one_that_ignores_sigterm() {
     let asked = Instant::now();
     let stopped = ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
 
-    // It answers once the run ended: not before the 5 s of grace, since the term was ignored.
+    // It answers once the run ended: not before the 2 s of grace, since the term was ignored.
     assert!(
-        asked.elapsed() >= Duration::from_secs(4),
+        asked.elapsed() >= Duration::from_millis(1600),
         "{:?}",
         asked.elapsed()
     );
     assert!(
-        asked.elapsed() < Duration::from_secs(15),
+        asked.elapsed() < Duration::from_secs(6),
         "{:?}",
         asked.elapsed()
     );
@@ -977,7 +1124,9 @@ fn stopping_a_run_kills_after_the_grace_one_that_ignores_sigterm() {
 
 #[test]
 fn a_daemon_that_stops_stops_its_runs_together_not_one_after_another() {
-    let user = User::with_fake_agent().with_allowing_judge();
+    let user = User::with_fake_agent()
+        .with_allowing_judge()
+        .with_env("FLOTTILLE_TEST_RUN_GRACE_MS", "3000");
     let (mcp, folder) = session(&user);
     let watch = user.watch(&["--after", "0"]);
     let runs: Vec<String> = [301, 302, 303]
@@ -999,9 +1148,9 @@ fn a_daemon_that_stops_stops_its_runs_together_not_one_after_another() {
     );
     let events = watch.until(|e| e["name"] == "daemon.stopping");
 
-    // Each takes the 5 s of grace: one after another would be 15 s.
+    // Each takes the 3 s of grace: one after another would be 9 s.
     assert!(
-        asked.elapsed() < Duration::from_secs(12),
+        asked.elapsed() < Duration::from_secs(7),
         "{:?}",
         asked.elapsed()
     );
@@ -1175,6 +1324,35 @@ fn every_call_is_recorded_with_its_arguments_masked() {
 }
 
 #[test]
+fn a_tool_call_s_stored_arguments_never_hold_part_of_a_secret() {
+    let user = User::with_fake_agent();
+    project(&user);
+    workspace(&user);
+    let (id, url, authorization) = agent(&user, json!({"workspace": "w"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // A stored text keeps 484 of its characters: the token starts at the 470th, so a cut made
+    // first would keep `ghp_` and ten characters, too few to be known as a token.
+    let line = format!(
+        "echo {} ghp_fakefakefakefakefakefakefake0004 | cat {}",
+        "a".repeat(464),
+        "b".repeat(100)
+    );
+    refused(mcp.call("run", json!({"line": line})));
+
+    let events = user.call("agent.show", json!({"agent": id})).unwrap()["events"].clone();
+    let served = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "agent.tool_served")
+        .expect("agent.tool_served");
+    let stored = served["data"]["arguments"]["line"].as_str().unwrap();
+    assert!(!events.to_string().contains("ghp_"), "{events}");
+    assert!(stored.contains("a [masked] | cat"), "{stored}");
+    assert!(stored.ends_with("chars›"), "{stored}");
+}
+
+#[test]
 fn a_run_s_line_is_masked_in_its_record_its_event_and_its_answers() {
     let user = User::with_fake_agent();
     let (mcp, _) = session(&user);
@@ -1328,7 +1506,11 @@ fn zombies_of(daemon: u64) -> Vec<u64> {
 
 #[test]
 fn a_client_started_through_run_is_refused_and_nothing_it_sent_is_done() {
-    let user = User::with_fake_agent().with_allowing_judge();
+    // The daemon's refusal by the client's ancestry is what is tested: the run's private mount
+    // namespace, which hides the daemon's socket before that, is left out.
+    let user = User::with_fake_agent()
+        .with_allowing_judge()
+        .with_env("FLOTTILLE_TEST_NO_USER_NAMESPACES", "1");
     let (mcp, folder) = session(&user);
     let pid = user.status()["pid"].as_u64().unwrap();
     std::fs::write(folder.join("client.sh"), stop_script(&user, "client.out")).unwrap();
@@ -1351,7 +1533,11 @@ fn a_client_started_through_run_is_refused_and_nothing_it_sent_is_done() {
 
 #[test]
 fn a_client_that_outlives_its_command_and_its_parent_is_still_refused() {
-    let user = User::with_fake_agent().with_allowing_judge();
+    // The daemon's refusal by the client's ancestry is what is tested: the run's private mount
+    // namespace, which hides the daemon's socket before that, is left out.
+    let user = User::with_fake_agent()
+        .with_allowing_judge()
+        .with_env("FLOTTILLE_TEST_NO_USER_NAMESPACES", "1");
     let (mcp, folder) = session(&user);
     let pid = user.status()["pid"].as_u64().unwrap();
     // A double fork out of the run's session: `setsid -f` starts `late.sh` in a session of its
@@ -1402,9 +1588,14 @@ fn a_client_that_outlives_its_command_and_its_parent_is_still_refused() {
 
 #[test]
 fn daemon_stop_from_a_run_never_ends_a_stuck_daemon() {
+    // The test's own end asks the stuck daemon to stop too: it is not waited for 30 s to be ended.
+    // The daemon's refusal by the client's ancestry is what is tested: the run's private mount
+    // namespace, which hides the daemon's socket before that, is left out.
     let user = User::with_fake_agent()
         .with_allowing_judge()
-        .with_env("FLOTTILLE_TEST_HOLD", "1");
+        .with_env("FLOTTILLE_TEST_NO_USER_NAMESPACES", "1")
+        .with_env("FLOTTILLE_TEST_HOLD", "1")
+        .with_env("FLOTTILLE_STOP_WAIT_MS", "1000");
     project(&user);
     let folder = workspace(&user);
     let (_, url, authorization) = agent(&user, json!({"workspace": "w"}));
@@ -2224,4 +2415,32 @@ fn a_call_of_the_current_epoch_still_passes() {
         std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
         "the session's\n"
     );
+}
+
+#[test]
+fn a_search_hit_or_diff_line_never_holds_part_of_a_secret() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let folder = workspace(&user);
+    let (_, url, authorization) = agent(&user, json!({"workspace": "w"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // A hit keeps 200 characters of its line, a diff's line 120: the token starts 14 before.
+    let line = |kept: usize, word: &str| {
+        format!(
+            "{word} {} ghp_fakefakefakefakefakefakefake0007 tail",
+            "a".repeat(kept - word.len() - 16)
+        )
+    };
+
+    std::fs::write(folder.join("hit.txt"), line(200, "needle") + "\n").unwrap();
+    let found = ok(mcp.call("search", json!({"pattern": "needle"})));
+    assert!(!found.contains("ghp_"), "{found}");
+    assert!(found.contains("a [masked]"), "{found}");
+
+    std::fs::write(folder.join("notes.txt"), "one\n").unwrap();
+    ok(mcp.call("fs_read", json!({"path": "notes.txt"})));
+    std::fs::write(folder.join("notes.txt"), line(120, "changed") + "\n").unwrap();
+    let said = refused(mcp.call("fs_write", json!({"path": "notes.txt", "content": "two\n"})));
+    assert!(!said.contains("ghp_"), "{said}");
+    assert!(said.contains("a [masked]"), "{said}");
 }

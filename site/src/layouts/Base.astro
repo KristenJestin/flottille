@@ -1,0 +1,100 @@
+---
+import '@/styles/global.css';
+import Footer from '@/components/Footer.astro';
+import Nav from '@/components/Nav.astro';
+import { content } from '@/data/content';
+import { homePath, locales, ogLocale, otherLocale, defaultLocale, type Locale } from '@/data/i18n';
+
+import { themeKey } from '@/scripts/theme';
+
+interface Props {
+  title: string;
+  description: string;
+  locale: Locale;
+  /** A page that is not to be indexed, nor given a canonical address (the 404 pages). */
+  noindex?: boolean;
+}
+
+const { title, description, locale, noindex = false } = Astro.props;
+const url = (path: string) => new URL(path, Astro.site).href;
+const canonical = url(Astro.url.pathname);
+
+/** Social preview PNGs, one per locale (1280 × 640, rendered from brand SVGs). */
+const socialPreview: Record<typeof locale, { src: string; width: number; height: number }> = {
+  en: { src: '/social-preview.png', width: 1280, height: 640 },
+  fr: { src: '/social-preview-fr.png', width: 1280, height: 640 },
+};
+const preview = socialPreview[locale];
+---
+
+<!doctype html>
+<html lang={locale} class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {
+      noindex ? (
+        <meta name="robots" content="noindex" />
+      ) : (
+        <>
+          <link rel="canonical" href={canonical} />
+          {locales.map((each) => (
+            <link rel="alternate" hreflang={each} href={url(homePath(each))} />
+          ))}
+          <link rel="alternate" hreflang="x-default" href={url(homePath(defaultLocale))} />
+        </>
+      )
+    }
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="generator" content={Astro.generator} />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Flottille" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:locale" content={ogLocale[locale]} />
+    <meta property="og:locale:alternate" content={ogLocale[otherLocale(locale)]} />
+    <meta property="og:image" content={url(preview.src)} />
+    <meta property="og:image:width" content={String(preview.width)} />
+    <meta property="og:image:height" content={String(preview.height)} />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    {/* Applied before first paint so the theme never flashes. The `js` class is
+        what arms the reveal animation. Without it every section is simply
+        visible, so no-JS readers and crawlers get the whole page. */}
+    <script is:inline define:vars={{ themeKey }}>
+      let stored = null;
+      try {
+        stored = localStorage.getItem(themeKey);
+      } catch {
+        // Storage refused: follow the system.
+      }
+      const dark = stored ? stored === 'dark' : !matchMedia('(prefers-color-scheme: light)').matches;
+      document.documentElement.classList.toggle('dark', dark);
+      document.documentElement.classList.add('js');
+    </script>
+  </head>
+
+  <body class="min-h-svh antialiased">
+    <a
+      href="#content"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
+    >
+      {content[locale].skip}
+    </a>
+    <Nav locale={locale} />
+    <main id="content">
+      <slot />
+    </main>
+    <Footer locale={locale} />
+
+    <script>
+      import '@/scripts/reveal';
+    </script>
+  </body>
+</html>

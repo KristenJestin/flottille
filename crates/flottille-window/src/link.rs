@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,12 +28,66 @@ type Result<T> = std::result::Result<T, String>;
 /// `Client::connect_or_start` in the binary, something else in a test.
 pub type Connect = Arc<dyn Fn() -> std::io::Result<UnixStream> + Send + Sync>;
 
+/// Why a [`Connect`] did not connect: the daemon migrates its store before it listens. The link
+/// says it ([`Update::StoreUpdating`]) and tries again.
+#[derive(Debug)]
+pub struct StoreUpdating;
+
+impl std::fmt::Display for StoreUpdating {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Flottille is updating its store")
+    }
+}
+
+impl std::error::Error for StoreUpdating {}
+
+/// Signs a request for the machine named first with this device's key, which the window reads
+/// and the daemon never holds (`docs/remote.md`, "Requests from another machine's clients"): what
+/// the line written is then. The binary gives the command line's own; a test, a key of its own.
+pub type Sign = Arc<
+    dyn Fn(&str, &flottille_protocol::Request) -> std::io::Result<serde_json::Value> + Send + Sync,
+>;
+
+static SIGN: std::sync::OnceLock<Sign> = std::sync::OnceLock::new();
+
+/// How this window signs what only the user's device may ask (`vault.share`): given once, before
+/// the window opens. A window given none says so when it is asked.
+pub fn sign_with(sign: Sign) {
+    let _ = SIGN.set(sign);
+}
+
+pub(crate) fn signer() -> Option<Sign> {
+    SIGN.get().cloned()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Update {
-    /// A fresh read of everything the shell shows.
-    Snapshot(Snapshot),
-    /// The connection broke, with why; the link is connecting again.
-    Disconnected(String),
+    /// The close of the session `agent` of the machine `machine` was kept by this machine's
+    /// daemon, or why not.
+    Closed {
+        machine: String,
+        agent: String,
+        refused: Option<String>,
+    },
+    /// A fresh read of everything the shell shows, with the generation of the machine shown its
+    /// connection was made for ([`crate::machines::Aim::generation`]).
+    Snapshot(Snapshot, u64),
+    /// What the daemon keeps of the window (the sidebar's folds, and the sessions that have a
+    /// draft), read once, before the first snapshot: the tree is made as it was left, not
+    /// animated from its default.
+    Kept(
+        crate::kept::Folds,
+        crate::arrange::Arrangement,
+        std::collections::HashSet<String>,
+        // The projects this machine hides (`window.get`, `hidden`), in the order they were hidden.
+        Vec<String>,
+    ),
+    /// The connection broke, with why, and the generation of the machine shown it was made for;
+    /// the link is connecting again.
+    Disconnected(String, u64),
+    /// No connection, the daemon migrating its store, with the generation of the machine shown
+    /// it was asked for; the link tries again.
+    StoreUpdating(u64),
     /// Flottille has not answered the link for `NOT_ANSWERING`: since when it was asked, in ms
     /// after the epoch; `None` once it answers again.
     NotAnswering(Option<u64>),
@@ -48,8 +102,20 @@ pub enum Update {
         judge: bool,
         project: Option<String>,
     },
+    /// What the daemon says of an update of Flottille (`update.show`, `update.changed`): read at
+    /// each connection, so that a daemon started again from another build is seen.
+    UpdateShown(Value),
+    /// What the daemon says is new since the version last run (`whatsnew.show`,
+    /// `whatsnew.changed`).
+    WhatsNewShown(Value),
+    /// What the user says of themselves changed, from any client: the settings page reads it again.
+    AboutChanged,
+    /// What all machines hold, or what the machine holds itself, may have changed.
+    SharedChanged,
     /// The developer mode was switched, from any client: the settings page reads it again.
     DeveloperChanged,
+    /// An agent filed a finding, or one was marked filed: the settings page lists them again.
+    FindingsChanged,
     /// The window's appearance was chosen, from any client: the window reads it again.
     AppearanceChanged,
     /// The limit of tool results was chosen, from any client: the settings page reads it again.
@@ -65,15 +131,41 @@ pub enum Update {
     /// An entry of the vault was set or removed, from any client: the settings page reads the
     /// list again.
     VaultChanged,
+    /// A key of one of Flottille's features was set, removed or refused, from any client: the
+    /// vault's "Feature keys" and the tracker's dialog read them again.
+    KeysChanged,
+    /// A program's own sign-in or sign-out moved (`signin.changed`): its name, its state and,
+    /// when it failed, Flottille's sentence of why; never what the program printed.
+    ProgramSignIn {
+        program: String,
+        state: String,
+        why: Option<String>,
+    },
+    /// The hub refused a value of all machines the user changed, or did not answer
+    /// (`settings.share_refused`): its name, the reason and whether the hub answered, said as a
+    /// toast.
+    ShareRefused {
+        name: String,
+        why: String,
+        answered: bool,
+        /// A value the hub does not keep, which stayed on this machine: `shared` when the value
+        /// shared became this machine's own, `own` when this machine's own, changed since, stayed.
+        kept_here: Option<String>,
+    },
     /// Where workspaces go was chosen (a project's own when it names one, the default of every
     /// project when `None`), from any client: the sections read it again.
     WorkspacesFolderChanged { project: Option<String> },
+    /// What rings, or when, was changed, from any client: the tab, the project's section and the
+    /// bell's Do not disturb read it again.
+    NotificationSettingsChanged,
     /// An agent created or changed a ticket or a pull request.
     Forged(model::Forged),
     /// An agent said something, reported, or was woken: news for its session.
     News(model::News),
     /// An agent handed the user a link: a toast offers it.
     Link(model::LinkShown),
+    /// The daemon rang a notification in this window, which is focused: a toast tells it.
+    Rang(model::Rang),
     /// An agent was told something (`agent.prompted`): it ends the row of links it was sharing.
     Prompted(String),
     /// An item of the project changed (`item.*`, which names it), or what it declares
@@ -82,6 +174,9 @@ pub enum Update {
         project: String,
         item: Option<crate::items::ItemKey>,
     },
+    /// A routine of the project changed, a run of it ended, or a result of it was opened: the
+    /// Routines tab reads them again.
+    Routines { project: String },
     /// A part of Flottille the window draws in its places was switched or changed what it keeps
     /// (`extension.changed`, `spec.*`), or a project changed: what it shows is read again.
     Extensions,
@@ -93,11 +188,137 @@ pub enum Update {
         name: String,
         why: Option<String>,
     },
+    /// What this machine's daemon says of the user's machines (`machines`).
+    Machines(Box<crate::machines::News>),
     /// What the open session page's link read or saw, with the link's token.
     Session {
         token: u64,
         update: crate::session_link::SessionUpdate,
     },
+    /// Another machine's notification centre, as its bell link read it (#1280): a snapshot that
+    /// holds its bell and its unread counts only.
+    Bell(Snapshot),
+    /// The sessions that ended on another machine, as it answered when its "Ended" group was
+    /// opened (#1280): a snapshot of those roots only, or why it could not be read.
+    EndedThere(Result<Snapshot>),
+    /// Notifications of another machine asked to be marked read there, which were not: asked
+    /// again the next time.
+    NotReadThere(Vec<u64>),
+    /// An update of another machine's connections ([`Updates::of`]): what its pages asked, or
+    /// read of it.
+    Machine {
+        machine: String,
+        update: Box<Update>,
+    },
+}
+
+/// Where the window's updates go: each one of another machine's connections is said of that
+/// machine ([`Update::Machine`]), so that what is read of one machine never fills a page of
+/// another.
+#[derive(Clone, Debug)]
+pub struct Updates {
+    sender: UnboundedSender<Update>,
+    machine: Option<String>,
+    /// Set once the one that made them no longer takes them ([`Updates::ending`]).
+    ended: Option<Arc<Ending>>,
+}
+
+/// Whether the updates are taken no more, and the connection of the link that sends them.
+#[derive(Debug, Default)]
+struct Ending {
+    ended: AtomicBool,
+    stream: Mutex<Option<UnixStream>>,
+}
+
+/// Dropped, the updates it was made with are taken no more: their link ends at once, its
+/// connection shut, idle or not.
+#[derive(Debug)]
+pub struct End(Arc<Ending>);
+
+impl Drop for End {
+    fn drop(&mut self) {
+        self.0.ended.store(true, Ordering::SeqCst);
+        if let Some(stream) = self.0.stream.lock().unwrap().take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+impl Updates {
+    /// The same updates, said of `machine`.
+    pub fn of(&self, machine: &str) -> Updates {
+        Updates {
+            sender: self.sender.clone(),
+            machine: Some(machine.to_owned()),
+            ended: self.ended.clone(),
+        }
+    }
+
+    /// The same updates, taken until the [`End`] given with them is dropped.
+    pub fn ending(&self) -> (Updates, End) {
+        let ended = Arc::new(Ending::default());
+        let updates = Updates {
+            ended: Some(ended.clone()),
+            ..self.clone()
+        };
+        (updates, End(ended))
+    }
+
+    fn ended(&self) -> bool {
+        self.ended
+            .as_ref()
+            .is_some_and(|ending| ending.ended.load(Ordering::SeqCst))
+    }
+
+    /// The connection of the link that sends them: shut when they are ended, now if they are.
+    fn hold(&self, stream: &UnixStream) {
+        let Some(ending) = &self.ended else {
+            return;
+        };
+        let Ok(stream) = stream.try_clone() else {
+            return;
+        };
+        let mut held = ending.stream.lock().unwrap();
+        match ending.ended.load(Ordering::SeqCst) {
+            true => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            false => *held = Some(stream),
+        }
+    }
+
+    /// Fails once the window is gone: nothing takes the updates any more.
+    pub fn unbounded_send(&self, update: Update) -> std::result::Result<(), Gone> {
+        if self.ended() {
+            return Err(Gone);
+        }
+        let update = match &self.machine {
+            Some(machine) => Update::Machine {
+                machine: machine.clone(),
+                update: Box::new(update),
+            },
+            None => update,
+        };
+        self.sender.unbounded_send(update).map_err(|_| Gone)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.sender.is_closed() || self.ended()
+    }
+}
+
+/// The window that took the updates is gone.
+#[derive(Debug)]
+pub struct Gone;
+
+impl From<UnboundedSender<Update>> for Updates {
+    fn from(sender: UnboundedSender<Update>) -> Updates {
+        Updates {
+            sender,
+            machine: None,
+            ended: None,
+        }
+    }
 }
 
 /// What the link has seen, readable from any thread: the number of the last event, and how many
@@ -115,15 +336,78 @@ pub struct Seen {
     pub project_changes: AtomicU64,
     /// When the link asked what it waits for, in ms after the epoch; 0 while it waits for nothing.
     pub asking: Arc<AtomicU64>,
+    /// The generation of the machine shown ([`crate::machines::Aim::generations`]): 0 for good
+    /// when the window shows only this machine.
+    pub aimed: Arc<AtomicU64>,
+    /// The sessions a page asked for that the list may leave out (one that ended before those
+    /// "Ended" lists): each read reads their trees too, while the daemon has them (#1744).
+    wanted: Mutex<HashSet<String>>,
+    /// Starts a read of the shell now, once the link follows the events.
+    reread: Reread,
+}
+
+impl Seen {
+    /// Asks for the session `id` in the reads of the shell from now on, and reads it now: a page
+    /// asked for a session the list left out shows it once read.
+    pub fn want(&self, id: &str) {
+        if !self.wanted.lock().unwrap().insert(id.to_owned()) {
+            return;
+        }
+        if let Some(reread) = self.reread.0.lock().unwrap().as_ref() {
+            reread();
+        }
+    }
+
+    /// Whether the session `id` was asked for and the daemon still has it, as far as the link
+    /// knows.
+    pub fn wants(&self, id: &str) -> bool {
+        self.wanted.lock().unwrap().contains(id)
+    }
+}
+
+/// What starts a read of the shell on the link's own thread and connection.
+#[derive(Default)]
+struct Reread(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
+
+impl std::fmt::Debug for Reread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reread")
+    }
 }
 
 /// How long a request of the link may wait before the window says Flottille is not answering.
 pub const NOT_ANSWERING: Duration = Duration::from_secs(30);
+
+/// [`NOT_ANSWERING`], or what a scenario of the window set for the window it opens on its thread.
+pub(crate) fn not_answering() -> Duration {
+    #[cfg(feature = "test-support")]
+    if let Some(limit) = NOT_ANSWERING_HERE.with(std::cell::Cell::get) {
+        return limit;
+    }
+    NOT_ANSWERING
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static NOT_ANSWERING_HERE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// For a scenario of the window: the windows opened on this thread say Flottille is not
+/// answering after `limit`, not [`NOT_ANSWERING`]. A thread of its own, so that the scenarios
+/// that run beside it keep the production's.
+#[cfg(feature = "test-support")]
+pub fn not_answering_after_on_this_thread(limit: Duration) {
+    NOT_ANSWERING_HERE.with(|here| here.set(Some(limit)));
+}
+
 /// How long the link waits for nothing before it asks Flottille whether it still answers.
 const PING: Duration = Duration::from_secs(15);
 
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_secs(5);
+/// How often the link tries again while the daemon migrates its store: it listens soon after.
+const UPDATING_RETRY: Duration = Duration::from_millis(250);
 /// Events that come together are taken in one go before what they change is read again: once
 /// they pause this long, or this long after the first of them at most, so that an agent
 /// streaming without a pause does not hold the rest back.
@@ -143,17 +427,32 @@ pub fn spawn(connect: Connect) -> (UnboundedReceiver<Update>, Arc<Seen>) {
 }
 
 /// Starts the link's thread, sending its updates to `sender`.
-pub fn spawn_into(connect: Connect, sender: UnboundedSender<Update>) -> Arc<Seen> {
-    let seen = Arc::new(Seen::default());
+pub fn spawn_into(connect: Connect, sender: impl Into<Updates>) -> Arc<Seen> {
+    spawn_aimed_into(connect, Arc::default(), sender)
+}
+
+/// [`spawn_into`], on connections made to the machine shown, whose generation is `aimed`: what
+/// the link reads and says is stamped with the generation its connection was made for.
+pub fn spawn_aimed_into(
+    connect: Connect,
+    aimed: Arc<AtomicU64>,
+    sender: impl Into<Updates>,
+) -> Arc<Seen> {
+    let sender: Updates = sender.into();
+    let seen = Arc::new(Seen {
+        aimed,
+        ..Seen::default()
+    });
     let shared = seen.clone();
     let watched = (seen.asking.clone(), sender.clone());
+    let limit = not_answering();
     std::thread::Builder::new()
         .name("flottille-link".into())
         .spawn(move || run(connect, sender, shared))
         .expect("a thread for the link to Flottille");
     std::thread::Builder::new()
         .name("flottille-link-watch".into())
-        .spawn(move || watch(&watched.0, &watched.1, NOT_ANSWERING))
+        .spawn(move || watch(&watched.0, &watched.1, limit))
         .expect("a thread watching the link to Flottille");
     seen
 }
@@ -168,7 +467,7 @@ fn now_ms() -> u64 {
 
 /// Says when what the link asked waits past `limit`, and when it is answered after that; ends
 /// with the window.
-fn watch(asking: &AtomicU64, updates: &UnboundedSender<Update>, limit: Duration) {
+fn watch(asking: &AtomicU64, updates: &Updates, limit: Duration) {
     let limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
     let mut told = None;
     while !updates.is_closed() {
@@ -190,23 +489,44 @@ fn watch(asking: &AtomicU64, updates: &UnboundedSender<Update>, limit: Duration)
     }
 }
 
-fn run(connect: Connect, updates: UnboundedSender<Update>, seen: Arc<Seen>) {
+fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
     let mut retry = FIRST_RETRY;
-    let mut briefs = Briefs::default();
+    let shell = ShellReads::default();
     let reads = ProviderReads::default();
     loop {
+        let aimed = seen.aimed.load(Ordering::SeqCst);
         let why = match connect() {
+            // Made while another machine was chosen: made again, for that one.
+            Ok(_) if seen.aimed.load(Ordering::SeqCst) != aimed => continue,
             Ok(stream) => {
                 seen.connections.fetch_add(1, Ordering::Relaxed);
                 retry = FIRST_RETRY;
-                match follow(stream, &connect, &updates, &seen, &mut briefs, &reads) {
+                match follow(stream, &connect, &updates, &seen, &shell, &reads) {
                     Ok(()) => return,
                     Err(why) => why,
                 }
             }
+            Err(error)
+                if error
+                    .get_ref()
+                    .is_some_and(|inner| inner.is::<StoreUpdating>()) =>
+            {
+                if updates
+                    .unbounded_send(Update::StoreUpdating(aimed))
+                    .is_err()
+                {
+                    return;
+                }
+                std::thread::sleep(UPDATING_RETRY);
+                retry = FIRST_RETRY;
+                continue;
+            }
             Err(error) => format!("cannot reach Flottille: {error}"),
         };
-        if updates.unbounded_send(Update::Disconnected(why)).is_err() {
+        if updates
+            .unbounded_send(Update::Disconnected(why, aimed))
+            .is_err()
+        {
             return;
         }
         std::thread::sleep(retry);
@@ -218,11 +538,12 @@ fn run(connect: Connect, updates: UnboundedSender<Update>, seen: Arc<Seen>) {
 fn follow(
     stream: UnixStream,
     connect: &Connect,
-    updates: &UnboundedSender<Update>,
-    seen: &Seen,
-    briefs: &mut Briefs,
+    updates: &Updates,
+    seen: &Arc<Seen>,
+    shell: &ShellReads,
     reads: &ProviderReads,
 ) -> Result<()> {
+    updates.hold(&stream);
     let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
     conn.asking = Some(seen.asking.clone());
     let last = seen.last_seq.load(Ordering::Relaxed);
@@ -233,10 +554,71 @@ fn follow(
         seen.last_seq
             .store(started["after"].as_u64().unwrap_or(0), Ordering::Relaxed);
     }
+    // Before the first snapshot, so that the nodes of the tree are made unfolded or folded as the
+    // user left them. A daemon that cannot say leaves every fold at its default.
+    if seen.connections.load(Ordering::Relaxed) == 1
+        && let Ok(state) = conn.request("window.get", json!({}))
+    {
+        // The sessions that hold a draft: their rows say it before their pages are opened.
+        let drafts = conn
+            .request("draft.list", json!({}))
+            .ok()
+            .and_then(|listed| {
+                listed["drafts"].as_array().map(|keys| {
+                    keys.iter()
+                        .filter_map(|key| key.as_str()?.strip_prefix("session:"))
+                        .map(str::to_owned)
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        let kept = Update::Kept(
+            crate::kept::Folds::of(&state["state"]),
+            crate::arrange::Arrangement::of(&state["state"]["arrangement"]),
+            drafts,
+            state["state"]["hidden"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect(),
+        );
+        if updates.unbounded_send(kept).is_err() {
+            return Ok(());
+        }
+    }
+    // A daemon too old to say it leaves the version section waiting.
+    if let Ok(shown) = conn.request("update.show", json!({}))
+        && updates.unbounded_send(Update::UpdateShown(shown)).is_err()
+    {
+        return Ok(());
+    }
+    if let Ok(shown) = conn.request("whatsnew.show", json!({}))
+        && updates
+            .unbounded_send(Update::WhatsNewShown(shown))
+            .is_err()
+    {
+        return Ok(());
+    }
+    // A page that asks for a session the list left out has it read at once.
+    let reread = {
+        let (shell, connect, updates) = (shell.clone(), connect.clone(), updates.clone());
+        let seen = Arc::downgrade(seen);
+        move || {
+            if let Some(seen) = seen.upgrade() {
+                shell.start(&connect, &updates, &seen);
+            }
+        }
+    };
+    *seen.reread.0.lock().unwrap() = Some(Box::new(reread));
     // When what the shell shows, and the providers, were first known to be stale.
     let mut stale = Some(Instant::now());
     let mut providers = Some(Instant::now());
+    let timings = conn.timings.clone();
     let mark = |event: &Event, stale: &mut Option<Instant>, providers: &mut Option<Instant>| {
+        if let Some(timings) = &timings {
+            timings.event_handled(&event.name, event.at);
+        }
         note(seen, event);
         if matters(event) {
             stale.get_or_insert_with(Instant::now);
@@ -244,31 +626,17 @@ fn follow(
         if about_providers(event) {
             providers.get_or_insert_with(Instant::now);
         }
-        if let Some(changed) = text_changed(event) {
+        if let Some(changed) = settings_changed(event) {
             let _ = updates.unbounded_send(changed);
         }
-        if event.name == "developer.changed" {
-            let _ = updates.unbounded_send(Update::DeveloperChanged);
+        if event.name == "update.changed" {
+            let _ = updates.unbounded_send(Update::UpdateShown(event.data.clone()));
+        }
+        if event.name == "whatsnew.changed" {
+            let _ = updates.unbounded_send(Update::WhatsNewShown(event.data.clone()));
         }
         if event.name == "appearance.changed" {
             let _ = updates.unbounded_send(Update::AppearanceChanged);
-        }
-        if event.name == "workspaces_folder.changed" {
-            let _ = updates.unbounded_send(Update::WorkspacesFolderChanged {
-                project: event.data["project"].as_str().map(str::to_owned),
-            });
-        }
-        if event.name == "vault.changed" {
-            let _ = updates.unbounded_send(Update::VaultChanged);
-        }
-        if event.name == "sessions.changed" {
-            let _ = updates.unbounded_send(Update::SessionsChanged);
-        }
-        if event.name == "compaction.changed" {
-            let _ = updates.unbounded_send(Update::CompactionChanged);
-        }
-        if event.name == "tool_results.changed" {
-            let _ = updates.unbounded_send(Update::ToolResultsChanged);
         }
         if event.name.starts_with("service.") || event.name == "project.changed" {
             let _ = updates.unbounded_send(Update::ServicesChanged);
@@ -282,18 +650,6 @@ fn follow(
         if extensions_of(event) {
             let _ = updates.unbounded_send(Update::Extensions);
         }
-        if let Some(said) = event.name.strip_prefix("connection.")
-            && matches!(
-                said,
-                "signed_in" | "sign_in_failed" | "signed_out" | "tokens_unsaved"
-            )
-        {
-            let _ = updates.unbounded_send(Update::SignIn {
-                said: said.to_owned(),
-                name: event.data["name"].as_str().unwrap_or_default().to_owned(),
-                why: event.data["why"].as_str().map(str::to_owned),
-            });
-        }
         if event.name == "agent.prompted"
             && let Some(agent) = event.data["agent"].as_str()
         {
@@ -301,6 +657,12 @@ fn follow(
         }
         if let Some(link) = model::LinkShown::of(event) {
             let _ = updates.unbounded_send(Update::Link(link));
+        }
+        if let Some(project) = routines_of(event) {
+            let _ = updates.unbounded_send(Update::Routines { project });
+        }
+        if let Some(rang) = model::Rang::of(event) {
+            let _ = updates.unbounded_send(Update::Rang(rang));
         }
         if let Some((project, item)) = items_of(event) {
             let _ = updates.unbounded_send(Update::Items { project, item });
@@ -323,23 +685,35 @@ fn follow(
                 heard = Instant::now();
             }
             None => {
+                // Read off this connection, so that the events that come meanwhile are handled
+                // as they come, never queued behind the read (#1744).
                 if stale.take().is_some() {
-                    let snapshot = read(&mut conn, briefs, seen)?;
-                    if updates.unbounded_send(Update::Snapshot(snapshot)).is_err() {
-                        return Ok(());
-                    }
-                    seen.snapshots.fetch_add(1, Ordering::Relaxed);
+                    shell.start(connect, updates, seen);
                 }
                 if providers.take().is_some() {
                     reads.start(connect, updates);
                 }
-                // Events that came while it read are queued: they make it stale again.
+                if updates.is_closed() {
+                    return Ok(());
+                }
+                // Events that came while it asked are queued: they are handled now.
                 while let Some(event) = conn.queued() {
                     mark(&event, &mut stale, &mut providers);
                 }
             }
         }
     }
+}
+
+/// The project whose routines an event says changed: a routine changed, a run ended or a result
+/// was opened.
+fn routines_of(event: &Event) -> Option<String> {
+    matches!(
+        event.name.as_str(),
+        "routine.changed" | "routine.ran" | "routine.opened"
+    )
+    .then(|| event.data["project"].as_str().map(str::to_owned))
+    .flatten()
 }
 
 /// The project whose pull requests and tickets an event says changed, and the item when it names
@@ -382,23 +756,69 @@ fn extensions_of(event: &Event) -> bool {
 /// it offers and the efforts of the one a session has.
 fn about_providers(event: &Event) -> bool {
     event.name.starts_with("provider.")
+        // All machines' judge and new session are what `provider.list` says too.
+        || event.name == "settings.shared_changed"
         || event.name == "agent.started"
         || event.name == "agent.options_taken"
 }
 
-/// What an event says of an edited text an editor shows (`Update::TextChanged`).
-fn text_changed(event: &Event) -> Option<Update> {
-    match event.name.as_str() {
-        "judge.changed" => Some(Update::TextChanged {
+/// What an event says changed of the machine's settings, which its Settings read again: from
+/// the shell's link, and from the bell link of another machine, which follows it while its
+/// Settings are shown (#1476).
+fn settings_changed(event: &Event) -> Option<Update> {
+    let text = |key: &str| event.data[key].as_str().map(str::to_owned);
+    let name = event.name.as_str();
+    if let Some(said) = name.strip_prefix("connection.")
+        && matches!(
+            said,
+            "signed_in" | "sign_in_failed" | "signed_out" | "tokens_unsaved"
+        )
+    {
+        return Some(Update::SignIn {
+            said: said.to_owned(),
+            name: text("name").unwrap_or_default(),
+            why: text("why"),
+        });
+    }
+    Some(match name {
+        "judge.changed" => Update::TextChanged {
             judge: true,
             project: None,
-        }),
-        "rules.changed" => Some(Update::TextChanged {
+        },
+        "rules.changed" => Update::TextChanged {
             judge: false,
-            project: event.data["project"].as_str().map(str::to_owned),
-        }),
-        _ => None,
-    }
+            project: text("project"),
+        },
+        "about.changed" => Update::AboutChanged,
+        "settings.shared_changed"
+        | "provider.new_session_changed"
+        | "provider.judge_changed"
+        | "extension.changed"
+        | "connection.changed" => Update::SharedChanged,
+        "settings.share_refused" => Update::ShareRefused {
+            name: text("name").unwrap_or_default(),
+            why: text("why").unwrap_or_default(),
+            answered: event.data["answered"].as_bool().unwrap_or(true),
+            kept_here: text("kept_here"),
+        },
+        "developer.changed" => Update::DeveloperChanged,
+        "developer.reported" => Update::FindingsChanged,
+        "workspaces_folder.changed" => Update::WorkspacesFolderChanged {
+            project: text("project"),
+        },
+        "notifications.settings_changed" => Update::NotificationSettingsChanged,
+        "vault.changed" => Update::VaultChanged,
+        "key.changed" => Update::KeysChanged,
+        "signin.changed" => Update::ProgramSignIn {
+            program: text("program").unwrap_or_default(),
+            state: text("state").unwrap_or_default(),
+            why: text("why"),
+        },
+        "sessions.changed" => Update::SessionsChanged,
+        "compaction.changed" => Update::CompactionChanged,
+        "tool_results.changed" => Update::ToolResultsChanged,
+        _ => return None,
+    })
 }
 
 /// The providers' reads, one at a time: they run on a thread and a connection of their own, with
@@ -416,7 +836,7 @@ struct ReadState {
 }
 
 impl ProviderReads {
-    fn start(&self, connect: &Connect, updates: &UnboundedSender<Update>) {
+    fn start(&self, connect: &Connect, updates: &Updates) {
         let (reads, connect, updates) = (self.clone(), connect.clone(), updates.clone());
         self.begin(move || {
             std::thread::Builder::new()
@@ -456,7 +876,7 @@ impl ProviderReads {
         state.running
     }
 
-    fn run(&self, connect: &Connect, updates: &UnboundedSender<Update>) {
+    fn run(&self, connect: &Connect, updates: &Updates) {
         loop {
             // Numbered as it is asked, whoever asks (`providers::next_read`).
             let read = crate::providers::next_read();
@@ -469,6 +889,91 @@ impl ProviderReads {
                 return;
             }
         }
+    }
+}
+
+/// The reads of what the shell shows, one at a time as the providers' are ([`ProviderReads`]), on
+/// a thread and a connection of their own: the link handles the events while one runs, never
+/// queued behind its ten requests (#1744). A read asked while one runs marks that another is due,
+/// which starts when it ends. A read that fails is tried again after a while, as a link connects
+/// again.
+#[derive(Clone, Default)]
+struct ShellReads {
+    one_at_a_time: ProviderReads,
+    /// The message each root is titled by, kept from a read to the next.
+    briefs: Arc<Mutex<Briefs>>,
+    /// The connection the reads are made on, with the generation of the machine it reaches: kept
+    /// from a read to the next (to another machine, each is a tunnel), made again once broken.
+    kept: Arc<Mutex<Option<(u64, Conn)>>>,
+}
+
+impl ShellReads {
+    fn start(&self, connect: &Connect, updates: &Updates, seen: &Arc<Seen>) {
+        let (reads, connect, updates, seen) =
+            (self.clone(), connect.clone(), updates.clone(), seen.clone());
+        self.one_at_a_time.begin(move || {
+            std::thread::Builder::new()
+                .name("flottille-shell-read".into())
+                .spawn(move || reads.run(&connect, &updates, &seen))
+                .map(drop)
+        });
+    }
+
+    fn run(&self, connect: &Connect, updates: &Updates, seen: &Seen) {
+        let mut retry = FIRST_RETRY;
+        loop {
+            if updates.is_closed() {
+                return;
+            }
+            match self.read(connect, seen) {
+                // Read for another machine than the one shown now: that one is read on its link.
+                Ok(None) => {}
+                Ok(Some((snapshot, aimed))) => {
+                    retry = FIRST_RETRY;
+                    if updates
+                        .unbounded_send(Update::Snapshot(snapshot, aimed))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    seen.snapshots.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(why) => {
+                    eprintln!("flottille: what the window shows cannot be read: {why}");
+                    std::thread::sleep(retry);
+                    retry = (retry * 2).min(LAST_RETRY);
+                    continue;
+                }
+            }
+            if !self.one_at_a_time.ended() {
+                return;
+            }
+        }
+    }
+
+    /// One read, stamped with the generation of the machine it was made for; `None` when another
+    /// machine was chosen meanwhile.
+    fn read(&self, connect: &Connect, seen: &Seen) -> Result<Option<(Snapshot, u64)>> {
+        let aimed = seen.aimed.load(Ordering::SeqCst);
+        let mut kept = self.kept.lock().unwrap();
+        let mut conn = match kept.take() {
+            Some((made_for, conn)) if made_for == aimed => conn,
+            _ => {
+                let stream =
+                    connect().map_err(|error| format!("cannot reach Flottille: {error}"))?;
+                if seen.aimed.load(Ordering::SeqCst) != aimed {
+                    return Ok(None);
+                }
+                let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
+                conn.asking = Some(seen.asking.clone());
+                conn
+            }
+        };
+        let mut briefs = self.briefs.lock().unwrap();
+        // A read that fails leaves its connection behind: the next one makes another.
+        let snapshot = read(&mut conn, &mut briefs, seen)?;
+        *kept = Some((aimed, conn));
+        Ok((seen.aimed.load(Ordering::SeqCst) == aimed).then_some((snapshot, aimed)))
     }
 }
 
@@ -485,17 +990,24 @@ fn note(seen: &Seen, event: &Event) {
 
 /// Whether an event changes what the shell shows. A conversation's pieces and tool calls do not:
 /// they are many, and the session page follows them itself.
-fn matters(event: &Event) -> bool {
+pub(crate) fn matters(event: &Event) -> bool {
     let name = event.name.as_str();
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
+        // The notification centre: a notification came, was read or was answered, in any client.
+        // (What rings, or when, is a setting the settings views follow, not a notification.)
+        Some("notifications") => name != "notifications.settings_changed",
+        // A request for a vault entry marks its session and rings the bell until it is answered.
+        Some("vault") => matches!(name, "vault.asked" | "vault.ask_answered"),
         // A subscription opening or ending moves the session from waiting to rest.
         Some("subscription") => true,
         // A following that pauses or resumes shows on its row in the rail.
         Some("session") => name.starts_with("session.following_"),
         // A command starting or ending shows in the tree; its output is no event.
         Some("run") => true,
+        // A browser of a session's agents that opened or closed: the globe on its row.
+        Some("connection") => name == "connection.browser" && event.data["listed"] == true,
         Some("agent") => matches!(
             name,
             "agent.created"
@@ -515,6 +1027,8 @@ fn matters(event: &Event) -> bool {
                 | "agent.moved"
                 // A session's title, from its agent or the user.
                 | "agent.titled"
+                // What a session is about, which its row and its page say.
+                | "agent.updated"
                 // The session's state says "Compacting" from the first to the last of them.
                 | "agent.compacting"
                 | "agent.compacted"
@@ -523,6 +1037,8 @@ fn matters(event: &Event) -> bool {
                 | "agent.quota"
                 // A session given another model or effort says it on its row.
                 | "agent.options_taken"
+                // Blocked by someone else, or no longer: its mark, its row's place, its banner.
+                | "agent.blocked"
         ),
         _ => false,
     }
@@ -576,10 +1092,18 @@ impl Briefs {
 fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     let projects = conn.request("project.list", json!({}))?;
     let workspaces = conn.request("workspace.list", json!({}))?;
-    let agents = conn.request("agent.list", json!({}))?;
+    // The live trees and the sessions that ended last, as many as another machine's "Ended"
+    // shows: not every agent that ever ran (#1744). A daemon of before lists them all.
+    let mut agents = match conn.ask("agent.list", json!({"live": true, "ended": ENDED_THERE}))? {
+        Ok(agents) => agents,
+        Err(_) => conn.request("agent.list", json!({}))?,
+    };
+    read_wanted(conn, &mut agents, seen)?;
     let approvals = conn.request("approval.list", json!({}))?;
+    let vault_asks = conn.request("vault.asks", json!({}))?;
     let commands = conn.request("run.list", json!({}))?;
     let subscriptions = conn.request("subscription.list", json!({}))?;
+    let notifications = conn.request("notifications.list", json!({"limit": 1000}))?;
     let (needs_user, questions) = needing_the_user(conn)?;
     let roots: Vec<&str> = agents["agents"]
         .as_array()
@@ -605,14 +1129,61 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
         workspaces: &workspaces,
         agents: &agents,
         approvals: &approvals,
+        vault_asks: &vault_asks,
         needs_user: &needs_user,
         briefs: &briefs.texts,
         questions: &questions,
         commands: &commands,
         subscriptions: &subscriptions,
     });
+    snapshot.set_notifications(&notifications);
+    // A daemon that does not know the method says nothing of it: the machine shown may be older.
+    snapshot.desktop_why = conn
+        .ask("notifications.status", json!({}))?
+        .ok()
+        .filter(|status| status["desktop"]["shows"] == false)
+        .map(|status| {
+            status["desktop"]["why"]
+                .as_str()
+                .unwrap_or("no notification server answers")
+                .to_owned()
+        });
     snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
     Ok(snapshot)
+}
+
+/// The trees of the sessions a page asked for that the list left out, added to it; one the
+/// daemon no longer has is asked for no more.
+fn read_wanted(conn: &mut Conn, agents: &mut Value, seen: &Seen) -> Result<()> {
+    let wanted: Vec<String> = seen.wanted.lock().unwrap().iter().cloned().collect();
+    let Some(listed) = agents["agents"].as_array_mut() else {
+        return Ok(());
+    };
+    let mut known: HashSet<String> = listed
+        .iter()
+        .filter_map(|agent| agent["id"].as_str().map(str::to_owned))
+        .collect();
+    for id in &wanted {
+        if known.contains(id) {
+            continue;
+        }
+        match conn.ask("agent.tree", json!({"agent": id}))? {
+            Ok(tree) => {
+                for entry in tree["agents"].as_array().into_iter().flatten() {
+                    let agent = &entry["agent"];
+                    if let Some(id) = agent["id"].as_str()
+                        && known.insert(id.to_owned())
+                    {
+                        listed.push(agent.clone());
+                    }
+                }
+            }
+            Err(_) => {
+                seen.wanted.lock().unwrap().remove(id);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The roots the daemon says need the user, and the open questions of each, as `agent.trees`
@@ -628,12 +1199,23 @@ fn needing_the_user(conn: &mut Conn) -> Result<(HashSet<String>, Questions)> {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
-        for tree in trees {
-            let id = tree["status"]["agent"]["id"].as_str().unwrap_or_default();
-            if tree["status"]["needs_user"] == true {
+        // The root, and the sessions its agents lead, which its tree holds (#1537).
+        let sessions = trees.iter().flat_map(|tree| {
+            std::iter::once(&tree["status"]).chain(
+                tree["agents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .skip(1)
+                    .filter(|entry| entry["agent"]["parent"].is_null()),
+            )
+        });
+        for entry in sessions {
+            let id = entry["agent"]["id"].as_str().unwrap_or_default();
+            if entry["needs_user"] == true {
                 found.insert(id.to_owned());
             }
-            let open = OpenQuestion::of_entry(&tree["status"]);
+            let open = OpenQuestion::of_entry(entry);
             if !open.is_empty() {
                 questions.insert(id.to_owned(), open);
             }
@@ -648,11 +1230,202 @@ fn needing_the_user(conn: &mut Conn) -> Result<(HashSet<String>, Questions)> {
     }
 }
 
+/// Follows the notification centre of the machine `connect` reaches, for the bell (#1280): read
+/// at each connection and whenever a notification comes, is read or is answered there. Its
+/// settings and its providers follow too while its pages are shown (#1476, #1483): its events say
+/// what changed, and the providers are read again, off this link ([`ProviderReads`]), so that a
+/// daemon slow to list them never holds its notices. Connects again with a backoff, which starts
+/// over only once the machine was read: a connection that this machine's daemon makes and the
+/// other refuses at once is no reason to ask again at once. The events resume after the last one
+/// seen, so that nothing made while it was cut is lost. Ends with its updates.
+pub fn spawn_bell_into(connect: Connect, updates: Updates) {
+    std::thread::Builder::new()
+        .name("flottille-bell".into())
+        .spawn(move || {
+            let mut retry = FIRST_RETRY;
+            let mut last = None;
+            let reads = ProviderReads::default();
+            while !updates.is_closed() {
+                if let Ok(stream) = connect()
+                    && let Ok(()) =
+                        follow_bell(stream, &connect, &updates, &reads, &mut retry, &mut last)
+                {
+                    return;
+                }
+                std::thread::sleep(retry);
+                retry = (retry * 2).min(LAST_RETRY);
+            }
+        })
+        .expect("a thread for the bell of another machine");
+}
+
+fn follow_bell(
+    stream: UnixStream,
+    connect: &Connect,
+    updates: &Updates,
+    reads: &ProviderReads,
+    retry: &mut Duration,
+    last: &mut Option<u64>,
+) -> Result<()> {
+    updates.hold(&stream);
+    let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
+    // The first connection starts after the events there are; a later one, after the last it saw.
+    let started = conn.request("events.watch", json!({"after": *last}))?;
+    if last.is_none() {
+        *last = Some(started["after"].as_u64().unwrap_or(0));
+    }
+    // Only a provider's own events: a session's start says no change of the providers here.
+    let providers_of = |event: &Event| event.name.starts_with("provider.");
+    let about = |event: &Event| event.name.starts_with("notifications.");
+    let mut stale = Some(Instant::now());
+    let mut providers: Option<Instant> = None;
+    let mut heard = Instant::now();
+    loop {
+        let since = [stale, providers].into_iter().flatten().min();
+        let wait = quiet_wait(since).unwrap_or_else(|| PING.saturating_sub(heard.elapsed()));
+        match conn.next_event(Some(wait))? {
+            Some(event) => {
+                heard = Instant::now();
+                *last = Some(event.seq);
+                if about(&event) {
+                    stale.get_or_insert_with(Instant::now);
+                }
+                if providers_of(&event) {
+                    providers.get_or_insert_with(Instant::now);
+                }
+                if let Some(changed) = settings_changed(&event)
+                    && updates.unbounded_send(changed).is_err()
+                {
+                    return Ok(());
+                }
+            }
+            None if since.is_none() => {
+                conn.request("daemon.status", json!({}))?;
+                heard = Instant::now();
+            }
+            None => {
+                if stale.take().is_some() {
+                    let mut read = Snapshot::default();
+                    read.set_notifications(
+                        &conn.request("notifications.list", json!({"limit": 1000}))?,
+                    );
+                    if updates.unbounded_send(Update::Bell(read)).is_err() {
+                        return Ok(());
+                    }
+                    *retry = FIRST_RETRY;
+                }
+                if providers.take().is_some() {
+                    // On a thread of its own, one at a time: a daemon slow to list them never
+                    // holds the notices of this link.
+                    reads.start(connect, updates);
+                }
+                // Events that came while it read are queued: they make it stale again.
+                while let Some(event) = conn.queued() {
+                    *last = Some(event.seq);
+                    if about(&event) {
+                        stale.get_or_insert_with(Instant::now);
+                    }
+                    if providers_of(&event) {
+                        providers.get_or_insert_with(Instant::now);
+                    }
+                    if let Some(changed) = settings_changed(&event) {
+                        let _ = updates.unbounded_send(changed);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Marks notifications of the machine `connect` reaches read (`notifications.read`), by a
+/// connection of its own, off the UI thread: its bell link reads them again on the event that
+/// follows. Not marked, `ids` are said back ([`Update::NotReadThere`]).
+pub fn read_there(connect: Connect, params: Value, ids: Vec<u64>, updates: Updates) {
+    let spawned = std::thread::Builder::new()
+        .name("flottille-bell-read".into())
+        .spawn(move || {
+            let marked = connect()
+                .map_err(|error| error.to_string())
+                .and_then(|stream| Conn::new(stream).map_err(|error| error.to_string()))
+                .and_then(|mut conn| {
+                    conn.ask_within("notifications.read", params, NOT_ANSWERING)?
+                })
+                .map(drop);
+            if let Err(why) = marked {
+                eprintln!("flottille: the notifications were not marked read: {why}");
+                let _ = updates.unbounded_send(Update::NotReadThere(ids));
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("flottille: the notifications cannot be marked read: {error}");
+    }
+}
+
+/// How many of a machine's ended sessions its "Ended" group lists here: each is a round trip
+/// over the link, for its brief.
+pub const ENDED_THERE: usize = 50;
+
+/// The sessions that ended on the machine `connect` reaches, the latest [`ENDED_THERE`], each
+/// titled as its own window titles it (#1280), by a connection of their own.
+pub fn read_ended(connect: &Connect, bound: Duration) -> Result<Snapshot> {
+    let stream = connect().map_err(|error| format!("cannot reach it: {error}"))?;
+    let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
+    let mut ask = |method: &str, params: Value| -> Result<Value> {
+        conn.ask_within(method, params, bound)?
+            .map_err(|message| format!("{method}: {message}"))
+    };
+    let listed = ask("agent.list", json!({}))?;
+    let mut ended: Vec<Value> = listed["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|agent| agent["parent"].is_null())
+        .filter(|agent| matches!(agent["state"].as_str(), Some("ended" | "failed")))
+        .cloned()
+        .collect();
+    ended.sort_by_key(|agent| std::cmp::Reverse(agent["ended_at"].as_u64().unwrap_or(0)));
+    ended.truncate(ENDED_THERE);
+    let mut briefs = HashMap::new();
+    for root in &ended {
+        let Some(id) = root["id"].as_str() else {
+            continue;
+        };
+        // Its agent alone: no event is numbered before the first. One that is gone since the
+        // list is left out, not the whole read.
+        let Ok(shown) = conn.ask_within("agent.show", json!({"agent": id, "before": 1}), bound)?
+        else {
+            continue;
+        };
+        let brief = shown["agent"]["brief"].as_str().unwrap_or_default();
+        briefs.insert(id.to_owned(), brief.to_owned());
+    }
+    ended.retain(|root| {
+        root["id"]
+            .as_str()
+            .is_some_and(|id| briefs.contains_key(id))
+    });
+    let nothing = json!({});
+    Ok(Snapshot::build(Answers {
+        projects: &nothing,
+        workspaces: &nothing,
+        agents: &json!({"agents": ended}),
+        approvals: &nothing,
+        vault_asks: &nothing,
+        needs_user: &HashSet::new(),
+        briefs: &briefs,
+        questions: &HashMap::new(),
+        commands: &nothing,
+        subscriptions: &nothing,
+    }))
+}
+
 /// One connection: requests answered in turn, events kept aside meanwhile.
 pub(crate) struct Conn {
     link: Connection<UnixStream>,
     /// Where the link's own connection says when it asked what it waits for (`Seen::asking`).
     asking: Option<Arc<AtomicU64>>,
+    /// The recording of the window it serves, as its dial said (`timings::dialling`).
+    pub(crate) timings: Option<Arc<crate::timings::Timings>>,
 }
 
 impl Conn {
@@ -661,7 +1434,16 @@ impl Conn {
         Ok(Conn {
             link: Connection::new(stream),
             asking: None,
+            timings: crate::timings::dialled(),
         })
+    }
+
+    /// Every request of this connection signed for the machine `machine` by `sign`.
+    pub(crate) fn signing(mut self, sign: Sign, machine: String) -> Conn {
+        self.link = self
+            .link
+            .signing(Box::new(move |request| sign(&machine, request)));
+        self
     }
 
     pub(crate) fn request(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -676,7 +1458,9 @@ impl Conn {
         method: &str,
         params: Value,
     ) -> Result<std::result::Result<Value, String>> {
-        self.ask_until(method, params, None)
+        Ok(self
+            .ask_until(method, params, None)?
+            .map_err(|error| error.message))
     }
 
     /// [`Conn::ask`], waiting at most `bound`: past it the daemon is taken as silent, an error of
@@ -688,6 +1472,18 @@ impl Conn {
         params: Value,
         bound: Duration,
     ) -> Result<std::result::Result<Value, String>> {
+        Ok(self
+            .ask_until(method, params, Some(bound))?
+            .map_err(|error| error.message))
+    }
+
+    /// [`Conn::ask_within`], with the code of the daemon's error beside its sentence.
+    pub(crate) fn ask_within_coded(
+        &mut self,
+        method: &str,
+        params: Value,
+        bound: Duration,
+    ) -> Result<flottille_client::Answer> {
         self.ask_until(method, params, Some(bound))
     }
 
@@ -696,7 +1492,7 @@ impl Conn {
         method: &str,
         params: Value,
         bound: Option<Duration>,
-    ) -> Result<std::result::Result<Value, String>> {
+    ) -> Result<flottille_client::Answer> {
         if let Some(asking) = &self.asking {
             asking.store(now_ms(), Ordering::SeqCst);
         }
@@ -712,7 +1508,7 @@ impl Conn {
         method: &str,
         params: Value,
         bound: Option<Duration>,
-    ) -> Result<std::result::Result<Value, String>> {
+    ) -> Result<flottille_client::Answer> {
         let params = match params {
             Value::Object(mut map) => {
                 map.retain(|_, value| !value.is_null());
@@ -720,12 +1516,20 @@ impl Conn {
             }
             other => other,
         };
+        let asked = self
+            .timings
+            .as_ref()
+            .filter(|timings| timings.on())
+            .map(|_| Instant::now());
         let answer = match bound {
             None => self.link.ask(method, params),
             Some(bound) => self.link.ask_within(method, params, bound),
         };
+        if let (Some(asked), Some(timings)) = (asked, &self.timings) {
+            timings.round_trip(method, asked.elapsed());
+        }
         match answer {
-            Ok(answer) => Ok(answer.map_err(|error| error.message)),
+            Ok(answer) => Ok(answer),
             Err(flottille_client::Error::TimedOut) => Err(format!(
                 "Flottille did not answer {method} within {}",
                 spoken(bound.unwrap_or_default())
@@ -741,7 +1545,7 @@ impl Conn {
     }
 
     /// The next event that came while a request waited for its answer, without reading.
-    fn queued(&mut self) -> Option<Event> {
+    pub(crate) fn queued(&mut self) -> Option<Event> {
         self.link.queued()
     }
 }
@@ -785,6 +1589,7 @@ mod tests {
         let asking = Arc::new(AtomicU64::new(0));
         let (updates, mut said) = unbounded();
         let watched = asking.clone();
+        let updates = Updates::from(updates);
         let watcher =
             std::thread::spawn(move || watch(&watched, &updates, Duration::from_millis(100)));
         let next = |said: &mut UnboundedReceiver<Update>| {
@@ -808,6 +1613,34 @@ mod tests {
 
         drop(said);
         watcher.join().unwrap();
+    }
+
+    #[test]
+    fn a_share_the_hub_refuses_is_said_to_the_user() {
+        let refused = event(
+            "settings.share_refused",
+            json!({"name": "about.name", "why": "the hub cannot write", "answered": true}),
+        );
+        assert_eq!(
+            settings_changed(&refused),
+            Some(Update::ShareRefused {
+                name: "about.name".into(),
+                why: "the hub cannot write".into(),
+                answered: true,
+                kept_here: None,
+            })
+        );
+        let silent = event(
+            "settings.share_refused",
+            json!({"name": "about.name", "why": "the hub did not answer in time", "answered": false}),
+        );
+        assert!(matches!(
+            settings_changed(&silent),
+            Some(Update::ShareRefused {
+                answered: false,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -839,6 +1672,10 @@ mod tests {
         );
         assert!(matters(&event("workspace.created", json!({}))));
         assert!(matters(&event("agent.moved", json!({}))), "the rail");
+        assert!(
+            matters(&event("agent.blocked", json!({}))),
+            "the row's place and mark"
+        );
         assert!(
             matters(&event("workspace.step_done", json!({}))),
             "a card shows the preparation"
@@ -897,5 +1734,141 @@ mod tests {
         }
         assert_eq!(seen.gaps.load(Ordering::Relaxed), 1);
         assert_eq!(seen.last_seq.load(Ordering::Relaxed), 7);
+    }
+
+    /// A daemon on a socket of a throwaway folder that answers what the link asks, `agent.list`
+    /// only once `release` says so; `asked` hears each method as it comes, and the connection
+    /// that follows the events is kept in `events`, for the scenario to write to.
+    struct SlowDaemon {
+        _folder: tempfile::TempDir,
+        connect: Connect,
+        asked: std::sync::mpsc::Receiver<String>,
+        release: std::sync::mpsc::Sender<()>,
+        events: Arc<Mutex<Option<UnixStream>>>,
+    }
+
+    impl SlowDaemon {
+        fn start() -> SlowDaemon {
+            use std::io::{BufRead, Write};
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("daemon.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let (said, asked) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let released = Arc::new(Mutex::new(released));
+            let events: Arc<Mutex<Option<UnixStream>>> = Arc::default();
+            let watching = events.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let (said, released, watching) =
+                        (said.clone(), released.clone(), watching.clone());
+                    std::thread::spawn(move || {
+                        let mut writer = stream.try_clone().unwrap();
+                        for line in std::io::BufReader::new(stream).lines() {
+                            let Ok(line) = line else { return };
+                            let asked: Value = serde_json::from_str(&line).unwrap();
+                            let method = asked["method"].as_str().unwrap_or_default().to_owned();
+                            let _ = said.send(method.clone());
+                            let result = match method.as_str() {
+                                "events.watch" => {
+                                    *watching.lock().unwrap() = Some(writer.try_clone().unwrap());
+                                    json!({"after": 0})
+                                }
+                                "agent.list" => {
+                                    let _ = released.lock().unwrap().recv();
+                                    json!({"agents": []})
+                                }
+                                "agent.trees" => json!({"trees": [], "more": false}),
+                                _ => json!({}),
+                            };
+                            let answer = json!({"id": asked["id"], "result": result});
+                            if writeln!(writer, "{answer}").is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            let connect: Connect = Arc::new(move || UnixStream::connect(&path));
+            SlowDaemon {
+                _folder: folder,
+                connect,
+                asked,
+                release,
+                events,
+            }
+        }
+
+        /// Waits until the link asks `method`.
+        fn until_asked(&self, method: &str) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.asked.recv_timeout(left) {
+                    Ok(asked) if asked == method => return,
+                    Ok(_) => {}
+                    Err(_) => panic!("{method} was never asked"),
+                }
+            }
+        }
+
+        fn say(&self, event: Value) {
+            use std::io::Write;
+            let mut events = self.events.lock().unwrap();
+            let stream = events.as_mut().expect("the link follows the events");
+            writeln!(stream, "{}", json!({"event": event})).unwrap();
+        }
+    }
+
+    /// The next update of the link, at most `wait` later, skipping what `skip` says.
+    fn next_update(
+        updates: &mut UnboundedReceiver<Update>,
+        wait: Duration,
+        skip: impl Fn(&Update) -> bool,
+    ) -> Option<Update> {
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            match updates.try_recv() {
+                Ok(update) if skip(&update) => {}
+                Ok(update) => return Some(update),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        None
+    }
+
+    /// #1744: the shell is read again on a connection of its own, so that an event that comes
+    /// while a slow read runs is handled at once, not queued until the read ends.
+    #[test]
+    fn an_event_arriving_during_a_slow_refresh_is_shown_before_the_refresh_ends() {
+        let daemon = SlowDaemon::start();
+        let (mut updates, seen) = spawn(daemon.connect.clone());
+        // The first read of the shell waits in `agent.list`.
+        daemon.until_asked("agent.list");
+        daemon.say(json!({"seq": 1, "at": 0, "name": "update.changed",
+            "data": {"available": "9.9.9"}}));
+
+        let said = |update: &Update| matches!(update, Update::UpdateShown(shown) if shown["available"] == "9.9.9");
+        // What it says at its start aside: the event, or the read that ended first.
+        let first = next_update(&mut updates, Duration::from_secs(5), |update| {
+            !said(update) && !matches!(update, Update::Snapshot(..))
+        });
+        assert_eq!(
+            first,
+            Some(Update::UpdateShown(json!({"available": "9.9.9"}))),
+            "the event is handled while the read waits"
+        );
+        assert_eq!(
+            seen.snapshots.load(Ordering::Relaxed),
+            0,
+            "the read still runs"
+        );
+
+        daemon.release.send(()).unwrap();
+        let read = next_update(&mut updates, Duration::from_secs(5), |update| {
+            !matches!(update, Update::Snapshot(..))
+        });
+        assert!(read.is_some(), "the read ends after it");
     }
 }

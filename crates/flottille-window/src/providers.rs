@@ -54,6 +54,9 @@ pub struct Provider {
     /// A clause after its name saying why its agents cannot run, as the daemon says it.
     pub why: Option<String>,
     pub warnings: Vec<String>,
+    /// The warnings the daemon told are about a sign-in (`warning_kinds`): the one the composer
+    /// says, where the user can act on it. Empty from a daemon that tells no kinds.
+    pub sign_in_warnings: Vec<String>,
     /// Its program's name, and where and at which version it was found.
     pub program: String,
     pub program_path: Option<String>,
@@ -92,6 +95,9 @@ pub struct Providers {
     /// What the user chose a new session starts on: its provider, and its model and effort (the
     /// provider's to propose when none); `None` while nothing is chosen.
     pub new_session: Option<NewSession>,
+    /// The mode a session the user starts is in, `ask`, `auto` or `full`, as the machine keeps it;
+    /// `None` until the daemon said.
+    pub new_session_mode: Option<String>,
 }
 
 /// The provider, the model and the effort a new session starts on, as the user chose them.
@@ -144,17 +150,24 @@ impl Provider {
     }
 
     fn read(entry: &Value) -> Provider {
+        let warnings: Vec<String> = entry["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(text)
+            .collect();
         Provider {
             name: text(&entry["name"]).unwrap_or_default(),
             title: text(&entry["title"]).unwrap_or_default(),
             enabled: entry["enabled"] == true,
             ready: entry["ready"] == true,
             why: text(&entry["why"]),
-            warnings: entry["warnings"]
-                .as_array()
+            warnings: warnings.clone(),
+            sign_in_warnings: warnings
                 .into_iter()
-                .flatten()
-                .filter_map(text)
+                .zip(entry["warning_kinds"].as_array().into_iter().flatten())
+                .filter(|(_, kind)| *kind == "sign_in")
+                .map(|(warning, _)| warning)
                 .collect(),
             program: text(&entry["program"]["name"]).unwrap_or_default(),
             program_path: text(&entry["program"]["path"]),
@@ -282,6 +295,14 @@ impl Provider {
         let listed = provider::listed_model(models.iter().map(|m| m.id.as_str()), id)?;
         models.iter().find(|m| m.id == listed)
     }
+
+    /// The model a stored id runs on (`provider::resolved_model`): the one listed as it is, else
+    /// the newest listed of its family, as the daemon starts a session on it.
+    pub fn resolved_model(&self, id: &str) -> Option<&Model> {
+        let models = self.models.as_ref()?;
+        let listed = provider::resolved_model(models.iter().map(|m| m.id.as_str()), id)?;
+        models.iter().find(|m| m.id == listed)
+    }
 }
 
 impl Providers {
@@ -325,6 +346,7 @@ impl Providers {
                         text(&answer["new_session"]["effort"]),
                     )
                 }),
+                new_session_mode: text(&answer["new_session_mode"]),
             },
             Err(error) => Providers {
                 list: Vec::new(),
@@ -333,6 +355,7 @@ impl Providers {
                 judge: None,
                 judge_picked: false,
                 new_session: None,
+                new_session_mode: None,
             },
         }
     }
@@ -350,13 +373,24 @@ impl Providers {
     /// knows them, each provider's recommended one (the model it takes when none is named)
     /// marked; a provider whose models no session said yet, by its name.
     pub fn model_entries(&self) -> Vec<ModelEntry> {
-        self.entries(&[], None)
+        self.entries(&[], None, None, None)
+    }
+
+    /// What the agent picker offers: the same, for the one provider `only` when it is given (the
+    /// Reply dock's picker, which never changes the provider of a running session), the model the
+    /// project's file gives (`projects`: its provider and model) named so.
+    pub fn agent_entries(
+        &self,
+        only: Option<&str>,
+        projects: Option<(&str, &str)>,
+    ) -> Vec<ModelEntry> {
+        self.entries(&[], None, only, projects)
     }
 
     /// The same, the recommended model of a provider being the one `gives` names for it (a
     /// feature's own rule), its own when `gives` says none.
     pub fn model_entries_giving(&self, gives: &[(String, Option<String>)]) -> Vec<ModelEntry> {
-        self.entries(gives, None)
+        self.entries(gives, None, None, None)
     }
 
     /// The same where the rule depends on the session's provider (Review's checks): each
@@ -368,6 +402,8 @@ impl Providers {
         self.entries(
             gives,
             Some(&|provider: &Provider| format!("recommended for {} sessions", provider.title)),
+            None,
+            None,
         )
     }
 
@@ -403,9 +439,14 @@ impl Providers {
         &self,
         gives: &[(String, Option<String>)],
         mark: Option<&dyn Fn(&Provider) -> String>,
+        only: Option<&str>,
+        projects: Option<(&str, &str)>,
     ) -> Vec<ModelEntry> {
         let mut entries = Vec::new();
-        for provider in self.offered() {
+        for provider in self
+            .offered()
+            .filter(|p| only.is_none_or(|name| p.name == name))
+        {
             let recommended = recommended_of(provider, gives).map(|m| m.id.as_str());
             let listed: Vec<&Model> = provider
                 .models
@@ -433,7 +474,11 @@ impl Providers {
                     provider.name.clone(),
                     provider.title.clone(),
                     Some(model.id.clone().into()),
-                    model.label(),
+                    if projects == Some((provider.name.as_str(), model.id.as_str())) {
+                        format!("{} · the project's", model.label())
+                    } else {
+                        model.label()
+                    },
                 )
                 .efforts(levels.iter().copied().cloned());
                 // The effort it runs with when none is chosen: what its provider said, else the
@@ -652,12 +697,6 @@ mod tests {
                 project: (None, None),
             };
             let mut said = vec![pickers.model_shown()];
-            said.extend(
-                pickers
-                    .entries(crate::composer::Menu::Model)
-                    .into_iter()
-                    .map(|e| e.label),
-            );
             said.push(providers.model_line("claude", None));
             for line in &said {
                 assert!(
@@ -692,21 +731,5 @@ mod tests {
             project: (None, None),
         };
         assert_eq!(pickers.model_shown(), "Opus 5.5 (1M context)");
-        let rows: Vec<(String, bool, Option<String>)> = pickers
-            .entries(crate::composer::Menu::Model)
-            .into_iter()
-            .map(|e| (e.label, e.on, e.note))
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                (
-                    "Opus 5.5 (1M context)".into(),
-                    true,
-                    Some("recommended".into())
-                ),
-                ("Claude Opus 5.5".into(), false, None)
-            ]
-        );
     }
 }

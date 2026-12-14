@@ -1,0 +1,29 @@
+---
+/** A pill in one of the four state colours, with an optional dot. */
+interface Props {
+  tone?: 'run' | 'wait' | 'ok' | 'fail';
+  dot?: boolean;
+  class?: string;
+}
+
+const { tone = 'wait', dot = false, class: className } = Astro.props;
+
+const tones = {
+  run: { pill: 'bg-run-bg text-run', dot: 'bg-run' },
+  wait: { pill: 'bg-wait-bg text-wait', dot: 'bg-wait' },
+  ok: { pill: 'bg-ok-bg text-ok', dot: 'bg-ok' },
+  fail: { pill: 'bg-fail-bg text-fail', dot: 'bg-fail' },
+};
+---
+
+<span
+  class:list={[
+    'rounded-full px-2 py-0.5 font-mono text-2xs',
+    tones[tone].pill,
+    dot && 'flex items-center gap-1.5',
+    className,
+  ]}
+>
+  {dot && <span class:list={['size-1.5 rounded-full', tones[tone].dot]} aria-hidden="true" />}
+  <slot />
+</span>

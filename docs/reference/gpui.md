@@ -60,6 +60,10 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   timer at a few Hz in a separate view to a continuous `with_animation` loop (340 ms of drawing
   per second against 22).
 - Never notify or write a global during prepaint or paint, nor on every frame.
+- **An animation that is not the work itself settles.** A running agent's spinner turns as long
+  as it runs; a wait's pulse (`PULSE_SPAN`) is three cycles and ends on its still dot, and its
+  ticker ends with it (#1036: two pulses ticking at 15 Hz drew a page with a request pending
+  300 times in ten seconds).
 - **A ticker runs only while its view is drawn.** A page the window keeps but no longer shows
   keeps its views alive, and a view notified while off screen still draws the window. Measured
   (#444): fourteen skeletons' pulses left ticking drew a settled session page 140 times a
@@ -101,11 +105,14 @@ The kit has one helper for each thing that moves; a screen uses them and invents
 | a block that comes and goes while its view stays (an empty-list line, the fields a choice needs, a body that unfolds) | `presence(id, present, element).gap(..)`: build it on every frame, outside a `when`; `.gap` is the gap the parent flex puts between its children, which folds with the block, so the parent column must have that `.gap(..)` itself (rule 9); a space the block asks of itself alone is a `.pt(..)` inside it |
 | a line that goes away with its text (an error, a refusal) | `presence_of(id, Option<line>, build)`: it still shows the last line while it folds |
 | a line whose text changes while its view stays (the folder a setting results in) | `changing(id, text, build)`: it fades back in over `HOVER` when the text differs from the last frame's; build it on every frame |
+| a chip whose label changes while it stays in the text (a picture renumbered when one before it is removed) | `TokenField::relabel(id, look, cx)`: no undo step and no `Change`, the caret stays, the chip's ink fades out and back in over `HOVER`; never re-insert the chip to rename it |
 | a block whose height follows its content (a field that wraps its text and grows by a line) | `growing(id, element)`: it eases to the new height over `PANEL`, also when it shrinks; build it on every frame; `<id>` is the animated frame, so its bounds are the height drawn |
 | the rows of a list that comes from elsewhere | `Listing::sync` on each render, each row drawn inside an `Item`: it unfolds when it arrives, folds away when it leaves (it stays drawn until then), slides when it moves |
-| the sessions a session leads, under its row | the sidebar's `Level` draws them as `Item`s that unfold from nothing and fold away (`framed` leaves `.rising()` to the rows that arrive at full size); each is tied to the row above by `tree_tie(row, &Tie, first_line, shown, cx)`, a thin line in `p.line` that comes down and turns right into the row (├ with a line going on below, └ for the last one, a line past it for each ancestor with a sibling below), drawn inside the row so it folds and fades with it; `<row>-tie` says `Branch` or `Last branch` |
+| the agents a session launched, under its row in its Agents panel | each is tied to the row above by `tree_tie(row, &Tie, first_line, shown, cx)`, a thin line in `p.line` that comes down and turns right into the row (├ with a line going on below, └ for the last one, a line past it for each ancestor with a sibling below), drawn inside the row so it folds and fades with it; `<row>-tie` says `Branch` or `Last branch`. The Agents panel draws it with `tree_tie_at(.., &TieAt, cx)` from where its rows put their icon (`session.rs`, `mark_at`, `tied`): each level's line under the middle of its parent's icon, the turn ending against the left side of the child's drawn icon at its middle (the icon on the row's first line), a first child's line leaving from under its parent's drawn icon a row up (`TieAt::from`), in `p.line2`; `tree_through` carries the lines past a block between the rows (a review's findings) |
+| how far a download or a transfer has come | `Progress::new(id, share)` (`indeterminate(id)` when the size is not known): the fill eases to each reading over `PANEL`, never back; shown and hidden in a `presence`, the bar filling before it folds away |
 | a level that folds | `Fold` (a view) or `fold_frame` |
 | a part that waits for a slow read, then shows it | `awaiting(id, pending, Skeleton, content)`: the skeleton fades out and the content in at the same place, the height easing from one to the other (to nothing when nothing came); build it on every frame |
+| the sidebar's rows and the page, until the daemon first answered | `loading::sidebar()` in a `presence` (shown only while the sidebar has no row at all, from any machine; it folds away when the projects arrive, which rise in) and `loading::veil(..)` over the page (`fade`: the page under it is drawn at once, the skeleton fades out over `PANEL`); both stop when the link cannot reach the daemon, the top bar then says it reconnects |
 | a panel over the page (a menu, a drawer, a modal, the bell's list) | rises a little and fades in, fades out, and stays drawn until it has |
 
 Never in a screen: `.hover(..)` or `.group_hover(..)` (they switch at once; `tests/the_rule.rs`
@@ -159,28 +166,55 @@ the wrong code first).
    with the same one; the destructive entry's is the bin), the labels start at one x, and an entry
    offers only what applies (a second, fainter line may say what it acts on, never wrapped).
    **[test]** the kit's `tests/menus.rs`.
+   A row's menu (the sidebar's sessions, projects and group headings, the Agents panel's rows)
+   has no button: nothing appears on a row under the pointer but its own fill. A right click
+   opens it at the pointer, the Menu key or Shift+F10 on the focused row below the row
+   (`Menu::context()` with `TreeRow::menu`, `ReorderGroup::menu` or `with_menu`), and the row's
+   accessible description says it has one. A "⋯" stays where it is the only way into a section's
+   menu, always shown: the Projects header, Workspace in the rail.
+   **[test]** the kit's `tests/context_menus.rs`, `window_row_menus.rs`.
 2. **One confirmation: a modal dialog.** Its title is the question with the object's name, then
    one sentence of consequence, Cancel and the danger button; Escape and the scrim cancel; when
    the action cannot be done, the dialog says why and its button is disabled. Never a button that
    turns into other buttons in place. **[test]** `Confirm`, and a scan refusing the
    inline-confirmation ids.
+   **A dialog opens over the page it is asked from** (#1018): a form or a review is the kit's
+   `Modal`, drawn by the shell's one host of dialogs (`modals.rs`) above whichever page is shown,
+   never by the page that happens to hold its state, and never after a change of page. The
+   section that holds the form's state (`VaultSection`, `ConnectionsSection`) gives its modal to
+   the host (`Modals::add`) and opens it through `Modals::open`, whoever asked; a dialog opened
+   from a dialog is stacked over it, Escape and Cancel close the top one (the window's root asks
+   the kit for the topmost overlay) and the focus goes back to the one below. **[test]**
+   `crates/flottille-window/tests/no_dialog_is_opened_by_changing_page.rs`, a scan refusing a
+   function that changes page and opens a dialog in the same body.
 3. **An action's result is a toast**: bottom right, 360 px, an icon, one line and an optional
    second; it rises and fades in, folds away with its gap; a success leaves after 4 s (held while
    hovered), a failure stays until dismissed; several stack, the newest on top. Never a line
    appended under a form. **[test]** `Toast`, and a scan refusing such lines outside it. A form's
    own validation stays under its field.
+   **A notice is the other toast** (#1002): something told to the user rather than the result of
+   what they did (a notification of the centre rung while the window is focused), drawn by the
+   same stack (`Toast::notice`). It stays longer, and may be answered where it is: its buttons
+   follow rule 1, the one main answer primary (Allow, `.primary_action`), the refusal quiet
+   (Deny, `.quiet_action`); a click on its lines opens what it is about. **[test]** the kit's
+   `tests/notice_toast.rs`, and `window_desktop_notifications.rs`.
 4. **Every control has a visible label.** A text field has its label above it (a placeholder is
    only an example); a switch draws its label beside it. **[test]** `Field` takes a label;
    `Switch` draws its label and its hint. Which control for which choice: a switch for one thing
-   on or off; a segmented control only for two or three short words that switch a mode or a view
-   at once (Ask | Auto), sized to its words, never in a form; radio choices for two to four kinds
-   in a form that each need a line; a select for a list that may grow, more than three options or
-   long labels. **[test]** `Segmented` takes at most three choices and a scan refuses it in a
+   on or off; a segmented control only for two to four short words that switch a mode, a view or
+   a level at once (Ask | Auto), sized to its words, never in a form; radio choices for two to four kinds
+   in a form that each need a line; a select for a list that may grow, more than four options or
+   long labels. **[test]** `Segmented` takes at most four choices and a scan refuses it in a
    dialog. A switch's label names what it turns on, with a verb or a name ("Review changes",
    "Claude"), never its state ("On", "Enabled", "Use"): the switch already draws whether it is
    on. A setting that only means something for one choice (a switch on, a radio chosen) unfolds
    right under it, its label read after the choice's ("Compact automatically", then "When the
-   context reaches"), never shown greyed elsewhere on the page. A field saved on its own shows
+   context reaches"), never shown greyed elsewhere on the page. A choice that may be left unsaid
+   is a switch ("Wait until it is ready", "Link to it on its run") that unfolds its kinds, never a
+   radio with a "None" row; a list that grows with the data is a `ChipPicker`, never a switch per
+   item. A long form is sections with a heading and one sentence each: what is required first,
+   then one line ("Optional: everything below can stay empty", `commands::optional_line`) instead
+   of the word after each label. A field saved on its own shows
    no Save at rest: a secondary Save unfolds beside it once its value differs from the saved one,
    and folds away after it is saved or set back.
 5. **A state is said once per view**: an agent's state by its icon on its own row, "needs you" in
@@ -208,20 +242,24 @@ the wrong code first).
    constants, and a scan refusing any other gap or padding literal in the window crate. A page's
    column is 880 px at most with 32 px between its sections; a dialog is 520 px (640 wide) with
    24 px of padding.
-   **A gap given to a block that comes and goes is not a margin**: `presence(..).gap(g)` (and
-   `presence_of`, and `problem_line`'s gap) only tells the block how much of the parent's gap to
-   fold away with itself, so the column it is a child of has the same `.gap(g)` (a kit `Section`
-   has `MD`, a `Modal`'s body `LG`); a column without one draws the space nowhere, and a block
-   without the gap of a column that has one makes that gap appear at once when it comes and the
-   column jump when it goes: every block of a column has the column's gap, the same value, and is
-   the column's child itself (not inside an `enter`, whose own box would keep the gap). Where one gap
-   does not fit all the children, the block holds its space itself, a `.pt(..)` that folds with
-   it, and asks for no gap. **[test]** `a_presence_gap_needs_a_parent_gap`
-   (`crates/flottille-window/tests/`) reads the window's sources as syntax trees and refuses a
-   block whose parent is no column, has no gap, has another one, or has one the block does
-   not have, and a gapped block wrapped in a call; a block it cannot follow (one a helper
-   returns) is on its `UNSEEN` list, one entry per block, with who checks it, and each screen
-   that lost a space is measured in its own window test.
+   **A block that comes and goes holds the space above it itself**: `presence(..).space(g)` (and
+   `presence_of`, and `problem_line`'s `above`) is a margin that unfolds and folds away with the
+   block, whatever its parent is. The parent is a column without a gap: a gap it had would show at
+   once when the block comes and leave with a jump when it goes. What is always there is spaced by
+   a column of its own with the gap (the kit's `Field` does it for its label, control and hint),
+   or by `spaced(g, child)`; `stack(g)` is the column whose children all hold their space above
+   them, pulled up by `g` so that the first lands where its parent (a `Section`'s gap under its
+   header, a modal's body) put it. A kit `Section` gaps `MD` between its children and a modal's
+   body `LG`, so what a block of theirs needs goes in one column that is their only child. A
+   column of blocks that are all folded still takes its slot (the gap above it, and its pull is
+   not counted in its parent's height): a `Section`'s column goes through `section_blocks(id,
+   open, g, stack(g)..)`, drawn while one of its blocks is shown. The old
+   `presence(..).gap(g)` is the parent's gap, only folded with the block, and the window does not
+   use it: a block that keeps it (its column holds the rows of a `Listing`, whose `Item::gap` is
+   the column's; `section_blocks`, whose parent is the kit's `Section`) is on `KEPT` in
+   **[test]** `a_block_has_its_own_space` (`crates/flottille-window/tests/`), which reads the window's sources as syntax trees and refuses
+   any other, a `KEPT` entry that matches nothing, and a block with `.space(..)` in a column that
+   has `.gap(..)`.
 10. **Motion**, as above: everything that appears, leaves, opens, folds or changes state moves
     with the shared durations; a drawer slides from the right; a select's list fades in; a
     radio's dot scales in. **[test]** each component's scenario.
@@ -237,14 +275,34 @@ the wrong code first).
     controls, and animates in, so that nothing moves; a short row (under 740 px) gives the chips
     their icons, never an overflow. **[test]** `window_compaction.rs`, `window_quota.rs` (a 1280
     px window), `window_rules.rs`.
-13. **Tabs by subject; a feature is a row, never a tab.** Settings has five tabs (Agents,
-    Approvals, Features, Vault, General) and six at most, Usage the last; a project's settings
-    have five (Repositories, Workspaces, Tasks, Instructions, Features); the project page four at
-    most and room for a fifth. A new part of Flottille adds no tab: a part the user turns on or
-    off (Specs, Review, the compaction, Connections, later the handbook) is a row of the
-    Features tab, which opens its page in place of the list (`Subpage`); a setting every agent
-    shares is a section of a tab that exists. A tab with a single control is a section of
-    another.
+13. **Tabs by subject; a part gets a tab of its own when it fits.** Settings is a modal over
+    the window (the kit's `Modal`, fitting its body; #1145), never a page that replaces it: Escape,
+    its close button and a click outside close it, and the window is where it was; an edit inside
+    opens its own dialog above it, which Escape closes first. A project's settings are the same
+    modal. Settings' tabs are these eight, across the top, in this order: Agents, Approvals, Features, Notifications, Vault,
+    Machines, Usage, General (layout A, #1145; Notifications
+    #1003). **A new part is a section of one of them until it grows sections of its own**: then
+    it may become a tab, when it is a subject the user goes to on its own, as Machines (Remote:
+    whether it is on, the hub, the devices, the addresses) and Usage did. On a row, a switch is
+    for what is on or off, a segmented choice for two to four values that exclude each other (a
+    mode, a level), a select beyond four: never a switch for a choice that is not yes or no
+    (the compaction's choices of four values are segmented, #1650). Every edit is a dialog,
+    never a form typed on the page: a section says the state and holds the buttons, a value on
+    its row with Edit beside it (a project's workspaces folder, branch prefix, branch format, pull
+    request template, message checks and commit checks too, #1650). **The one exception is a
+    document edited in place**, the rules editors: Settings' rules, the Auto judge's and a part's
+    guidance, and a project's Instructions, whose Save unfolds once the text changes. **[test]**
+    `no_field_of_a_project_s_settings_is_typed_in_place` walks every text field of every tab of a
+    project's settings. A project's settings have seven tabs (Repositories,
+    Workspaces, Tasks, Instructions, Features, Vault, Notifications); the project page has Work,
+    Pull requests, Tickets, Specs while it is on, Progress for a project with a tracker, and
+    Routines in every project, after Progress (#1123). The limit is the mess, not a number: the
+    tabs stay few enough to read at a glance, and when they are no longer the structure is
+    reviewed (#1145). A smaller part stays a row of the Features tab, which opens its page in
+    place of the list (`Subpage`), when the user turns it on or off (Specs, Review, the
+    compaction, Connections, later the handbook), or a section of the tab of its subject; a
+    setting every agent shares is a section of a tab that exists. A tab with a single control is a
+    section of another.
 14. **A feature's page, one pattern.** It starts with the same block, in this order: its switch,
     labelled with what it does ("Review changes", "Write specs before building", "Compact long
     conversations", "Let a model decide in Auto"); its hint, one sentence of what it does and
@@ -292,16 +350,20 @@ The components that hold them:
 | `Button::{primary, secondary, quiet, danger, icon}` | rule 1; `.leading(Icon)`, `.icon_only(bool)` (a short row gives a chip its icon), `.disabled(bool)`, `.badge(Badge)` |
 | `PageHeader::new(id, title)` | `.path(p)`, `.crumb(el)`, `.below(el)`, `.action(id, label, Option<Icon>, f)` twice at most, `.more(Entity<Menu>)` |
 | `Section::new(id, title)` | `.count(c)`, `.sentence(s)`, `.action(Button)`, then its children |
-| `Menu::new(..).entry(..).danger(id, label, f)` | a "⋯" menu; danger entries come last, after a line |
+| `Menu::new(..).entry(..).danger(id, label, f)` | a "⋯" menu; danger entries come last, after a line; `.disabled(reason)` makes the entry before it inert while something it needs is missing: its ink fades to the faint one, its second line says why |
+| `Menu::new(..).context()` | a row's menu, with no button: `TreeRow::menu(menu)`, `ReorderGroup::menu(menu)` or `with_menu(row, &menu, ..)` open it with a right click at the pointer, or the Menu key or Shift+F10 below the focused row |
+| `Swatches::new(id, label).swatch(Swatch::new(key, title, colour))`, `.chosen(i)`, `.on_choose(f)` | a few colours to choose among (a device's): round buttons `<id>-<key>`, the chosen one ringed, the ring moving over `PANEL`; in a `Field` |
 | `Confirm::new(id, question)` | `.sentence(s)`, `.action(label)`, `.refused(Option<why>)`, `.open(bool)`, `.on_confirm(f)`, `.on_cancel(f)`; ids `<id>-action`, `<id>-cancel`, `<id>-scrim` |
-| `Modal::new(id, title)` | a form dialog: `.sentence(s)`, `.wide()`, `.action(Button)`, `.on_close(f)`; its body scrolls between the title and the buttons when the window is too small, and `.kept(el)` stays in sight under it (a refusal). `.large()` makes it nearly the whole window (a 32 px margin) for looking at something at length: the title and sentence left in the header, `.action(..)`s and a close button (`<id>-close`) on its right, no Cancel and no footer, and the body takes the height left (its owner scrolls it); `.takes_focus()` so that Escape reaches it. `.search()` makes it a search over the page (the quick switcher): near the top, 640 px, no title drawn (it is its label) and no Cancel, `.above(field)` over the results, `.scroll(&handle)` for the body, `.on_key(f)` for the arrows. While a dialog or a list is open, `keys_held(cx)` says so and the window's shortcuts wait |
-| `toast(Toast::success(t).detail(d), cx)` / `Toast::failure` | rule 3; the shell owns the `ToastStack`; `.action(label, f)` adds one secondary button under the lines (`toast-<n>-action`), whose click runs `f` and closes the toast: for something the user may do with what the toast says (Open a link an agent shares), never for a result; `.keyed(key)` names what it says, so that a toast pushed with the key of one on screen replaces its lines instead of adding a second (`toast::shown(key, cx)` says whether one is on screen): the links an agent shares in a row |
+| `Modal::new(id, title)` | a form dialog: `.sentence(s)`, `.wide()`, `.action(Button)`, `.on_close(f)`; its body scrolls between the title and the buttons when the window is too small, and `.kept(el)` stays in sight under it (a refusal). `.large()` makes it nearly the whole window (a 32 px margin) for looking at something at length: the title and sentence left in the header, `.action(..)`s and a close button (`<id>-close`) on its right, no Cancel and no footer, and the body takes the height left (its owner scrolls it); `.fitting()` is that header around a body of its owner's size: the dialog wraps it (at least `space::DIALOG_FIT_MIN`, 400 px, wide so that the header fits; at most the window less its margin), and its owner keeps the body within the window and animates its size (the picture viewer); `.takes_focus()` so that Escape reaches it. `.search()` makes it a search over the page (the quick switcher): near the top, 640 px, no title drawn (it is its label) and no Cancel, `.above(field)` over the results, `.scroll(&handle)` for the body, `.on_key(f)` for the arrows. While a dialog or a list is open, `keys_held(cx)` says so and the window's shortcuts wait |
+| `toast(Toast::success(t).detail(d), cx)` / `Toast::failure` | rule 3; the shell owns the `ToastStack`; `.action(label, f)` adds a secondary button under the lines (`toast-<n>-action`, then `toast-<n>-action-2`…), whose click runs `f` and closes the toast: for something the user may do with what the toast says (Open a link an agent shares), never for a result; `Toast::notice(t)` is rule 3's notice, whose answers are `.primary_action(label, f)` (the one main answer, Allow) and `.quiet_action(label, f)` (Deny), and `.on_open(f)` a click on its lines (`toast-<n>-open`); `toast::withdraw(key, cx)` folds away the one of that key, answered elsewhere; `.keyed(key)` names what it says, so that a toast pushed with the key of one on screen replaces its lines instead of adding a second (`toast::shown(key, cx)` says whether one is on screen): the links an agent shares in a row |
 | `Field::new(id, label, control)` | `.optional()`, `.hint(h)`, `.hint_mono()`, `.error(Option<e>)` |
 | `Switch::new(id, on, label)` | `.hint(h)`, `.on_click(f)`; the whole row toggles |
 | `Tag::new(id, text)` | the small bordered mono word after a title (a state, a kind): the element `<id>`, cut at 160 px with its whole text as a tooltip, fading in when its text changes. `ListRow::tag` and `Section::tag` draw theirs through it; a tag anywhere else (the Changed / New mark of a block of a review) is a `Tag`, never a styled div |
-| `Segmented::new(id, label, choices, chosen)` | at most three choices, never in a dialog; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
+| `ChipPicker::new(id, label, &input, options, chosen)` | a list that grows with the data (a service's or a task's needs, a repository's dependencies) is never a switch per item: it is this multi-select of keys. `ChipOption::new(key, label).detail(line)`, `.placeholder(p)`, `.on_change(f)` (given the whole list, in the order added); chips (`RemovableChip`, each its label, a detail and a remove button) unfold in and fold away, a count after the label, a line when none, a field that opens a menu of what is not chosen yet (searched with `fuzzy`, arrows and Enter add, Backspace removes the last); ids `<id>-chip-<key>`, `<id>-chip-<key>-remove`, `<id>-search`, `<id>-menu`, `<id>-item-<key>`, `<id>-count`, `<id>-none` |
+| `Segmented::new(id, label, choices, chosen)` | at most four choices, never in a dialog; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
 | `RadioChoices::new(id, label)` | `.choice(key, title, line)`, `.leading(Icon)`, `.chosen(i)`, `.on_choose(f)`; two to four |
-| `Select::new(id, options, chosen)` | `SelectOption::new(key, title).line(l)`, `.fit()`, `.disabled(b)`, `.on_choose(f)` |
+| `Select::new(id, options, chosen)` | `SelectOption::new(key, title).line(l)`, `.tone(t)`, `.compact()`, `.fit()`, `.disabled(b)`, `.on_choose(f)`; the composer's mode (`start-mode`, `reply-mode`) is a compact one, Full in `Tone::Fail` |
+| `ModelPicker::new(id, chosen)` | provider, model and effort in one menu, one label (`Provider · Model · effort`): `.models(entries)`, `.effort(e)`, `.on_choose(f)`; ids `<id>-provider-<key>`, `<id>-model-<provider>-<model>`, `<id>-effort-<level>`; the composer (`agent-picker`) and the Reply dock (`session-agent-picker`, its provider only) build it through `composer::agent_picker` |
 | `Drawer::detail(id, view, cx)` | a run's detail: 520 px from the right, no scrim, Escape closes; `.show(window, cx)` |
 | `Card::new().id(id).block(Block)` | a card whose separators are drawn only between blocks with content |
 | `ListCard::new(id).row(ListRow)` | rule 7's list; `.scrolling(&ScrollHandle, max_height)` makes a long one scroll inside its card (the screen keeps the handle: it holds the place and takes it back to the top); `ListRow` has `.mono()`, `.tag(t)`, `.line(l)`, `.more(Entity<Menu>)` (its clicks stay its own), `.below(el)` (labelled values, a reason under the title); `.item(id, placement, row)` draws a row of a `Listing` in its `Item`; a search's result has `.pieces(..)` (what matched, in the accent), `.marked(bool)` (the row the keys move to, its fill moving over `HOVER`) and `.on_enter(f)` (the pointer entered it) |
@@ -309,6 +371,7 @@ The components that hold them:
 | `Subpage::new(id, label)` | rule 13: a list that opens, in place of itself and inside its tab, the page of one of its rows. `.entry(key, icon, title, tag, line)` draws a row of a `ListCard` (its icon, its name, its state as a tag, said once: `On`, `Off`, `2 on`, and its one line, what it is for, never its state); `.open(Option<key>)`, `.on_open(f)`, `.page(el)`. Above the open page, a path line, `Features / Review`, whose first word is a link back to the list, as Escape is. The page enters sliding from the right while the list leaves to the left, over `PANEL` with a fade; going back does the reverse. The tab keeps the page open while another tab is shown, and a link (a notice, a mode's "unavailable" line, an action of the quick switcher) opens `Settings › Features › Review` directly with the setting in view; ids `<id>-<key>`, `<id>-back` |
 | `ModelChoice::new(id, label, choice)` | rule 15: `.follows()` where nothing chosen is a rule (the first recommended model applies, and choosing it back clears), `ModelEntry::recommended()` and `.proposes(effort)` for the values that apply, `.effort(Option<effort>)`, `.compact()` for a line of a card, `.cost(line)`, `.inherited(gives)` in a project (its first option `As in Settings`), `.on_choose(f)`; the options come from the providers enabled and ready, their models and efforts as the daemon knows them |
 | `Skeleton::new(id)` | rule 11: `.w(px)` (all the room without), `.h(px)` (12 px without), a block in the faint fill that pulses once every `PULSE`, in its own small view; `awaiting(id, pending, skeleton, content)` crossfades it into the content |
+| `Progress::new(id, share)`, `Progress::indeterminate(id)`, `.w(px)` | a download or a transfer: a bar 6 px high (all the room without `.w`) whose fill eases to each new share over `PANEL` and never goes back (a lower reading is ignored: a new transfer has a new id), or, with no known size, a stripe that travels along it; reduced motion jumps the fill and stops the stripe; at rest it asks for no frame; `<id>` is the bar, `<id>-fill` the fill or the stripe. The amount received and Cancel are the screen's (`Button::quiet`, text in `p.mute`) |
 | `EmptyLine::new(id, Icon, text)` | an empty list; `.action(Button)` |
 | `fuzzy::find(query, title, context)` | a search's matching (the window's quick switcher): each word typed in the title, else as a whole in the context, ignoring case, accents and ligatures; a score and the marks, `Match::pieces(title)` for a `ListRow` |
 | `space::{XS, SM, MD, LG, XL, XXL, XXXL}`, `COLUMN`, `DIALOG`, `DIALOG_WIDE` | rule 9 |
@@ -317,6 +380,14 @@ The components that hold them:
 `--drawer`, `--menu` open one of them), for a capture in a headless compositor.
 
 ## Pitfalls
+
+- **The first frame is drawn before the daemon answers**, so what the daemon owns and the window
+  needs at once is copied into a file of the window's (`look.rs`: the theme, `window-appearance.json`
+  in the state folder). It is applied before the window opens with reduced motion on for that one
+  call (`App::set_reduce_motion`), because the kit's `appear` cross-fades from its default palette
+  over `COVER`; the daemon's answer then finds the choice already made and changes nothing. A test
+  that starts the window with `flottille_window::start(env, Some(memory), cx)` draws as the program
+  does; `init_with` alone starts from the kit's default.
 
 - `use gpui_kit::prelude::*` brings `ParentElement`, `StatefulInteractiveElement`, `AppContext`,
   `FluentBuilder`; `h_flex`/`v_flex` are in `gpui_kit::base`. `.on_click` needs an `.id(..)`.
@@ -342,6 +413,42 @@ The components that hold them:
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button.
+- A reply's fenced code block whose info string names a known language is coloured (#1806,
+  `highlight.rs`) through the text view's `code_block_highlighter`, in the kit's `Syntax` inks.
+  The view asks for a block's colours where it draws it, on the main thread, and reuses them
+  while the highlighter is the same `Arc`: each `MarkdownPiece` keeps one, made again only when
+  the inks, the count of highlights made or its text while it arrives change. A block not
+  highlighted yet is plain and is highlighted once on a background task, kept by language and
+  text; the pieces that showed it are then notified, and its colours fade in from the block's ink
+  over `HOVER`. A block past `MOST` bytes, of another language, or whose fence is still open in a
+  reply still arriving stays plain.
+- A reply's ` ```mermaid ` fence (any case) is drawn as a diagram (#1731), in the conversation
+  only. gpui-base parses a full replacement of 4 KiB or less on the main thread, plugins
+  included, so the `MarkdownPlugin` (`drawn_blocks.rs`) only notes the block: its source, and
+  whether its fence ended (its marks, or its list item or quote). The drawing is made where the
+  block is drawn, on a background task, and kept by source and colours (`Diagrams`, a global of
+  the last 64 sources): a parse, a frame or another session with the same diagram reads it, and a
+  theme that changes keeps the old drawing in sight until the new one comes. The plugin's parser
+  revision never changes, and only a piece whose text holds a mermaid fence is given the plugin,
+  so no other piece is parsed again for it. `diagram.rs` alone knows the renderer, merman
+  (`svg`, `layout-dagre` and the flowchart, sequence, state, class, ER and pie kinds; no ELK, no
+  export, no system font): Mermaid's `base` theme with the window's colours as its variables (the
+  target palette), the `resvg_safe` pipeline (no `<foreignObject>`), the labels measured with the
+  window's Geist as GPUI's text system gives it (`Face`, a host measurer), an SVG at twice its
+  size since GPUI rasterises an SVG at its own, drawn by `img()` through the resvg GPUI already
+  has. merman writes and reads no file. A source over 12 KB or 400 lines stays its source with the
+  reason; merman's interactive limits (a nesting deeper than 256, too many edges, too much layout
+  work) and a deadline of 3 s, which cancels the drawing, give theirs. The
+  block is the kit's `DrawnBlock` (Diagram | Source, copy, open larger in the picture viewer, the
+  source while the fence is open or the drawing is made, the reason when it cannot be drawn).
+- A reply's ` ```chart ` fence (any case) is a chart (#1732), another `Kind` of the same plugin.
+  `chart.rs` reads its JSON where the block is drawn (it is cheap: no task, no cache), and refuses
+  with a reason anything beyond `type` (bar or line), `title`, `unit`, `x` and `series`
+  (`name`, `values`, one per label), a bar chart of more than one series (gpui-component's
+  `BarChart` draws one), more than six lines, 200 labels or 12 KB. The drawing is the kit's
+  `Chart` (gpui-component's charts, their data drawing in over `COVER` and their hover over
+  `HOVER`) with its legend, the second face the kit's `ChartTable`, and copy copies the table as
+  tab-separated lines (`ChartData::text`).
 - Keys: GPUI tries key bindings first, then `on_key_down` from the root down, then gives the
   character to the input. A global shortcut on Space or `/` on the root swallows typing: check
   first whether the input has focus.

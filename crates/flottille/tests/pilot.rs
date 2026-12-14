@@ -4,7 +4,7 @@
 //! against the real daemon with the fake ACP agent, throwaway repositories and temporary XDG
 //! folders. The lead of each tree is played by the fake agent's script, through its own session.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -220,7 +220,7 @@ fn a_pilot_starts_a_root_agent_sends_it_a_message_reads_its_conversation_sees_it
 }
 
 #[test]
-fn sending_to_a_child_or_stopping_it_alone_is_refused() {
+fn sending_to_a_child_is_refused_and_stopping_it_alone_stops_it_alone() {
     let user = user();
     project(&user);
     let pilot = Mcp::pilot(&user);
@@ -235,12 +235,8 @@ fn sending_to_a_child_or_stopping_it_alone_is_refused() {
     assert!(sent.contains(&child) && sent.contains(&root), "{sent}");
     assert!(sent.contains("only its parent"), "{sent}");
     assert!(sent.chars().count() < 2_000, "{sent}");
-    let stopped = refused(pilot.call("agent_stop", json!({"agent_id": child})));
-    assert!(stopped.contains(&root), "{stopped}");
-
-    // Nothing was done: the child still works, and the root too.
-    let status = ok(pilot.call("agent_status", json!({"agent_id": child})));
-    assert!(!status.contains("ended"), "{status}");
+    // The user stops a child alone (#1537): its root goes on.
+    ok(pilot.call("agent_stop", json!({"agent_id": child})));
     let status = ok(pilot.call("agent_status", json!({"agent_id": root})));
     assert!(!status.contains("ended"), "{status}");
 }

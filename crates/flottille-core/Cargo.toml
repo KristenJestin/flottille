@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Already built for the daemon: a username and a secret, as HTTP Basic authentication sends them,
+# are masked in base64.
+base64 = "0.22.1"
 # Already built for the window (and GPUI): PNG and JPEG, to scale a picture down before it is kept;
 # GIF and WebP, to read the size of a picture and make its thumbnail.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
@@ -21,5 +24,11 @@ serde_json = "1.0.154"
 serde_path_to_error = "0.1.20"
 toml = { version = "1.1.8", features = ["preserve_order"] }
 
+[features]
+# A store as a long use leaves it, written with invented data, for the daemon's tests to start on.
+generated-store = []
+
 [dev-dependencies]
+# The statements a read runs, with their plans (`the_reads_of_events_by_name_use_an_index`, `store/large.rs`).
+rusqlite = { version = "0.41.0", features = ["trace"] }
 tempfile = "3.27.0"

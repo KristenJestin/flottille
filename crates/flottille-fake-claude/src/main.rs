@@ -50,15 +50,20 @@
 //! | `{"think_hidden": true}` | a `signature_delta`, then a thinking block with no text and its signature, as Claude sends a thought whose display is omitted |
 //! | `{"tool": {"id", "name", "input", "result"}}` | an `assistant` message with the `tool_use`, then a `user` message with its `tool_result` |
 //! | `{"mcp": {"tool": "fs_list", "arguments": {}}}` | calls the tool on the HTTP MCP server `--mcp-config` named (initialize, then `tools/call`), as `claude` does; the answer recorded |
+//! | `{"mcp": {"tool": "fs_list", "arguments": {}, "id": "a"}}` | the same, announced first by an `assistant` message with the `tool_use` and handed to the server as `claudecode/toolUseId` (the id made of the process number and `a`); `"unseen": true` leaves the announcement out |
 //! | `{"permission": {"tool": "Bash", "input": {}}}` | a `can_use_tool` control request, the answer recorded |
 //! | `{"compaction": true}` | a `compacting` status, then a `compact_boundary` |
-//! | `{"retry": true}` | an `api_retry` message: the provider is overloaded |
+//! | `{"retry": true}` | an `api_retry` message: the provider is overloaded (`{"retry": "rate_limit"}`: that error instead) |
 //! | `{"limit": "five_hour"}` | a `rate_limit_event` rejected for that limit, then the synthetic message Claude Code writes, with its `error`; the result is an error with its text |
 //! | `{"garbage": true}` | a line on its output that is not UTF-8 |
 //! | `{"context": 45000}` | the input tokens the following messages count, so the context in use: 100 by default |
 //! | `{"wait": 500}` | waits that many milliseconds; an interrupt ends the turn |
 //! | `{"hang": true}` | goes silent until an interrupt |
 //! | `{"die": 3}` | exits at once with that code |
+//!
+//! `claude auth status`, `claude auth login` and `claude auth logout` play the scripted sign-in
+//! every fake shares (`crates/flottille-fake-gh/src/sign_in.rs`, #1185); `account` is the email
+//! the status says.
 //!
 //! Each of the steps that say something is a message of the API, with an id of its own
 //! (`msg_fake_1`, `msg_fake_2`…) that its `message_start` stream event and its `assistant`
@@ -75,6 +80,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
+
+#[path = "../../flottille-fake-gh/src/sign_in.rs"]
+mod sign_in;
 
 /// The version the bridge was checked against: `claude --version` prints it.
 const VERSION: &str = "2.1.295";
@@ -96,6 +104,45 @@ fn models() -> Value {
     ])
 }
 
+/// `claude auth status`, `login` and `logout` (Claude Code's CLI reference: the status a JSON
+/// object, its exit 0 when logged in, 1 when not), as the sign-in every fake shares
+/// (`crates/flottille-fake-gh/src/sign_in.rs`) plays them. Its sign-in says the address, then
+/// asks for the code the browser shows ("Paste code here if prompted"), without a line's end;
+/// none for a session.
+fn auth(dir: &std::path::Path, args: &[String]) -> Option<i32> {
+    let script = std::fs::read_to_string(dir.join("script.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    Some(match words.as_slice() {
+        ["auth", "status", ..] => {
+            let signed = sign_in::signed_in(dir, &script);
+            let email = script["account"].as_str().unwrap_or("someone@example.com");
+            let said = match signed {
+                true => json!({"loggedIn": true, "authMethod": "claude.ai", "email": email}),
+                false => json!({"loggedIn": false, "authMethod": "none"}),
+            };
+            println!("{said}");
+            if signed { 0 } else { 1 }
+        }
+        ["auth", "login", ..] => {
+            let mut script = script;
+            if script["sign_in"]["asks_code"].is_null() {
+                script["sign_in"]["asks_code"] = json!(true);
+            }
+            sign_in::login(dir, &script, args, |address, _| {
+                println!("Opening browser to sign in…");
+                // As Claude Code 2.1.330 prints it: the address on the line under.
+                println!("If the browser didn't open, visit:\n{address}");
+                print!("Paste code here if prompted > ");
+            })
+        }
+        ["auth", "logout", ..] => sign_in::logout(dir, args),
+        _ => return None,
+    })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--version") {
@@ -106,6 +153,9 @@ fn main() {
         std::env::var_os("FLOTTILLE_FAKE_CLAUDE_DIR")
             .expect("FLOTTILLE_FAKE_CLAUDE_DIR is not set"),
     );
+    if let Some(code) = auth(&dir, &args) {
+        std::process::exit(code);
+    }
     let record = Record(dir.join("received.jsonl"));
     let mcp_config = flag(&args, "--mcp-config")
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -424,7 +474,7 @@ impl Fake {
                 self.send(
                     json!({"type": "system", "subtype": "api_retry", "session_id": self.session,
                     "attempt": 1, "max_retries": 10, "retry_delay_ms": 500, "error_status": 529,
-                    "error": "overloaded"}),
+                    "error": step["retry"].as_str().unwrap_or("overloaded")}),
                 );
             } else if let Some(kind) = step["limit"].as_str() {
                 self.send(
@@ -531,12 +581,28 @@ impl Fake {
     /// A call on the MCP server, as `claude` makes it. What it said before travels through the
     /// bridge, so the call waits a little for it to reach the daemon first: the call lands
     /// between the pieces of the message under way.
-    fn call_mcp(&self, call: &Value) {
-        std::thread::sleep(Duration::from_millis(300));
+    fn call_mcp(&mut self, call: &Value) {
         let tool = call["tool"].as_str().unwrap_or_default();
+        // With an `id`, the call is the tool use `claude` announces on its output before the
+        // request, and carries as `claudecode/toolUseId`: the process number makes it one of this
+        // session, as a real tool use's id is. `unseen` leaves the announcement out.
+        let tool_use = call["id"]
+            .as_str()
+            .map(|id| format!("toolu_{}_{id}", std::process::id()));
+        if let Some(id) = &tool_use
+            && call["unseen"] != true
+        {
+            let message = self.message(call);
+            self.assistant(
+                &message,
+                json!({"type": "tool_use", "id": id, "name": format!("mcp__flottille__{tool}"),
+                    "input": call["arguments"]}),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(300));
         let outcome = match &self.mcp {
             None => Err("no MCP server was configured".to_owned()),
-            Some(server) => mcp_call(server, tool, &call["arguments"]),
+            Some(server) => mcp_call(server, tool, &call["arguments"], tool_use.as_deref()),
         };
         let (status, body) = match outcome {
             Ok((status, body)) => (status, body),
@@ -569,7 +635,12 @@ impl Fake {
 }
 
 /// A tool called on an HTTP MCP server: the status and the answer of its `tools/call`.
-fn mcp_call(server: &Value, tool: &str, arguments: &Value) -> Result<(u16, Value), String> {
+fn mcp_call(
+    server: &Value,
+    tool: &str,
+    arguments: &Value,
+    tool_use: Option<&str>,
+) -> Result<(u16, Value), String> {
     let url = server["url"].as_str().ok_or("the MCP server has no url")?;
     let mut headers: Vec<(String, String)> = server["headers"]
         .as_object()
@@ -592,11 +663,14 @@ fn mcp_call(server: &Value, tool: &str, arguments: &Value) -> Result<(u16, Value
         &headers,
         &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
     )?;
+    let mut params = json!({"name": tool, "arguments": arguments});
+    if let Some(id) = tool_use {
+        params["_meta"] = json!({"claudecode/toolUseId": id});
+    }
     let (status, body, _) = post(
         url,
         &headers,
-        &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments}}),
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}),
     )?;
     Ok((status, body))
 }

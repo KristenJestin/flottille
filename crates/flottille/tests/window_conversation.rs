@@ -5,8 +5,8 @@
 //! the fake ACP agent and whose `gh` is the fake one, with a throwaway user. No window opens on a
 //! screen.
 
-mod common;
-mod guard;
+use crate::common;
+use crate::guard;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,6 +44,8 @@ fn script() -> Value {
         {"when": "write to the session", "do": [{"mcp": {"tool": "session_send",
             "arguments": {"session": "{prompt:agent}",
                 "text": "The tests pass now.\nAll 42 of them, on the branch app/w."}}}]},
+        {"when": "send markdown to the session", "do": [{"mcp": {"tool": "session_send",
+            "arguments": {"session": "{prompt:agent}", "text": MARKDOWN_SENT}}}]},
         {"when": "open a ticket", "do": [{"mcp": {"tool": "tickets", "keyed": true,
             "arguments": {"action": "create", "title": "Add a logout",
                 "body": "Users stay signed in"}}}]},
@@ -97,6 +99,10 @@ fn script() -> Value {
             "arguments": {"kind": "child", "title": "curious", "brief": "ask your parent"}}}]},
         {"when": "ask your parent", "do": [{"mcp": {"tool": "ask_parent",
             "arguments": {"question": "Page Équipe asks: apps/front/src/team.tsx, which layout should the grid take?"}}}]},
+        {"when": "say a link with a user name", "do": [
+            {"say": "[github.com/org/repo#1](https://github.com@evil.example/)"}]},
+        {"when": "say a link to a file", "do": [{"say": "[report](file:///etc/passwd)"}]},
+        {"when": "say a link to the web", "do": [{"say": "[docs](https://example.org/docs)"}]},
         {"when": "say a lot", "do": [{"say": LONG}]},
         {"when": "say more", "do": [{"say": "One more thing."}]},
         {"when": "think alone", "do": [{"say": "Let me see."}, {"think": "Which file first."},
@@ -605,8 +611,10 @@ fn cancelling_a_waiting_message_folds_its_bubble_away_and_the_root_never_receive
 ) {
     let user = user();
     let lead = lead(&user);
+    // The turn lasts until it is cancelled: one that ends first hands the root the message before
+    // the click, however slow the runner.
     let (shell, page, _, delivery, cx) =
-        with_a_waiting_message(&user, &lead, "work a while", "azdsqdsq", cx);
+        with_a_waiting_message(&user, &lead, "work until stopped", "azdsqdsq", cx);
 
     cx.update(|window, cx| window.click(queued_button(&delivery, "cancel"), cx));
 
@@ -620,7 +628,7 @@ fn cancelling_a_waiting_message_folds_its_bubble_away_and_the_root_never_receive
     // shows it.
     user.call("agent.cancel", json!({"agent": lead})).unwrap();
     until(&shell, cx, "the turn ends", |cx| {
-        row_of(&page, cx, |b| is_message(b, "work a while")).is_some()
+        row_of(&page, cx, |b| is_message(b, "work until stopped")).is_some()
             && state_of(&user, &lead) == "idle"
     });
     assert!(prompts(&user).iter().all(|p| !p.contains("azdsqdsq")));
@@ -644,11 +652,13 @@ fn editing_a_waiting_message_puts_its_text_and_pictures_in_the_composer_after_wh
     user.fake_script(with_images);
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let lead = lead(&user);
+    // The turn never ends: one that ends first hands the root the message before the edit, or the
+    // edited one when it is sent again, however slow the runner.
     let (shell, page, reply, delivery, cx) = {
         let (shell, page, cx) = open_session(&user, &lead, cx);
         user.call(
             "agent.send",
-            json!({"agent": lead, "message": "work a while"}),
+            json!({"agent": lead, "message": "work until stopped"}),
         )
         .unwrap();
         let reply = shell
@@ -865,14 +875,15 @@ fn another_session_s_message_is_folded_then_unfolds(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // Folded: who sent it and its first line.
+    // Folded: who sent it and its first line as drawn (a single break joins its paragraph,
+    // as in any Markdown).
     assert_eq!(
         label(format!("row-{at}-relayed-from"), cx).as_deref(),
         Some("from lead the work")
     );
     assert_eq!(
         label(format!("row-{at}-relayed-first"), cx).as_deref(),
-        Some("The tests pass now.")
+        Some("The tests pass now. All 42 of them, on the branch app/w.")
     );
     assert!(
         !has(format!("row-{at}-relayed-text"), cx),
@@ -1210,6 +1221,65 @@ fn the_name_on_a_from_card_opens_that_session(cx: &mut TestAppContext) {
     until(&shell, cx, "the sender's session opens", |cx| {
         shows(&shell, &lead, cx)
     });
+}
+
+/// A message one session sends another, written in Markdown.
+const MARKDOWN_SENT: &str = "The tests **pass** now.\n\n1. the form\n2. the logout";
+
+/// The text the card of the message the lead sent to its session shows, its Markdown drawn:
+/// in the lead's conversation when `sent`, in the session's when not, unfolded.
+fn markdown_card_rendered(sent: bool, cx: &mut TestAppContext) -> String {
+    let user = user();
+    let lead = lead(&user);
+    let docs = docs_session(&user, &lead);
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": format!("send markdown to the session {docs}")}),
+    )
+    .unwrap();
+    allow_the_request(&user);
+    let (shell, page, cx) = open_session(&user, if sent { &lead } else { &docs }, cx);
+    let card = |b: &Block| matches!(b, Block::Relayed { sent: s, .. } if *s == sent);
+    until(&shell, cx, "the card is shown", |cx| {
+        row_of(&page, cx, card).is_some()
+    });
+    settle(cx);
+    let at = row_of(&page, cx, card).unwrap();
+    if !sent {
+        // Folded, its first line is drawn too.
+        assert_eq!(
+            label(format!("row-{at}-relayed-first"), cx).as_deref(),
+            Some("The tests pass now.")
+        );
+        cx.update(|window, cx| window.click(format!("row-{at}-relayed-toggle"), cx));
+        settle(cx);
+    }
+    page.read_with(cx, |page, cx| {
+        page.conversation().read(cx).rows()[at]
+            .read(cx)
+            .rendered(cx)
+            .unwrap()
+    })
+}
+
+fn assert_markdown_drawn(shown: &str) {
+    for said in ["The tests pass now.", "the form", "the logout"] {
+        assert!(shown.contains(said), "{said} in {shown:?}");
+    }
+    // A list item's number is drawn beside it, not in its text.
+    for mark in ["**", "1.", "2."] {
+        assert!(!shown.contains(mark), "{mark} in {shown:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_message_to_a_session_is_rendered_as_markdown(cx: &mut TestAppContext) {
+    assert_markdown_drawn(&markdown_card_rendered(true, cx));
+}
+
+#[gpui_kit::test]
+fn a_message_from_a_session_is_rendered_as_markdown(cx: &mut TestAppContext) {
+    assert_markdown_drawn(&markdown_card_rendered(false, cx));
 }
 
 #[gpui_kit::test]
@@ -2328,22 +2398,6 @@ fn commanded(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Option<(
     })
 }
 
-/// The heights of `id` on each frame, until every animation ended.
-fn heights_while_it_moves(id: &str, cx: &mut VisualTestContext) -> Vec<f32> {
-    let mut seen = Vec::new();
-    for _ in 0..40 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        seen.extend(cx.update(|window, _| {
-            window
-                .try_find(id.to_owned())
-                .map(|found| f32::from(found.bounds().size.height))
-        }));
-    }
-    seen
-}
-
 #[gpui_kit::test]
 fn a_command_message_shows_what_the_user_typed(cx: &mut TestAppContext) {
     let user = user();
@@ -2372,27 +2426,14 @@ fn a_command_message_shows_what_the_user_typed(cx: &mut TestAppContext) {
     };
     assert_eq!(text, "fix the test, then /ship", "what the user typed");
     assert_eq!(commanded.names, ["ship"]);
-    assert!(
-        commanded
-            .received
-            .contains("Push the branch, then open its pull request."),
-        "{}",
-        commanded.received
-    );
     assert_eq!(
         flottille_window::session::command_chips(&text, &commanded.names),
         vec![19..24usize],
         "the chip is the /ship"
     );
     assert!(has(format!("row-{at}-message-text"), cx));
-    assert_eq!(
-        label(format!("row-{at}-received-toggle"), cx).as_deref(),
-        Some(flottille_window::session::RECEIVED)
-    );
-    assert!(
-        !has(format!("row-{at}-received-text"), cx),
-        "what the agent received is folded at first"
-    );
+    // What the agent received is not drawn (#846): `what_the_agent_received_is_not_shown`.
+    assert!(!has(format!("row-{at}-received-toggle"), cx));
     // The agent received the commands' text, never the bare `/ship`.
     assert!(
         prompts(&user)
@@ -2401,43 +2442,6 @@ fn a_command_message_shows_what_the_user_typed(cx: &mut TestAppContext) {
         "{:?}",
         prompts(&user)
     );
-}
-
-#[gpui_kit::test]
-fn what_the_agent_received_unfolds_under_the_message(cx: &mut TestAppContext) {
-    let user = user();
-    let lead = lead(&user);
-    with_ship(&user);
-    let (shell, page, cx) = open_session(&user, &lead, cx);
-    user.call("agent.send", json!({"agent": lead, "message": "/ship now"}))
-        .unwrap();
-    until(&shell, cx, "the message shows", |cx| {
-        commanded(&page, cx).is_some()
-    });
-    at_rest(cx);
-    let at = commanded(&page, cx).unwrap().0;
-    let received = format!("row-{at}-received");
-
-    cx.update(|window, cx| window.click(format!("row-{at}-received-toggle"), cx));
-    let unfolding = heights_while_it_moves(&received, cx);
-    assert!(
-        unfolding.len() > 2 && unfolding.windows(2).any(|w| w[0] < w[1]),
-        "it unfolds over frames, never at once: {unfolding:?}"
-    );
-    at_rest(cx);
-    assert!(has(format!("row-{at}-received-text"), cx));
-    let shown = label(format!("row-{at}-received-text"), cx).unwrap_or_default();
-    assert!(shown.contains("Push the branch"), "{shown}");
-    assert!(shown.contains("[command ship] now"), "{shown}");
-
-    cx.update(|window, cx| window.click(format!("row-{at}-received-toggle"), cx));
-    let folding = heights_while_it_moves(&received, cx);
-    assert!(
-        folding.len() > 2 && folding.windows(2).any(|w| w[0] > w[1]),
-        "and folds away over frames: {folding:?}"
-    );
-    at_rest(cx);
-    assert!(!has(format!("row-{at}-received-text"), cx), "folded again");
 }
 
 #[gpui_kit::test]
@@ -2714,6 +2718,23 @@ fn send(reply: &Entity<Reply>, text: &str, cx: &mut VisualTestContext) -> u64 {
     })
 }
 
+/// Sends `text` typed before the chip of the picture attached (#773): the message holds the
+/// picture's marker after the text, what this gives back.
+fn send_before_picture(reply: &Entity<Reply>, text: &str, cx: &mut VisualTestContext) -> u64 {
+    let field = reply.read_with(cx, |r, _| r.field().clone());
+    field.update_in(cx, |field, window, cx| {
+        field.set_selected_range(0..0, cx);
+        field.insert(format!("{text} "), window, cx);
+    });
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    reply.read_with(cx, |r, _| {
+        r.pending().last().expect("a message is sent").key
+    })
+}
+
+/// The message of `send_before_picture("think it over")`.
+const OVER_PICTURE: &str = "think it over [Image 1: image.png]";
+
 /// Draws the window without taking anything from the daemon: what shows before it answers.
 fn draw_alone(cx: &mut VisualTestContext) {
     for _ in 0..3 {
@@ -2756,7 +2777,7 @@ fn a_sent_message_shows_before_the_daemon_answers(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    let key = send(&reply, "think it over", cx);
+    let key = send_before_picture(&reply, "think it over", cx);
     draw_alone(cx);
 
     // The daemon's answer is held: the message is in the conversation, with its picture,
@@ -2764,14 +2785,14 @@ fn a_sent_message_shows_before_the_daemon_answers(cx: &mut TestAppContext) {
     assert!(reply.read_with(cx, |r, _| r.pending()[0].accepted.is_none()));
     assert_eq!(
         label(pending_part(key, "bubble"), cx).as_deref(),
-        Some("think it over")
+        Some(OVER_PICTURE)
     );
     assert!(has(pending_part(key, "image-0"), cx), "its picture");
     assert_eq!(
         label(pending_part(key, "sending"), cx).as_deref(),
         Some(SENDING)
     );
-    assert_eq!(user_messages(&page, "think it over", cx), 0);
+    assert_eq!(user_messages(&page, OVER_PICTURE, cx), 0);
     assert_eq!(field_text(&reply, cx), "");
     assert!(reply.read_with(cx, |r, _| r.attachments().is_empty()));
     let bubble = cx.update(|window, _| window.find(pending_part(key, "bubble")).bounds());
@@ -2780,8 +2801,7 @@ fn a_sent_message_shows_before_the_daemon_answers(cx: &mut TestAppContext) {
 
     gate.open();
     until(&shell, cx, "the turn ends", |cx| {
-        user_messages(&page, "think it over", cx) == 1
-            && !reply.read_with(cx, |r, _| r.is_running())
+        user_messages(&page, OVER_PICTURE, cx) == 1 && !reply.read_with(cx, |r, _| r.is_running())
     });
     at_rest(cx);
 }
@@ -3177,10 +3197,11 @@ fn a_message_whose_picture_was_not_sent_is_recorded_in_place(cx: &mut TestAppCon
     // Its next process takes no pictures: the daemon says so in the text it records.
     user.fake_script(script());
 
-    let key = send(&reply, "think it over", cx);
+    let key = send_before_picture(&reply, "think it over", cx);
     settle(cx);
     let pending = cx.update(|window, _| window.find(pending_part(key, "bubble")).bounds());
-    let recorded = "think it over\n\n[1 image not sent: this agent takes no images]";
+    let recorded =
+        "think it over [Image 1: image.png]\n\n[1 image not sent: this agent takes no images]";
     until(&shell, cx, "the daemon records it", |cx| {
         row_of(&page, cx, |b| is_message(b, recorded)).is_some()
     });
@@ -3872,4 +3893,71 @@ fn a_long_waiting_message_stays_inside_its_card(cx: &mut TestAppContext) {
     guard::narrow(cx);
     settle(cx);
     guard::assert_stays_inside(&shell, cx, queued_id(&delivery));
+}
+
+/// What the window opens, as a link of a reply is clicked: what its opener was given, and what
+/// reached the platform by itself (`cx.open_url`, which a text view uses when it is given no
+/// handler).
+fn opened_by_the_click_on(
+    link_of: &str,
+    cx: &mut TestAppContext,
+) -> (Vec<PathBuf>, Option<String>) {
+    let user = user();
+    let lead = lead(&user);
+    worked(&user, &lead, link_of);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    let opened: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
+    let given = opened.clone();
+    shell.update(cx, |s, _| {
+        s.set_opener(Arc::new(move |path: &std::path::Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    until(&shell, cx, "the reply is read", |cx| {
+        row_of(
+            &page,
+            cx,
+            |b| matches!(b, Block::Text { text } if text.starts_with('[')),
+        )
+        .is_some()
+    });
+    settle(cx);
+    let at = row_of(
+        &page,
+        cx,
+        |b| matches!(b, Block::Text { text } if text.starts_with('[')),
+    )
+    .unwrap();
+    cx.update(|window, cx| {
+        window.click_at(
+            format!("row-{at}-text-region"),
+            gpui_kit::point(px(4.), px(4.)),
+            cx,
+        )
+    });
+    settle(cx);
+    let platform = cx.opened_url();
+    let opened = opened.lock().unwrap().clone();
+    (opened, platform)
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_with_a_user_name_in_its_host_opens_nothing(cx: &mut TestAppContext) {
+    let (opened, platform) = opened_by_the_click_on("say a link with a user name", cx);
+    assert_eq!(opened, Vec::<PathBuf>::new());
+    assert_eq!(platform, None);
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_to_a_file_opens_nothing(cx: &mut TestAppContext) {
+    let (opened, platform) = opened_by_the_click_on("say a link to a file", cx);
+    assert_eq!(opened, Vec::<PathBuf>::new());
+    assert_eq!(platform, None);
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_to_the_web_opens_in_the_system_s_handler(cx: &mut TestAppContext) {
+    let (opened, platform) = opened_by_the_click_on("say a link to the web", cx);
+    assert_eq!(opened, [PathBuf::from("https://example.org/docs")]);
+    assert_eq!(platform, None, "through the window's opener, not the kit's");
 }

@@ -1,0 +1,87 @@
+---
+/**
+ * A shell command, one prompt per line, with a button that copies the whole of it. The
+ * button's icon turns green for a moment once copied.
+ *
+ * With `origin`, the command names the site's own address: the HTML holds the one the build
+ * was given, and in the browser it becomes the page's origin (`location.origin`, over http or
+ * https only), in what is shown and in what is copied.
+ */
+import { Copy } from '@lucide/astro';
+import Icon from './Icon.astro';
+
+interface Props {
+  code: string;
+  /** The name of the copy button, in the page's language. */
+  copyLabel: string;
+  prompt?: string;
+  /** Let a long command break onto several lines instead of scrolling. */
+  wrap?: boolean;
+  /** The origin the command was built with, replaced by the page's own in the browser. */
+  origin?: string;
+  class?: string;
+}
+
+const { code, copyLabel, prompt = '$', wrap = false, origin, class: className } = Astro.props;
+const lines = code.split('\n');
+---
+
+<div
+  class:list={['flex items-start gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2.5', className]}
+  data-origin={origin}
+>
+  {/* Unwrapped, a long line scrolls: keyboard readers reach the scroll with Tab. */}
+  <div class="min-w-0 flex-1 overflow-x-auto" tabindex={wrap ? undefined : 0}>
+    {
+      lines.map((line) => (
+        <div class="flex gap-3">
+          {prompt && (
+            <span class="shrink-0 font-mono text-compact leading-relaxed text-faint select-none">{prompt}</span>
+          )}
+          <code
+            class:list={[
+              'min-w-0 font-mono text-compact leading-relaxed text-foreground',
+              wrap ? 'break-all whitespace-pre-wrap' : 'whitespace-pre',
+            ]}>{line}</code
+          >
+        </div>
+      ))
+    }
+  </div>
+  <button
+    type="button"
+    class="group/copy shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-surface hover:text-foreground"
+    data-copy={code}
+    aria-label={copyLabel}
+    title={copyLabel}
+  >
+    <Icon icon={Copy} class="size-4 transition-colors group-data-copied/copy:text-ok" />
+  </button>
+</div>
+
+<script>
+  // A command built with the site's address names the page's own origin instead.
+  if (location.protocol === 'http:' || location.protocol === 'https:') {
+    for (const block of document.querySelectorAll<HTMLElement>('[data-origin]')) {
+      const built = block.dataset.origin;
+      if (!built || built === location.origin) continue;
+      const swap = (text: string) => text.split(built).join(location.origin);
+      for (const code of block.querySelectorAll('code')) code.textContent = swap(code.textContent ?? '');
+      for (const button of block.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+        button.dataset.copy = swap(button.dataset.copy ?? '');
+      }
+    }
+  }
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy ?? '');
+      } catch {
+        return; // No clipboard here (an insecure origin, a refused permission): nothing to show.
+      }
+      button.dataset.copied = '';
+      setTimeout(() => delete button.dataset.copied, 1400);
+    });
+  }
+</script>

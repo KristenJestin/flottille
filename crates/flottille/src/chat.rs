@@ -89,6 +89,8 @@ fn send_and_follow(
             agent: agent.to_owned(),
             message,
             images: Vec::new(),
+            texts: Vec::new(),
+            upload: None,
             compact: None,
         })?,
     )?;
@@ -132,6 +134,8 @@ fn refuse(client: &mut Client, agent: &str) -> Result<()> {
             agent: agent.to_owned(),
             message: String::new(),
             images: Vec::new(),
+            texts: Vec::new(),
+            upload: None,
             compact: None,
         })?,
     ) {

@@ -1,0 +1,59 @@
+---
+import { Download } from '@lucide/astro';
+import DemoSection from './DemoSection.astro';
+import Backdrop from './ui/Backdrop.astro';
+import Badge from './ui/Badge.astro';
+import Button from './ui/Button.astro';
+import GithubIcon from './ui/GithubIcon.astro';
+import Icon from './ui/Icon.astro';
+import { content, type Locale } from '@/data/content';
+import { repoUrl } from '@/data/links';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = content[locale].hero;
+---
+
+<section class="relative isolate overflow-hidden pt-20 pb-16 sm:pt-28 sm:pb-24">
+  <Backdrop placement="top" />
+
+  <div class="container-page flex flex-col items-center text-center">
+    <a
+      href="#install"
+      class="inline-flex items-center gap-2.5 rounded-full border border-border bg-surface/70 py-1 pr-3 pl-1.5 text-2xs backdrop-blur transition-colors hover:border-border-strong"
+    >
+      <Badge tone="wait" dot class="font-medium uppercase">{copy.badge}</Badge>
+      <span class="text-muted-foreground">{copy.badgeText}</span>
+    </a>
+
+    <h1 class="mt-7 max-w-4xl text-4xl font-semibold tracking-tight text-balance sm:text-6xl sm:leading-[1.05]">
+      {copy.headline} <span class="text-muted-foreground">{copy.accent}</span>
+    </h1>
+
+    <p class="mt-6 max-w-2xl text-lg leading-relaxed text-pretty text-muted-foreground">
+      {copy.lead}
+    </p>
+
+    <div class="mt-9 flex flex-col items-center gap-3 sm:flex-row">
+      <Button href="#install" size="lg">
+        <Icon icon={Download} strokeWidth={1.8} />
+        {copy.install}
+      </Button>
+      <Button href={repoUrl} variant="outline" size="lg">
+        <GithubIcon class="size-4" />
+        {copy.source}
+      </Button>
+    </div>
+
+    <p class="mt-5 max-w-2xl font-mono text-2xs leading-relaxed text-balance text-muted-foreground">
+      {copy.trust}
+    </p>
+  </div>
+
+  <div id="demo" class="container-page mt-16 sm:mt-20">
+    <DemoSection locale={locale} />
+  </div>
+</section>

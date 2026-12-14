@@ -11,6 +11,9 @@
 //! - `received.jsonl`, written by the fake: one `{"args": [...], "env": {...}}` per call, `env`
 //!   holding the forge variables it was given (`BKT_TOKEN`, `BKT_CONFIG_DIR`).
 //!
+//! `auth login` and `auth logout` play the scripted sign-in every fake shares
+//! (`crates/flottille-fake-gh/src/sign_in.rs`, #1185); signed out, it lists no context.
+//!
 //! # The script
 //!
 //! ```json
@@ -42,11 +45,16 @@
 //! API says `ref_name`; seen with v0.37.0), `steps` the `steps` of `bkt pipeline view <build>
 //! --json` and `logs` what `bkt pipeline logs <build> [--step <uuid>]` prints (the last step's by
 //! default), and `fail` makes every call on that repository end with 1, saying its text.
-//! `read_delay_ms` makes every call but `context list` wait that long first, as a slow network
+//! `status_fail` (`"Error: 503 Service Unavailable (api.bitbucket.org)"`) makes `context list`, the
+//! sign-in check, end with 1 saying that text, as a check that could not reach the service does
+//! (#1315). `read_delay_ms` makes every call but `context list` wait that long first, as a slow network
 //! does; each record in `received.jsonl` then also holds `at`, the milliseconds since the epoch
 //! the call started at, so that a test sees which calls ran together.
 //! `step_fail` (`{"acme/api": {"publish": "Error: 502 Bad Gateway"}}`) makes `pr comment`,
 //! `edit`, `decline`, `publish` or `approve` of that repository alone fail that way.
+//! `edit_starts` (`{"acme/api": {"12": [{"state": "INPROGRESS", "name": "build"}]}}`) adds those
+//! statuses to what `pr checks` answers for that pull request once a `pr edit` or `pr publish`
+//! was received: the checks a change starts.
 //! `comment_fail` (`{"acme/api": {"Typo.": "Error: 502 Bad Gateway"}}`) makes `pr comment` fail
 //! that way when its `--text` holds the key, the other comments posting.
 //! `pr approve <id>` prints `✓ Approved pull request #N` for a pull request of `pulls`, and
@@ -54,6 +62,13 @@
 //! participant it made, as Bitbucket Cloud's API does (assumed shape, `docs/forges.md`).
 //! `pipeline_fail` makes `pipeline list` alone fail that way, and `checks_fail`
 //! (`{"acme/api": {"12": "Error: 404 Not Found"}}`) `pr checks` of that pull request alone.
+//!
+//! The review threads (#359): `bkt api <…>/pullrequests/<id>/comments --method POST --input
+//! <json>` answers a Cloud comment (a reply with `parent.id`, which must be a comment `api` holds
+//! at that pull request's `…/comments`), numbered `replied` (1 by default);
+//! `…/comments/<n>/resolve` with `POST` resolves a top-level one and `DELETE` opens it again;
+//! Data Center's are described at `data_center_comment`. A `versions` (`{"<path>": [0, 1]}`) makes
+//! the nth read of that path say the nth version, as a comment edited between two reads does.
 //!
 //! `bkt api <path> --method POST [--input <json>]` starts a run of a Cloud repository
 //! (`/repositories/<w>/<r>/pipelines/`, answering the new pipeline numbered `triggered`, 1 by
@@ -69,7 +84,10 @@
 //! and `pr edit <id>` (`--title`, `--description`, at least one) `✓ Updated pull request #N`, as
 //! `pkg/cmd/pr/pr.go` does (`:1707`, `:829`); both need a pull request of `pulls`, as does `pr decline <id>` (it prints `Declined pull
 //! request #N`, `pkg/cmd/pr/pr.go` v0.37.0). With `strategies` (`{"acme/api": ["merge_commit"]}`), `pr merge` fails for a `--strategy` the
-//! repository's list does not hold, as the server refuses it. A pull request whose `checks` is the
+//! repository's list does not hold, as the server refuses it; `refuses` (`{"acme/api": "400 Bad Request: …"}`) makes it refuse
+//! every merge with that message, and `merge_delay_ms` makes it answer only after that long, as a
+//! server that hangs. `after_merge` (`{"<path>": <body>}`) is what `bkt api` answers for that path once a
+//! `pr merge` was received, instead of the `api` body: a string is an error it fails with. A pull request whose `checks` is the
 //! string `"unreadable"` has a `bkt pr checks --json` answer without `statuses`, as a `bkt` whose
 //! output changed shape.
 //!
@@ -90,9 +108,12 @@
 //! as the pipelines endpoint's query does. The fake reads no other filter.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+
+#[path = "../../flottille-fake-gh/src/sign_in.rs"]
+mod sign_in;
 
 /// The largest `pagelen` the fake accepts: Bitbucket Cloud's pull request list takes 50 at most.
 const MAX_PAGELEN: usize = 50;
@@ -124,7 +145,65 @@ fn main() {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_else(|| json!({}));
+    if let Some(code) = auth(&dir, &script, &args) {
+        std::process::exit(code);
+    }
+    // Signed out, `bkt auth logout` removed the host's contexts with its credentials.
+    let script = match sign_in::signed_in(&dir, &script) {
+        true => script,
+        false => {
+            let mut script = script;
+            script["contexts"] = json!([]);
+            script
+        }
+    };
     std::process::exit(answer(&script, &args));
+}
+
+/// `bkt auth login` and `bkt auth logout` (`pkg/cmd/auth/auth.go`, `pkg/oauth/flow.go`): Cloud's
+/// `--web` says the address to open when it cannot open a browser itself, and waits for the
+/// browser's answer; none for any other command.
+fn auth(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    Some(match words.as_slice() {
+        // `login [host]` takes its host as one word: without it, `bkt` asks "Bitbucket base URL" on
+        // a terminal and ends "host is required when not running in a TTY" on a null input (#1529).
+        ["auth", "login", rest @ ..] if login_host(rest).is_none() => {
+            sign_in::record(dir, json!({"login": args, "pid": std::process::id()}));
+            eprintln!("Error: host is required when not running in a TTY");
+            sign_in::record(dir, json!({"ended": "refused"}));
+            1
+        }
+        ["auth", "login", ..] => sign_in::login(dir, script, args, |address, _| {
+            println!("Authenticating with Bitbucket Cloud via OAuth...");
+            println!("Failed to open browser: no browser here");
+            println!("Open this URL manually:\n  {address}");
+        }),
+        ["auth", "logout", ..] => sign_in::logout(dir, args),
+        _ => return None,
+    })
+}
+
+/// The host `bkt auth login` was given: its one word that is neither a flag nor a flag's value.
+fn login_host<'a>(args: &[&'a str]) -> Option<&'a str> {
+    const TAKING_A_VALUE: [&str; 5] = [
+        "--kind",
+        "--username",
+        "--token",
+        "--auth-method",
+        "--alias",
+    ];
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word {
+            word if TAKING_A_VALUE.contains(word) => {
+                words.next();
+            }
+            word if word.starts_with('-') => {}
+            word => return Some(word),
+        }
+    }
+    None
 }
 
 /// The contexts `bkt context list --json` lists.
@@ -181,6 +260,10 @@ fn answer(script: &Value, args: &[String]) -> i32 {
     };
     if positional[..positional.len().min(2)] == ["context", "list"] {
         wait(script);
+        if let Some(why) = script["status_fail"].as_str() {
+            eprintln!("{why}");
+            return 1;
+        }
         println!("{}", json!({"contexts": contexts(script)}));
         return 0;
     }
@@ -261,6 +344,13 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 Value::Null => payload["statuses"] = Value::Null,
                 Value::String(shape) if shape == "unreadable" => {}
                 statuses => payload["statuses"] = statuses.clone(),
+            }
+            if written_yet()
+                && let Some(started) = script["edit_starts"][&key][*id].as_array()
+            {
+                let mut statuses = payload["statuses"].as_array().cloned().unwrap_or_default();
+                statuses.extend(started.iter().cloned());
+                payload["statuses"] = Value::from(statuses);
             }
         }
         ["pipeline", "list"] => {
@@ -384,6 +474,13 @@ fn answer(script: &Value, args: &[String]) -> i32 {
         }
         ["pr", "merge", id] => {
             let strategy = option("--strategy").unwrap_or_default();
+            if let Some(refusal) = script["refuses"][&key].as_str() {
+                eprintln!("Error: {refusal}");
+                return 1;
+            }
+            if let Some(ms) = script["merge_delay_ms"].as_u64() {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
             if let Some(allowed) = script["strategies"][&key].as_array()
                 && !allowed.iter().any(|s| s == strategy)
             {
@@ -413,6 +510,87 @@ fn answer(script: &Value, args: &[String]) -> i32 {
     }
     println!("{payload}");
     0
+}
+
+/// A write of a Data Center pull request's comments: `POST
+/// /rest/api/1.0/projects/<p>/repos/<r>/pull-requests/<id>/comments` with `text` (and `parent.id`
+/// for a reply) answers the new comment, numbered `replied` (1 by default); `PUT …/comments/<n>`
+/// with the comment's `version` and `threadResolved` or `state` answers it changed, for a comment
+/// the script's `api` holds at that path, refusing another version, as Data Center does.
+fn data_center_comment(script: &Value, method: &str, path: &str, input: Option<&str>) -> i32 {
+    let body: Value = input
+        .and_then(|input| serde_json::from_str(input).ok())
+        .unwrap_or(Value::Null);
+    let parts: Vec<&str> = path
+        .trim_start_matches("/rest/api/1.0/")
+        .split('/')
+        .collect();
+    match (method, parts.as_slice()) {
+        ("POST", ["projects", _, "repos", _, "pull-requests", _, "comments"]) => {
+            let Some(text) = body["text"].as_str().filter(|t| !t.is_empty()) else {
+                eprintln!("Error: 400 Bad Request: text is required");
+                return 1;
+            };
+            println!(
+                "{}",
+                json!({"id": script["replied"].as_u64().unwrap_or(1), "version": 0, "text": text,
+                    "parent": body["parent"]})
+            );
+            0
+        }
+        ("PUT", ["projects", _, "repos", _, "pull-requests", _, "comments", _]) => {
+            let Some(held) = script["api"].get(path) else {
+                eprintln!("Error: 404 Not Found: {path}");
+                return 1;
+            };
+            if body["version"] != held["version"] {
+                eprintln!(
+                    "Error: 409 Conflict: You are attempting to modify a comment based on out-of-date information."
+                );
+                return 1;
+            }
+            let mut changed = held.clone();
+            for key in ["threadResolved", "state"] {
+                if !body[key].is_null() {
+                    changed[key] = body[key].clone();
+                }
+            }
+            changed["version"] = json!(held["version"].as_u64().unwrap_or(0) + 1);
+            println!("{changed}");
+            0
+        }
+        _ => {
+            eprintln!("fake bkt: not a call Flottille makes: {method} {path}");
+            2
+        }
+    }
+}
+
+/// Whether a `pr edit` or `pr publish` was received.
+fn written_yet() -> bool {
+    std::env::var_os("FLOTTILLE_FAKE_BKT_DIR")
+        .and_then(|dir| std::fs::read_to_string(PathBuf::from(dir).join("received.jsonl")).ok())
+        .is_some_and(|record| {
+            record
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|call| {
+                    call["args"][0] == "pr"
+                        && matches!(call["args"][1].as_str(), Some("edit" | "publish"))
+                })
+        })
+}
+
+/// Whether a `pr merge` was received, this one included.
+fn merged_yet() -> bool {
+    std::env::var_os("FLOTTILLE_FAKE_BKT_DIR")
+        .and_then(|dir| std::fs::read_to_string(PathBuf::from(dir).join("received.jsonl")).ok())
+        .is_some_and(|record| {
+            record
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|call| call["args"][0] == "pr" && call["args"][1] == "merge")
+        })
 }
 
 /// The body the script holds for `path`: its `api`, else the `pipelines` of a Cloud repository,
@@ -468,10 +646,39 @@ fn api(
     if let Some(method) = method.filter(|method| *method != "GET") {
         return posted(script, method, path, input);
     }
-    let Some(mut body) = body_of(script, path) else {
+    let after_merge = script["after_merge"].get(path).filter(|_| merged_yet());
+    if let Some(failure) = after_merge.and_then(Value::as_str) {
+        eprintln!("Error: {failure}");
+        return 1;
+    }
+    let Some(mut body) = after_merge.cloned().or_else(|| body_of(script, path)) else {
         eprintln!("Error: 404 Not Found: {path}");
         return 1;
     };
+    // A comment changed between two reads (`versions`, `{"<path>": [0, 1]}`): the nth read of the
+    // path says the nth version, the last one for every read after, while `PUT` is judged against
+    // the `version` the script's `api` holds.
+    if let Some(versions) = script["versions"][path]
+        .as_array()
+        .filter(|v| !v.is_empty())
+    {
+        let reads = std::env::var_os("FLOTTILLE_FAKE_BKT_DIR")
+            .and_then(|dir| std::fs::read_to_string(PathBuf::from(dir).join("received.jsonl")).ok())
+            .map_or(0, |record| {
+                record
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .filter(|call| {
+                        let args = call["args"].as_array().cloned().unwrap_or_default();
+                        args.first().and_then(Value::as_str) == Some("api")
+                            && args.get(1).and_then(Value::as_str) == Some(path)
+                            && !args.iter().any(|arg| arg == "--method")
+                    })
+                    .count()
+            });
+        // The read being answered is already recorded.
+        body["version"] = versions[reads.saturating_sub(1).min(versions.len() - 1)].clone();
+    }
     // Whether `bkt api` merges a `--param` into a path that already holds a `?` is not proven: the
     // newest-first order of the pipelines is asked as a param, never inside the path.
     if path.ends_with("/pipelines/")
@@ -550,12 +757,77 @@ fn api(
 /// `…/pipelines/<uuid>/stopPipeline` stops a run of the script's `pipelines`, answering nothing, as
 /// the server's 204 does. Anything else is not a call Flottille makes.
 fn posted(script: &Value, method: &str, path: &str, input: Option<&str>) -> i32 {
+    if path.starts_with("/rest/api/1.0/") {
+        return data_center_comment(script, method, path, input);
+    }
     let Some(rest) = path.strip_prefix("/repositories/") else {
         eprintln!("fake bkt: not a call Flottille makes: {method} {path}");
         return 2;
     };
     let parts: Vec<&str> = rest.split('/').collect();
+    // The comments the script holds for that pull request, as `api` gives them.
+    let comment_of = |owner: &str, repo: &str, id: &str, comment: &str| {
+        let comments = format!("/repositories/{owner}/{repo}/pullrequests/{id}/comments");
+        script["api"][&comments]["values"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| comment.parse().ok() == c["id"].as_u64())
+            .cloned()
+    };
     match (method, parts.as_slice()) {
+        ("POST", [owner, repo, "pullrequests", id, "comments"]) => {
+            let body: Value = input
+                .and_then(|input| serde_json::from_str(input).ok())
+                .unwrap_or(Value::Null);
+            let Some(text) = body["content"]["raw"].as_str().filter(|t| !t.is_empty()) else {
+                eprintln!("Error: 400 Bad Request: content.raw is required");
+                return 1;
+            };
+            let parent = body["parent"]["id"].as_u64();
+            if let Some(parent) = parent
+                && comment_of(owner, repo, id, &parent.to_string()).is_none()
+            {
+                eprintln!("Error: 404 Not Found: comment {parent}");
+                return 1;
+            }
+            println!(
+                "{}",
+                json!({"id": script["replied"].as_u64().unwrap_or(1), "type": "pullrequest_comment",
+                    "content": {"raw": text}, "parent": parent.map(|id| json!({"id": id})),
+                    "deleted": false})
+            );
+            0
+        }
+        (
+            "POST" | "DELETE",
+            [
+                owner,
+                repo,
+                "pullrequests",
+                id,
+                "comments",
+                comment,
+                "resolve",
+            ],
+        ) => {
+            let Some(found) = comment_of(owner, repo, id, comment) else {
+                eprintln!("Error: 404 Not Found: comment {comment}");
+                return 1;
+            };
+            if found["parent"].is_object() {
+                eprintln!("Error: 400 Bad Request: only a top-level comment can be resolved");
+                return 1;
+            }
+            if method == "POST" {
+                println!(
+                    "{}",
+                    json!({"type": "comment_resolution", "user": {"display_name": "Someone"},
+                        "created_on": "2026-11-01T10:00:00+00:00"})
+                );
+            }
+            0
+        }
         ("POST", [owner, repo, "pipelines", ""]) => {
             let body: Value = input
                 .and_then(|input| serde_json::from_str(input).ok())

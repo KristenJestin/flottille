@@ -1,0 +1,14 @@
+---
+/** A lucide icon, as inline SVG. Decorative: the control it sits in carries the name. */
+import type { AstroComponent } from '@lucide/astro';
+
+interface Props {
+  icon: AstroComponent;
+  class?: string;
+  strokeWidth?: number;
+}
+
+const { icon: Glyph, class: className = 'size-4', strokeWidth = 1.7 } = Astro.props;
+---
+
+<Glyph class={className} stroke-width={strokeWidth} aria-hidden="true" />

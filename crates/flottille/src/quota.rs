@@ -187,13 +187,21 @@ fn resumes(daemon: &Daemon, wait: &QuotaWait) -> bool {
 
 /// What `agent.list` and the tree say of a session's wait: `null` when it does not wait.
 pub fn shown(daemon: &Daemon, agent: &Agent) -> Value {
-    if agent.parent.is_some() {
+    if agent.is_child() {
         return Value::Null;
     }
     match daemon.read(|store| store.quota_wait(&agent.id)) {
-        Ok(Some(wait)) => {
+        Ok(wait) => shown_of(daemon, agent, wait.as_ref()),
+        _ => Value::Null,
+    }
+}
+
+/// [`shown`], of the wait read already (a list reads them all at once).
+pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Value {
+    match wait {
+        Some(wait) if !agent.is_child() => {
             // Nothing is resumed at an instant not read.
-            let resume = wait.reset_at.is_some() && resumes(daemon, &wait);
+            let resume = wait.reset_at.is_some() && resumes(daemon, wait);
             json!({"reset_at": wait.reset_at, "resume": resume, "limited_at": wait.limited_at})
         }
         _ => Value::Null,
@@ -207,7 +215,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, id: &str) {
     let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) else {
         return;
     };
-    if agent.parent.is_some() || agent.state.is_final() {
+    if agent.is_child() || agent.state.is_final() {
         return;
     }
     let prompted = daemon

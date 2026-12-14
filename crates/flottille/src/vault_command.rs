@@ -39,10 +39,33 @@ pub enum VaultAction {
         /// The only project whose agents see it; every project's when left out
         #[arg(long)]
         project: Option<String>,
-        /// The one use that may read it: worklog:<project> or connection:<name>; any feature
-        /// that names it when left out (an entry set again keeps its use)
+        /// The one use that may read it: connection:<name>; any feature that names it when left
+        /// out (an entry set again keeps its use)
         #[arg(long = "for", value_name = "USE")]
         bound: Option<String>,
+        /// The group it is listed under ("Preview accounts")
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change what an entry says, keeping its secret in the keyring as it is: what a flag does
+    /// not name stays, and an empty value clears it. To replace the secret, use `set`
+    Edit {
+        name: String,
+        /// What it is for, as the agents read it
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        username: Option<String>,
+        /// The only project whose agents see it; every project's when empty
+        #[arg(long)]
+        project: Option<String>,
+        /// The group it is listed under; none when empty
+        #[arg(long)]
+        group: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -52,6 +75,17 @@ pub enum VaultAction {
     Provide {
         /// The socket of the login that runs
         socket: std::path::PathBuf,
+    },
+    /// Share an entry with another machine of yours (--machine): its secret goes, signed by this
+    /// device, from this machine's keyring into that machine's, never into a file
+    Share {
+        name: String,
+        /// The machine it goes to: the command's --machine, which here names the machine the
+        /// entry is shared with, not one this command drives.
+        #[arg(skip)]
+        machine: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Remove an entry and its secret from the keyring
     Remove {
@@ -65,6 +99,14 @@ pub enum VaultAction {
 }
 
 pub fn run(paths: &Paths, action: VaultAction) -> Result<ExitCode> {
+    if let VaultAction::Share {
+        name,
+        machine,
+        json,
+    } = action
+    {
+        return share(paths, &name, machine, json);
+    }
     // Read before the daemon is reached: a prompt is the first thing the user sees.
     let secret = match &action {
         VaultAction::Set { name, .. } => Some(read_secret(name)?),
@@ -89,15 +131,52 @@ pub fn run(paths: &Paths, action: VaultAction) -> Result<ExitCode> {
             username,
             project,
             bound,
+            group,
             json,
         } => {
             let set = ask(
                 "vault.set",
                 json!({"name": name, "secret": secret, "description": description, "url": url,
-                    "username": username, "project": project, "for": bound}),
+                    "username": username, "project": project, "for": bound, "group": group}),
             )?;
             let text = format!("Kept the secret of {name} in the keyring.");
             (set, json, text)
+        }
+        VaultAction::Edit {
+            name,
+            description,
+            url,
+            username,
+            project,
+            group,
+            json,
+        } => {
+            // What a flag leaves out is what the entry says now: the call rewrites the metadata
+            // whole, and carries no secret.
+            let listed = ask("vault.list", json!({}))?;
+            let Some(entry) = listed["entries"]
+                .as_array()
+                .and_then(|all| all.iter().find(|entry| entry["name"] == name.as_str()))
+            else {
+                return Err(format!("the vault has no entry {name}").into());
+            };
+            let kept = |key: &str, given: Option<String>| {
+                given.or_else(|| entry[key].as_str().map(str::to_owned))
+            };
+            let edited = ask(
+                "vault.set",
+                json!({"name": name, "description": kept("description", description),
+                    // Every URL it has, unless the flag gives the one it is to have.
+                    "url": url.map(Value::from).unwrap_or_else(|| match &entry["urls"] {
+                        Value::Array(_) => entry["urls"].clone(),
+                        _ => entry["url"].clone(),
+                    }),
+                    "username": kept("username", username),
+                    "project": kept("project", project),
+                    "group": kept("group", group)}),
+            )?;
+            let text = format!("Changed {name}; its secret is kept as it was.");
+            (edited, json, text)
         }
         VaultAction::Remove {
             name,
@@ -112,11 +191,42 @@ pub fn run(paths: &Paths, action: VaultAction) -> Result<ExitCode> {
             (removed, json, text)
         }
         VaultAction::Provide { .. } => unreachable!("answered before any folder is read"),
+        VaultAction::Share { .. } => unreachable!("shared above"),
     };
     if json {
         println!("{answer}");
     } else {
         println!("{text}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `flottille vault share <name> --machine <machine>`: a request of this machine's, signed with
+/// this device's key, which the daemon never holds, and which goes with the secret for the other
+/// machine to check (`docs/remote.md`, "Vault entries").
+fn share(paths: &Paths, name: &str, machine: Option<String>, json: bool) -> Result<ExitCode> {
+    let Some(machine) = machine else {
+        return Err(
+            "name the machine to share it with: flottille vault share <name> --machine \
+                    <machine>"
+                .into(),
+        );
+    };
+    let said = |error: Box<dyn std::error::Error>| in_full(paths, &error.to_string());
+    let this = Client::connect_or_start(paths)?
+        .request("remote.machines", json!({}))
+        .map_err(said)?["this"]["name"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("this machine is no member of the user's yet: flottille remote pair")?;
+    crate::client::aim(this);
+    let shared = Client::connect_or_start(paths)?
+        .request("vault.share", json!({"name": name, "machine": machine}))
+        .map_err(said)?;
+    if json {
+        println!("{shared}");
+    } else {
+        println!("Shared {name} with {machine}: its keyring holds it now.");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -227,6 +337,7 @@ fn list_text(listed: &Value) -> String {
             ("url", "url "),
             ("username", "username "),
             ("project", "project "),
+            ("group", "group "),
             ("for", "for "),
         ] {
             if let Some(value) = entry[key].as_str() {

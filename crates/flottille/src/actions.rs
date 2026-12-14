@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use flottille_core::commands::{self, Command};
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
+use flottille_core::params::TaskParam;
 use flottille_core::project::{
-    Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, check_skill, check_task,
+    Down, OnFailure, Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, TeardownStep, Then,
+    check_restarts, check_skill, check_task,
 };
 use flottille_core::protocol;
 use flottille_core::workspace::{Action, State, Step, StepState, Workspace};
@@ -25,6 +27,7 @@ use crate::mcp::{Grant, Outcome, arguments, workspace_named};
 use crate::place::{Place, Resolved};
 use crate::projects::{self, Failure};
 use crate::tree::Relation;
+use crate::workspaces::took_said;
 
 /// The tools of this module.
 pub const TOOLS: [&str; 6] = [
@@ -65,10 +68,18 @@ struct TasksCall {
     /// Left out: unchanged; `null`: removed.
     #[serde(default, deserialize_with = "present")]
     ready: Option<Option<Box<Ready>>>,
+    /// Left out: unchanged; `null`: removed.
+    #[serde(default, deserialize_with = "present")]
+    down: Option<Option<Box<Down>>>,
     #[serde(default, deserialize_with = "present")]
     url: Option<Option<Box<TaskUrl>>>,
     /// The services it needs, all of them; left out: unchanged.
     needs: Option<Vec<String>>,
+    /// Its parameters, all of them; left out: unchanged.
+    params: Option<Vec<TaskParam>>,
+    /// Left out: unchanged; `null`: removed.
+    #[serde(default, deserialize_with = "present")]
+    then: Option<Option<Box<Then>>>,
 }
 
 #[derive(Deserialize)]
@@ -77,7 +88,11 @@ struct SetupCall {
     action: String,
     number: Option<usize>,
     to: Option<usize>,
-    step: Option<SetupStep>,
+    /// A setup step, or a teardown step with `teardown`.
+    step: Option<Value>,
+    /// The call is about the teardown, the steps run when a workspace is removed.
+    #[serde(default)]
+    teardown: bool,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +117,13 @@ struct ProjectCall {
     text: Option<String>,
     /// set_rules: whether the project's agents get its rules alone.
     rules_alone: Option<bool>,
+    /// set_about: About you's fields, as `about.set` takes them.
+    name: Option<String>,
+    pronouns: Option<String>,
+    notes: Option<String>,
+    /// set_about: the values of all machines (`about.share`), which the user's device signs on
+    /// Allow, rather than this machine's own.
+    all: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +141,11 @@ struct WorkspaceCall {
     ticket: Option<Option<String>>,
     /// rename_branch: only this repository's branch; every one of the workspace's when left out.
     repository: Option<String>,
+    /// create: the branch the repositories start from in place of their base rule, one for every
+    /// repository taken or one by path.
+    base: Option<crate::workspaces::BaseChoice>,
+    /// remove: the labels of the teardown steps to run; those checked by default when left out.
+    steps: Option<Vec<String>>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -175,10 +202,12 @@ pub fn family(tool: &str, args: &Value) -> Option<&'static str> {
         ("commands", "add" | "edit" | "remove") => Some("commands"),
         ("project", "set_settings") => Some("settings"),
         ("project", "set_rules") => Some("rules"),
+        ("project", "set_about") => Some("about"),
         ("workspace", "create" | "prepare") => Some("workspace"),
         ("workspace", "link_ticket") => Some("ticket"),
         ("services", "add" | "edit" | "remove") => Some("services"),
         ("workspace", "rename_branch") => Some("branch"),
+        ("routine", _) if crate::routine_tool::writes(args) => Some("routines"),
         _ => None,
     }
 }
@@ -191,6 +220,7 @@ pub fn asked(family: &str) -> String {
         "skills" => "it adds, changes or removes a skill of the project",
         "commands" => "it adds, changes or removes a command of the project",
         "rules" => "it changes how the project's agents are told to work",
+        "about" => "it changes About you, which every agent started after it reads",
         "workspace" => {
             "it makes a workspace ready, playing setup steps that run without the gate, each \
              judged as its run"
@@ -200,6 +230,10 @@ pub fn asked(family: &str) -> String {
             "it adds, changes or removes a service of the machine, which every project shares"
         }
         "branch" => "it renames the branch of a workspace, which its pull requests then follow",
+        "routines" => {
+            "it creates, changes, pauses, runs or removes a routine of the project, which starts \
+             sessions by itself"
+        }
         _ => "it changes the project's settings",
     }
     .into()
@@ -242,6 +276,9 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                     read_only: false,
                     ask_before_running: false,
                     added_by: None,
+                    then: None,
+                    params: Box::default(),
+                    down: None,
                     needs: Box::default(),
                     ready: None,
                     url: None,
@@ -255,7 +292,12 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
             })
         }
         ("setup", "add" | "edit") => {
-            let step: SetupStep = serde_json::from_value(args["step"].clone()).ok()?;
+            let step: SetupStep = match args["teardown"].as_bool().unwrap_or(false) {
+                true => serde_json::from_value::<TeardownStep>(args["step"].clone())
+                    .ok()?
+                    .as_setup(),
+                false => serde_json::from_value(args["step"].clone()).ok()?,
+            };
             let (name, mut task) = match (&step.run, &step.task) {
                 (Some(line), _) => (
                     None,
@@ -267,6 +309,9 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                         read_only: false,
                         ask_before_running: false,
                         added_by: None,
+                        then: None,
+                        params: Box::default(),
+                        down: None,
                         needs: Box::default(),
                         ready: None,
                         url: None,
@@ -315,6 +360,9 @@ pub async fn prepared(
     tool: &str,
     args: &Value,
 ) -> Result<Vec<String>, Outcome> {
+    if let Some(says) = crate::across::says(daemon, grant, tool, args) {
+        return Ok(says);
+    }
     if tool == "agent_launch" {
         return launch_says(daemon, grant, args).await;
     }
@@ -322,14 +370,16 @@ pub async fn prepared(
         return session_says(daemon, grant, args);
     }
     if tool == "agent_stop" {
-        return crate::tree::stop_says(daemon, grant, args);
+        return crate::tree::stop_says(daemon, grant, args).await;
     }
     if tool == "session_read" {
         return crate::session_read::says(daemon, grant, args);
     }
     if tool == "tickets" {
         let project = own(daemon, grant)?;
-        if let Some(why) = crate::tickets::unwritable(&project, args) {
+        if let Some(why) =
+            crate::tickets::unwritable(&project, crate::tickets::keyed(daemon, &project), args)
+        {
             return Err(Outcome::Refused(why));
         }
         // A link kind the site does not have, or a comment no agent posted, is refused before
@@ -338,10 +388,36 @@ pub async fn prepared(
             return Err(Outcome::Refused(why));
         }
         let mut says = posted_says(args);
+        // A reply is shown as it goes out, its quote too, instead of its body alone; a comment
+        // that cannot be answered is refused here. (`forge reply` keeps its body.)
+        if args["action"] == "reply" {
+            says.retain(|said| !said.starts_with("Its body: "));
+        }
+        // A part of a description is shown alone, as it is and as it becomes: a section's body is
+        // its "after".
+        let part = crate::tickets::description_says(daemon, &grant.place, &project, args)
+            .await
+            .map_err(Outcome::Refused)?;
+        if !part.is_empty() {
+            says.retain(|said| !said.starts_with("Its body: "));
+            says.extend(part);
+        }
+        says.extend(
+            crate::tickets::reply_says(daemon, &project, args)
+                .await
+                .map_err(Outcome::Refused)?,
+        );
         // The time a worklog logs, and on which ticket; a vault entry that is not there is
         // refused here, before the user is asked.
         says.extend(
             crate::tickets::worklog_says(daemon, &grant.place, &project, args)
+                .map_err(Outcome::Refused)?,
+        );
+        // The worklog an edit or a delete is about, as it is and what it becomes; one that is not
+        // the account's own is refused here, before the user is asked.
+        says.extend(
+            crate::tickets::worklog_change_says(daemon, &project, args)
+                .await
                 .map_err(Outcome::Refused)?,
         );
         // The labels, which the user reads whole; the sprint as the site names it.
@@ -408,6 +484,28 @@ pub async fn prepared(
         {
             return Err(Outcome::Refused(why));
         }
+        // A Bitbucket thread is the number of its first comment: another id is refused as it is,
+        // before the user is asked.
+        if matches!(args["action"].as_str(), Some("reply" | "resolve"))
+            && let Some((_, path)) = write_target(
+                daemon,
+                &grant.place,
+                args["workspace"].as_str(),
+                args["repository"].as_str(),
+            )
+            && let Ok(project) = projects::load_project(daemon, &grant.place.project)
+            && let Some(repository) = project.repositories.iter().find(|r| r.path == path)
+            && matches!(
+                repository.forge,
+                Some(
+                    RepositoryForge::BitbucketCloud { .. }
+                        | RepositoryForge::BitbucketDataCenter { .. }
+                )
+            )
+            && let Some(why) = crate::forge::bitbucket_thread(&args["thread"])
+        {
+            return Err(Outcome::Refused(why));
+        }
         let mut says = posted_says(args);
         // Without a body, the forge shows the project's template: the card says it whole.
         if args["action"] == "create"
@@ -427,11 +525,23 @@ pub async fn prepared(
         }
         return Ok(says);
     }
+    // A finding is filed by any agent and changes nothing of the project or the machine.
+    if tool == "services" && crate::findings::is(args) {
+        return Ok(Vec::new());
+    }
     if tool == "services" {
         return crate::services::says(daemon, &grant.place, is_root(daemon, grant), args);
     }
     if tool == "connections" {
-        return crate::extensions::family_says(daemon, is_root(daemon, grant), args);
+        return crate::extensions::family_says(
+            daemon,
+            is_root(daemon, grant),
+            &grant.place.project,
+            args,
+        );
+    }
+    if tool == crate::routine_tool::TOOL {
+        return crate::routine_tool::says(daemon, grant, args);
     }
     if tool == "run" {
         return Ok(crate::services::starts_said(
@@ -478,9 +588,15 @@ pub async fn prepared(
             let call: ProjectCall = arguments(tool, args.clone())?;
             match call.action.as_str() {
                 "settings" => Ok(Vec::new()),
-                "set_settings" => settings_says(&project, &call),
-                "rules" => Ok(Vec::new()),
+                "set_settings" => {
+                    settings_says(&project, crate::tickets::keyed(daemon, &project), &call)
+                }
+                "rules" | "about" => Ok(Vec::new()),
                 "set_rules" => rules_say(&project, &call),
+                "set_about" => {
+                    about_shown_whole(&call, &grant.place)?;
+                    about_says(daemon, &call)
+                }
                 other => Err(unknown("project", other, PROJECT_ACTIONS)),
             }
         }
@@ -520,6 +636,9 @@ struct Removal {
     name: String,
     losses: Vec<String>,
     own: Option<Vec<String>>,
+    /// Its teardown steps, each with its line and the values it runs with, and whether it runs
+    /// (`TEARDOWN_STEP`).
+    teardown: Vec<(String, String, bool)>,
 }
 
 async fn removal_losses(
@@ -532,12 +651,23 @@ async fn removal_losses(
     let losses = crate::workspaces::losses(daemon, &place.project, &name)
         .await
         .map_err(refusal)?;
+    let workspace = daemon
+        .read(|store| store.workspace(&place.project, &name))
+        .map_err(|error| Outcome::Failed(error.to_string()))?
+        .ok_or_else(|| Outcome::Failed(format!("no workspace {name}")))?;
+    let chosen =
+        crate::workspaces::chosen_teardown(&workspace, call.steps.as_deref()).map_err(refusal)?;
+    let teardown = workspace
+        .teardown
+        .iter()
+        .map(|step| {
+            let runs = chosen.iter().any(|chosen| chosen.label == step.label);
+            let line = flottille_core::params::shown(&step.line, &step.args);
+            (step.label.clone(), line, runs)
+        })
+        .collect();
     let own = match place.workspace.as_deref() == Some(name.as_str()) {
         true => {
-            let workspace = daemon
-                .read(|store| store.workspace(&place.project, &name))
-                .map_err(|error| Outcome::Failed(error.to_string()))?
-                .ok_or_else(|| Outcome::Failed(format!("no workspace {name}")))?;
             let ours = crate::tree::root_of(daemon, &grant.agent);
             let runs =
                 crate::workspaces::runs_of_tree(daemon, &workspace, &ours).map_err(refusal)?;
@@ -545,7 +675,12 @@ async fn removal_losses(
         }
         false => None,
     };
-    Ok(Removal { name, losses, own })
+    Ok(Removal {
+        name,
+        losses,
+        own,
+        teardown,
+    })
 }
 
 /// What removing a workspace does, in words: what would be lost, which the user's answer says to
@@ -561,17 +696,39 @@ async fn removal_says(
 /// The line of a removal's card naming the session's commands it stops.
 const STOPPED: &str = "Stop the commands of this session running in it: ";
 
+/// The lines of a removal's card naming its teardown steps, one each, with whether it runs:
+/// `Teardown step, checked: “<label>”: <line>`. The user's answer chooses them again.
+pub const TEARDOWN_CHECKED: &str = "Teardown step, checked: ";
+pub const TEARDOWN_UNCHECKED: &str = "Teardown step, unchecked: ";
+
 /// What of a card the user's answer holds to: all of it but the commands a removal of the
 /// agent's own workspace stops, which may end or start between the card and the answer, and
-/// lose nothing either way.
+/// lose nothing either way, and the teardown steps it runs, which the answer chooses.
 pub fn compared(says: &[String]) -> Vec<&String> {
     says.iter()
-        .filter(|said| !said.starts_with(STOPPED))
+        .filter(|said| {
+            !said.starts_with(STOPPED)
+                && !said.starts_with(TEARDOWN_CHECKED)
+                && !said.starts_with(TEARDOWN_UNCHECKED)
+        })
         .collect()
 }
 
+/// What a removal's card says when it would lose nothing.
+const NOTHING_LOST: &str = "Nothing would be lost";
+
+/// Whether the removal a card `says` would lose anything.
+pub fn removal_loses(says: &[String]) -> bool {
+    !says.iter().any(|said| said == NOTHING_LOST)
+}
+
 fn removal_words(removal: Removal) -> Vec<String> {
-    let Removal { name, losses, own } = removal;
+    let Removal {
+        name,
+        losses,
+        own,
+        teardown,
+    } = removal;
     let mut says = vec![format!(
         "Remove the workspace {name}: its copies of the repositories and its folder, and its branch in each \
          repository where it holds no commit of its own"
@@ -581,8 +738,15 @@ fn removal_words(removal: Removal) -> Vec<String> {
     {
         says.push(format!("{STOPPED}{}", lines.join(", ")));
     }
+    for (label, line, runs) in teardown {
+        let checked = match runs {
+            true => TEARDOWN_CHECKED,
+            false => TEARDOWN_UNCHECKED,
+        };
+        says.push(format!("{checked}“{label}”: {line}"));
+    }
     if losses.is_empty() {
-        says.push("Nothing would be lost".into());
+        says.push(NOTHING_LOST.into());
     } else {
         says.push(
             "This would be lost, and the workspace is removed only if your answer says to \
@@ -644,11 +808,15 @@ fn posted_says(args: &Value) -> Vec<String> {
             "list"
                 | "search"
                 | "show"
+                | "me"
                 | "types"
+                | "fields"
                 | "link_types"
                 | "sprints"
                 | "milestones"
+                | "progress"
                 | "time_spent"
+                | "worklogs"
         ) | None
     ) {
         return Vec::new();
@@ -671,6 +839,10 @@ fn posted_says(args: &Value) -> Vec<String> {
     }
     if let Some(parent) = args["parent"].as_str() {
         says.push(format!("It puts it under {}", parent.trim().to_uppercase()));
+    }
+    // Each field a Jira work item is given, with its value as it is sent.
+    for (field, value) in args["fields"].as_object().into_iter().flatten() {
+        says.push(format!("It sets the field {field}: {value}"));
     }
     // A `null` assignee is how an edit takes the assignee away.
     if args["action"] == "edit" && args["assignee"].is_null() && args.get("assignee").is_some() {
@@ -706,6 +878,9 @@ fn forge_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Vec<String> {
         Some("create") => {
             say(names("reviewers").map(|n| format!("Its reviewers, besides the project's: {n}")));
             say(names("labels").map(|n| format!("Its labels: {n}")));
+            say(args["base"]
+                .as_str()
+                .map(|base| format!("It goes into the base {base}")));
             if args["delete_branch_on_merge"] == true {
                 // GitHub has no such flag per pull request: only a merge by Flottille deletes.
                 let github = matches!(
@@ -735,6 +910,24 @@ fn forge_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Vec<String> {
                 .map(|base| format!("It moves it onto the base {base}")));
         }
         Some("merge") => say(merge_says(daemon, grant, args)),
+        Some(action @ ("reply" | "resolve")) => {
+            let thread = match &args["thread"] {
+                Value::String(id) => id.trim().to_owned(),
+                other => other.to_string(),
+            };
+            let number = &args["number"];
+            say(Some(match (action, args["resolved"].as_bool()) {
+                ("reply", _) => {
+                    format!("It replies in the review thread {thread} of pull request #{number}")
+                }
+                (_, Some(false)) => format!(
+                    "It marks the review thread {thread} of pull request #{number} unresolved"
+                ),
+                _ => format!(
+                    "It marks the review thread {thread} of pull request #{number} resolved"
+                ),
+            }));
+        }
         Some("review") => {
             say(args["verdict"]
                 .as_str()
@@ -809,13 +1002,19 @@ fn merge_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Option<String> {
     })
 }
 
-/// Whether the agent is a root, the agent the user talks to.
+/// Whether the agent is a root, the agent the user talks to. A child an agent of another machine
+/// launched has no parent here: its depth says it is a child.
 fn is_root(daemon: &Daemon, grant: &Grant) -> bool {
+    is_root_agent(daemon, &grant.agent)
+}
+
+/// Whether the agent `agent` is a root.
+pub(crate) fn is_root_agent(daemon: &Daemon, agent: &str) -> bool {
     daemon
-        .read(|store| store.agent(&grant.agent))
+        .read(|store| store.agent(agent))
         .ok()
         .flatten()
-        .is_some_and(|agent| agent.parent.is_none())
+        .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0)
 }
 
 /// A task in words: its line, where it runs and what it is.
@@ -837,15 +1036,31 @@ fn task_said(task: &Task) -> String {
     if let Some(ready) = &task.ready {
         notes.push(ready.said());
     }
+    if let Some(down) = &task.down {
+        notes.push(format!("down once a line says “{}”", down.line));
+    }
     if let Some(url) = &task.url {
         notes.push(url.said());
     }
     if !task.needs.is_empty() {
         notes.push(format!("needs the services {}", task.needs.join(", ")));
     }
-    match notes.is_empty() {
+    if !task.restarts().is_empty() {
+        notes.push(format!(
+            "once it exits with 0, restarts {} where it ran",
+            task.restarts().join(", ")
+        ));
+    }
+    let said = match notes.is_empty() {
         true => format!("`{}`", task.line),
         false => format!("`{}` ({})", task.line, notes.join(", ")),
+    };
+    match task.params.is_empty() {
+        true => said,
+        false => {
+            let params: Vec<String> = task.params.iter().map(TaskParam::said).collect();
+            format!("{said}; its parameters: {}", params.join("; "))
+        }
     }
 }
 
@@ -865,6 +1080,13 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
             .map_err(|error| Outcome::Refused(format!("refused: tasks.{name}{error}")))?;
         for line in std::iter::once(task.line.as_str()).chain(task.other_lines()) {
             flottille_core::command::split_line(line).map_err(Outcome::Refused)?;
+        }
+        // What it restarts, and what restarts it, as the file will hold them.
+        let mut tasks = project.tasks.clone();
+        tasks.insert(name.to_owned(), task.clone());
+        for (other, entry) in &tasks {
+            check_restarts(entry, &tasks)
+                .map_err(|error| Outcome::Refused(format!("refused: tasks.{other}{error}")))?;
         }
         Ok::<(), Outcome>(())
     };
@@ -891,6 +1113,9 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                then: None,
+                params: Box::default(),
+                down: None,
                 needs: Box::default(),
                 ready: None,
                 url: None,
@@ -921,6 +1146,11 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                     at + 1
                 )));
             }
+            if let Some((other, _)) = crate::tasks::restarting(project, name) {
+                return Err(Outcome::Refused(format!(
+                    "refused: the task {other} restarts {name}: change it first"
+                )));
+            }
             Ok(vec![format!("Remove the task {name}: {}", task_said(task))])
         }
         _ => {
@@ -929,7 +1159,7 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
             if changed == *task {
                 return Err(Outcome::Refused(format!(
                     "refused: this edit changes nothing of the task {name}: give line, \
-                     repository, a flag, ready or url"
+                     repository, a flag, ready, url or then"
                 )));
             }
             // What it was is part of what the user allows: edited meanwhile, nothing is done.
@@ -963,11 +1193,24 @@ fn edited(task: &Task, call: &TasksCall) -> Task {
     if let Some(ready) = &call.ready {
         task.ready = ready.clone();
     }
+    if let Some(down) = &call.down {
+        task.down = down.clone();
+    }
+    // A task that no longer says when it is ready cannot say when it is down.
+    if task.ready.is_none() {
+        task.down = None;
+    }
     if let Some(url) = &call.url {
         task.url = url.clone();
     }
     if let Some(needs) = &call.needs {
         task.needs = needs.clone().into();
+    }
+    if let Some(params) = &call.params {
+        task.params = params.clone().into();
+    }
+    if let Some(then) = &call.then {
+        task.then = then.clone().filter(|then| !then.restart.is_empty());
     }
     task
 }
@@ -981,6 +1224,10 @@ pub fn step_said(step: &SetupStep) -> String {
         StepKind::Link(path) => format!("link {path}"),
         StepKind::RootEntries => "link the project folder's other entries".to_owned(),
         StepKind::Run(line) => format!("run `{line}`"),
+        StepKind::Task(name) if !step.params.is_empty() => format!(
+            "run the task {name} with {}",
+            Value::Object(step.params.clone())
+        ),
         StepKind::Task(name) => format!("run the task {name}"),
     };
     let place = match (&step.repository, step.for_each_repository, step.kind()) {
@@ -1005,6 +1252,9 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
     if action == "list" {
         return Ok(Vec::new());
     }
+    if call.teardown {
+        return teardown_says(project, call);
+    }
     let len = project.setup.len();
     let step_at = |number: Option<usize>| -> Result<(usize, &SetupStep), Outcome> {
         let number = number.ok_or_else(|| {
@@ -1017,7 +1267,7 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             .map(|step| (number, step))
             .map_err(|failure| Outcome::Refused(format!("refused: {}", failure.message)))
     };
-    let checked = |number: usize| -> Result<&SetupStep, Outcome> {
+    let checked = |number: usize| -> Result<SetupStep, Outcome> {
         let step = call.step.as_ref().ok_or_else(|| {
             Outcome::Refused(
                 "refused: give step, the step whole: {\"copy\": [\".env\"], \
@@ -1026,10 +1276,13 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
                     .into(),
             )
         })?;
+        let step: SetupStep = serde_json::from_value(step.clone()).map_err(|error| {
+            Outcome::Refused(format!("refused: setup[{}]: {error}", number - 1))
+        })?;
         let known = |path: &str| project.repositories.iter().any(|r| r.path == path);
         flottille_core::project::check_step(
             &format!("setup[{}]", number - 1),
-            step,
+            &step,
             &known,
             &project.tasks,
         )
@@ -1048,19 +1301,19 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             let step = checked(number)?;
             Ok(vec![format!(
                 "Add setup step {number}: {}",
-                step_said(step)
+                step_said(&step)
             )])
         }
         "edit" => {
             let (number, was) = step_at(call.number)?;
             let step = checked(number)?;
-            if step == was {
+            if &step == was {
                 return Err(Outcome::Refused(format!(
                     "refused: this edit changes nothing of setup step {number}"
                 )));
             }
             Ok(vec![
-                format!("Change setup step {number} to: {}", step_said(step)),
+                format!("Change setup step {number} to: {}", step_said(&step)),
                 format!("It was: {}", step_said(was)),
             ])
         }
@@ -1089,6 +1342,132 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             Ok(vec![format!(
                 "Move setup step {number} ({}) to {to}",
                 step_said(was)
+            )])
+        }
+    }
+}
+
+/// A teardown step in words: its label, what it runs and where, whether it runs by default and
+/// what its failure does.
+pub fn teardown_step_said(step: &TeardownStep) -> String {
+    let mut said = format!("“{}”: {}", step.label, step_said(&step.as_setup()));
+    if !step.checked {
+        said.push_str(", unchecked by default");
+    }
+    if step.on_failure == OnFailure::Block {
+        said.push_str(", blocking the removal when it fails");
+    }
+    said
+}
+
+/// What a call of `setup` with `teardown` changes, in words, once it can be done.
+fn teardown_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcome> {
+    let action = call.action.as_str();
+    let len = project.teardown.len();
+    let refused = |why: String| Outcome::Refused(format!("refused: {why}"));
+    let step_at = |number: Option<usize>| -> Result<(usize, &TeardownStep), Outcome> {
+        let number = number.ok_or_else(|| {
+            refused(format!(
+                "setup {action} needs number, the step's: {{\"action\": \"{action}\", \
+                 \"teardown\": true, \"number\": 1}}; list numbers them"
+            ))
+        })?;
+        number
+            .checked_sub(1)
+            .and_then(|index| project.teardown.get(index))
+            .map(|step| (number, step))
+            .ok_or_else(|| {
+                refused(match len {
+                    0 => format!("project {} has no teardown step", project.name),
+                    len => format!(
+                        "project {} has no teardown step {number}: its steps are 1 to {len}",
+                        project.name
+                    ),
+                })
+            })
+    };
+    let checked = |number: usize, replacing: Option<usize>| -> Result<TeardownStep, Outcome> {
+        let step = call.step.as_ref().ok_or_else(|| {
+            refused(
+                "give step, the step whole: {\"label\": \"Drop the database\", \"run\": \
+                 \"tools/db own --drop\"}"
+                    .into(),
+            )
+        })?;
+        let key = format!("teardown[{}]", number - 1);
+        let step: TeardownStep = serde_json::from_value(step.clone())
+            .map_err(|error| refused(format!("{key}: {error}")))?;
+        let known = |path: &str| project.repositories.iter().any(|r| r.path == path);
+        flottille_core::project::check_teardown_step(&key, &step, &known, &project.tasks)
+            .map_err(refused)?;
+        let twice = project
+            .teardown
+            .iter()
+            .enumerate()
+            .any(|(index, other)| Some(index + 1) != replacing && other.label == step.label);
+        if twice {
+            return Err(refused(format!(
+                "{key}.label: another step is labelled \"{}\": a removal names a step by its \
+                 label",
+                step.label
+            )));
+        }
+        Ok(step)
+    };
+    match action {
+        "add" => {
+            let number = call.number.unwrap_or(len + 1);
+            if !(1..=len + 1).contains(&number) {
+                return Err(refused(format!(
+                    "number must be 1 to {}: the teardown has {len} steps",
+                    len + 1
+                )));
+            }
+            let step = checked(number, None)?;
+            Ok(vec![format!(
+                "Add teardown step {number}: {}",
+                teardown_step_said(&step)
+            )])
+        }
+        "edit" => {
+            let (number, was) = step_at(call.number)?;
+            let step = checked(number, Some(number))?;
+            if &step == was {
+                return Err(refused(format!(
+                    "this edit changes nothing of teardown step {number}"
+                )));
+            }
+            Ok(vec![
+                format!(
+                    "Change teardown step {number} to: {}",
+                    teardown_step_said(&step)
+                ),
+                format!("It was: {}", teardown_step_said(was)),
+            ])
+        }
+        "remove" => {
+            let (number, was) = step_at(call.number)?;
+            Ok(vec![format!(
+                "Remove teardown step {number}: {}",
+                teardown_step_said(was)
+            )])
+        }
+        _ => {
+            let (number, was) = step_at(call.number)?;
+            let to = call.to.ok_or_else(|| {
+                refused(
+                    "move needs to, the step's new number: {\"action\": \"move\", \
+                     \"teardown\": true, \"number\": 3, \"to\": 1}"
+                        .into(),
+                )
+            })?;
+            step_at(Some(to))?;
+            if to == number {
+                return Err(refused(format!("teardown step {number} is already there")));
+            }
+            Ok(vec![format!(
+                "Move teardown step {number} ({}) to {to}",
+                teardown_step_said(was)
             )])
         }
     }
@@ -1380,20 +1759,25 @@ pub async fn remove_discarding(
         call.name.as_deref(),
         Some(approved),
         Some(digest),
+        call.steps.as_deref(),
     )
     .await
 }
 
 /// `workspace` `remove` in Full: removed even with what it loses, which is what the user's answer
-/// to discard would cover, found now.
+/// to discard would cover, found now. A caller of another machine is let through only when its
+/// card said nothing would be lost: what it finds now is then refused, never discarded unseen.
 pub async fn remove_losing(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let call: WorkspaceCall = match arguments("workspace", args) {
         Ok(call) => call,
         Err(refused) => return refused,
     };
-    let losses = match removal_losses(daemon, grant, &call).await {
-        Ok(removal) => removal.losses,
-        Err(refused) => return refused,
+    let losses = match crate::across::is_stand_in(&grant.agent) {
+        true => Vec::new(),
+        false => match removal_losses(daemon, grant, &call).await {
+            Ok(removal) => removal.losses,
+            Err(refused) => return refused,
+        },
     };
     crate::workspaces::workspace_remove(
         daemon,
@@ -1402,6 +1786,7 @@ pub async fn remove_losing(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> 
         call.name.as_deref(),
         Some(&losses),
         None,
+        call.steps.as_deref(),
     )
     .await
 }
@@ -1472,8 +1857,14 @@ async fn performed(
                 crate::tasks::call(daemon, method, params).map_err(refusal)
             };
             let task = call.name.clone().unwrap_or_default();
+            let unread = |error: flottille_core::Error| Outcome::Failed(error.to_string());
             match call.action.as_str() {
-                "list" => Ok(tasks_text(&project)),
+                "list" => {
+                    let running =
+                        crate::runs::running_elsewhere(daemon, &grant.agent, &grant.place)
+                            .map_err(unread)?;
+                    Ok(tasks_text(&project, &running))
+                }
                 "show" => {
                     let shown = project.tasks.get(&task).ok_or_else(|| {
                         Outcome::Refused(format!(
@@ -1481,8 +1872,18 @@ async fn performed(
                             listed(project.tasks.keys())
                         ))
                     })?;
+                    let history =
+                        crate::runs::history_said(daemon, &grant.agent, &grant.place, &task)
+                            .map_err(unread)?;
+                    let example = match shown.params.is_empty() {
+                        true => format!("{{\"task\": \"{task}\"}}"),
+                        false => format!(
+                            "{{\"task\": \"{task}\", \"params\": {}}}",
+                            Value::Object(flottille_core::params::example(&shown.params))
+                        ),
+                    };
                     Ok(format!(
-                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.",
+                        "Task {task}: {}\nRun it with run {example}.{history}",
                         task_said(shown)
                     ))
                 }
@@ -1507,16 +1908,32 @@ async fn performed(
                     if let Some(ready) = &call.ready {
                         params["ready"] = json!(ready);
                     }
+                    if let Some(down) = &call.down {
+                        params["down"] = json!(down);
+                    }
                     if let Some(url) = &call.url {
                         params["url"] = json!(url);
                     }
+                    if let Some(needs) = &call.needs {
+                        params["needs"] = json!(needs);
+                    }
+                    if let Some(given) = &call.params {
+                        params["params"] = json!(given);
+                    }
+                    if let Some(then) = &call.then {
+                        params["then"] = json!(then);
+                    }
                     answer(&format!("task.{action}"), params)?;
+                    let written = projects::load_project(daemon, &name)
+                        .ok()
+                        .and_then(|project| project.tasks.get(&task).map(task_said))
+                        .unwrap_or_default();
                     Ok(match action {
                         "add" => format!(
-                            "Task {task} added: run {{\"task\": \"{task}\"}} runs it, and the \
-                             user's window has its Run button."
+                            "Task {task} added: {written}. run {{\"task\": \"{task}\"}} runs \
+                             it, and the user's window has its Run button."
                         ),
-                        _ => format!("Task {task} changed."),
+                        _ => format!("Task {task} changed: {written}."),
                     })
                 }
                 "remove" => {
@@ -1536,23 +1953,33 @@ async fn performed(
                 "list" => return Ok(setup_text(&project)),
                 "add" => answer(
                     "setup.add",
-                    json!({"project": name, "step": call.step, "at": number}),
+                    json!({"project": name, "step": call.step, "at": number,
+                        "teardown": call.teardown}),
                 )?,
                 "edit" => answer(
                     "setup.edit",
-                    json!({"project": name, "number": number, "step": call.step}),
+                    json!({"project": name, "number": number, "step": call.step,
+                        "teardown": call.teardown}),
                 )?,
-                "remove" => answer("setup.remove", json!({"project": name, "number": number}))?,
+                "remove" => answer(
+                    "setup.remove",
+                    json!({"project": name, "number": number, "teardown": call.teardown}),
+                )?,
                 "move" => answer(
                     "setup.move",
-                    json!({"project": name, "number": number, "to": call.to}),
+                    json!({"project": name, "number": number, "to": call.to,
+                        "teardown": call.teardown}),
                 )?,
                 other => return Err(unknown("setup", other, SETUP_ACTIONS)),
             };
             let saved = projects::load_project(daemon, &name).map_err(refusal)?;
+            let by = match call.teardown {
+                true => "torn down by it when removed",
+                false => "prepared by it",
+            };
             Ok(format!(
-                "Saved: the workspaces created from now on are prepared by it; those that exist \
-                 keep theirs.\n{}",
+                "Saved: the workspaces created from now on are {by}; those that exist keep \
+                 theirs.\n{}",
                 setup_text(&saved)
             ))
         }
@@ -1619,16 +2046,26 @@ async fn performed(
             };
             match call.action.as_str() {
                 "list" => workspaces_text(daemon, &project),
-                "show" => Ok(workspace_text(&named_workspace(
-                    daemon,
-                    grant,
-                    call.name.as_deref(),
-                )?)),
+                "show" => {
+                    let workspace = named_workspace(daemon, grant, call.name.as_deref())?;
+                    let ready_at = daemon
+                        .read(|store| store.workspace_ready_at(workspace.id))
+                        .map_err(|error| Outcome::Failed(error.to_string()))?
+                        .filter(|_| workspace.state() == State::Ready);
+                    Ok(workspace_text(&workspace, ready_at))
+                }
                 "create" => {
+                    let bases = match call.base.clone() {
+                        Some(base) => base
+                            .by_path(&project, call.repositories.as_deref())
+                            .map_err(refusal)?,
+                        None => BTreeMap::new(),
+                    };
                     let created = answer(
                         "workspace.create",
                         json!({"project": name, "name": call.name, "branch": call.branch,
-                            "repositories": call.repositories, "ticket": call.ticket.flatten()}),
+                            "repositories": call.repositories, "bases": bases,
+                            "ticket": call.ticket.flatten()}),
                     )
                     .await?;
                     let made = created["name"].as_str().unwrap_or_default();
@@ -1699,6 +2136,7 @@ async fn performed(
                         call.name.as_deref(),
                         None,
                         None,
+                        call.steps.as_deref(),
                     )
                     .await;
                     match removed {
@@ -1719,7 +2157,7 @@ async fn performed(
                     Ok(settings_text(&project, &settings))
                 }
                 "set_settings" => {
-                    settings_says(&project, &call)?;
+                    settings_says(&project, false, &call)?;
                     let tracker = match call.tracker {
                         Some(tracker) => tracker,
                         None => project.tracker.clone(),
@@ -1727,6 +2165,7 @@ async fn performed(
                     let repositories: Vec<_> = (call.repositories.iter().flatten())
                         .map(|setting| setting.declared(&project))
                         .collect();
+                    // Never `windows`: whether the project's runs may open windows is the user's.
                     let settings = projects::set_settings(
                         daemon.clone(),
                         json!({"name": name, "repositories": repositories, "tracker": tracker}),
@@ -1737,6 +2176,31 @@ async fn performed(
                     Ok(format!("Saved.\n{}", settings_text(&saved, &settings)))
                 }
                 "rules" => Ok(rules_text(&project, &daemon.paths)),
+                "about" => {
+                    let shown = crate::about::show(daemon).map_err(refusal)?;
+                    Ok(format!("{ABOUT_READ}\n{shown}"))
+                }
+                // The values were shared by the user's device on Allow, and the approval checked
+                // that all machines carry them (`about_carried`): nothing is left to write.
+                "set_about" if call.all == Some(true) => {
+                    about_says(daemon, &call)?;
+                    Ok(
+                        "Saved for all machines. About you reaches the agents started from now \
+                         on, on every project and every machine that does not hold its own; you, \
+                         and the agents already started, keep what you were started with."
+                            .to_owned(),
+                    )
+                }
+                "set_about" => {
+                    about_says(daemon, &call)?;
+                    crate::about::call(daemon, "about.set", about_given(&call)).map_err(refusal)?;
+                    Ok(
+                        "Saved. About you reaches the agents started from now on, on every \
+                         project; you, and the agents already started, keep what you were \
+                         started with."
+                            .to_owned(),
+                    )
+                }
                 "set_rules" => {
                     rules_say(&project, &call)?;
                     crate::rules::set_project(
@@ -1772,7 +2236,16 @@ pub const CHILD_WORKSPACES: &str = "refused: the agent the user talks to manages
 /// (`workspace create`, `agent_launch` with `new_workspace`) plays the project's setup, resuming
 /// one (`workspace prepare`) the steps it does again. `None` for any other call, and for one that
 /// does not fit (the tool refuses it).
-pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option<Vec<SetupStep>> {
+///
+/// Each with the arguments its task's values froze when the workspace was made (`prepare`), which
+/// the step's line runs with: the gate judges it with them. A step of the project's setup (a new
+/// workspace) gives its values in its `params`.
+pub fn plays(
+    daemon: &Daemon,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+) -> Option<Vec<(SetupStep, Vec<String>)>> {
     let creates = match tool {
         "workspace" => match args["action"].as_str()? {
             "create" => true,
@@ -1785,10 +2258,41 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
     };
     let project = own(daemon, grant).ok()?;
     if creates {
-        return Some(project.setup);
+        return Some(
+            project
+                .setup
+                .into_iter()
+                .map(|step| (step, Vec::new()))
+                .collect(),
+        );
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
-    Some(again(&workspace).into_iter().filter_map(step_of).collect())
+    Some(
+        again(&workspace)
+            .into_iter()
+            .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+            .collect(),
+    )
+}
+
+/// The arguments a step's task's values froze after its line.
+fn frozen_args(step: &Step) -> Vec<String> {
+    match &step.action {
+        Action::Run { args, .. } => args.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// A step of a workspace in words, its line with the arguments it runs with.
+pub fn played_said(step: &SetupStep, args: &[String]) -> String {
+    match (&step.run, args.is_empty()) {
+        (Some(line), false) => {
+            let mut shown = step.clone();
+            shown.run = Some(flottille_core::params::shown(line, args));
+            step_said(&shown)
+        }
+        _ => step_said(step),
+    }
 }
 
 /// The steps a call plays, in words, numbered: what the judge reads of them.
@@ -1798,11 +2302,11 @@ pub fn plays_said(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> V
         .unwrap_or_default()
 }
 
-fn numbered(steps: &[SetupStep]) -> Vec<String> {
+fn numbered(steps: &[(SetupStep, Vec<String>)]) -> Vec<String> {
     steps
         .iter()
         .enumerate()
-        .map(|(at, step)| format!("{}. {}", at + 1, step_said(step)))
+        .map(|(at, (step, args))| format!("{}. {}", at + 1, played_said(step, args)))
         .collect()
 }
 
@@ -1909,7 +2413,7 @@ async fn workspace_says(
                 name,
                 &call.repositories,
                 call.branch.as_deref(),
-                &BTreeMap::new(),
+                &bases_of(project, call.base.clone(), call.repositories.as_deref())?,
             )
             .await?;
             if let Some(Some(ticket)) = &call.ticket {
@@ -1937,8 +2441,10 @@ async fn workspace_says(
                              it"
                         )));
                     }
-                    let again: Vec<SetupStep> =
-                        again(&workspace).into_iter().filter_map(step_of).collect();
+                    let again: Vec<(SetupStep, Vec<String>)> = again(&workspace)
+                        .into_iter()
+                        .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+                        .collect();
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });
@@ -1992,6 +2498,18 @@ async fn workspace_says(
             }
         }
     }
+}
+
+/// The base an agent chose, by repository path: nothing when it chose none.
+fn bases_of(
+    project: &Project,
+    base: Option<crate::workspaces::BaseChoice>,
+    repositories: Option<&[String]>,
+) -> Result<BTreeMap<String, String>, Outcome> {
+    base.map_or_else(
+        || Ok(BTreeMap::new()),
+        |base| base.by_path(project, repositories).map_err(refusal),
+    )
 }
 
 /// What creating a workspace does, in words, or the refusal of one that cannot be made: the
@@ -2077,7 +2595,12 @@ async fn create_says(
         true => says.push("The project has no setup: nothing else runs.".into()),
         false => {
             says.push("Its setup then runs, without the gate:".into());
-            says.extend(numbered(&project.setup));
+            let steps: Vec<_> = project
+                .setup
+                .iter()
+                .map(|step| (step.clone(), Vec::new()))
+                .collect();
+            says.extend(numbered(&steps));
             for (at, step) in project.setup.iter().enumerate() {
                 if let StepKind::Task(task) = step.kind() {
                     let run = json!({"task": task});
@@ -2106,7 +2629,14 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
     }
-    crate::tree::launch_refusal(grant.place.workspace.as_deref(), args)?;
+    crate::tree::launch_refusal(&grant.place.project, grant.place.workspace.as_deref(), args)?;
+    // Judged by the machine it starts on, with its own words.
+    if !args["machine"].is_null() {
+        return Ok(Vec::new());
+    }
+    if let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args) {
+        return launch_elsewhere_says(daemon, grant, elsewhere, args).await;
+    }
     let title = args["title"].as_str().unwrap_or_default();
     let mut says = match (args["new_workspace"].as_str(), args["workspace"].is_null()) {
         (Some(name), true) => {
@@ -2114,8 +2644,11 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
             let repositories: Option<Vec<String>> =
                 serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
             let branch = args["branch"].as_str();
-            let bases: BTreeMap<String, String> =
-                serde_json::from_value(args["base"].clone()).unwrap_or_default();
+            let bases = bases_of(
+                &project,
+                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
+                repositories.as_deref(),
+            )?;
             let mut says = create_says(
                 daemon,
                 &grant.place,
@@ -2166,6 +2699,95 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     Ok(says)
 }
 
+/// What a launch in another project does, in words, for the user who decides it every time: the
+/// two projects and the caller, the kind, the place in that project and the first message whole
+/// (`docs/tools.md`, "Sessions an agent starts"). A project that is not registered is refused
+/// before anything is asked.
+async fn launch_elsewhere_says(
+    daemon: &Daemon,
+    grant: &Grant,
+    elsewhere: &str,
+    args: &Value,
+) -> Result<Vec<String>, Outcome> {
+    let project = projects::load_project(daemon, elsewhere).map_err(|failure| {
+        Outcome::Refused(format!(
+            "refused: {}: agent_launch starts a session in a registered project only",
+            failure.message
+        ))
+    })?;
+    let caller = daemon
+        .read(|store| store.agent(&grant.agent))
+        .map_err(|error| Outcome::Failed(error.to_string()))?
+        .ok_or_else(|| Outcome::Failed(format!("there is no agent {}", grant.agent)))?;
+    let title = args["title"].as_str().unwrap_or_default();
+    let whose = match args["kind"].as_str() {
+        Some("led") => {
+            "led by it, a session of that project the user sees and may talk to, \
+            which asks it its questions and wakes it"
+        }
+        _ => "for the user, handed over, theirs",
+    };
+    let mut says = Vec::new();
+    let place = match (args["new_workspace"].as_str(), args["workspace"].as_str()) {
+        (Some(name), None) => {
+            let repositories: Option<Vec<String>> =
+                serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
+            let bases = bases_of(
+                &project,
+                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
+                repositories.as_deref(),
+            )?;
+            // The services its setup starts are told as that project's own place reaches them.
+            says = create_says(
+                daemon,
+                &crate::place::Place::main(&project, project.folder.clone()),
+                &project,
+                name,
+                &repositories,
+                args["branch"].as_str(),
+                &bases,
+            )
+            .await?;
+            says[0] = format!("{} of project {}", says[0], project.name);
+            format!("the new workspace {name}")
+        }
+        (None, Some(name)) if !crate::tree::names_main(daemon, &project.name, name) => {
+            if !matches!(
+                daemon.read(|store| store.workspace(&project.name, name)),
+                Ok(Some(_))
+            ) {
+                return Err(Outcome::Refused(format!(
+                    "refused: project {} has no workspace {name}: name one of its workspaces, \
+                     main for its folder, or new_workspace for a new one",
+                    project.name
+                )));
+            }
+            format!("its workspace {name}")
+        }
+        _ => "main, its project folder".to_owned(),
+    };
+    says.insert(
+        0,
+        format!(
+            "{}'s session {} asks to start a session in {}: \"{title}\", {whose}, in {place}, a \
+             lead there with that project's own tools, settings and vault entries (asked by agent \
+             {})",
+            grant.place.project,
+            match &caller.title {
+                Some(title) => format!("\"{title}\""),
+                None => format!("agent {}", caller.id),
+            },
+            project.name,
+            caller.id
+        ),
+    );
+    says.push(format!(
+        "Its first message: {}",
+        args["brief"].as_str().unwrap_or_default()
+    ));
+    Ok(says)
+}
+
 /// What `session_send` does, in words: the session written to and the text whole, or, for its
 /// first message to a session it did not start, the leave it asks with that message; or the
 /// refusal of a session the caller may not write to, before anything is asked.
@@ -2180,6 +2802,16 @@ fn session_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<Stri
         Relation::Started => "which you started",
         Relation::StartedYou => "the agent that started this session",
         Relation::Leave => "which the user let you write to",
+        Relation::NoLeave if session.project != caller.project => {
+            let (writer, reached) = crate::tree::sessions_across(daemon, &caller, &session);
+            return Ok(vec![
+                format!(
+                    "Let the session {writer} read and write to {reached}, from now on without \
+                     asking you"
+                ),
+                format!("Its first message: {}", asked.text),
+            ]);
+        }
         Relation::NoLeave => {
             return Ok(vec![
                 format!(
@@ -2242,7 +2874,7 @@ fn workspace_line(workspace: &Workspace) -> String {
 }
 
 /// A workspace whole: its line, its folder, and each step of its preparation with its state.
-fn workspace_text(workspace: &Workspace) -> String {
+fn workspace_text(workspace: &Workspace, ready_at: Option<u64>) -> String {
     let mut text = format!(
         "Workspace {}\nFolder: {}\nIts preparation:\n",
         workspace_line(workspace),
@@ -2250,10 +2882,17 @@ fn workspace_text(workspace: &Workspace) -> String {
     );
     for (at, step) in workspace.steps.iter().enumerate() {
         let what = match step_of(step) {
-            Some(set) => step_said(&set),
+            Some(set) => played_said(&set, &frozen_args(step)),
             None => format!("the copy of {}", step.repository.as_deref().unwrap_or(".")),
         };
-        text.push_str(&format!("{}. {what}: {}\n", at + 1, step.state.as_str()));
+        let took = step
+            .duration_ms
+            .map_or(String::new(), |took| format!(" · {}", took_said(took)));
+        text.push_str(&format!(
+            "{}. {what}: {}{took}\n",
+            at + 1,
+            step.state.as_str()
+        ));
         if let Some(failure) = &step.failure {
             text.push_str(&format!(
                 "   {}: {}\n",
@@ -2261,6 +2900,12 @@ fn workspace_text(workspace: &Workspace) -> String {
                 failure.output.trim_end()
             ));
         }
+    }
+    if let Some(at) = ready_at {
+        text.push_str(&format!(
+            "Ready in {}, from the request.\n",
+            took_said(at.saturating_sub(workspace.created_at))
+        ));
     }
     if workspace.state() == State::Failed {
         text.push_str(&format!(
@@ -2272,7 +2917,181 @@ fn workspace_text(workspace: &Workspace) -> String {
     text
 }
 
-const PROJECT_ACTIONS: &str = "settings, set_settings, rules and set_rules";
+const PROJECT_ACTIONS: &str = "settings, set_settings, rules, set_rules, about and set_about";
+
+/// What `about` says before what `about.show` answers.
+const ABOUT_READ: &str = "About you, as about.show answers it: what every agent started from now \
+    on reads (yours is in your instructions). set_about proposes a change of this machine's, which \
+    only the user can allow; set_about with all: true proposes the values of all machines, which \
+    the user's device signs when they allow it.";
+
+/// The fields of a `set_about`, as `about.set` takes them.
+fn about_given(call: &ProjectCall) -> Value {
+    let mut params = json!({});
+    for (key, text) in [
+        ("name", &call.name),
+        ("pronouns", &call.pronouns),
+        ("notes", &call.notes),
+    ] {
+        if let Some(text) = text {
+            params[key] = json!(text);
+        }
+    }
+    params
+}
+
+/// Whether a call proposes a change of the values of all machines (`set_about {all: true}`): the
+/// user's Allow is the device's signed `about.share`, so its approval is checked against the
+/// values all machines then carry ([`about_carried`]), not against its card's words, whose
+/// "Before" the share itself changes.
+pub fn sets_about_for_all(tool: &str, args: &Value) -> bool {
+    tool == "project" && args["action"] == "set_about" && args["all"] == true
+}
+
+/// The fields a `set_about {all: true}` proposes, whole: what the window signs on Allow, which the
+/// request's recorded arguments (cut to their length) could not carry.
+pub fn about_fields(args: &Value) -> Vec<(&'static str, String)> {
+    ["name", "pronouns", "notes"]
+        .into_iter()
+        .filter_map(|key| Some((key, args[key].as_str()?.to_owned())))
+        .collect()
+}
+
+/// Whether the values of all machines carry what a `set_about {all: true}` proposed, as a machine
+/// keeps each field: else why its approval stands for nothing.
+pub fn about_carried(daemon: &Daemon, args: &Value) -> Result<(), String> {
+    let shown = crate::about::show(daemon).map_err(|failure| failure.message)?;
+    let missing: Vec<&str> = about_fields(args)
+        .into_iter()
+        .filter(|(key, text)| {
+            crate::about::received(key, text).as_deref() != shown["all"][*key].as_str()
+        })
+        .map(|(key, _)| key)
+        .collect();
+    match missing.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "the values of all machines do not carry it ({}): they change only as the request \
+             the user's device signs on Allow, in the window",
+            missing.join(", ")
+        )),
+    }
+}
+
+/// Whether the user reads each field of a `set_about` on its card as it would be kept: a field
+/// the card masks (a secret, a value of the environment or the vault) would be shown, and signed
+/// for all machines, as other than what the agent proposed; an invisible character (zero width,
+/// a bidi control) would hide or reorder what the user reads. Refused at once, never saying the
+/// value.
+fn about_shown_whole(call: &ProjectCall, place: &Place) -> Result<(), Outcome> {
+    for (key, text) in [
+        ("name", &call.name),
+        ("pronouns", &call.pronouns),
+        ("notes", &call.notes),
+    ] {
+        let Some(text) = text else { continue };
+        let holds = match key {
+            "notes" => "hold",
+            _ => "holds",
+        };
+        if text.chars().any(invisible) {
+            return Err(Outcome::Refused(format!(
+                "refused: set_about's {key} {holds} an invisible character (zero width or a \
+                 direction control), which the user could not see on the card: send the text \
+                 without it"
+            )));
+        }
+        if crate::mcp::masked(text, place) != *text {
+            return Err(Outcome::Refused(format!(
+                "refused: set_about's {key} {holds} a value Flottille masks (a secret, or a value of \
+                 the environment or the vault), which the user could not read on the card: keep \
+                 secrets in the vault and name the entry instead"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A character that takes no width or changes the direction of what follows it.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// What `set_about` changes, each field before and after, or the refusal `about.set` would give
+/// (`about.share`'s without a hub, for all machines).
+fn about_says(daemon: &Daemon, call: &ProjectCall) -> Result<Vec<String>, Outcome> {
+    if call.text.is_some()
+        || call.rules_alone.is_some()
+        || call.repositories.is_some()
+        || call.tracker.is_some()
+    {
+        return Err(Outcome::Refused(
+            "refused: set_about takes name, pronouns and notes only".into(),
+        ));
+    }
+    let (name, pronouns, notes) = crate::about::given(about_given(call)).map_err(refusal)?;
+    if name.is_none() && pronouns.is_none() && notes.is_none() {
+        return Err(Outcome::Refused(
+            "refused: set_about needs name, pronouns or notes: {\"action\": \"set_about\", \
+             \"notes\": \"Answer in French.\"}, each the field whole; about reads the current \
+             ones"
+                .into(),
+        ));
+    }
+    let all = call.all == Some(true);
+    if all {
+        crate::about::hub(daemon).map_err(refusal)?;
+    }
+    let shown = crate::about::show(daemon).map_err(refusal)?;
+    let mut says = Vec::new();
+    for (key, what, text) in [
+        ("name", "the user's name", name),
+        ("pronouns", "how to refer to the user", pronouns),
+        ("notes", "what every agent should know", notes),
+    ] {
+        let Some(text) = text else { continue };
+        let said = |text: &str| match text.trim().is_empty() {
+            true => "nothing".to_owned(),
+            false => text.trim_end().to_owned(),
+        };
+        if all {
+            says.push(format!(
+                "Change {what}, in About you for all machines: every agent started after it reads \
+                 it, on every project and every machine that does not hold its own."
+            ));
+            says.push(format!(
+                "Before: {}",
+                said(shown["all"][key].as_str().unwrap_or_default())
+            ));
+            says.push(format!("After: {}", said(&text)));
+            continue;
+        }
+        // A field cleared on a machine with a hub follows all machines' value again.
+        let after = match (text.trim().is_empty(), shown["all"][key].as_str()) {
+            (true, Some(all)) => format!("the value of all machines, {}", said(all)),
+            _ => said(&text),
+        };
+        says.push(format!(
+            "Change {what}, in About you on this machine: every agent started after it reads it, \
+             on every project."
+        ));
+        says.push(format!(
+            "Before: {}",
+            said(shown[key].as_str().unwrap_or_default())
+        ));
+        says.push(format!("After: {after}"));
+    }
+    Ok(says)
+}
 
 /// What `set_rules` changes, in words, or the refusal of a call that does not fit.
 fn rules_say(project: &Project, call: &ProjectCall) -> Result<Vec<String>, Outcome> {
@@ -2320,6 +3139,7 @@ fn rules_text(project: &Project, paths: &flottille_core::paths::Paths) -> String
     let (rules, cuts) = crate::rules::resolved(paths, project);
     let global = match rules.source {
         crate::rules::Source::Global => "the user's rules for all projects",
+        crate::rules::Source::All => "the user's rules for all projects, on all their machines",
         crate::rules::Source::Default => "Flottille's default rules",
     };
     let has_own = !rules.own.trim().is_empty();
@@ -2412,7 +3232,11 @@ fn whole_checkout(project: &Project, path: &str) -> bool {
 
 /// What a change of the settings does, in words, once each repository is the project's and each
 /// declaration can be used.
-fn settings_says(project: &Project, call: &ProjectCall) -> Result<Vec<String>, Outcome> {
+fn settings_says(
+    project: &Project,
+    keyed: bool,
+    call: &ProjectCall,
+) -> Result<Vec<String>, Outcome> {
     let mut says = Vec::new();
     for setting in call.repositories.iter().flatten() {
         if !project.repositories.iter().any(|r| r.path == setting.path) {
@@ -2457,10 +3281,9 @@ fn settings_says(project: &Project, call: &ProjectCall) -> Result<Vec<String>, O
                 .check()
                 .map_err(|error| Outcome::Refused(format!("refused: the tracker{error}")))?;
             says.push(format!("Set the tracker to {}", checked.said()));
-            if let Some((entry, site)) = newly_sent(project, &checked) {
+            if let Some(site) = newly_sent(project, &checked).filter(|_| keyed) {
                 says.push(format!(
-                    "Log time with it: the secret of the vault entry `{entry}` will be sent to \
-                     {site}"
+                    "Jira API access with it: the project's tracker key will be sent to {site}"
                 ));
             }
         }
@@ -2479,26 +3302,20 @@ fn settings_says(project: &Project, call: &ProjectCall) -> Result<Vec<String>, O
     Ok(says)
 }
 
-/// The worklog entry a tracker sends and where, when the project's tracker does not already
-/// send that entry there. The binding of a worklog entry is to the project's worklog, not to a
-/// host: the user approves where its secret goes.
-fn newly_sent<'a>(project: &Project, tracker: &'a ProjectTracker) -> Option<(&'a str, &'a str)> {
-    let ProjectTracker::Jira {
-        site,
-        worklog_token: Some(entry),
-        ..
-    } = tracker
-    else {
+/// The site a Jira tracker sends the project's tracker key to, when the project's tracker does
+/// not already send it there: the key is the tracker's, not a host's, and the user approves where
+/// it goes.
+fn newly_sent<'a>(project: &Project, tracker: &'a ProjectTracker) -> Option<&'a str> {
+    let ProjectTracker::Jira { site, .. } = tracker else {
         return None;
     };
-    let sent_already = matches!(&project.tracker, Some(ProjectTracker::Jira {
-        site: was, worklog_token: Some(had), ..
-    }) if was == site && had == entry);
-    (!sent_already).then_some((entry.as_str(), site.as_str()))
+    let sent_already =
+        matches!(&project.tracker, Some(ProjectTracker::Jira { site: was, .. }) if was == site);
+    (!sent_already).then_some(site.as_str())
 }
 
-/// Whether a change of the settings would send the worklog's token to another site, or name
-/// another entry for it: only the user allows it, in every mode, Full included, so that an agent
+/// Whether a change of the settings would send the tracker's key to another site: only the user
+/// allows it, in every mode, Full included, so that an agent
 /// never sends the user's token to a host it chose. A call that cannot be read is refused before.
 pub fn sends_a_worklog_token(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> bool {
     if family(tool, args) != Some("settings") {
@@ -2515,7 +3332,9 @@ pub fn sends_a_worklog_token(daemon: &Daemon, grant: &Grant, tool: &str, args: &
         return false;
     }
     // A project that cannot be read cannot say where the token goes already.
-    own(daemon, grant).map_or(true, |project| newly_sent(&project, &tracker).is_some())
+    own(daemon, grant).map_or(true, |project| {
+        newly_sent(&project, &tracker).is_some() && crate::tickets::keyed(daemon, &project)
+    })
 }
 
 /// Where a skill is: its path, or Flottille's data folder for a text.
@@ -2534,7 +3353,7 @@ fn text_of(daemon: &Daemon, project: &Project, name: &str, skill: &Skill) -> Opt
     })
 }
 
-fn tasks_text(project: &Project) -> String {
+fn tasks_text(project: &Project, running: &BTreeMap<String, String>) -> String {
     if project.tasks.is_empty() {
         return format!(
             "Project {} has no task: run a line with run {{\"line\": …}}; tasks {{\"action\": \
@@ -2547,7 +3366,8 @@ fn tasks_text(project: &Project) -> String {
         project.name
     );
     for (name, task) in &project.tasks {
-        text.push_str(&format!("- {name}: {}\n", task_said(task)));
+        let running = running.get(name).map_or("", String::as_str);
+        text.push_str(&format!("- {name}: {}{running}\n", task_said(task)));
     }
     text
 }
@@ -2556,8 +3376,9 @@ fn setup_text(project: &Project) -> String {
     if project.setup.is_empty() {
         return format!(
             "Project {} has no setup: a new workspace is its worktrees alone. setup {{\"action\": \
-             \"add\", \"step\": …}} adds a step.",
-            project.name
+             \"add\", \"step\": …}} adds a step.\n{}",
+            project.name,
+            teardown_text(project)
         );
     }
     let mut text = format!(
@@ -2566,6 +3387,22 @@ fn setup_text(project: &Project) -> String {
     );
     for (index, step) in project.setup.iter().enumerate() {
         text.push_str(&format!("{}. {}\n", index + 1, step_said(step)));
+    }
+    text + &teardown_text(project)
+}
+
+/// The project's teardown, after its setup.
+fn teardown_text(project: &Project) -> String {
+    if project.teardown.is_empty() {
+        return "It has no teardown: removing a workspace runs nothing first. setup {\"action\": \
+                \"add\", \"teardown\": true, \"step\": {\"label\": …, \"run\": …}} adds a step.\n"
+            .into();
+    }
+    let mut text = "Its teardown, run in order when a workspace is removed, each step chosen at \
+                    the removal:\n"
+        .to_owned();
+    for (index, step) in project.teardown.iter().enumerate() {
+        text.push_str(&format!("{}. {}\n", index + 1, teardown_step_said(step)));
     }
     text
 }
@@ -2693,6 +3530,41 @@ fn settings_text(project: &Project, settings: &Value) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_child_of_another_machine_s_agent_is_refused_a_session_by_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = crate::tree::tests::a_child_of_another_machine();
+        let daemon = crate::tree::tests::a_daemon_with(dir.path(), &child);
+        let grant = Grant {
+            agent: child.id.clone(),
+            epoch: 0,
+            tools: Vec::new(),
+            place: crate::place::Place {
+                project: "app".into(),
+                workspace: None,
+                root: dir.path().into(),
+                repositories: Vec::new(),
+                branch: String::new(),
+                variables: Default::default(),
+                home: None,
+            },
+            launched: false,
+        };
+
+        for kind in ["led", "handed"] {
+            let says = launch_says(
+                &daemon,
+                &grant,
+                &json!({"kind": kind, "title": "Another", "brief": "Do more."}),
+            )
+            .await;
+            assert!(
+                matches!(&says, Err(Outcome::Refused(why)) if why == CHILD_ROOTS),
+                "{kind}"
+            );
+        }
+    }
+
     #[test]
     fn only_the_writes_are_a_family_the_gate_holds() {
         let call = |tool: &str, action: &str| family(tool, &json!({"action": action}));
@@ -2764,36 +3636,30 @@ mod tests {
         project.tracker = Some(ProjectTracker::Jira {
             site: "acme.atlassian.net".into(),
             projects: vec!["ABC".into()],
-            worklog_token: Some("jira-time".into()),
+            worklog_token: None,
         });
         let says = |tracker: Value| {
             let call = serde_json::from_value::<ProjectCall>(
                 json!({"action": "set_settings", "tracker": tracker}),
             )
             .unwrap();
-            settings_says(&project, &call).ok().unwrap().join("\n")
+            settings_says(&project, true, &call)
+                .ok()
+                .unwrap()
+                .join("\n")
         };
-        let goes = "the secret of the vault entry `jira-time` will be sent to";
+        let goes = "the project's tracker key will be sent to";
 
-        // Another host, the same entry: the user approves where the token goes.
+        // Another host: the user approves where the key goes.
         let moved = says(json!({"kind": "jira", "site": "elsewhere.atlassian.net",
-            "projects": ["ABC"], "worklog_token": "jira-time"}));
+            "projects": ["ABC"]}));
         assert!(
             moved.contains(&format!("{goes} elsewhere.atlassian.net")),
             "{moved}"
         );
-        // Another entry, the same host.
-        let swapped = says(json!({"kind": "jira", "site": "acme.atlassian.net",
-            "projects": ["ABC"], "worklog_token": "other-time"}));
-        assert!(
-            swapped.contains(
-                "the secret of the vault entry `other-time` will be sent to acme.atlassian.net"
-            ),
-            "{swapped}"
-        );
-        // The same host and entry, other projects: nothing new is sent anywhere.
+        // The same host, other projects: nothing new is sent anywhere.
         let same = says(json!({"kind": "jira", "site": "acme.atlassian.net",
-            "projects": ["ABC", "DEF"], "worklog_token": "jira-time"}));
+            "projects": ["ABC", "DEF"]}));
         assert!(!same.contains("will be sent to"), "{same}");
     }
 
@@ -2804,12 +3670,12 @@ mod tests {
 
         let only_a_path =
             call(json!({"action": "set_settings", "repositories": [{"path": "api"}]}));
-        assert!(settings_says(&project, &only_a_path).is_err());
+        assert!(settings_says(&project, false, &only_a_path).is_err());
 
         let lists = call(json!({"action": "set_settings", "repositories": [
             {"path": "api", "base": ["develop", "main"], "depends_on": []}]}));
         assert_eq!(
-            settings_says(&project, &lists).ok().unwrap(),
+            settings_says(&project, false, &lists).ok().unwrap(),
             [
                 "Set the base branches of api to develop, main",
                 "Make api depend on nothing"

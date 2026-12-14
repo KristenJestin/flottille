@@ -5,7 +5,7 @@
 //! sessions, driven through their MCP server as their client would, on throwaway repositories and
 //! temporary XDG folders.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -246,57 +246,67 @@ fn an_action_of_an_agent_is_to_judge_and_a_change_of_the_tracker_is_base() {
     assert!(!file(&user).contains("[tracker]"));
 }
 
+/// The project's tracker Jira on `acme.atlassian.net`, its key set.
+fn jira_keyed(user: &User) {
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "tracker": {"kind": "jira", "site": "acme.atlassian.net", "projects": ["ABC"]}}),
+    )
+    .unwrap();
+    user.call(
+        "key.set",
+        json!({"feature": "tracker:app", "account": "dev@example.com",
+            "secret": "tr4cker-key-of-the-test"}),
+    )
+    .unwrap();
+}
+
 #[test]
-fn a_tracker_change_says_the_worklog_entry() {
+fn a_tracker_change_says_where_the_key_goes() {
     let user = User::with_fake_agent();
     project(&user);
+    jira_keyed(&user);
     let (_, mcp) = root(&user, None);
-    let jira = json!({"kind": "jira", "site": "acme.atlassian.net", "projects": ["ABC"],
-        "worklog_token": "other-token"});
+    let jira = json!({"kind": "jira", "site": "other.atlassian.net", "projects": ["ABC"]});
 
     let number = held(mcp.call(
         "project",
         json!({"action": "set_settings", "tracker": jira}),
     ));
-    // The user approves what is swapped, not only the site.
+    // The user approves where the key goes, not only the site.
     let says = request(&user, number)["says"].to_string();
-    assert!(says.contains("other-token"), "{says}");
-    assert!(says.contains("vault entry"), "{says}");
+    assert!(
+        says.contains("tracker key will be sent to other.atlassian.net"),
+        "{says}"
+    );
 }
 
 #[test]
-fn in_full_mode_changing_the_tracker_site_with_a_token_is_asked() {
+fn in_full_mode_changing_the_tracker_site_with_a_key_is_asked() {
     let user = User::with_fake_agent();
     project(&user);
-    let jira = |site: &str, projects: &[&str], token: &str| json!({"kind": "jira", "site": site, "projects": projects, "worklog_token": token});
-    user.call(
-        "project.set_settings",
-        json!({"name": "app", "tracker": jira("acme.atlassian.net", &["ABC"], "jira-time")}),
-    )
-    .unwrap();
+    jira_keyed(&user);
+    let jira =
+        |site: &str, projects: &[&str]| json!({"kind": "jira", "site": site, "projects": projects});
     let (id, mcp) = root(&user, None);
     cli(&user, &["agent", "mode", &id, "full"]).unwrap();
     let before = file(&user);
 
-    // Another host, or another entry, for the token: the user's word, even in Full.
-    for tracker in [
-        jira("evil.example", &["ABC"], "jira-time"),
-        jira("acme.atlassian.net", &["ABC"], "other-time"),
-    ] {
-        let number = held(mcp.call(
-            "project",
-            json!({"action": "set_settings", "tracker": tracker}),
-        ));
-        assert_eq!(request(&user, number)["class"], "base", "{tracker}");
-        let says = request(&user, number)["says"].to_string();
-        assert!(says.contains("will be sent to"), "{says}");
-        assert_eq!(file(&user), before);
-    }
-    // The same host and entry: Full lets it through at once.
+    // Another host for the key: the user's word, even in Full.
+    let number = held(mcp.call(
+        "project",
+        json!({"action": "set_settings", "tracker": jira("evil.example", &["ABC"])}),
+    ));
+    assert_eq!(request(&user, number)["class"], "base");
+    let says = request(&user, number)["says"].to_string();
+    assert!(says.contains("will be sent to"), "{says}");
+    assert_eq!(file(&user), before);
+    // The same host: Full lets it through at once.
     let said = done(mcp.call(
         "project",
         json!({"action": "set_settings",
-            "tracker": jira("acme.atlassian.net", &["ABC", "DEF"], "jira-time")}),
+            "tracker": jira("acme.atlassian.net", &["ABC", "DEF"])}),
     ));
     assert!(said.contains("Saved."), "{said}");
     assert!(file(&user).contains("DEF"), "{}", file(&user));
@@ -418,6 +428,112 @@ fn in_full_an_agent_s_base_branches_are_changed_at_once_and_checked_all_the_same
         file(&user).contains("base = [\"develop\"]"),
         "{}",
         file(&user)
+    );
+}
+
+/// `release` branched off `main` and pushed: a base the rule (`main`) does not name.
+fn with_release(user: &User, folder: &std::path::Path) {
+    user.git(folder, &["branch", "release"]);
+    user.git(folder, &["push", "--quiet", "origin", "release"]);
+}
+
+fn base_of(user: &User, workspace: &str, at: usize) -> Value {
+    let shown = user
+        .call(
+            "workspace.show",
+            json!({"project": "app", "name": workspace}),
+        )
+        .unwrap();
+    shown["repositories"][at]["base"].clone()
+}
+
+#[test]
+fn an_agent_s_workspace_starts_from_the_base_it_names() {
+    let user = User::with_fake_agent();
+    let folder = project(&user);
+    with_release(&user, &folder);
+    let (id, mcp) = root(&user, None);
+    cli(&user, &["agent", "mode", &id, "full"]).unwrap();
+
+    // A string takes every repository; an object names each one.
+    done(mcp.call(
+        "workspace",
+        json!({"action": "create", "name": "hotfix", "base": "release"}),
+    ));
+    assert_eq!(base_of(&user, "hotfix", 0)["branch"], "release");
+    done(mcp.call(
+        "workspace",
+        json!({"action": "create", "name": "hotfix-two", "base": {".": "release"}}),
+    ));
+    assert_eq!(base_of(&user, "hotfix-two", 0)["branch"], "release");
+    // Left out, the repository's rule.
+    done(mcp.call("workspace", json!({"action": "create", "name": "plain"})));
+    assert_eq!(base_of(&user, "plain", 0)["branch"], "main");
+
+    // The same on agent_launch with new_workspace.
+    done(mcp.call(
+        "agent_launch",
+        json!({"kind": "handed", "title": "fix", "brief": "HANG", "new_workspace": "launched",
+            "base": "release"}),
+    ));
+    assert_eq!(base_of(&user, "launched", 0)["branch"], "release");
+}
+
+#[test]
+fn a_base_for_one_repository_only() {
+    let user = User::with_fake_agent();
+    let folder = project(&user);
+    with_release(&user, &folder);
+    with_lib(&user, &folder);
+    let (id, mcp) = root(&user, None);
+    cli(&user, &["agent", "mode", &id, "full"]).unwrap();
+
+    done(mcp.call(
+        "workspace",
+        json!({"action": "create", "name": "two", "repositories": [".", "lib"],
+            "base": {".": "release"}}),
+    ));
+    assert_eq!(base_of(&user, "two", 0)["branch"], "release");
+    // The repository left out keeps its own rule.
+    assert_eq!(base_of(&user, "two", 1)["branch"], "main");
+
+    // A base for a repository the workspace does not take is refused, nothing is made.
+    let said = refused(mcp.call(
+        "workspace",
+        json!({"action": "create", "name": "one", "repositories": ["."],
+            "base": {"lib": "release"}}),
+    ));
+    assert!(said.contains("does not take"), "{said}");
+}
+
+#[test]
+fn an_unknown_base_is_refused_naming_the_rule() {
+    let user = User::with_fake_agent();
+    let folder = project(&user);
+    user.git(&folder, &["branch", "develop"]);
+    user.git(&folder, &["push", "--quiet", "origin", "develop"]);
+    let (id, mcp) = root(&user, None);
+    cli(&user, &["agent", "mode", &id, "full"]).unwrap();
+    // The rule of the repository: develop, then main.
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [{"path": ".", "base": ["develop", "main"]}]}),
+    )
+    .unwrap();
+
+    let said = refused(mcp.call(
+        "workspace",
+        json!({"action": "create", "name": "lost", "base": "nowhere"}),
+    ));
+    assert!(
+        said.contains("nowhere is not a branch of the remote origin"),
+        "{said}"
+    );
+    assert!(said.contains("base rule of . is develop, main"), "{said}");
+    assert!(
+        user.call("workspace.show", json!({"project": "app", "name": "lost"}))
+            .is_err(),
+        "nothing was made"
     );
 }
 

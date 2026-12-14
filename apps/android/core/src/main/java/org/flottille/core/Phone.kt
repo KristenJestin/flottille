@@ -1,0 +1,380 @@
+package org.flottille.core
+
+import kotlinx.coroutines.flow.Flow
+
+/** A machine's state, which the screens say in words: a machine that needs an update is not offline. */
+enum class MachineState { Online, Offline, NeedsUpdate }
+
+/** A runner of the user's. [since] is when it came to be in [state] (milliseconds since the epoch). */
+data class Machine(val name: String, val state: MachineState, val since: Long, val why: String = "")
+
+/**
+ * A session of a machine, tagged with it; [waiting] when it needs the user (a request or a question
+ * is open). [created] orders the list, never [last]; [pilot] is the session of the agent that leads
+ * it (an agent that launched it), on [pilotMachine], which is another machine when that agent runs
+ * elsewhere; both are empty when no agent leads it: it is the user's own or was handed to them.
+ */
+data class SessionRow(
+    val machine: String,
+    val agent: String,
+    val title: String,
+    val state: String,
+    val last: Long,
+    val waiting: Boolean = false,
+    val created: Long = 0,
+    val pilot: String = "",
+    val pilotMachine: String = "",
+    /** What it is about, as its machine derives it; none while it never held anything. */
+    val subject: Subject? = null,
+    /** The user named it: their title keeps the first line, the key goes to the second. */
+    val renamed: Boolean = false,
+    /** At rest, it waits on someone else, as its machine derives it; none otherwise. */
+    val blocked: Blocked? = null,
+)
+
+/**
+ * Whom a session blocked by someone else waits on ([by], the names the forge gives them), what for
+ * ([why], `review of #12`) and [since] when (milliseconds since the epoch).
+ */
+data class Blocked(val by: List<String>, val why: String, val since: Long)
+
+/**
+ * What a session is about, as its row says it: [key] (`SHOP-60`, `#12`; empty when free) and
+ * [line], the words of the first line; [free] once it holds nothing in hand.
+ */
+data class Subject(val key: String, val line: String, val free: Boolean = false)
+
+/**
+ * One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link` or `delivery`. [seq] orders and names
+ * it. A `link` is one an agent showed: [text] is its title (or host), [link] its address.
+ */
+data class Entry(
+    val seq: Long,
+    val kind: String,
+    val text: String,
+    val images: List<String> = emptyList(),
+    val link: String = "",
+    /** What a `delivery` entry is (`woken by`, `report`…), said in one [summary]; [text] is its body. */
+    val delivery: String = "",
+    val summary: String = "",
+)
+
+/** A command of the session that runs and reports an address: [url] opens through a tunnel. */
+data class Run(val run: String, val line: String, val url: String)
+
+/** A tunnel the phone holds to the port of a run on a machine; it listens on `127.0.0.1:`[localPort]. */
+data class Tunnel(val tunnel: String, val machine: String, val run: String, val port: Int, val localPort: Int)
+
+/** A tunnel that ended, and why in the machine's or the link's words (`run r1 ended`). */
+data class TunnelEnd(val tunnel: String, val machine: String, val run: String, val reason: String)
+
+/** A tunnel opened: [url] is the address as it is read on this phone, through it. */
+data class OpenedTunnel(val tunnel: Tunnel, val url: String)
+
+/** An agent of the session's tree, read only. */
+data class Child(val agent: String, val title: String, val doing: String, val role: String, val depth: Int)
+
+/** The conversation a session page follows, and what its controls depend on. */
+data class Conversation(
+    val machine: String,
+    val agent: String,
+    val title: String,
+    /** `ask`, `auto` or `full`; empty before the machine said it. */
+    val mode: String,
+    /** Whether a turn runs: what Stop interrupts. */
+    val working: Boolean,
+    /** A child is written to by its parent only: its page has no composer. */
+    val child: Boolean,
+    val ended: Boolean,
+    /** Whether older messages remain on the machine. */
+    val more: Boolean,
+    val entries: List<Entry>,
+    val children: List<Child>,
+    /** The commands that run and report an address, oldest first. */
+    val runs: List<Run> = emptyList(),
+)
+
+/**
+ * A request of an agent's that waits for Allow or Deny. What the card says comes from the core as
+ * the window says it, never summarised here: [call] the call, [why] every reason and who forwarded
+ * it, [always] why a base request always asks, [source] who asked.
+ */
+data class Request(
+    val machine: String,
+    val number: Long,
+    val agent: String,
+    val tool: String,
+    /** `call`, or `action`; an `action` of `connections` is never allowed from a card. */
+    val kind: String,
+    val call: String,
+    /** A base request always asks, in every mode. */
+    val base: Boolean,
+    val judgement: String,
+    val why: String,
+    val always: String,
+    val source: String,
+    val says: List<String>,
+    /** When it came to wait (milliseconds since the epoch), which orders Needs you across machines. */
+    val at: Long = 0,
+    /** The session whose tree asked: [agent] itself, or the root of the child that asked. */
+    val session: String = agent,
+    /** The child that asked, by its title; empty when the session asked itself. */
+    val child: String = "",
+    /** The machine [session] lives on: where the request waits for a caller of another machine's. */
+    val sessionMachine: String = machine,
+    /** The call laid out, one entry per argument of the tool, as text: never the call's JSON. */
+    val arguments: List<Argument> = emptyList(),
+) {
+    /** A proposal to write a connection: what it would write is read on a computer, as in the window. */
+    val proposesAConnection: Boolean get() = tool == "connections" && kind == "action"
+}
+
+/** One argument of a call, laid out: its [name] and its [value] as text, line breaks kept. */
+data class Argument(val name: String, val value: String)
+
+data class AskOption(val label: String, val description: String)
+
+data class AskQuestion(val question: String, val options: List<AskOption>, val multiple: Boolean)
+
+/** A question of an agent's that waits for the user: [asked] is the number `agent.answer` names. */
+data class Ask(
+    val machine: String,
+    val agent: String,
+    val asked: Long,
+    val question: String,
+    val questions: List<AskQuestion>,
+    /** When it was asked (milliseconds since the epoch). */
+    val at: Long = 0,
+)
+
+/** A picture of a message: its type, its bytes and the name shown for it. */
+class Picture(val mime: String, val bytes: ByteArray, val name: String = "")
+
+/** What the user answered to one question: the options chosen and the words written. */
+data class Reply(val choices: List<String>, val text: String)
+
+/** The sessions of every machine under a project's name: one group, whichever machine runs them. */
+data class Project(val name: String, val sessions: List<SessionRow>)
+
+/**
+ * A project of a machine, where a new session can start: [last] is when its latest session there
+ * last exchanged (milliseconds since the epoch), 0 while it has none.
+ */
+data class ListedProject(val machine: String, val name: String, val last: Long = 0)
+
+/**
+ * An agent a session can start on: [name] is what the machine takes, [title] what it is shown by;
+ * [model] and [effort] are those the window starts a session on it with (none: the machine's
+ * default); [warnings] what the user can act on first (a sign-in), as the window says it.
+ */
+data class StartAgent(
+    val name: String,
+    val title: String,
+    val model: String? = null,
+    val effort: String? = null,
+    val warnings: List<String> = emptyList(),
+)
+
+/** A workspace of the project, and whether a session can start there now. */
+data class StartPlace(val workspace: String, val ready: Boolean)
+
+/**
+ * A repository a new workspace takes: its [path], what it is named by ([label]) and what its base
+ * field proposes while it is empty ([rule], `base: main, else master`).
+ */
+data class StartRepository(val path: String, val label: String, val rule: String)
+
+/** A workspace whose events the phone saw: [state] is `preparing`, `ready` or `failed`. */
+data class WorkspaceState(val machine: String, val project: String, val name: String, val state: String)
+
+/**
+ * What the New session sheet offers for a project, with the window's defaults: the [agents] (the
+ * one chosen [agent], empty when none can start a session, and then [whyNone] says why), the
+ * [mode], and the workspaces ([places]; the project's folder is none of them).
+ */
+data class StartChoices(
+    val agents: List<StartAgent>,
+    val agent: String,
+    val mode: String,
+    val places: List<StartPlace> = emptyList(),
+    val whyNone: List<String> = emptyList(),
+    /** What a new workspace's form asks the base of. */
+    val repositories: List<StartRepository> = emptyList(),
+)
+
+/**
+ * A session to start in [project] of [machine], as the window's composer starts one: in
+ * [workspace] (none for the project's folder), on [agent] with [model] and [effort] (none for the
+ * machine's defaults), in [mode], with its first [message].
+ */
+data class NewSession(
+    val machine: String,
+    val project: String,
+    val workspace: String?,
+    val agent: String?,
+    val model: String?,
+    val effort: String?,
+    val mode: String,
+    val message: String,
+)
+
+/** A device of the user's list. [you] marks this phone. */
+data class Member(
+    val name: String,
+    val role: String,
+    val icon: String,
+    val colour: String,
+    val you: Boolean,
+    val addedBy: String,
+)
+
+/** The hub a pair code names: what the phone shows before it sends anything. */
+data class HubCard(val url: String, val fingerprint: String)
+
+/**
+ * What a runner told this phone through the hub (`docs/remote.md`, "Notifications"): [kind] is
+ * `request`, `question`, `report` or `failure`, [notification] the runner's number for it, [session]
+ * the session it is about (empty for none), [title] and [excerpt] the runner's words. For a request,
+ * [request] is the one Allow and Deny answer, 0 while none waits.
+ */
+data class Notice(
+    val machine: String,
+    val notification: Long,
+    val kind: String,
+    val session: String,
+    val title: String,
+    val excerpt: String,
+    val request: Long = 0,
+)
+
+/** A notice the runner dismissed: answered or seen elsewhere. */
+data class Dismissed(val machine: String, val notification: Long)
+
+/** What the screens draw, whole. [role] is empty until the phone is a member of a hub's list. */
+data class PhoneView(
+    val role: String = "",
+    val name: String = "",
+    /** Empty while the hub's session is open, else why it is not. */
+    val hub: String = "",
+    /** Whether the core dials the hub again: [hub] says why the last session or dial failed. */
+    val reconnecting: Boolean = false,
+    val machines: List<Machine> = emptyList(),
+    val projects: List<Project> = emptyList(),
+    /** Every project of every machine, where a session can start: the most recent first. */
+    val listed: List<ListedProject> = emptyList(),
+    /** The workspaces whose events came: what says a workspace just made is ready. */
+    val workspaces: List<WorkspaceState> = emptyList(),
+    val members: List<Member> = emptyList(),
+    val said: List<String> = emptyList(),
+    /** The conversation the page on screen follows, none when no page is. */
+    val conversation: Conversation? = null,
+    /** What waits for the user's Allow or Deny, and the questions that wait for an answer. */
+    val requests: List<Request> = emptyList(),
+    val asks: List<Ask> = emptyList(),
+    /** The tunnels held to the runs of the machines, oldest first. */
+    val tunnels: List<Tunnel> = emptyList(),
+    /** The tunnels that ended, the newest last. */
+    val tunnelsEnded: List<TunnelEnd> = emptyList(),
+    /** What the runners told and is not dismissed, the newest last: each is drawn once. */
+    val notices: List<Notice> = emptyList(),
+    /** The notices dismissed since the core started, the newest last. */
+    val dismissed: List<Dismissed> = emptyList(),
+) {
+    val joined: Boolean get() = role.isNotEmpty()
+}
+
+/**
+ * Why the core could not do what it was asked: a sentence for the user. [gone] says that what was
+ * answered is no longer waiting (decided already, or not on the machine): its card folds.
+ */
+class PhoneException(val why: String, val gone: Boolean = false) : Exception(why)
+
+/**
+ * The core as the screens see it (`docs/remote.md`, "The Android app"): the module's own types, never
+ * the generated bindings. [RealPhone] is the real core behind it; the screens' tests play it.
+ */
+interface Phone {
+    /** The view as it is now. */
+    val view: PhoneView
+
+    /** The view as it changes, while collected: connected to the hub, linked to each machine. */
+    fun views(): Flow<PhoneView>
+
+    /** The hub a pair code (scanned or pasted) names; refused with a sentence when it is none. */
+    fun card(code: String): HubCard
+
+    /** Pairs with the hub as [name] with [role] (`controller` or `viewer`). */
+    suspend fun join(code: String, name: String, role: String)
+
+    /** Removes this device from the user's list. */
+    suspend fun leave()
+
+    /** Follows the conversation of [agent] of [machine]: in the view while it is on screen. */
+    suspend fun follow(machine: String, agent: String)
+
+    /** The page before the oldest messages held. */
+    suspend fun older(machine: String, agent: String)
+
+    /** The page is left: nothing of it is kept. */
+    fun unfollow()
+
+    /** A message of the user, with pictures, as the window's composer sends it. */
+    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>)
+
+    /** The answers to the ask [asked], one per question. */
+    suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)
+
+    /** Allow ([allow]) or Deny for the request [number] of [machine]. */
+    suspend fun answer(machine: String, number: Long, allow: Boolean)
+
+    /** Puts the session's tree in `ask`, `auto` or `full`. */
+    suspend fun setMode(machine: String, agent: String, mode: String)
+
+    /** What a new session in [project] of [machine] can start on, with the window's defaults. */
+    suspend fun startChoices(machine: String, project: String): StartChoices
+
+    /**
+     * Starts [session] through the window's own method, on its project's machine: the id of the
+     * session started, which is under its project at once. Refused with the machine's sentence.
+     */
+    suspend fun start(session: NewSession): String
+
+    /**
+     * Makes the workspace [name] of [project] on [machine] as the window's New workspace form does:
+     * [branch] none for the machine's own, [bases] the bases typed by repository path. Its name; it
+     * is preparing until [PhoneView.workspaces] says it is ready. Refused with the machine's sentence.
+     */
+    suspend fun createWorkspace(machine: String, project: String, name: String, branch: String?, bases: Map<String, String>): String
+
+    /** Stops the turn the session runs; the agent stays. */
+    suspend fun stop(machine: String, agent: String)
+
+    /** The bytes of a picture of the conversation, by name. */
+    suspend fun picture(machine: String, agent: String, name: String): ByteArray
+
+    /**
+     * Opens [url], an address of [machine] (`localhost…`), through a tunnel: [run]'s own address
+     * when a run is named, else the run that serves the port the link writes. A tunnel held to the
+     * same run and use is the one answered. [browser] says the address goes to the user's browser
+     * (its tunnel ends by itself after ten minutes with no connection), not to the app's own web
+     * view (whose panel closes its tunnel). The machine decides what it reaches and refuses with a
+     * sentence ([PhoneException]).
+     */
+    suspend fun openAddress(machine: String, run: String?, url: String, browser: Boolean): OpenedTunnel
+
+    /** Closes the tunnel [tunnel]. */
+    fun closeTunnel(tunnel: String)
+
+    /** Whether [url] names the machine it is read on: it opens through a tunnel, any other as it is. */
+    fun isLocal(url: String): Boolean
+
+    /**
+     * Keeps the core connected, whichever screen is on, until the returned handle is closed: the
+     * foreground service that keeps a tunnel for the user's browser holds it, since the app is
+     * then in the background and its screens no longer collect [views].
+     */
+    fun keepConnected(): AutoCloseable
+
+    /** Android says the network changed: a hub the core dials again is dialled at once. */
+    fun networkChanged()
+}

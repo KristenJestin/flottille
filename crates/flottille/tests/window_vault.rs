@@ -3,7 +3,7 @@
 //! secret typed in a masked field, cleared once sent and never shown again. No window opens on a
 //! screen, and the user's own keyring is never reached.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::vault::VaultSection;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 /// The secret typed in the dialog, which the window never shows again.
@@ -163,6 +163,9 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
         section.read_with(cx, |s, _| s.entries().is_some_and(|e| e.len() == 1))
     });
     assert_eq!(listed(&user)[0]["description"], "Logs time on Jira");
+    until(&shell, cx, "the toast says it is added", |cx| {
+        toasts(&shell, cx).contains(&"Entry jira added".to_owned())
+    });
     assert!(toasts(&shell, cx).contains(&"Entry jira added".to_owned()));
     // The row unfolds into the list, and the empty line folds away.
     cx.executor().advance_clock(Duration::from_millis(60));
@@ -203,9 +206,14 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
             .to_string()),
         "Logs time on Jira"
     );
-    // Without a secret the dialog says what is missing and stays open.
+    // Left without a secret it keeps the one it has, and changes the metadata.
     click("save-vault-entry", cx);
-    assert!(section.read_with(cx, |s, _| s.form_error().is_some()));
+    until(&shell, cx, "the entry is saved", |cx| {
+        toasts(&shell, cx).contains(&"Entry jira saved".to_owned())
+    });
+    settle(cx);
+    click("vault-jira", cx);
+    settle(cx);
     type_in(
         &section,
         VaultSection::secret_field,
@@ -214,10 +222,9 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
     );
     type_in(&section, VaultSection::description_field, "Logs time", cx);
     click("save-vault-entry", cx);
-    until(&shell, cx, "the entry is replaced", |cx| {
-        toasts(&shell, cx).contains(&"Entry jira replaced".to_owned())
+    until(&shell, cx, "the entry is saved with a secret", |cx| {
+        listed(&user)[0]["description"] == "Logs time" && !section.read_with(cx, |s, _| s.is_open())
     });
-    assert_eq!(listed(&user)[0]["description"], "Logs time");
     settle(cx);
 
     // Removed through its "⋯" and a confirmation.
@@ -232,6 +239,9 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
         section.read_with(cx, |s, _| s.entries().is_some_and(<[_]>::is_empty))
     });
     assert_eq!(listed(&user), json!([]));
+    until(&shell, cx, "the toast says it is removed", |cx| {
+        toasts(&shell, cx).contains(&"Entry jira removed".to_owned())
+    });
     assert!(toasts(&shell, cx).contains(&"Entry jira removed".to_owned()));
     // The row folds away before it is gone.
     assert!(shown("vault-item-jira", cx), "still folding");
@@ -267,15 +277,15 @@ fn the_vault_creates_with_new_entry_and_saves_with_add(cx: &mut TestAppContext) 
     assert_eq!(
         label_of("vault-sentence", cx).as_deref(),
         Some(
-            "Secrets agents use without seeing them. Your keyring keeps them; agents see only \
-             their names and what they are for."
+            "Secrets agents use through Flottille's tools, without seeing them in Ask and Auto. \
+             In Full, a command they run can read them. Your keyring keeps them."
         )
     );
     assert_eq!(
         label_of("vault-usage", cx).as_deref(),
         Some(
-            "An agent names an entry; Flottille puts the secret where it goes. A project's \
-             tracker and a connection pick theirs here."
+            "An agent names an entry; Flottille puts the secret where it goes. A connection \
+             picks its own here."
         )
     );
 
@@ -294,4 +304,924 @@ fn the_vault_creates_with_new_entry_and_saves_with_add(cx: &mut TestAppContext) 
         Some("Add"),
         "the dialog's title says it is new: its button only says Add"
     );
+}
+
+#[gpui_kit::test]
+fn the_edit_form_says_it_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.call(
+        "vault.set",
+        json!({"name": "jira", "secret": SECRET, "description": "Logs time on Jira"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    assert_eq!(
+        section.read_with(cx, |s, _| s.entries().map(<[_]>::len)),
+        Some(1)
+    );
+
+    // A new entry: no error before a Save attempt, then the error, which typing clears.
+    click("add-vault-entry", cx);
+    settle(cx);
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_title()).as_deref(),
+        Some("New entry")
+    );
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        None
+    );
+    click("save-vault-entry", cx);
+    assert_eq!(
+        section
+            .read_with(cx, |s, _| s.form_error().map(str::to_owned))
+            .as_deref(),
+        Some("An entry needs a name and a secret.")
+    );
+    settle(cx);
+    assert!(
+        shown("vault-error", cx),
+        "the error unfolds after the attempt"
+    );
+    // Closed with nothing sent, never a new entry.
+    assert_eq!(listed(&user).as_array().unwrap().len(), 1);
+
+    // An existing entry: its title, its hint, a Save button, and no error for an empty secret.
+    cx.update(|window, cx| section.update(cx, |s, cx| s.close(window, cx)));
+    settle(cx);
+    click("vault-jira", cx);
+    settle(cx);
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_title()).as_deref(),
+        Some("Edit jira")
+    );
+    assert_eq!(
+        label_of("vault-secret-field-hint", cx).as_deref(),
+        Some("Leave empty to keep the current secret")
+    );
+    assert_eq!(label_of("save-vault-entry", cx).as_deref(), Some("Save"));
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        None
+    );
+    type_in(&section, VaultSection::description_field, "Logs time", cx);
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        toasts(&shell, cx).contains(&"Entry jira saved".to_owned())
+    });
+    assert_eq!(listed(&user)[0]["description"], "Logs time");
+    assert!(
+        !section.read_with(cx, |s, _| s.is_open()),
+        "the dialog closed without a secret asked"
+    );
+}
+
+#[gpui_kit::test]
+fn a_prefilled_form_says_why_it_was_asked(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    let asked = flottille_window::vault::VaultEntry {
+        name: "tracker-token".into(),
+        description: Some("Reads the tracker".into()),
+        ..Default::default()
+    };
+    section.update_in(cx, |section, window, cx| {
+        section.add_prefilled(&asked, Some("to read the tickets".into()), window, cx)
+    });
+    settle(cx);
+    assert_eq!(
+        label_of("vault-description-field-hint", cx).as_deref(),
+        Some("Why the agent asks: to read the tickets")
+    );
+    assert_eq!(
+        label_of("save-vault-entry", cx).as_deref(),
+        Some("Add"),
+        "a prefilled entry is a new one"
+    );
+    // Opened again without a reason, the form says none.
+    section.update_in(cx, |section, window, cx| section.add(window, cx));
+    settle(cx);
+    assert!(!shown("vault-description-field-hint", cx));
+}
+
+#[gpui_kit::test]
+fn a_refused_save_keeps_the_secret_typed(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    click("add-vault-entry", cx);
+    settle(cx);
+    // A name the daemon refuses: the refusal comes after the secret was typed.
+    type_in(&section, VaultSection::name_field, "not a name", cx);
+    type_in(&section, VaultSection::secret_field, SECRET, cx);
+    type_in(&section, VaultSection::username_field, "me@example.com", cx);
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the save is refused", |cx| {
+        section.read_with(cx, |s, _| s.form_error().is_some())
+    });
+    settle(cx);
+    assert!(shown("vault-error", cx), "the refusal is said in the form");
+    let value = |field: fn(&VaultSection) -> Option<&Entity<gpui_kit::base::input::InputState>>,
+                 cx: &mut VisualTestContext| {
+        section.read_with(cx, |s, cx| field(s).unwrap().read(cx).value().to_string())
+    };
+    // Every field as typed, the secret included: nothing to type again.
+    assert_eq!(value(VaultSection::secret_field, cx), SECRET);
+    assert_eq!(value(VaultSection::name_field, cx), "not a name");
+    assert_eq!(value(VaultSection::username_field, cx), "me@example.com");
+    assert_eq!(listed(&user), json!([]), "nothing is stored");
+
+    // A field changed: the refusal folds away, moving, and the secret typed saves as it is.
+    type_in(&section, VaultSection::name_field, "shop-login", cx);
+    // Typed as the user does, in the username's field.
+    let username = section.read_with(cx, |s, _| s.username_field().unwrap().clone());
+    cx.update(|window, cx| {
+        let focus = username.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_input(".org");
+    assert_eq!(
+        value(VaultSection::username_field, cx),
+        "me@example.com.org"
+    );
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        None
+    );
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(
+        shown("vault-error", cx),
+        "the refusal leaves without moving"
+    );
+    settle(cx);
+    assert!(!shown("vault-error", cx));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is listed", |cx| {
+        section.read_with(cx, |s, _| s.entries().is_some_and(|e| e.len() == 1))
+    });
+    assert_eq!(listed(&user)[0]["name"], "shop-login");
+    assert!(
+        !section.read_with(cx, |s, _| s.is_open()),
+        "the dialog closed"
+    );
+    assert_eq!(
+        value(VaultSection::secret_field, cx),
+        "",
+        "the field lets go of the secret once it is saved"
+    );
+}
+
+/// What every place that opens the form for an entry that exists must show and do: its title
+/// says Edit, its secret field is empty with the hint, and Save with the secret left empty saves
+/// the metadata (`vault.set` without a secret, which the daemon answers by keeping the one the
+/// keyring holds, #961) and shows no error.
+fn assert_keeps_the_secret_left_empty(
+    shell: &Entity<Shell>,
+    section: &Entity<VaultSection>,
+    user: &User,
+    cx: &mut VisualTestContext,
+) {
+    settle(cx);
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_title()).as_deref(),
+        Some("Edit jira"),
+        "the form says it edits the entry"
+    );
+    assert_eq!(
+        label_of("vault-secret-field-hint", cx).as_deref(),
+        Some("Leave empty to keep the current secret")
+    );
+    assert_eq!(label_of("save-vault-entry", cx).as_deref(), Some("Save"));
+    assert_eq!(
+        section.read_with(cx, |s, cx| s
+            .secret_field()
+            .unwrap()
+            .read(cx)
+            .value()
+            .to_string()),
+        "",
+        "a secret is never shown"
+    );
+    type_in(section, VaultSection::description_field, "Logs time", cx);
+    click("save-vault-entry", cx);
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        None,
+        "an empty secret on an entry that exists is no error"
+    );
+    until(shell, cx, "the entry is saved", |cx| {
+        toasts(shell, cx).contains(&"Entry jira saved".to_owned())
+    });
+    let entries = listed(user);
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(entries[0]["description"], "Logs time");
+    assert!(!section.read_with(cx, |s, _| s.is_open()));
+}
+
+fn jira(user: &User) {
+    user.call(
+        "vault.set",
+        json!({"name": "jira", "secret": SECRET, "description": "Logs time on Jira"}),
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agents_request_for_an_entry_that_exists_edits_it_and_keeps_its_secret(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    jira(&user);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    // The card's "New entry", the entry made since the agent asked.
+    let asked = flottille_window::vault::VaultEntry {
+        name: "jira".into(),
+        description: Some("Logs time on Jira".into()),
+        ..Default::default()
+    };
+    shell.update_in(cx, |shell, window, cx| {
+        shell.add_asked_vault_entry(asked, "to log time".into(), None, None, window, cx)
+    });
+    assert_keeps_the_secret_left_empty(&shell, &section, &user, cx);
+}
+
+#[gpui_kit::test]
+fn a_new_entry_form_prefilled_with_an_entry_that_exists_edits_it_and_keeps_its_secret(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    jira(&user);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    // A project's Tracker or Vault tab prefills what it knows, a name included.
+    let known = flottille_window::vault::VaultEntry {
+        name: "jira".into(),
+        description: Some("Logs time on Jira".into()),
+        ..Default::default()
+    };
+    shell.update_in(cx, |shell, window, cx| {
+        shell.add_vault_entry(&known, None, window, cx)
+    });
+    assert_keeps_the_secret_left_empty(&shell, &section, &user, cx);
+}
+
+#[gpui_kit::test]
+fn a_connection_request_s_new_entry_for_an_entry_that_exists_edits_it_and_keeps_its_secret(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    jira(&user);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    // "New entry…" on a request that names an entry made since it was written.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.add_vault_entry_for_request(7, None, "jira", None, window, cx)
+    });
+    assert_keeps_the_secret_left_empty(&shell, &section, &user, cx);
+}
+
+#[gpui_kit::test]
+fn an_agents_proposed_edit_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
+    let user = User::new();
+    jira(&user);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    let proposed = flottille_window::vault::VaultEntry {
+        name: "jira".into(),
+        description: Some("Logs time on Jira".into()),
+        ..Default::default()
+    };
+    shell.update_in(cx, |shell, window, cx| {
+        shell.edit_proposed_vault_entry(proposed, "to log time".into(), None, window, cx)
+    });
+    assert_keeps_the_secret_left_empty(&shell, &section, &user, cx);
+}
+
+#[gpui_kit::test]
+fn the_settings_row_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
+    let user = User::new();
+    jira(&user);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    click("vault-jira", cx);
+    assert_keeps_the_secret_left_empty(&shell, &section, &user, cx);
+}
+
+#[gpui_kit::test]
+fn a_new_entry_still_needs_its_secret_after_a_save_attempt_only(cx: &mut TestAppContext) {
+    let user = User::new();
+    jira(&user);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    // A name the vault does not hold: a new entry, whichever place opened it.
+    let asked = flottille_window::vault::VaultEntry {
+        name: "tracker-token".into(),
+        ..Default::default()
+    };
+    shell.update_in(cx, |shell, window, cx| {
+        shell.add_asked_vault_entry(asked, "to read".into(), None, None, window, cx)
+    });
+    settle(cx);
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_title()).as_deref(),
+        Some("New entry")
+    );
+    assert_eq!(label_of("save-vault-entry", cx).as_deref(), Some("Add"));
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        None
+    );
+    click("save-vault-entry", cx);
+    assert_eq!(
+        section
+            .read_with(cx, |s, _| s.form_error().map(str::to_owned))
+            .as_deref(),
+        Some("An entry needs a name and a secret.")
+    );
+    assert_eq!(listed(&user).as_array().unwrap().len(), 1);
+}
+
+/// The project `name`, a throwaway repository.
+fn project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+/// The height of `id` some way into its motion, then at rest.
+fn partway_then_whole(id: &str, cx: &mut VisualTestContext) -> (f32, f32) {
+    let height = |cx: &mut VisualTestContext| {
+        let id = id.to_owned();
+        cx.update(|window, _| f32::from(window.find(id).bounds().size.height))
+    };
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let partway = height(cx);
+    settle(cx);
+    (partway, height(cx))
+}
+
+/// The connection `name` declared on the fake MCP server, never reviewed: a use an entry may be
+/// bound to.
+fn connection(user: &User, name: &str) {
+    let fake =
+        std::path::Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-mcp");
+    assert!(fake.exists(), "`cargo build -p flottille-fake-mcp` first");
+    let script = user.path(&format!("{name}-script.json"));
+    std::fs::write(
+        &script,
+        json!({"server": {"name": name, "version": "1.0.0"}, "tools": []}).to_string(),
+    )
+    .unwrap();
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    user.call(
+        "connection.add",
+        json!({"name": name, "about": format!("The {name} of the tests."),
+            "command": [fake, "--script", script]}),
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    connection(&user, "notes");
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": SECRET, "for": "connection:jira_api"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    assert_eq!(
+        label_of("vault-tracker-line", cx).as_deref(),
+        Some("For the connection jira_api alone"),
+    );
+
+    // Its form lists its use, and adds one: the row unfolds, and one line says what it widens.
+    click("vault-tracker", cx);
+    settle(cx);
+    assert_eq!(
+        label_of("vault-use-connection:jira_api", cx).as_deref(),
+        Some("For: the connection jira_api")
+    );
+    assert!(!shown("vault-widens", cx), "nothing added yet");
+    click("vault-use-add", cx);
+    settle(cx);
+    click("vault-use-add-connection:notes", cx);
+    let (partway, whole) = partway_then_whole("vault-use-item-connection:notes", cx);
+    assert!(partway < whole, "the use unfolds: {partway} then {whole}");
+    assert_eq!(
+        label_of("vault-widens", cx).as_deref(),
+        Some(flottille_window::vault::WIDENS)
+    );
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        toasts(&shell, cx).contains(&"Entry tracker saved".to_owned())
+    });
+    let entry = listed(&user)[0].clone();
+    assert_eq!(
+        entry["uses"],
+        json!(["connection:jira_api", "connection:notes"]),
+        "{entry}"
+    );
+    until(&shell, cx, "the row says both uses", |cx| {
+        label_of("vault-tracker-line", cx).as_deref()
+            == Some("For the connection jira_api and the connection notes alone")
+    });
+    settle(cx);
+
+    // One removed: its row folds away, and the entry keeps the other.
+    click("vault-tracker", cx);
+    settle(cx);
+    click("vault-use-remove-connection:jira_api", cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(
+        shown("vault-use-item-connection:jira_api", cx),
+        "still folding away"
+    );
+    settle(cx);
+    assert!(!shown("vault-use-item-connection:jira_api", cx));
+    assert!(section.read_with(cx, |s, _| s.is_open()));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the use is removed", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["uses"], json!(["connection:notes"]));
+}
+
+#[gpui_kit::test]
+fn the_user_unbinds_an_entry_from_its_dialog_without_typing_its_secret_again(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    project(&user, "app");
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": SECRET,
+            "for": ["connection:notes", "connection:jira_api"]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    click("vault-tracker", cx);
+    settle(cx);
+    assert_eq!(
+        label_of("vault-binding-remove", cx).as_deref(),
+        Some("Remove all uses")
+    );
+    click("vault-binding-remove", cx);
+    settle(cx);
+    assert!(!shown("vault-use-item-connection:notes", cx));
+    assert!(!shown("vault-binding-remove", cx), "nothing left to remove");
+    // The secret's field is left empty: the one the keyring holds is kept.
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is unbound", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    let entry = listed(&user)[0].clone();
+    assert_eq!(entry["uses"], json!([]), "{entry}");
+}
+
+#[gpui_kit::test]
+fn the_dialog_adds_and_removes_a_url_each_checked(cx: &mut TestAppContext) {
+    const DEV: &str = "https://sso.example.com/realms/acme-dev/";
+    const STAGING: &str = "https://sso.example.com/realms/acme-staging/";
+    let user = User::new();
+    // A login's entry: a URL of plain http to another machine is refused, as for one URL.
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "url": DEV, "for": "connection:browser"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    click("vault-sso", cx);
+    settle(cx);
+    assert!(!shown("vault-url-widens", cx), "nothing added yet");
+
+    // Added: its row unfolds, and one line says where else the secret may go.
+    click("vault-url-add", cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let partway = cx.update(|window, _| window.find("vault-url-item-0").bounds().size.height);
+    settle(cx);
+    let whole = cx.update(|window, _| window.find("vault-url-item-0").bounds().size.height);
+    assert!(
+        partway < whole,
+        "the URL unfolds: {partway:?} then {whole:?}"
+    );
+    let field = section.read_with(cx, |s, _| s.more_url_fields()[0].clone());
+    let plain = "http://sso.example.com/realms/acme-staging/";
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(plain, window, cx)));
+    settle(cx);
+    assert_eq!(
+        label_of("vault-url-widens", cx).as_deref(),
+        Some(flottille_window::vault::URL_WIDENS)
+    );
+    // Each checked: the refusal names it, and the form keeps it as typed.
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the save is refused", |cx| {
+        section.read_with(cx, |s, _| s.form_error().is_some())
+    });
+    let said = section.read_with(cx, |s, _| s.form_error().unwrap().to_owned());
+    assert!(said.contains("in clear"), "{said}");
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV]), "nothing saved");
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(STAGING, window, cx)));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV, STAGING]));
+    // Its row shows the first, and how many more.
+    until(&shell, cx, "the row says one more", |cx| {
+        label_of("vault-sso-line", cx).is_some_and(|line| line.ends_with(&format!("{DEV} +1")))
+    });
+    settle(cx);
+
+    // Removed: its row folds away, and the entry keeps the first.
+    click("vault-sso", cx);
+    settle(cx);
+    let key = section.read_with(cx, |s, _| s.more_url_fields().len());
+    assert_eq!(key, 1);
+    let item = cx.update(|window, _| {
+        window
+            .try_find("vault-url-remove-1")
+            .map(|_| "1")
+            .unwrap_or("0")
+    });
+    click(&format!("vault-url-remove-{item}"), cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(
+        shown(&format!("vault-url-item-{item}"), cx),
+        "still folding away"
+    );
+    settle(cx);
+    assert!(!shown(&format!("vault-url-item-{item}"), cx));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the URL is removed", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV]));
+}
+
+/// The top of `id` in the window, once drawn.
+fn top_of(id: &str, cx: &mut VisualTestContext) -> f32 {
+    let id = id.to_owned();
+    cx.update(|window, _| f32::from(window.find(id).bounds().origin.y))
+}
+
+fn set_entry(user: &User, name: &str, group: Option<&str>, project: Option<&str>) {
+    user.call(
+        "vault.set",
+        json!({"name": name, "secret": SECRET, "group": group, "project": project}),
+    )
+    .unwrap();
+}
+
+/// #1762: one fold per project the entries are seen by, every project's first, each the kit's
+/// `Group` with its count; a click on its header folds its rows away.
+#[gpui_kit::test]
+fn the_vault_lists_its_entries_under_a_fold_per_project(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    project(&user, "web");
+    set_entry(&user, "web-login", None, Some("web"));
+    set_entry(&user, "app-login", None, Some("app"));
+    set_entry(&user, "app-admin", None, Some("app"));
+    set_entry(&user, "tools-key", None, None);
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+
+    assert_eq!(
+        label_of("vault-fold-*-title", cx).as_deref(),
+        Some("Every project")
+    );
+    assert_eq!(label_of("vault-fold-*-count", cx).as_deref(), Some("1"));
+    assert_eq!(label_of("vault-fold-app-title", cx).as_deref(), Some("app"));
+    assert_eq!(label_of("vault-fold-app-count", cx).as_deref(), Some("2"));
+    assert_eq!(label_of("vault-fold-web-count", cx).as_deref(), Some("1"));
+    // Every project's first, then each project, each entry under its own.
+    let every = top_of("vault-fold-*", cx);
+    let app = top_of("vault-fold-app", cx);
+    let web = top_of("vault-fold-web", cx);
+    assert!(every < top_of("vault-tools-key", cx));
+    assert!(top_of("vault-tools-key", cx) < app);
+    assert!(app < top_of("vault-app-admin", cx));
+    assert!(top_of("vault-app-admin", cx) < top_of("vault-app-login", cx));
+    assert!(top_of("vault-app-login", cx) < web);
+    assert!(web < top_of("vault-web-login", cx));
+
+    // Folded: its rows go, the others stay.
+    click("vault-fold-app", cx);
+    settle(cx);
+    assert!(!shown("vault-app-login", cx), "the fold's rows went");
+    assert!(shown("vault-tools-key", cx));
+    assert!(shown("vault-web-login", cx));
+    click("vault-fold-app", cx);
+    settle(cx);
+    assert!(shown("vault-app-login", cx), "unfolded again");
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "nothing moves at rest"
+    );
+}
+
+/// #1762: within a project, the entries under their group's heading, the groups in alphabetical
+/// order, the entries with none after them.
+#[gpui_kit::test]
+fn an_entry_with_a_group_is_listed_under_it_entries_with_none_last(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    set_entry(&user, "a-plain", None, Some("app"));
+    set_entry(
+        &user,
+        "acme-preview-admin",
+        Some("Preview accounts"),
+        Some("app"),
+    );
+    set_entry(&user, "acme-dev-sso", Some("Dev SSO"), Some("app"));
+    set_entry(
+        &user,
+        "acme-preview-sales-1",
+        Some("Preview accounts"),
+        Some("app"),
+    );
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+
+    assert_eq!(
+        label_of("vault-fold-app-group-dev sso-title", cx).as_deref(),
+        Some("Dev SSO")
+    );
+    assert_eq!(
+        label_of("vault-fold-app-group-preview accounts-count", cx).as_deref(),
+        Some("2")
+    );
+    let dev = top_of("vault-fold-app-group-dev sso", cx);
+    let preview = top_of("vault-fold-app-group-preview accounts", cx);
+    assert!(dev < top_of("vault-acme-dev-sso", cx));
+    assert!(top_of("vault-acme-dev-sso", cx) < preview);
+    assert!(preview < top_of("vault-acme-preview-admin", cx));
+    assert!(top_of("vault-acme-preview-admin", cx) < top_of("vault-acme-preview-sales-1", cx));
+    assert!(
+        top_of("vault-acme-preview-sales-1", cx) < top_of("vault-a-plain", cx),
+        "an entry with no group is last, whatever its name"
+    );
+
+    // A group renamed is its entries edited: the entry moves under the new heading.
+    section.update_in(cx, |s, window, cx| s.replace("acme-dev-sso", window, cx));
+    settle(cx);
+    type_in(&section, VaultSection::group_field, "Preview accounts", cx);
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry moves to its new group", |cx| {
+        label_of("vault-fold-app-group-preview accounts-count", cx).as_deref() == Some("3")
+    });
+    settle(cx);
+    assert!(
+        !shown("vault-fold-app-group-dev sso", cx),
+        "the empty group folded away"
+    );
+    let moved = listed(&user)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "acme-dev-sso")
+        .cloned()
+        .unwrap();
+    assert_eq!(moved["group"], "Preview accounts", "{moved}");
+}
+
+/// #1762: the dialog's Group field offers the groups that exist, a click on one fills it in.
+#[gpui_kit::test]
+fn the_dialog_suggests_the_existing_groups(cx: &mut TestAppContext) {
+    let user = User::new();
+    set_entry(&user, "acme-dev-sso", Some("Dev SSO"), None);
+    set_entry(&user, "acme-preview-admin", Some("Preview accounts"), None);
+    set_entry(&user, "tools-key", None, None);
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+
+    click("add-vault-entry", cx);
+    settle(cx);
+    assert_eq!(
+        label_of("vault-group-field-label", cx).as_deref(),
+        Some("Group")
+    );
+    assert!(
+        shown("vault-groups", cx),
+        "the groups that exist are offered"
+    );
+    click("vault-groups", cx);
+    settle(cx);
+    assert!(shown("vault-groups-menu", cx));
+    assert!(shown("vault-groups-item-Dev SSO", cx));
+    click("vault-groups-item-Preview accounts", cx);
+    settle(cx);
+    assert!(
+        !shown("vault-groups-menu", cx),
+        "the menu closed with the pick"
+    );
+    let group = section.read_with(cx, |s, cx| {
+        s.group_field().unwrap().read(cx).value().to_string()
+    });
+    assert_eq!(group, "Preview accounts");
+
+    type_in(
+        &section,
+        VaultSection::name_field,
+        "acme-preview-sales-1",
+        cx,
+    );
+    type_in(&section, VaultSection::secret_field, SECRET, cx);
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is added", |_| {
+        listed(&user).as_array().unwrap().len() == 4
+    });
+    let added = listed(&user)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "acme-preview-sales-1")
+        .cloned()
+        .unwrap();
+    assert_eq!(added["group"], "Preview accounts", "{added}");
+}
+
+/// #1762: a vault with no group offers none to pick.
+#[gpui_kit::test]
+fn the_dialog_offers_no_group_while_none_exists(cx: &mut TestAppContext) {
+    let user = User::new();
+    set_entry(&user, "tools-key", None, None);
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+
+    click("add-vault-entry", cx);
+    settle(cx);
+    assert!(label_of("vault-group-field-label", cx).is_some());
+    assert!(!shown("vault-groups", cx));
+}
+
+/// #1762, review: the daemon orders and filters groups whatever their case, so the window too:
+/// "Dev SSO" and "dev sso" are one fold, titled by the first spelling met, and one offer.
+#[gpui_kit::test]
+fn groups_that_differ_only_by_case_are_one_fold_and_one_offer(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    set_entry(&user, "a-sso", Some("Dev SSO"), Some("app"));
+    set_entry(&user, "b-admin", Some("dev sso"), Some("app"));
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+
+    assert_eq!(
+        label_of("vault-fold-app-group-dev sso-title", cx).as_deref(),
+        Some("Dev SSO")
+    );
+    assert_eq!(
+        label_of("vault-fold-app-group-dev sso-count", cx).as_deref(),
+        Some("2")
+    );
+    assert!(!shown("vault-fold-app-group-Dev SSO", cx), "no second fold");
+
+    click("add-vault-entry", cx);
+    settle(cx);
+    click("vault-groups", cx);
+    settle(cx);
+    assert!(shown("vault-groups-item-Dev SSO", cx));
+    assert!(!shown("vault-groups-item-dev sso", cx), "offered once");
+}
+
+/// #1762, review: a project named `every` has a fold of its own, apart from every project's.
+#[gpui_kit::test]
+fn a_project_named_every_has_a_fold_of_its_own(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "every");
+    set_entry(&user, "every-login", None, Some("every"));
+    set_entry(&user, "tools-key", None, None);
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+
+    assert_eq!(
+        label_of("vault-fold-every-title", cx).as_deref(),
+        Some("every")
+    );
+    assert_eq!(label_of("vault-fold-every-count", cx).as_deref(), Some("1"));
+    assert_eq!(
+        label_of("vault-fold-*-title", cx).as_deref(),
+        Some("Every project")
+    );
+    assert_eq!(label_of("vault-fold-*-count", cx).as_deref(), Some("1"));
+    assert!(top_of("vault-fold-*", cx) < top_of("vault-tools-key", cx));
+    assert!(top_of("vault-tools-key", cx) < top_of("vault-fold-every", cx));
+    assert!(top_of("vault-fold-every", cx) < top_of("vault-every-login", cx));
+}
+
+/// The keyring's file, locked; `unlock` what its fake `Unlock` does: `"accepted"` plays the user
+/// who unlocks it at the keyring's prompt, left out the user who dismisses it.
+fn lock_the_keyring(user: &User, unlock: Option<&str>) {
+    let unlock = unlock
+        .map(|said| format!("unlock = \"{said}\"\n"))
+        .unwrap_or_default();
+    std::fs::write(
+        user.path("config/flottille/keyring.toml"),
+        format!("backend = \"memory\"\nlocked = true\n{unlock}"),
+    )
+    .unwrap();
+}
+
+/// A new entry typed in the dialog and saved.
+fn add_shop_login(section: &Entity<VaultSection>, cx: &mut VisualTestContext) {
+    click("add-vault-entry", cx);
+    settle(cx);
+    type_in(section, VaultSection::name_field, "shop-login", cx);
+    type_in(section, VaultSection::secret_field, SECRET, cx);
+    type_in(section, VaultSection::username_field, "me@example.com", cx);
+    click("save-vault-entry", cx);
+}
+
+#[gpui_kit::test]
+fn a_save_from_the_window_asks_the_keyring_to_unlock_and_goes_through_once_unlocked(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    lock_the_keyring(&user, Some("accepted"));
+
+    add_shop_login(&section, cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        toasts(&shell, cx).contains(&"Entry shop-login added".to_owned())
+    });
+    assert_eq!(listed(&user)[0]["name"], "shop-login");
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn the_dialog_keeps_its_fields_after_the_refusal(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    // The user dismisses the keyring's prompt: it stays locked.
+    lock_the_keyring(&user, None);
+
+    add_shop_login(&section, cx);
+    until(&shell, cx, "the save is refused", |cx| {
+        section.read_with(cx, |s, _| s.form_error().is_some())
+    });
+    // Flottille's words, never the keyring's error.
+    assert_eq!(
+        section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
+        Some(
+            "the keyring is locked: the user must unlock it in their session, then try again"
+                .to_owned()
+        )
+    );
+    let (partway, whole) = partway_then_whole("vault-error-block", cx);
+    assert!(
+        partway < whole,
+        "the refusal unfolds: {partway} then {whole}"
+    );
+    let value = |field: fn(&VaultSection) -> Option<&Entity<gpui_kit::base::input::InputState>>,
+                 cx: &mut VisualTestContext| {
+        section.read_with(cx, |s, cx| field(s).unwrap().read(cx).value().to_string())
+    };
+    assert_eq!(value(VaultSection::name_field, cx), "shop-login");
+    assert_eq!(value(VaultSection::secret_field, cx), SECRET);
+    assert_eq!(value(VaultSection::username_field, cx), "me@example.com");
+    assert_eq!(listed(&user), json!([]), "nothing is stored");
+
+    // Unlocked in the user's session, the same Save goes through, nothing typed again.
+    std::fs::write(
+        user.path("config/flottille/keyring.toml"),
+        "backend = \"memory\"\n",
+    )
+    .unwrap();
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is listed", |cx| {
+        section.read_with(cx, |s, _| s.entries().is_some_and(|e| e.len() == 1))
+    });
+    assert_eq!(listed(&user)[0]["name"], "shop-login");
 }

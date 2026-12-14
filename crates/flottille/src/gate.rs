@@ -70,11 +70,24 @@ pub enum Class {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
-    /// Why, one sentence each.
+    /// Why, one sentence each: the base ones first.
     pub reasons: Vec<String>,
+    /// How many of `reasons`, from the first, are base: what an exception lifts is told apart from
+    /// what stays (`exceptions.rs`).
+    pub base: usize,
     pub class: Class,
     /// What the card shows: a call, or an action said in words.
     pub kind: Kind,
+    /// What the call would act on, read when it was asked, which what it does must still be: the
+    /// files an upload sends (`connections`), stored with the request (its `digest`) and compared
+    /// exactly, never through the words the user read.
+    pub pin: Option<String>,
+}
+
+/// The entries of a pin (`Ask::pin`, stored as a request's digest): none when it is no pin.
+pub fn pinned(pin: Option<&str>) -> Vec<String> {
+    pin.and_then(|pin| serde_json::from_str(pin).ok())
+        .unwrap_or_default()
 }
 
 impl Verdict {
@@ -163,7 +176,7 @@ pub(crate) const AGENT_LOGINS: [&str; 2] = [".credentials.json", "auth.json"];
 const SYSTEM_SENSITIVE: [&str; 3] = ["/etc/shadow", "/etc/sudoers", "/etc/sudoers.d"];
 /// What runs at the user's next login or command, or starts a process later, from the home
 /// folder (`docs/design.md` §7.1): an agent never writes it.
-const STARTUP: [&str; 20] = [
+const STARTUP: [&str; 21] = [
     ".bashrc",
     ".bash_profile",
     ".bash_login",
@@ -184,9 +197,13 @@ const STARTUP: [&str; 20] = [
     ".local/share/systemd/user",
     ".local/bin",
     "bin",
+    // Read by every `curl` of the user, the update's included (`update::curl_command` reads
+    // none, but the user's own do).
+    ".curlrc",
 ];
 /// What is read from the user's configuration folder, wherever it is: [`STARTUP`]'s.
-const CONFIG_STARTUP: [&str; 8] = [
+const CONFIG_STARTUP: [&str; 9] = [
+    "curlrc",
     "fish",
     "git",
     "autostart",
@@ -253,19 +270,24 @@ impl Found {
     /// The verdict: base wins over to judge, and nothing found is harmless.
     fn verdict(self, kind: Kind) -> Verdict {
         if !self.base.is_empty() {
+            let base = self.base.len();
             let mut reasons = self.base;
             reasons.extend(self.judge);
             return Verdict::Ask(Ask {
                 reasons,
+                base,
                 class: Class::Base,
                 kind,
+                pin: None,
             });
         }
         if !self.judge.is_empty() {
             return Verdict::Ask(Ask {
                 reasons: self.judge,
+                base: 0,
                 class: Class::Judge,
                 kind,
+                pin: None,
             });
         }
         Verdict::Allow
@@ -327,6 +349,8 @@ pub fn decide(call: &Call) -> Verdict {
                 "it only switches whether the project's agents also get the global rules"
             };
             found.base(what.into());
+        } else if family == "about" {
+            found.base(ABOUT_YOU.into());
         } else {
             found.judge(crate::actions::asked(family));
         }
@@ -456,6 +480,8 @@ fn files(call: &Call) -> Verdict {
         }
         if let Some(why) = process(call.groups, path) {
             found.base(why);
+        } else if call.tool == "fs_read" && own_pasted_text(call.own, &call.grant.agent, path) {
+            // The text a large paste became, which its message tells the agent to read (#848).
         } else if let Some(place) = sensitive(call.own, home, path) {
             found.base(format!("{} is a sensitive place ({place})", path.shown));
         } else if !path.inside {
@@ -469,6 +495,33 @@ fn files(call: &Call) -> Verdict {
         );
     }
     found.verdict(Kind::Call)
+}
+
+/// Whether `path` is a pasted text of the calling agent: a file named as the daemon names one
+/// (`<stamp>-text-<n>.txt`) right in its own folder of images in Flottille's data folder, the
+/// first of its own, both as written and where it leads (no link, no `..` out of it).
+pub fn own_pasted_text(own: &[PathBuf], agent: &str, path: &Resolved) -> bool {
+    let Some(data) = own.first() else {
+        return false;
+    };
+    if path.unfollowed.is_some() {
+        return false;
+    }
+    let folder = data.join("images").join(agent);
+    let Ok(real) = place::real_path(&folder) else {
+        return false;
+    };
+    fn named(file: &Path) -> Option<&str> {
+        file.file_name().and_then(|name| name.to_str())
+    }
+    let name = named(&path.path);
+    name.is_some_and(flottille_core::pasted::is_file_name)
+        && named(&path.written) == name
+        && path.path.parent() == Some(real.as_path())
+        && path
+            .written
+            .parent()
+            .is_some_and(|parent| parent == folder || parent == real)
 }
 
 /// Why the gate holds `agent_launch` with `root`.
@@ -494,6 +547,30 @@ pub fn root_launch(grant: &Grant, args: &Value) -> Verdict {
     found.verdict(Kind::Action)
 }
 
+/// Why a launch in another project comes to the user, every time: it starts a lead in a project
+/// the caller does not work in, with that project's tools, settings and vault entries.
+pub const LAUNCH_ELSEWHERE: &str = "it starts a session in another project, a lead there with \
+    that project's tools: the user decides, every time, in every mode, Full included";
+
+/// `agent_launch` of a session in another project: base, never judged, and held in Full
+/// (`asks_launch_elsewhere`). Its first message is shown whole to the user.
+pub fn launch_elsewhere(grant: &Grant, args: &Value) -> Verdict {
+    let mut found = Found::default();
+    found.base(LAUNCH_ELSEWHERE.into());
+    if grant.launched {
+        found.base(LAUNCHED_LAUNCH.into());
+    }
+    if let Err(refused) = texts(grant, args, &["brief"], &mut found) {
+        return refused;
+    }
+    found.verdict(Kind::Action)
+}
+
+/// Whether a held call starts a session in another project: only the user answers it.
+pub fn asks_launch_elsewhere(ask: &Ask) -> bool {
+    ask.reasons.iter().any(|reason| reason == LAUNCH_ELSEWHERE)
+}
+
 /// Why the gate holds `session_send`.
 pub const SESSION_SEND: &str = "it writes to another session, the user's, as this agent: what it \
     sends steers that session's work";
@@ -502,6 +579,21 @@ pub const SESSION_SEND: &str = "it writes to another session, the user's, as thi
 /// mode: what the user allows with it is every later one of the pair.
 pub const LEAVE: &str = "this session has not written to that one before: the user lets it, \
     once for the pair and one way, in every mode, Full included";
+
+/// Why the first read of another project's session the caller did not start comes to the user,
+/// in every mode: what the user allows with it is every later read and message of the pair.
+pub const READ_LEAVE: &str = "this session has not reached that one, of another project, \
+    before: the user lets it read and write to it, once for the pair and one way, in every mode, \
+    Full included";
+
+/// The first read of another project's session the caller did not start: the user's leave,
+/// which never reaches the judge and which Full does not let through (`asks_leave`).
+pub fn read_leave() -> Verdict {
+    let mut found = Found::default();
+    found.base(READ_LEAVE.into());
+    found.judge(SESSION_READ.into());
+    found.verdict(Kind::Action)
+}
 
 /// Why the gate holds `session_read`: each read of another session is judged.
 pub const SESSION_READ: &str = "it reads another session's conversation: what the user said to \
@@ -516,6 +608,19 @@ fn session_send(grant: &Grant, args: &Value) -> Verdict {
         return refused;
     }
     found.verdict(Kind::Action)
+}
+
+/// What the reason of a line that runs a pull request's code in the copy its review reads ends
+/// with: `asks_pull_request_code` finds it, and Full does not let it through.
+pub const PULL_REQUEST_CODE: &str = "in the copy its review reads: only the user lets a review run \
+    it, in every mode, Full included";
+
+/// Whether a held call runs the code of a pull request in its review's copy: held for the user in
+/// every mode, Full included, and never decided by the judge.
+pub fn asks_pull_request_code(ask: &Ask) -> bool {
+    ask.reasons
+        .iter()
+        .any(|reason| reason.contains(PULL_REQUEST_CODE))
 }
 
 /// What every reason of a verdict on a pull request ends with, whichever way it is given (the
@@ -542,6 +647,54 @@ pub fn creates_in_a_milestone(tool: &str, args: &Value) -> bool {
             .is_some_and(|named| !named.trim().is_empty())
 }
 
+/// Whether a call of `tickets` replies to a comment: its card quotes the comment as it stood, and
+/// a comment edited before the user allows it is not posted with words they never read.
+pub fn replies_to_a_comment(tool: &str, args: &Value) -> bool {
+    tool == "tickets" && args["action"] == "reply"
+}
+
+/// Why `project set_about` comes to the user, every time: About you is read by every agent
+/// started after it, on every project, so a text an agent writes there is an instruction to all.
+pub const ABOUT_YOU: &str = "it changes About you, which every agent started after it reads, on \
+    every project: only the user changes it, in every mode, Full included";
+
+/// Whether a held call changes About you: held for the user in every mode, Full included, and
+/// never decided by the judge.
+pub fn asks_about(ask: &Ask) -> bool {
+    ask.reasons.iter().any(|reason| reason == ABOUT_YOU)
+}
+
+/// Why `tickets worklog_delete` comes to the user, every time: a worklog deleted cannot be got
+/// back, and its time may already be billed.
+pub const WORKLOG_DELETE: &str = "a deleted worklog cannot be got back: only the user deletes \
+    one, in every mode, Full included";
+
+/// Whether a held call deletes a worklog: held for the user in every mode, Full included, and
+/// never decided by the judge.
+pub fn asks_worklog_delete(ask: &Ask) -> bool {
+    ask.reasons.iter().any(|reason| reason == WORKLOG_DELETE)
+}
+
+/// Whether a call of `tickets` changes or deletes a worklog: its card says the worklog as it
+/// stood, and one changed in Jira before the user allows it is not written over unseen.
+pub fn changes_a_worklog(tool: &str, args: &Value) -> bool {
+    tool == "tickets"
+        && matches!(
+            args["action"].as_str(),
+            Some("worklog_edit" | "worklog_delete")
+        )
+}
+
+/// Whether a call of `tickets` changes a part of a ticket's description: its card says the part as
+/// it stood, and one changed on the tracker before the user allows it is not written over unseen.
+pub fn edits_a_description_part(tool: &str, args: &Value) -> bool {
+    tool == "tickets"
+        && args["action"] == "edit"
+        && ["append", "replace", "section"]
+            .iter()
+            .any(|key| !args[*key].is_null())
+}
+
 /// Whether a call of `forge` approves a pull request or requests changes on it.
 pub fn decides_a_review(tool: &str, args: &Value) -> bool {
     tool == "forge"
@@ -563,6 +716,33 @@ pub fn session_leave(grant: &Grant, args: &Value) -> Verdict {
         return refused;
     }
     found.verdict(Kind::Action)
+}
+
+/// Why an agent's write that leaves a routine running in `ask` or `auto` comes to the user, every
+/// time: the sessions it starts by itself act without anyone asked first.
+pub const ROUTINE_RUNS: &str = "it leaves a routine in ask or auto, whose runs start sessions \
+    that act by themselves: the user decides, every time, in every mode, Full included";
+
+/// The verdict on a call of `routine` that leaves one running in `ask` or `auto`: base, never
+/// judged, and held in Full (`asks_routine`), with the reasons it had besides.
+pub fn routine_runs(verdict: Verdict) -> Verdict {
+    let mut found = Found::default();
+    found.base(ROUTINE_RUNS.into());
+    match verdict {
+        Verdict::Deny(_) => return verdict,
+        Verdict::Ask(ask) => {
+            for reason in ask.reasons {
+                found.judge(reason);
+            }
+        }
+        Verdict::Allow => {}
+    }
+    found.verdict(Kind::Action)
+}
+
+/// Whether a held call leaves a routine in `ask` or `auto`: only the user answers it.
+pub fn asks_routine(ask: &Ask) -> bool {
+    ask.reasons.iter().any(|reason| reason == ROUTINE_RUNS)
 }
 
 /// Why `agent_stop` of a session that is not the caller's child comes to the user, every time:
@@ -598,7 +778,9 @@ pub fn asks_end(ask: &Ask) -> bool {
 
 /// Whether a held call asks the user's leave for a pair of sessions: only the user answers it.
 pub fn asks_leave(ask: &Ask) -> bool {
-    ask.reasons.iter().any(|reason| reason == LEAVE)
+    ask.reasons
+        .iter()
+        .any(|reason| reason == LEAVE || reason == READ_LEAVE)
 }
 
 /// The texts a write posts or sends, which the user's card and the judge show whole: one longer
@@ -641,10 +823,14 @@ pub fn too_long(key: &str, text: &Value) -> Option<Verdict> {
 fn untexted(tool: &str, action: &str, args: &Value, keys: &[&str]) -> Result<(), Verdict> {
     for key in keys {
         if args.get(*key).is_some_and(|text| !text.is_null()) {
-            let takers = match *key {
-                "title" => "edit and create",
-                "comment" => "close and reopen",
-                "message" => "a merge by squash",
+            let takers = match (*key, tool) {
+                ("title", _) => "edit and create",
+                ("comment", _) => "close and reopen",
+                ("message", _) => "a merge by squash",
+                ("body", "tickets") if action.starts_with("worklog_") => {
+                    "create, comment and log_time (a worklog's new text is comment)"
+                }
+                (_, "forge") => "create, comment, edit, reply and review",
                 _ => "create, comment and edit",
             };
             return Err(Verdict::Deny(format!(
@@ -683,6 +869,11 @@ fn forge(call: &Call) -> Verdict {
         | "run_view" | "run_logs" | "follow_run" => return Verdict::Allow,
         "create" => "it opens a pull request on the forge",
         "comment" => "it comments on a pull request on the forge",
+        "reply" => "it replies in a review thread on the forge",
+        "resolve" => match call.args["resolved"].as_bool() {
+            Some(false) => "it opens a resolved review thread again on the forge",
+            _ => "it resolves a review thread on the forge",
+        },
         "review" => match call.args["verdict"].as_str() {
             Some(verdict) if crate::forge::REVIEW_VERDICTS.contains(&verdict) => {
                 "it posts a review on a pull request on the forge"
@@ -712,7 +903,8 @@ fn forge(call: &Call) -> Verdict {
         }
     };
     let none: &[&str] = match action {
-        "comment" | "review" => &["title", "comment", "message"],
+        "comment" | "review" | "reply" => &["title", "comment", "message"],
+        "resolve" => &["title", "body", "comment", "message"],
         "merge" => &["title", "body", "comment"],
         "checks" | "run" | "stop" | "step" => &["title", "body", "comment", "message"],
         "close" | "reopen" => &["title", "body", "message"],
@@ -777,47 +969,58 @@ fn forge(call: &Call) -> Verdict {
                     .into(),
             );
         };
-        found.base(format!(
-            "it merges a pull request whose checks or review block it, waived: {why}"
-        ));
+        found.base(format!("{WAIVED}: {why}"));
     }
     found.verdict(Kind::Call)
 }
 
 /// The arguments of `forge` that belong to some actions alone, and those.
-const FORGE_ONLY: [(&str, &[&str]); 13] = [
+const FORGE_ONLY: [(&str, &[&str]); 16] = [
     ("draft", &["create", "edit"]),
     ("reviewers", &["create"]),
     ("labels", &["create"]),
     ("delete_branch_on_merge", &["create"]),
+    ("subscribe", &["create"]),
     ("delete_branch", &["close", "merge"]),
     ("reviewers_add", &["edit"]),
     ("reviewers_remove", &["edit"]),
     ("labels_add", &["edit"]),
     ("labels_remove", &["edit"]),
-    ("base", &["edit"]),
+    ("base", &["create", "edit"]),
     ("verdict", &["review"]),
     ("comments", &["review"]),
     ("query", &["people"]),
+    ("thread", &["reply", "resolve"]),
+    ("resolved", &["resolve"]),
 ];
 
 /// The actions of `forge`, as a refusal names them.
-pub const FORGE_ACTIONS: &str = "list, show, people, subscribe, unsubscribe, create, comment, review, edit, merge, checks, close, \
-     reopen, pipelines, runs, run_view, run_logs, run, follow_run, stop and step";
+pub const FORGE_ACTIONS: &str = "list, show, people, subscribe, unsubscribe, create, comment, reply, resolve, review, edit, \
+     merge, checks, close, reopen, pipelines, runs, run_view, run_logs, run, follow_run, stop and \
+     step";
 /// The actions of `tickets`, as a refusal names them.
-pub const TICKET_ACTIONS: &str = "list, search, show, people, types, link_types, sprints, milestones, subscribe, unsubscribe, \
-     create, comment, edit, close, reopen, status, link, unlink, comment_edit, comment_delete, \
-     milestone_create, milestone_edit, log_time and time_spent";
+pub const TICKET_ACTIONS: &str = "list, search, show, people, me, types, fields, link_types, sprints, milestones, subscribe, \
+     unsubscribe, create, comment, reply, edit, close, reopen, status, link, unlink, comment_edit, \
+     comment_delete, milestone_create, milestone_edit, log_time, worklog_edit, worklog_delete, \
+     time_spent and worklogs";
 /// What `tickets close` closes for, as `gh issue close --reason` names it.
 pub const CLOSE_REASONS: [&str; 2] = ["completed", "not planned"];
 /// The arguments of `tickets` that belong to `edit` or `close` alone.
-const TICKET_ONLY: [(&str, &str); 6] = [
-    ("duration", "log_time"),
-    ("started", "log_time"),
-    ("reason", "close"),
-    ("remove_labels", "edit"),
-    ("assignees", "edit"),
-    ("remove_assignees", "edit"),
+const TICKET_ONLY: [(&str, &[&str]); 14] = [
+    ("append", &["edit"]),
+    ("replace", &["edit"]),
+    ("with", &["edit"]),
+    ("section", &["show", "edit"]),
+    ("find", &["show"]),
+    ("duration", &["log_time", "worklog_edit"]),
+    ("started", &["log_time", "worklog_edit"]),
+    ("worklog", &["worklog_edit", "worklog_delete"]),
+    ("to", &["worklogs"]),
+    ("author", &["worklogs"]),
+    ("reason", &["close"]),
+    ("remove_labels", &["edit"]),
+    ("assignees", &["edit"]),
+    ("remove_assignees", &["edit"]),
 ];
 
 /// `tickets`: its reads are harmless, and so is waiting for what happens to a ticket; its writes
@@ -828,8 +1031,9 @@ fn tickets(call: &Call) -> Verdict {
     // What the agent wrote, as the card shows it: masked.
     let shown = |key: &str| crate::mcp::masked(&words(key), &call.grant.place);
     let said = match action {
-        "list" | "search" | "show" | "people" | "types" | "link_types" | "sprints"
-        | "milestones" | "subscribe" | "unsubscribe" | "time_spent" => {
+        "list" | "search" | "show" | "people" | "me" | "types" | "fields" | "link_types"
+        | "sprints" | "milestones" | "progress" | "subscribe" | "unsubscribe" | "time_spent"
+        | "worklogs" => {
             return Verdict::Allow;
         }
         "log_time" => format!(
@@ -840,6 +1044,16 @@ fn tickets(call: &Call) -> Verdict {
                 || "that long before it is logged".to_owned(),
                 |_| shown("started")
             )
+        ),
+        "worklog_edit" => format!(
+            "it changes the worklog {} of {} on the tracker",
+            shown("worklog"),
+            shown("ticket")
+        ),
+        "worklog_delete" => format!(
+            "it deletes the worklog {} of {} on the tracker",
+            shown("worklog"),
+            shown("ticket")
         ),
         // The link as the ticket named reads it, so that the card says its direction.
         "link" => format!(
@@ -866,6 +1080,13 @@ fn tickets(call: &Call) -> Verdict {
             shown("comment"),
             shown("ticket")
         ),
+        // Whom it answers, and its words in full, as a comment shows them.
+        "reply" => format!(
+            "it replies to the comment {} of {} on the tracker, its text: {}",
+            shown("comment"),
+            shown("ticket"),
+            shown("body")
+        ),
         "create" => "it opens a ticket on the tracker".into(),
         "milestone_create" => "it creates a milestone on the tracker".into(),
         "milestone_edit" => {
@@ -888,8 +1109,9 @@ fn tickets(call: &Call) -> Verdict {
         }
     };
     let none: &[&str] = match action {
-        "comment" | "comment_edit" | "log_time" => &["title"],
-        "close" | "reopen" | "status" | "link" | "unlink" | "comment_delete" => &["title", "body"],
+        "comment" | "reply" | "comment_edit" | "log_time" => &["title"],
+        "close" | "reopen" | "status" | "link" | "unlink" | "comment_delete" | "worklog_edit"
+        | "worklog_delete" => &["title", "body"],
         // A milestone's text is its description.
         "milestone_create" | "milestone_edit" => &["body"],
         _ => &[],
@@ -898,9 +1120,10 @@ fn tickets(call: &Call) -> Verdict {
         return refused;
     }
     for (key, takers) in TICKET_ONLY {
-        if takers != action && call.args.get(key).is_some_and(|value| !value.is_null()) {
+        if !takers.contains(&action) && call.args.get(key).is_some_and(|value| !value.is_null()) {
             return Verdict::Deny(format!(
-                "refused: tickets {action} takes no {key}: {key} is for {takers}"
+                "refused: tickets {action} takes no {key}: {key} is for {}",
+                takers.join(" and ")
             ));
         }
     }
@@ -922,10 +1145,27 @@ fn tickets(call: &Call) -> Verdict {
     }
     let mut found = Found::default();
     found.judge(said);
+    if action == "worklog_delete" {
+        found.base(WORKLOG_DELETE.into());
+    }
     if let Err(refused) = texts(
         call.grant,
         call.args,
-        &["title", "body", "description", "status", "kind"],
+        // A worklog's new text is its `comment`: read like a body, as `log_time`'s is.
+        if action == "worklog_edit" {
+            &["title", "body", "description", "status", "kind", "comment"]
+        } else {
+            // A part of a description: what is added, and a passage's new words.
+            &[
+                "title",
+                "body",
+                "description",
+                "status",
+                "kind",
+                "append",
+                "with",
+            ]
+        },
         &mut found,
     ) {
         return refused;
@@ -961,6 +1201,26 @@ fn later(call: &Call) -> Vec<String> {
                         .into(),
                 );
             }
+            // A parameter is a hole in the line the gate judged: its bounds say what any run may
+            // put there unasked, which only the user decides.
+            if args.get("params").is_some() {
+                why.push(
+                    "it sets the task's parameters, whose bounds say what any run of it may add \
+                     to its line without being asked: the user's word"
+                        .into(),
+                );
+            }
+            // A restart stops and starts runs that are not the agent's own: the user's, another
+            // session's. Who may be restarted by whose run is the user's word.
+            if args["then"]["restart"]
+                .as_array()
+                .is_some_and(|restart| !restart.is_empty())
+            {
+                why.push(
+                    "it makes each run of the task that succeeds restart the servers it names                      in its place, whoever started them: the user's word"
+                        .into(),
+                );
+            }
             for (flag, said) in [("check", "is a check"), ("read_only", "changes nothing")] {
                 if args[flag] == true {
                     why.push(format!(
@@ -981,6 +1241,14 @@ fn later(call: &Call) -> Vec<String> {
         }
         ("setup", Some("add" | "edit")) => {
             let step = &args["step"];
+            // A step's values play at every new workspace, outside the gate: they are a run the
+            // user chooses, as a task's parameters are.
+            if step["params"]
+                .as_object()
+                .is_some_and(|params| !params.is_empty())
+            {
+                why.push(STEP_VALUES.into());
+            }
             if step.get("link").is_some() || step.get("root_entries").is_some() {
                 why.push(
                     "a link step makes what is written in each workspace reach the user's \
@@ -1100,10 +1368,7 @@ fn run(call: &Call) -> Verdict {
                 (entry.len() == 1 && names.contains(&entry[0].as_str()))
                     || layers.iter().any(|layer| starts_anywhere(layer, entry))
             }) {
-                found.base(format!(
-                    "the project's never list holds {}",
-                    entry.join(" ")
-                ));
+                found.base(format!("{NEVER_HOLDS} {}", entry.join(" ")));
             }
         }
         None => found.base(
@@ -1224,6 +1489,18 @@ fn run(call: &Call) -> Verdict {
             }
         }
     }
+    // The copy of a pull request a review reads is someone else's code: a line that does more
+    // than read there runs it, which only the user lets a review do, in every mode.
+    let copy = call
+        .paths
+        .first()
+        .and_then(|folder| pull_request_copy(call.own, folder))
+        .filter(|_| !reads || files);
+    if let Some((number, _)) = &copy {
+        found.base(format!(
+            "it runs the code of pull request #{number}, {PULL_REQUEST_CODE}"
+        ));
+    }
     if let Some((name, command)) = call.command {
         // A service runs in its own folder, never the project's.
         let service = call.tool == "services";
@@ -1270,6 +1547,14 @@ fn run(call: &Call) -> Verdict {
                 found.base(why);
                 continue;
             }
+            // Inside the copy of the pull request it runs in, Flottille's data folder holds the
+            // pull request's files: what the line does there is already held for the user.
+            if copy
+                .as_ref()
+                .is_some_and(|(_, folder)| inside_copy(folder, path))
+            {
+                continue;
+            }
             if let Some(why) = forbidden(call.own, call.grant.place.home.as_deref(), path, true) {
                 return Verdict::Deny(why);
             }
@@ -1310,6 +1595,42 @@ fn run(call: &Call) -> Verdict {
         }
     }
     found.verdict(Kind::Call)
+}
+
+/// The pull request whose copy `folder` is in, and the copy's folder: a place of Review's in
+/// Flottille's data folder, named after the pull request it holds (`reviews/pr<number>-…`).
+fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u64, PathBuf)> {
+    let reviews = own.first()?.join("reviews");
+    let real = place::real_path(&reviews).ok();
+    [&folder.path, &folder.written]
+        .into_iter()
+        .find_map(|path| {
+            let (top, rest) = match path.strip_prefix(&reviews) {
+                Ok(rest) => (&reviews, rest),
+                Err(_) => (real.as_ref()?, path.strip_prefix(real.as_ref()?).ok()?),
+            };
+            let name = rest.iter().next()?;
+            let number = name
+                .to_str()?
+                .strip_prefix("pr")?
+                .split('-')
+                .next()?
+                .parse()
+                .ok()?;
+            Some((number, top.join(name)))
+        })
+}
+
+/// Whether `path`, both as written and where it leads, is inside the copy `folder` (never the
+/// copy itself).
+fn inside_copy(folder: &Path, path: &Resolved) -> bool {
+    let real = place::real_path(folder).ok();
+    [&path.path, &path.written].into_iter().all(|path| {
+        [Some(folder), real.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|folder| path.starts_with(folder) && path != folder)
+    })
 }
 
 /// A layer that deletes untracked files: where, the folders its `-C`s go to from the run's, and
@@ -1464,7 +1785,7 @@ fn refusal(layer: &[String]) -> Option<String> {
         || prints_login(program, args)
     {
         return Some(format!(
-            "refused: {} reads or prints a login, and agents never see one, in any mode",
+            "refused: {} reads or prints a login, and `run` refuses it in any mode",
             shown_words(layer)
         ));
     }
@@ -1478,7 +1799,7 @@ fn refusal(layer: &[String]) -> Option<String> {
                 .into(),
         ),
         "gh" | "glab" if prints_token(args) => Some(format!(
-            "refused: {program} auth prints a login token, and agents never see one: auth status \
+            "refused: {program} auth prints a login token, which `run` refuses: auth status \
              says whether a login exists"
         )),
         "git" => git_refusal(args).or_else(|| {
@@ -1630,7 +1951,7 @@ fn git_refusal(args: &[String]) -> Option<String> {
     let rest = args.get(at + 1..).unwrap_or_default();
     if command == "credential" || command.starts_with("credential-") {
         return Some(format!(
-            "refused: git {command} reads or prints a login, and agents never see one, in any mode"
+            "refused: git {command} reads or prints a login, and `run` refuses it in any mode"
         ));
     }
     // The wall rewrites the URL a push goes to; these connect to the URL they are given.
@@ -1841,11 +2162,16 @@ fn program(call: &Call, layer: &[String]) -> Line {
             "{program} runs a program as another user, root by default, with an environment of \
              its own, without the wall that keeps git from pushing behind the gate"
         )),
-        "acli" => Line::Base(
-            "acli is Atlassian's command line, signed in as the user to Jira: whatever it runs, \
-             it runs with the user's own sign-in"
+        "acli" if acli_signs_in(args) => Line::Base(
+            "acli's sign-in is the user's own: what logs in, out or to another site, or shows the \
+             sign-in, is theirs to run"
                 .into(),
         ),
+        "acli" if acli_reads(args) => Line::Reads,
+        "acli" => Line::Judge(format!(
+            "{} writes to the tracker signed in as the user, or is not one of its reads",
+            shown_words(layer)
+        )),
         "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "flit" | "hatch" | "uv"
             if any(&["publish", "unpublish"]) =>
         {
@@ -2302,14 +2628,18 @@ fn reads_a_login(call: &Call, layers: &[Vec<String>]) -> Option<String> {
     }
     let keys: Vec<Login> = own_folders(call.own)
         .iter()
-        .map(|own| (own.join(crate::remote::FOLDER), String::new()))
+        .flat_map(|own| {
+            OWN_LOGINS
+                .iter()
+                .map(|(folder, what)| (own.join(folder), format!("{what}, its {folder}/ folder")))
+        })
         .collect();
-    if let Some((layer, folder, _)) = reads_below(call, layers, &keys) {
+    if let Some((layer, folder, held)) = reads_below(call, layers, &keys) {
+        let what = held.first().map_or("", |(_, what)| what.as_str());
         return Some(format!(
-            "refused: {layer} reads every file below {folder}, which holds Flottille's keys, its \
-             {}/ folder, a login's place: an agent never reads nor writes a login, in any mode; \
-             name the folders to read, without it; nothing was done",
-            crate::remote::FOLDER
+            "refused: {layer} reads every file below {folder}, which holds {what}, a login's \
+             place: an agent never reads nor writes a login, in any mode; name the folders to \
+             read, without it; nothing was done"
         ));
     }
     let home = call.grant.place.home.as_deref();
@@ -2885,42 +3215,205 @@ fn remote_writes(rest: &[String]) -> Line {
     }
 }
 
-/// Whether a line pushes with git, at any of its layers: the run checks its remote first.
-pub fn pushes(words: &[String]) -> bool {
-    lines(words).is_ok_and(|layers| {
-        layers.iter().any(|layer| {
-            suffixes(layer).iter().any(|(_, suffix)| {
-                base(&suffix[0]) == "git" && {
-                    let args = &suffix[1..];
-                    args.get(git_globals(args).0).is_some_and(|w| w == "push")
-                }
-            })
-        })
-    })
+/// A git command a line runs (`gits`).
+#[derive(Debug, PartialEq)]
+pub struct Git {
+    /// Its words from `git` on.
+    pub words: Vec<String>,
+    /// The folder it works in: the run's, moved by the wrappers around it (`env -C`) and its own
+    /// `-C`, as the gate reads them, every link and `..` followed.
+    pub folder: PathBuf,
+    /// The `GIT_*` variables the line sets before a program it runs, at any of its layers
+    /// (`GIT_DIR=x git`, `env GIT_DIR=x git`, `sh -c "A=1 GIT_DIR=x git"`): any of them may
+    /// change where git commits.
+    pub variables: Vec<String>,
+    /// Why the gate cannot tell the folder it works in, when it cannot: a program it does not
+    /// know runs it (`pnpm -C dir exec git`), one that moves to another folder first (`find
+    /// -execdir`, `fd --base-directory`), or one that hands it words of its own choosing (`find
+    /// -exec`, `fd -x`, `xargs`).
+    pub astray: Option<String>,
+    /// Whether its command is not on the line but filled in by the program that runs it: none
+    /// (`xargs git`), or one made of that program's placeholders (`fd -x git {}`).
+    pub hidden: bool,
 }
 
-/// Each git command a line runs, at any of its layers: its words from `git` on, for the
-/// project's message checks (`crate::message_checks`).
-pub fn gits(words: &[String]) -> Vec<Vec<String>> {
+/// Each git command a line run in `from` runs, at any of its layers, for the project's message
+/// checks and the repositories' commit checks (`crate::message_checks`, `crate::commit_checks`).
+pub fn gits(place: &place::Place, from: &Path, words: &[String]) -> Vec<Git> {
     let Ok(layers) = lines(words) else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    for layer in &layers {
-        for (_, suffix) in suffixes(layer) {
+    let starts = folders(place, &place.at(from), &layers);
+    let astray = astray(&layers);
+    let variables: Vec<String> = layers
+        .iter()
+        .flat_map(|layer| git_variables(layer))
+        .collect();
+    let mut found: Vec<Git> = Vec::new();
+    for ((layer, start), astray) in layers.iter().zip(&starts).zip(astray) {
+        // A wrapper's program is the next layer's own.
+        if matches!(inner(layer), Ok(Some(_))) {
+            continue;
+        }
+        let own = layer.iter().take_while(|word| assignment(word)).count();
+        for (at, suffix) in suffixes(layer) {
             let args = &suffix[1..];
-            // A wrapper's layer and the layer it runs say the same command.
-            if base(&suffix[0]) == "git"
-                && args.get(git_globals(args).0).is_some()
-                && !found
-                    .iter()
-                    .any(|seen: &Vec<String>| seen.as_slice() == suffix)
-            {
-                found.push(suffix.to_vec());
+            if base(&suffix[0]) != "git" {
+                continue;
             }
+            let command = args.get(git_globals(args).0);
+            // A program around git that fills words in may give it its command (`xargs git`).
+            let (astray, hidden) = match (at == own, &astray, command) {
+                (true, Some((why, marks)), command) => (
+                    Some(why.clone()),
+                    command.is_none_or(|command| marks.iter().any(|mark| command.contains(mark))),
+                ),
+                (_, _, None) => continue,
+                (true, None, Some(_)) => (None, false),
+                (false, astray, Some(_)) => {
+                    (
+                        Some(astray.as_ref().map_or_else(
+                            || format!("`{}`", base(&layer[0])),
+                            |(why, _)| why.clone(),
+                        )),
+                        false,
+                    )
+                }
+            };
+            found.push(Git {
+                words: suffix.to_vec(),
+                folder: moved(place, start, suffix).path,
+                variables: variables.clone(),
+                astray,
+                hidden,
+            });
         }
     }
     found
+}
+
+/// The names of the `GIT_*` variables a layer sets before the program it runs: its first words,
+/// and a wrapper's words before its program (`env`, `sudo`).
+fn git_variables(layer: &[String]) -> Vec<String> {
+    let mut end = layer.iter().take_while(|word| assignment(word)).count();
+    if let Ok(Some(inner)) = inner(layer)
+        && layer.ends_with(&inner)
+    {
+        end = end.max(layer.len() - inner.len());
+    }
+    layer[..end]
+        .iter()
+        .filter(|word| assignment(word))
+        .filter_map(|word| word.split_once('=').map(|(name, _)| name))
+        // Who wrote and who made the commit cannot change where git commits.
+        .filter(|name| {
+            name.starts_with("GIT_")
+                && !name.starts_with("GIT_AUTHOR_")
+                && !name.starts_with("GIT_COMMITTER_")
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// For each layer of `lines`, in the same order, why the folder its program runs in cannot be
+/// told when a program around it chooses it or its words (`moves_itself`), and that program's
+/// placeholders, as `folders` follows its wrappers and the lines run.
+fn astray(layers: &[Vec<String>]) -> Vec<Option<(String, Vec<String>)>> {
+    let mut astray: Vec<Option<(String, Vec<String>)>> = vec![None];
+    let mut runners = std::collections::VecDeque::new();
+    for (at, layer) in layers
+        .iter()
+        .enumerate()
+        .take(layers.len().saturating_sub(1))
+    {
+        let here = astray[at].clone().or_else(|| moves_itself(layer));
+        let lines = executed(layer).map_or(0, |(_, lines)| lines.len());
+        runners.extend(std::iter::repeat_n(here.clone(), lines));
+        astray.push(if matches!(inner(layer), Ok(Some(_))) {
+            here
+        } else {
+            runners.pop_front().flatten()
+        });
+    }
+    astray
+}
+
+/// A program that runs lines in a folder it moves to (`find -execdir`, `fd --base-directory`),
+/// or with words it fills in, where a folder or a command may be (`find -exec`, `fd -x`,
+/// `xargs`, `pnpm exec -c`): who, and the placeholders it fills in.
+fn moves_itself(layer: &[String]) -> Option<(String, Vec<String>)> {
+    let program = base(&layer[0]);
+    let args = &layer[1..];
+    let marks = |marks: &[&str]| marks.iter().map(|mark| (*mark).to_owned()).collect();
+    match program {
+        "find" => args
+            .iter()
+            .find(|word| ["-exec", "-execdir", "-ok", "-okdir"].contains(&word.as_str()))
+            .map(|word| (format!("`find {word}`"), marks(&["{}"]))),
+        "fd" if args
+            .iter()
+            .any(|word| word == "--base-directory" || word.starts_with("--base-directory=")) =>
+        {
+            Some(("`fd --base-directory`".to_owned(), marks(&FD_PLACEHOLDERS)))
+        }
+        "fd" => executed(layer).map(|_| ("`fd`".to_owned(), marks(&FD_PLACEHOLDERS))),
+        "xargs" => {
+            let end = skip(args, &XARGS_VALUED, false);
+            let mut words = args[..end].iter();
+            let mut replaced = Vec::new();
+            while let Some(word) = words.next() {
+                let word = word.as_str();
+                if word == "-I" {
+                    replaced.extend(words.next().cloned());
+                } else if word == "-i" || word == "--replace" {
+                    replaced.push("{}".to_owned());
+                } else if let Some(mark) = word
+                    .strip_prefix("-I")
+                    .or_else(|| word.strip_prefix("-i"))
+                    .or_else(|| word.strip_prefix("--replace="))
+                {
+                    replaced.push(mark.to_owned());
+                }
+            }
+            Some(("`xargs`".to_owned(), replaced))
+        }
+        "pnpm" | "yarn" => exec_options(args)
+            .and_then(|(_, plain, _)| (!plain).then(|| (format!("`{program}`"), Vec::new()))),
+        _ => None,
+    }
+}
+
+/// The placeholders `fd -x` fills with what it found.
+const FD_PLACEHOLDERS: [&str; 5] = ["{}", "{/}", "{//}", "{.}", "{/.}"];
+
+/// The options of `pnpm exec` (`yarn exec`, `dlx`), after its command: where the program it runs
+/// starts, whether they only name a package (`--package`), and whether they run a line through a
+/// shell (`-c`, `--shell-mode`).
+fn exec_options(args: &[String]) -> Option<(usize, bool, bool)> {
+    if !args.first().is_some_and(|w| w == "dlx" || w == "exec") {
+        return None;
+    }
+    let start = 1 + skip(
+        &args[1..],
+        &["--package", "-C", "--dir", "--cwd", "--filter", "-F"],
+        false,
+    );
+    let mut options = args[1..start].iter();
+    let (mut plain, mut shell) = (true, false);
+    while let Some(word) = options.next() {
+        match word.as_str() {
+            "--package" => {
+                options.next();
+            }
+            "--" => {}
+            "-c" | "--shell-mode" => {
+                (plain, shell) = (false, true);
+            }
+            word if word.starts_with("--package=") => {}
+            _ => plain = false,
+        }
+    }
+    Some((start, plain, shell))
 }
 
 /// Whether the line's own program is git pushing, with no wrapper around it: the push the gate
@@ -3010,13 +3503,26 @@ fn push(rest: &[String]) -> Line {
         };
         if forced {
             return Line::Base(format!(
-                "git push {word} forces the push or deletes on the remote: it can rewrite or \
-                 remove what others have"
+                "git push {word} {FORCES}: it can rewrite or remove what others have"
             ));
         }
     }
-    Line::Judge("git push sends commits to a remote".into())
+    Line::Judge(PUSH.into())
 }
+
+/// Why a push is held: a push any session may be judged for.
+pub const PUSH: &str = "git push sends commits to a remote";
+/// What a forced push, or a deletion on the remote, is held for: the rule an exception lifts for
+/// the agent's own branch (`exceptions.rs`).
+pub const FORCES: &str = "forces the push or deletes on the remote";
+/// How the reason of a line the project's never list holds starts.
+pub const NEVER_HOLDS: &str = "the project's never list holds";
+/// Why writing a step that gives a task's parameters values is held: a step the project already
+/// holds, played by a new workspace, is not written, and is judged by its run alone.
+pub const STEP_VALUES: &str = "it gives a task's parameters values that play at each new \
+    workspace, without being asked again: the user's word";
+/// How the reason of a merge the user waives starts.
+pub const WAIVED: &str = "it merges a pull request whose checks or review block it, waived";
 
 /// Whether a `git commit` rewrites the last commit: `--amend`, or a fixup that amends or
 /// rewords. Git takes any unambiguous start of a long option.
@@ -3208,12 +3714,72 @@ fn forge_reads(program: &str, args: &[String]) -> bool {
     }
 }
 
-fn base(word: &str) -> &str {
+/// The words of an `acli` line that name its command: those before its first option.
+fn acli_path<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    words
+        .iter()
+        .copied()
+        .take_while(|w| !w.starts_with('-'))
+        .collect()
+}
+
+/// Whether an `acli` line only asks for the help of its command: nothing but the command's words,
+/// then `--help`. A `--help` after another option may be that option's value (`--body --help`).
+fn acli_help(words: &[&str]) -> bool {
+    words.split_last().is_some_and(|(last, before)| {
+        ["-h", "--help"].contains(last) && acli_path(before).len() == before.len()
+    })
+}
+
+/// Whether an `acli` line has to do with its sign-in: every `auth` command but `status` (`login`,
+/// `logout`, `switch`, and whatever a version adds, which may show a token), `status` itself given
+/// anything but help, and an option that shows a token.
+fn acli_signs_in(args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if acli_help(&words) {
+        return false;
+    }
+    match acli_path(&words).as_slice() {
+        [_, "auth", "status"] => words.len() > 3,
+        [_, "auth", ..] => true,
+        _ => words.contains(&"--show-token"),
+    }
+}
+
+/// Whether an `acli` line only shows or lists, from the commands of its reference
+/// (<https://developer.atlassian.com/cloud/acli/reference/commands/>), each on its own page: the
+/// work item, project, board, sprint, dashboard and filter commands that view, search or list,
+/// the status of a sign-in, and the help of any command. `--web` (`-w`) opens a browser on the
+/// desktop: no read.
+fn acli_reads(args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if acli_help(&words) || words == ["--version"] {
+        return true;
+    }
+    if words.iter().any(|w| ["--web", "-w"].contains(w)) {
+        return false;
+    }
+    matches!(
+        acli_path(&words).as_slice(),
+        ["jira" | "admin" | "rovodev", "auth", "status"]
+            | ["jira", "workitem", "view" | "search", ..]
+            | ["jira", "workitem", "comment", "list" | "visibility", ..]
+            | ["jira", "workitem", "attachment", "list", ..]
+            | ["jira", "workitem", "link", "list" | "type", ..]
+            | ["jira", "project", "list" | "view", ..]
+            | ["jira", "board", "search" | "list-sprints", ..]
+            | ["jira", "sprint", "list-workitems", ..]
+            | ["jira", "dashboard", "search", ..]
+            | ["jira", "filter", "list" | "search", ..]
+    )
+}
+
+pub(crate) fn base(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
 /// `NAME=value`, as `env` reads it.
-fn assignment(word: &str) -> bool {
+pub(crate) fn assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
             && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -3222,7 +3788,7 @@ fn assignment(word: &str) -> bool {
 }
 
 /// The line, then each program a wrapper runs, unwrapped in turn.
-fn layers(words: &[String]) -> Result<Vec<Vec<String>>, String> {
+pub(crate) fn layers(words: &[String]) -> Result<Vec<Vec<String>>, String> {
     let mut layers = vec![words.to_vec()];
     while let Some(inner) = inner(layers.last().expect("one layer at least"))? {
         if layers.len() == LAYERS_MAX {
@@ -3321,27 +3887,7 @@ fn inner(words: &[String]) -> Result<Option<Vec<String>>, String> {
             &["-i", "-o", "-e", "--input", "--output", "--error"],
             false,
         )),
-        "xargs" => from(skip(
-            args,
-            &[
-                "-a",
-                "--arg-file",
-                "-d",
-                "--delimiter",
-                "-E",
-                "-I",
-                "-L",
-                "--max-lines",
-                "-n",
-                "--max-args",
-                "-P",
-                "--max-procs",
-                "-s",
-                "--max-chars",
-                "--process-slot-var",
-            ],
-            false,
-        )),
+        "xargs" => from(skip(args, &XARGS_VALUED, false)),
         "npx" => {
             for (at, word) in args.iter().enumerate() {
                 if word == "-c" || word == "--call" {
@@ -3353,9 +3899,15 @@ fn inner(words: &[String]) -> Result<Option<Vec<String>>, String> {
             }
             from(skip(args, &["-p", "--package"], false))
         }
-        "pnpm" | "yarn" if args.first().is_some_and(|w| w == "dlx" || w == "exec") => {
-            from(1 + skip(&args[1..], &["--package"], false))
-        }
+        // An option but `--package` may move it or hand its program words, so the program is
+        // its own (`moves_itself`); the line of `-c` is read, as the shell it runs would.
+        "pnpm" | "yarn" => match exec_options(args) {
+            Some((start, _, true)) if start < args.len() => {
+                return split(program, Some(&args[start..].join(" ")), &[]);
+            }
+            Some((start, true, _)) => from(start),
+            _ => None,
+        },
         "bunx" => from(skip(args, &["-p", "--package"], false)),
         "uvx" => from(skip(
             args,
@@ -3401,6 +3953,25 @@ fn inner(words: &[String]) -> Result<Option<Vec<String>>, String> {
     })
 }
 
+/// The options of `xargs` that take the next word.
+const XARGS_VALUED: [&str; 15] = [
+    "-a",
+    "--arg-file",
+    "-d",
+    "--delimiter",
+    "-E",
+    "-I",
+    "-L",
+    "--max-lines",
+    "-n",
+    "--max-args",
+    "-P",
+    "--max-procs",
+    "-s",
+    "--max-chars",
+    "--process-slot-var",
+];
+
 /// The options of `sudo` that take the next word.
 const SUDO_VALUED: [&str; 21] = [
     "-u",
@@ -3426,9 +3997,6 @@ const SUDO_VALUED: [&str; 21] = [
     "--host",
 ];
 
-/// The options of `env` that take the next word.
-const ENV_VALUED: [&str; 4] = ["-u", "--unset", "-C", "--chdir"];
-
 /// The folders a layer's options change to, in turn: a wrapper's (`env -C`, `sudo -D`), where
 /// the program it runs starts, and git's `-C`, where its own words name paths from.
 fn changes_to(layer: &[String]) -> Vec<&str> {
@@ -3442,7 +4010,14 @@ fn changes_to(layer: &[String]) -> Vec<&str> {
                 .filter_map(|(_, folder)| folder)
                 .collect();
         }
-        "env" => ("-C", &ENV_VALUED),
+        // The folder of its last `-C`, as `env` reads its options; those of a `-S` are read
+        // again in the layer it runs (`env`).
+        "env" => {
+            return match env_read(args) {
+                Ok(EnvRead::Ends { chdir, .. }) => chdir.into_iter().collect(),
+                _ => Vec::new(),
+            };
+        }
         "sudo" => ("-D", &SUDO_VALUED),
         _ => return Vec::new(),
     };
@@ -3513,35 +4088,148 @@ fn skip(args: &[String], valued: &[&str], assignments: bool) -> usize {
     at
 }
 
-fn env(args: &[String]) -> Result<Option<Vec<String>>, String> {
+/// What `env`'s options say, read as GNU `env` reads them (getopt): grouped short options
+/// (`-vC dir`), a long one by any prefix that names it alone (`--ch=dir`).
+enum EnvRead<'a> {
+    /// Its options end at this word, and the folder its last `-C` changes to.
+    Ends { at: usize, chdir: Option<&'a str> },
+    /// `-S` splits its value into words that take its place: `env` and the words it then reads.
+    Split(Vec<String>),
+}
+
+/// `env`'s long options, and whether each takes a value: the next word when it is required,
+/// only after `=` when it is optional.
+const ENV_LONG: [(&str, Takes); 13] = [
+    ("argv0", Takes::Required),
+    ("ignore-environment", Takes::No),
+    ("null", Takes::No),
+    ("unset", Takes::Required),
+    ("chdir", Takes::Required),
+    ("split-string", Takes::Required),
+    ("debug", Takes::No),
+    ("block-signal", Takes::Optional),
+    ("default-signal", Takes::Optional),
+    ("ignore-signal", Takes::Optional),
+    ("list-signal-handling", Takes::No),
+    ("help", Takes::No),
+    ("version", Takes::No),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Takes {
+    No,
+    Required,
+    Optional,
+}
+
+/// `env`'s short options that take a value, as the long one each stands for.
+const ENV_SHORT_VALUED: [(char, &str); 4] = [
+    ('a', "argv0"),
+    ('u', "unset"),
+    ('C', "chdir"),
+    ('S', "split-string"),
+];
+
+fn env_read(args: &[String]) -> Result<EnvRead<'_>, String> {
     let mut at = 0;
+    let mut chdir = None;
+    // The words `-S` stands in, its own value left out: the option's word, cut before the `S`
+    // when it groups letters, and where its value ends.
+    let resplit = |value: Option<&str>, word: usize, kept: Option<String>, after: usize| {
+        let mut words = vec!["env".to_owned()];
+        words.extend_from_slice(&args[..word]);
+        words.extend(kept);
+        let Some(line) = split("env", value, &[])? else {
+            return Ok(EnvRead::Ends {
+                at: args.len(),
+                chdir: None,
+            });
+        };
+        words.extend(line);
+        words.extend_from_slice(args.get(after..).unwrap_or_default());
+        Ok(EnvRead::Split(words))
+    };
     while let Some(word) = args.get(at) {
         let word = word.as_str();
+        let here = at;
+        at += 1;
         if word == "--" {
-            at += 1;
             break;
         }
-        if word == "-S" || word == "--split-string" {
-            return split(
-                "env",
-                args.get(at + 1).map(String::as_str),
-                &args[(at + 2).min(args.len())..],
-            );
+        if word == "-" {
+            continue;
         }
-        if let Some(line) = word
-            .strip_prefix("--split-string=")
-            .or_else(|| word.strip_prefix("-S").filter(|_| !word.starts_with("--")))
-        {
-            return split("env", Some(line), &args[at + 1..]);
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            let named: Vec<_> = ENV_LONG
+                .iter()
+                .filter(|(full, _)| full.starts_with(name))
+                .collect();
+            // `env` refuses one it does not know or that names several, and runs nothing.
+            let exact = ENV_LONG.iter().find(|(full, _)| *full == name);
+            let alone = match named.as_slice() {
+                [one] => Some(*one),
+                _ => None,
+            };
+            let Some(&(full, takes)) = exact.or(alone) else {
+                continue;
+            };
+            let value = match takes {
+                Takes::Required if attached.is_none() => {
+                    at += 1;
+                    args.get(at - 1).map(String::as_str)
+                }
+                _ => attached,
+            };
+            match full {
+                "chdir" => chdir = value,
+                "split-string" => return resplit(value, here, None, at),
+                _ => {}
+            }
+            continue;
         }
-        if ENV_VALUED.contains(&word) {
-            at += 2;
-        } else if word.starts_with('-') || assignment(word) {
-            at += 1;
-        } else {
+        let Some(letters) = word.strip_prefix('-').filter(|letters| !letters.is_empty()) else {
+            at -= 1;
+            break;
+        };
+        for (i, letter) in letters.char_indices() {
+            let Some(&(_, full)) = ENV_SHORT_VALUED.iter().find(|(short, _)| *short == letter)
+            else {
+                continue;
+            };
+            let rest = &letters[i + letter.len_utf8()..];
+            let value = match rest.is_empty() {
+                true => {
+                    at += 1;
+                    args.get(at - 1).map(String::as_str)
+                }
+                false => Some(rest),
+            };
+            match full {
+                "chdir" => chdir = value,
+                "split-string" => {
+                    let kept = (i > 0).then(|| format!("-{}", &letters[..i]));
+                    return resplit(value, here, kept, at);
+                }
+                _ => {}
+            }
             break;
         }
     }
+    Ok(EnvRead::Ends {
+        at: at.min(args.len()),
+        chdir,
+    })
+}
+
+fn env(args: &[String]) -> Result<Option<Vec<String>>, String> {
+    let mut at = match env_read(args)? {
+        EnvRead::Split(words) => return Ok(Some(words)),
+        EnvRead::Ends { at, .. } => at,
+    };
     while args.get(at).is_some_and(|word| assignment(word)) {
         at += 1;
     }
@@ -4190,10 +4878,10 @@ pub fn forbidden(
         ));
     }
     if let Ok(program) = std::env::current_exe() {
-        let program = [place::real_path(&program).ok(), Some(program)];
+        let program = programs(&program);
         if seen(path)
             .iter()
-            .any(|path| program.iter().flatten().any(|program| program == path))
+            .any(|path| program.iter().any(|program| program == path))
         {
             return Some(format!(
                 "refused: {} is Flottille's own program: an agent never writes it, in any mode; \
@@ -4201,16 +4889,47 @@ pub fn forbidden(
                 path.shown
             ));
         }
+        // What is staged beside it becomes the program at the daemon's next start.
+        let staging: Vec<PathBuf> = program
+            .iter()
+            .map(|program| crate::update::staging_of(program))
+            .collect();
+        // And the folder a download is unpacked in beside it, before it is staged.
+        let unpacking = |path: &Path| {
+            program.iter().filter_map(|p| p.parent()).any(|dir| {
+                path.strip_prefix(dir).is_ok_and(|rest| {
+                    rest.components().next().is_some_and(|first| {
+                        first
+                            .as_os_str()
+                            .to_string_lossy()
+                            .starts_with(crate::update::WORK_PREFIX)
+                    })
+                })
+            })
+        };
+        if seen(path)
+            .iter()
+            .any(|path| staging.iter().any(|staging| path.starts_with(staging)) || unpacking(path))
+        {
+            return Some(format!(
+                "refused: {} is where a build of Flottille is staged, which becomes its program at \
+                 the next start: an agent never writes there, in any mode; nothing was done",
+                path.shown
+            ));
+        }
     }
-    // A project's workspaces may sit in Flottille's data folder, the first of its own: they are
-    // the project's, not Flottille's.
+    // A project's workspaces may sit in Flottille's data folder, the first of its own, and so
+    // does a project made for another machine's launches (`docs/remote.md`, "Which project"):
+    // they are the project's, not Flottille's.
     let folders = own_folders(own);
     let data = own_folders(&own[..own.len().min(1)]);
     let flottille_s = |path: &Path| {
         folders.iter().any(|own| path.starts_with(own))
             && !data.iter().any(|data| {
-                path.strip_prefix(data.join("workspaces"))
-                    .is_ok_and(|rest| rest.components().count() >= 2)
+                ["workspaces", "projects"].iter().any(|projects_s| {
+                    path.strip_prefix(data.join(projects_s))
+                        .is_ok_and(|rest| rest.components().count() >= 2)
+                })
             })
     };
     if seen(path).iter().any(|path| flottille_s(path)) {
@@ -4231,6 +4950,19 @@ pub fn forbidden(
             path.shown
         )
     })
+}
+
+/// The paths of the daemon's program, which runs from `exe`: once an update renamed a build
+/// over it, `/proc/self/exe` names it with ` (deleted)`, and the program is the file at its path.
+fn programs(exe: &Path) -> Vec<PathBuf> {
+    let exe = exe
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map_or_else(|| exe.to_owned(), PathBuf::from);
+    [place::real_path(&exe).ok(), Some(exe)]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// A path as written and where it leads, each also without a leading `/proc/<process>/root`
@@ -4291,29 +5023,46 @@ fn credential(own: &[PathBuf], home: Option<&Path>, path: &Resolved) -> Option<S
     ))
 }
 
-/// Flottille's keys folder, `remote/` (`docs/remote.md`, "Identity and keys"), when a path is in
-/// it: the machine key, and the clients' device key on a machine with no keyring. It is in the
-/// state folder; it is looked for in each of Flottille's own folders, which hold no other
-/// `remote`, so that no order of `own` can leave it out. A file system may not tell cases apart:
-/// `REMOTE` is `remote` there, as for an agent's folder.
+/// The folders of Flottille's own that are a login's place, and what they hold: its keys
+/// (`docs/remote.md`, "Identity and keys") and its browsers' profiles, their cookies and sign-ins
+/// (`docs/extensions.md`, "Adapters").
+const OWN_LOGINS: [(&str, &str); 2] = [
+    (crate::remote::FOLDER, "Flottille's keys"),
+    (
+        crate::browsers::FOLDER,
+        "the profiles of Flottille's browsers",
+    ),
+];
+
+/// Flottille's keys folder, `remote/` (`docs/remote.md`, "Identity and keys"), or its browsers'
+/// folder, `browsers/`, when a path is in it: the machine key, and the clients' device key on a
+/// machine with no keyring; the cookies and sign-ins of the connections' browsers. They are in
+/// the state folder; they are looked for in each of Flottille's own folders, which hold no other
+/// of that name, so that no order of `own` can leave one out. A file system may not tell cases
+/// apart: `REMOTE` is `remote` there, as for an agent's folder.
 ///
 /// Only what is in it: a folder above it is refused to a program that reads every file below
 /// (`reads_a_login`), and to a write (`forbidden`), but a listing of it shows names only.
 fn keys(own: &[PathBuf], path: &Resolved) -> Option<String> {
     let own = own_folders(own);
     let in_keys = |path: &Path| {
-        own.iter().any(|own| {
-            path.strip_prefix(own)
-                .ok()
-                .and_then(|rest| rest.components().next())
-                .and_then(|name| name.as_os_str().to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(crate::remote::FOLDER))
+        own.iter().find_map(|own| {
+            let name = path
+                .strip_prefix(own)
+                .ok()?
+                .components()
+                .next()?
+                .as_os_str()
+                .to_str()?;
+            OWN_LOGINS
+                .iter()
+                .find(|(folder, _)| name.eq_ignore_ascii_case(folder))
         })
     };
     seen(path)
         .iter()
-        .any(|path| in_keys(path))
-        .then(|| format!("Flottille's keys, its {}/ folder", crate::remote::FOLDER))
+        .find_map(|path| in_keys(path))
+        .map(|(folder, what)| format!("{what}, its {folder}/ folder"))
 }
 
 /// The process's folder in `/proc` a path goes through when it reaches the files that process
@@ -4578,7 +5327,10 @@ mod tests {
             std::fs::create_dir_all(base.join("home")).unwrap();
             let bin = base.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
-            for program in READS.iter().chain(&["git", "gh", "glab", "less", "more"]) {
+            for program in READS
+                .iter()
+                .chain(&["git", "gh", "glab", "acli", "less", "more"])
+            {
                 installed(&bin.join(program));
             }
             let grant = Grant {
@@ -4627,6 +5379,27 @@ mod tests {
             Fixture::new(Some("w"))
         }
 
+        /// The place of a review of pull request 7: a copy in Flottille's data folder, beside
+        /// another's (`pr8-x`) and the vault's folder, with a link in it to that folder.
+        fn copy() -> Fixture {
+            let mut fixture = Fixture::new(None);
+            let data = fixture.own[0].clone();
+            let copy = data.join("reviews/pr7-x");
+            for folder in [
+                copy.join("sub"),
+                data.join("reviews/pr8-x"),
+                data.join("vault"),
+            ] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::os::unix::fs::symlink(&data, copy.join("link")).unwrap();
+            let copy = std::fs::canonicalize(copy).unwrap();
+            fixture.grant.place.root = copy.clone();
+            fixture.grant.place.repositories = vec![(".".into(), copy.clone())];
+            fixture.root = copy;
+            fixture
+        }
+
         fn main() -> Fixture {
             Fixture::new(None)
         }
@@ -4645,6 +5418,9 @@ mod tests {
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                then: None,
+                params: Box::default(),
+                down: None,
                 needs: Box::default(),
                 ready: None,
                 url: None,
@@ -4677,7 +5453,7 @@ mod tests {
                     Some(sets) => (
                         flottille_core::command::split_line(&sets.task.line).unwrap_or_default(),
                         crate::actions::folders(place, &sets),
-                        sets.name.map(|name| Err((name, sets.task))),
+                        sets.name.map(|name| Err(Box::new((name, sets.task)))),
                     ),
                     None => match args["path"].as_str() {
                         Some(path) => (Vec::new(), vec![place.resolve(&self.root, path)], None),
@@ -4688,8 +5464,8 @@ mod tests {
             let owned;
             let command = match command {
                 Some(Ok(command)) => Some(command),
-                Some(Err((name, task))) => {
-                    owned = (name, task);
+                Some(Err(named)) => {
+                    owned = *named;
                     Some((owned.0.as_str(), &owned.1))
                 }
                 None => None,
@@ -4756,6 +5532,50 @@ mod tests {
     }
 
     #[test]
+    fn a_line_in_a_pull_request_s_copy_never_reaches_another_copy() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("rm ../pr8-x/f");
+        assert!(denied(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_line_in_a_pull_request_s_copy_never_reaches_flottille_s_folder_through_a_link() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("rm link/vault/f");
+        assert!(denied(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_line_in_a_pull_request_s_copy_never_climbs_out_of_it_by_dots() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("rm sub/../../../vault");
+        assert!(denied(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_line_in_a_pull_request_s_copy_never_removes_the_copy_itself() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("rm .");
+        assert!(denied(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_line_that_runs_in_a_pull_request_s_copy_is_held_as_base() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("make");
+        assert!(base_class(&verdict), "{verdict:?}");
+        assert!(reasons(&verdict).contains("pull request #7"), "{verdict:?}");
+        let verdict = fixture.run("rm sub/f");
+        assert!(base_class(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_read_in_a_pull_request_s_copy_passes() {
+        let fixture = Fixture::copy();
+        assert_eq!(fixture.run("git diff"), Verdict::Allow);
+    }
+
+    #[test]
     fn harmless_reading_inside_the_project_passes_in_main_and_in_a_workspace() {
         for fixture in [Fixture::main(), Fixture::workspace()] {
             for tool in ["fs_read", "fs_list", "search"] {
@@ -4780,6 +5600,7 @@ mod tests {
                 ("tickets", "list"),
                 ("tickets", "search"),
                 ("tickets", "show"),
+                ("tickets", "fields"),
                 ("tickets", "link_types"),
                 ("workspace", "list"),
             ] {
@@ -4789,22 +5610,6 @@ mod tests {
                     "{tool} {action}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn a_push_is_found_past_git_s_options_and_its_wrappers() {
-        let words = |line: &str| flottille_core::command::split_line(line).unwrap();
-        for line in [
-            "git push",
-            "git -C app push origin x",
-            "env A=b git push",
-            "nice git push",
-        ] {
-            assert!(pushes(&words(line)), "{line}");
-        }
-        for line in ["git status", "git -C push status", "echo git push"] {
-            assert!(!pushes(&words(line)), "{line}");
         }
     }
 
@@ -5019,6 +5824,208 @@ mod tests {
         }
     }
 
+    /// What `acli`'s reference lists as only showing or listing
+    /// (<https://developer.atlassian.com/cloud/acli/reference/commands/>), each command from its
+    /// own page, with the flags its page gives.
+    const ACLI_READS: [&str; 26] = [
+        "acli jira workitem view ABC-1",
+        "acli jira workitem view ABC-1 --json --fields summary,comment",
+        "acli jira workitem search --jql 'project = TEAM' --json --paginate",
+        "acli jira workitem search --filter 10001 --count",
+        "acli jira workitem comment list --key ABC-1 --json",
+        "acli jira workitem comment visibility --group",
+        "acli jira workitem attachment list --key ABC-1",
+        "acli jira workitem link list --key ABC-1 --json",
+        "acli jira workitem link type",
+        "acli jira project list --paginate",
+        "acli jira project view --key TEAM --json",
+        "acli jira board search --project TEAM --json",
+        "acli jira board list-sprints --id 123 --state active,closed",
+        "acli jira sprint list-workitems --sprint 1 --board 6",
+        "acli jira dashboard search --name report",
+        "acli jira filter list --my",
+        "acli jira filter search --owner someone@example.com --json",
+        "acli jira auth status",
+        "acli admin auth status",
+        "acli rovodev auth status",
+        "acli --help",
+        "acli jira --help",
+        "acli jira workitem -h",
+        "acli jira workitem delete --help",
+        "acli jira workitem comment create --help",
+        "acli --version",
+    ];
+
+    #[test]
+    fn acli_reads_pass_as_reads() {
+        for fixture in [Fixture::main(), Fixture::workspace()] {
+            for line in ACLI_READS {
+                assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn acli_writes_are_judged_with_a_card_that_says_who_writes() {
+        for fixture in [Fixture::main(), Fixture::workspace()] {
+            for line in [
+                "acli jira workitem create --project TEAM --type Task --summary x",
+                "acli jira workitem create-bulk --from-json items.json",
+                "acli jira workitem edit --key ABC-1 --summary x --yes",
+                "acli jira workitem transition --key ABC-1 --status Done --yes",
+                "acli jira workitem assign --key ABC-1 --assignee someone@example.com",
+                "acli jira workitem comment create --key ABC-1 --body x",
+                "acli jira workitem comment update --key ABC-1 --id 1 --body x",
+                "acli jira workitem comment delete --key ABC-1 --id 1",
+                "acli jira workitem delete --key ABC-1 --yes",
+                "acli jira workitem archive --key ABC-1",
+                "acli jira workitem clone --key ABC-1",
+                "acli jira workitem link create --out ABC-1 --in ABC-2 --type Blocks --yes",
+                "acli jira workitem link delete --id 10000 --yes",
+                "acli jira workitem attachment delete --id 1",
+                "acli jira workitem watcher remove --key ABC-1 --user someone@example.com",
+                "acli jira project create --key TEAM --name x",
+                "acli jira project delete --key TEAM",
+                "acli jira filter add-favourite --id 1",
+                "acli jira field delete --id customfield_1",
+                "acli admin user deactivate --email someone@example.com",
+                "acli feedback --summary x",
+                "acli",
+                "acli jira workitem frobnicate ABC-1",
+            ] {
+                let verdict = fixture.run(line);
+                assert!(to_judge(&verdict), "{line}: {verdict:?}");
+                let said = reasons(&verdict);
+                assert!(
+                    said.contains("acli") && said.contains("writes to the tracker"),
+                    "{line}: {said}"
+                );
+                assert!(said.contains("signed in as the user"), "{line}: {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn acli_reads_that_open_a_browser_or_take_more_than_a_read_are_judged() {
+        let fixture = Fixture::workspace();
+        for line in [
+            "acli jira workitem view ABC-1 --web",
+            "acli jira workitem search --filter 10001 -w",
+            // A flag after a help flag is a value, not a help: the body is `--help`.
+            "acli jira workitem comment create --key ABC-1 --body --help",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+        }
+    }
+
+    #[test]
+    fn acli_auth_login_stays_base() {
+        for fixture in [Fixture::main(), Fixture::workspace()] {
+            for line in [
+                "acli jira auth login",
+                "acli jira auth login --site example.atlassian.net --web",
+                "acli jira auth logout",
+                "acli jira auth switch --site example.atlassian.net",
+                "acli admin auth login",
+                "acli admin auth logout",
+                "acli admin auth switch",
+                "acli rovodev auth login",
+                "acli rovodev auth logout",
+                "acli jira auth token",
+                "acli jira auth status --show-token",
+                "env acli jira auth login",
+                "xargs acli jira auth logout",
+            ] {
+                let verdict = fixture.run(line);
+                assert!(base_class(&verdict), "{line}: {verdict:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_acli_the_agent_wrote_is_judged() {
+        let fixture = Fixture::workspace();
+        let root = fixture.root.display().to_string();
+        let bin = fixture.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        installed(&bin.join("acli"));
+        let mut inside = Fixture::workspace();
+        let system = PathBuf::from(&inside.search);
+        inside.search = std::env::join_paths([inside.root.join("bin"), system]).unwrap();
+        std::fs::create_dir_all(inside.root.join("bin")).unwrap();
+        installed(&inside.root.join("bin/acli"));
+        for (fixture, line) in [
+            (&fixture, "./acli jira workitem view ABC-1".to_owned()),
+            (&fixture, "bin/acli jira project list".to_owned()),
+            (
+                &fixture,
+                format!("{root}/bin/acli jira workitem view ABC-1"),
+            ),
+            (&inside, "acli jira workitem view ABC-1".to_owned()),
+            (&inside, "acli --version".to_owned()),
+        ] {
+            let verdict = fixture.run(&line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+            assert!(
+                reasons(&verdict).contains("agent's own file"),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reply_in_a_review_thread_and_its_resolution_are_judged_as_a_comment() {
+        let fixture = Fixture::workspace();
+        for (args, said) in [
+            (
+                json!({"action": "reply", "thread": "PRRT_1", "body": "Done."}),
+                "it replies in a review thread on the forge",
+            ),
+            (
+                json!({"action": "resolve", "thread": 7, "resolved": true}),
+                "it resolves a review thread on the forge",
+            ),
+            (
+                json!({"action": "resolve", "thread": 7, "resolved": false}),
+                "it opens a resolved review thread again on the forge",
+            ),
+        ] {
+            let mut args = args;
+            args["repository"] = json!(".");
+            args["number"] = json!(1);
+            let verdict = fixture.judge("forge", args.clone(), Some(&fixture.never));
+            assert!(to_judge(&verdict), "{args}");
+            assert!(format!("{verdict:?}").contains(said), "{said}: {verdict:?}");
+        }
+        // A thread or a resolution given to another action is refused, as the other arguments.
+        for args in [
+            json!({"action": "comment", "number": 1, "body": "x", "thread": "PRRT_1"}),
+            json!({"action": "reply", "number": 1, "body": "x", "thread": "PRRT_1",
+                "resolved": true}),
+            json!({"action": "resolve", "number": 1, "thread": 7, "resolved": true,
+                "body": "x"}),
+        ] {
+            let verdict = fixture.judge("forge", args.clone(), Some(&fixture.never));
+            assert!(matches!(verdict, Verdict::Deny(_)), "{args}: {verdict:?}");
+        }
+    }
+
+    #[test]
+    fn a_body_on_a_resolve_names_every_action_that_takes_one() {
+        let fixture = Fixture::workspace();
+        let args = json!({"action": "resolve", "repository": ".", "number": 1, "thread": 7,
+            "resolved": true, "body": "x"});
+        let verdict = fixture.judge("forge", args, Some(&fixture.never));
+        let Verdict::Deny(said) = verdict else {
+            panic!("not refused: {verdict:?}");
+        };
+        assert!(
+            said.contains("body is for create, comment, edit, reply and review"),
+            "{said}"
+        );
+    }
+
     #[test]
     fn a_review_comment_is_judged_and_an_approval_or_a_change_request_is_base() {
         let fixture = Fixture::workspace();
@@ -5165,6 +6172,7 @@ mod tests {
             "unlink",
             "comment_edit",
             "comment_delete",
+            "reply",
         ] {
             let verdict = fixture.judge(
                 "tickets",
@@ -5351,6 +6359,42 @@ mod tests {
             Some(&fixture.never),
         );
         assert!(!reasons(&masked).contains(token), "{masked:?}");
+    }
+
+    #[test]
+    fn a_reply_is_judged_as_a_comment() {
+        let fixture = Fixture::main();
+        let comment = fixture.judge(
+            "tickets",
+            json!({"action": "comment", "ticket": "ABC-1", "body": "Fixed"}),
+            Some(&fixture.never),
+        );
+        let reply = fixture.judge(
+            "tickets",
+            json!({"action": "reply", "ticket": "ABC-1", "comment": "10100", "body": "Fixed"}),
+            Some(&fixture.never),
+        );
+        // The same class as a comment: no new rule, only a card that says whom it answers.
+        assert!(to_judge(&comment) && to_judge(&reply), "{reply:?}");
+        assert_eq!(
+            reasons(&reply),
+            "it replies to the comment 10100 of ABC-1 on the tracker, its text: Fixed"
+        );
+        // A secret in the text is shown masked, and a title, which no comment has, is refused.
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let masked = fixture.judge(
+            "tickets",
+            json!({"action": "reply", "ticket": "ABC-1", "comment": "10100",
+                "body": format!("key {token}")}),
+            Some(&fixture.never),
+        );
+        assert!(!reasons(&masked).contains(token), "{masked:?}");
+        let titled = fixture.judge(
+            "tickets",
+            json!({"action": "reply", "ticket": "ABC-1", "comment": "10100", "title": "x"}),
+            Some(&fixture.never),
+        );
+        assert!(denied(&titled), "{titled:?}");
     }
 
     #[test]
@@ -5542,6 +6586,32 @@ mod tests {
     }
 
     #[test]
+    fn a_task_s_restart_set_by_an_agent_is_the_user_s_word() {
+        let fixture = Fixture::workspace().command("build", "cargo build", |_| {});
+        for args in [
+            json!({"action": "add", "name": "db-own", "line": "cargo build",
+                "then": {"restart": ["api:dev"]}}),
+            json!({"action": "edit", "name": "build", "then": {"restart": ["api:dev"]}}),
+        ] {
+            let verdict = fixture.judge("tasks", args.clone(), Some(&fixture.never));
+            assert!(base_class(&verdict), "{args}: {verdict:?}");
+            assert!(
+                reasons(&verdict).contains("restart the servers it names"),
+                "{verdict:?}"
+            );
+        }
+        // Removing it, or restarting nothing, restarts no one's run.
+        for then in [json!(null), json!({"restart": []})] {
+            let verdict = fixture.judge(
+                "tasks",
+                json!({"action": "edit", "name": "build", "then": then}),
+                Some(&fixture.never),
+            );
+            assert!(!base_class(&verdict), "{then}: {verdict:?}");
+        }
+    }
+
+    #[test]
     fn a_copy_glob_is_sensitive_when_it_matches_a_secret_s_name_but_a_template_is_not() {
         for glob in [
             ".env",
@@ -5662,7 +6732,6 @@ mod tests {
             fixture.run("docker compose down"),
             fixture.run("nice deploy now"),
             fixture.run("bkt pr list"),
-            fixture.run("acli jira workitem view ABC-1"),
             fixture.judge(
                 "forge",
                 json!({"action": "merge", "repository": ".", "waive": "ship it"}),
@@ -6260,6 +7329,23 @@ mod tests {
     }
 
     #[test]
+    fn a_project_made_for_another_machine_in_flottille_s_data_folder_is_the_project_s() {
+        // A session the user starts in its main folder.
+        let mut fixture = Fixture::main();
+        let data = fixture.root.parent().unwrap().to_owned();
+        fixture.own = vec![data.clone()];
+        let main = data.join("projects/app");
+        std::fs::create_dir_all(&main).unwrap();
+        fixture.root = main.clone();
+        fixture.grant.place.root = main.clone();
+        fixture.grant.place.repositories = vec![(".".into(), main)];
+        // Judged as a write in any project's main folder is, never refused as Flottille's.
+        assert!(to_judge(&fixture.file("fs_write", "notes.md")));
+        // The folder that holds every such project is Flottille's.
+        assert!(denied(&fixture.run("rm -r ../../projects")));
+    }
+
+    #[test]
     fn a_workspaces_folder_in_flottille_s_configuration_or_state_is_flottille_s() {
         let mut fixture = Fixture::workspace();
         let base = fixture.root.parent().unwrap().parent().unwrap().to_owned();
@@ -6597,6 +7683,76 @@ mod tests {
         std::os::unix::fs::symlink(base.join("home/.ssh"), base.join("elsewhere/keys")).unwrap();
         let path = base.join("elsewhere/keys/id_ed25519").display().to_string();
         assert!(denied(&fixture.file("fs_read", &path)));
+    }
+
+    #[test]
+    fn reading_its_own_pasted_text_is_harmless_and_the_rest_of_the_data_folder_base() {
+        let fixture = Fixture::workspace();
+        let base = fixture.root.parent().unwrap().parent().unwrap().to_owned();
+        let data = fixture.own[0].clone();
+        let (own, other) = (data.join("images/a1"), data.join("images/b2"));
+        for folder in [&own, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for file in [
+            own.join("0a1b2c3d4e5f-text-1.txt"),
+            own.join("0a1b2c3d4e5f-text-12.txt"),
+            own.join("0a1b2c3d4e5f-1.png"),
+            own.join("notes.txt"),
+            own.join("0a1b2c3d4e5f-text-1.txt.bak"),
+            own.join("x-text-1.txt"),
+            other.join("0a1b2c3d4e5f-text-1.txt"),
+            data.join("flottille.db"),
+        ] {
+            std::fs::write(file, "text").unwrap();
+        }
+        // A file of the agent's folder named as a pasted text, which leads to another agent's.
+        std::os::unix::fs::symlink(
+            other.join("0a1b2c3d4e5f-text-1.txt"),
+            own.join("abcdefabcdef-text-1.txt"),
+        )
+        .unwrap();
+        // A folder outside that leads into the agent's folder.
+        std::fs::create_dir_all(base.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(&own, base.join("elsewhere/pasted")).unwrap();
+        let shown = |path: PathBuf| path.display().to_string();
+
+        for path in [
+            own.join("0a1b2c3d4e5f-text-1.txt"),
+            own.join("0a1b2c3d4e5f-text-12.txt"),
+        ] {
+            assert_eq!(
+                fixture.file("fs_read", &shown(path.clone())),
+                Verdict::Allow,
+                "{path:?}"
+            );
+        }
+        for path in [
+            other.join("0a1b2c3d4e5f-text-1.txt"),
+            own.join("0a1b2c3d4e5f-1.png"),
+            own.join("notes.txt"),
+            own.join("0a1b2c3d4e5f-text-1.txt.bak"),
+            own.join("x-text-1.txt"),
+            own.join("abcdefabcdef-text-1.txt"),
+            own.join("../b2/0a1b2c3d4e5f-text-1.txt"),
+            base.join("elsewhere/pasted/0a1b2c3d4e5f-text-1.txt"),
+            data.join("flottille.db"),
+        ] {
+            let verdict = fixture.file("fs_read", &shown(path.clone()));
+            assert!(base_class(&verdict), "{path:?}: {verdict:?}");
+            assert!(
+                reasons(&verdict).contains("Flottille's own folder"),
+                "{path:?}: {verdict:?}"
+            );
+        }
+        // Only a read: listing the folder or writing the file is what it was.
+        let file = shown(own.join("0a1b2c3d4e5f-text-1.txt"));
+        assert!(base_class(&fixture.file("fs_list", &shown(own.clone()))));
+        assert!(denied(&fixture.file("fs_write", &file)));
+        // Another agent reads the same file as any other of the data folder.
+        let mut fixture = fixture;
+        fixture.grant.agent = "b2".into();
+        assert!(base_class(&fixture.file("fs_read", &file)));
     }
 
     const FS_TOOLS: [&str; 4] = ["fs_read", "fs_list", "fs_write", "fs_edit"];
@@ -7613,6 +8769,8 @@ mod tests {
             ".config/hypr/hyprland.conf",
             ".config/sway/config",
             ".config/niri/config.kdl",
+            // What every `curl` of the user reads, the update's included.
+            ".curlrc",
         ] {
             let path = home.join(entry).display().to_string();
             let verdict = workspace.file("fs_write", &path);
@@ -7630,6 +8788,38 @@ mod tests {
         let exe = std::env::current_exe().unwrap().display().to_string();
         assert!(denied(&workspace.file("fs_write", &exe)));
         assert!(denied(&workspace.run(&format!("cp README.md {exe}"))));
+        // And the build staged beside it, which the next start makes the program.
+        let staged = format!("{exe}.next/flottille");
+        assert!(denied(&workspace.file("fs_write", &staged)));
+        assert!(denied(&workspace.file("fs_write", &format!("{exe}.next"))));
+        assert!(denied(&workspace.run(&format!("cp README.md {staged}"))));
+        // And the folder a download is unpacked in beside it, before it is staged.
+        let dir = std::path::Path::new(&exe).parent().unwrap();
+        let work = dir.join(".flottille-update-4242-0/flottille-99.0.0/flottille");
+        let work = work.display().to_string();
+        assert!(denied(&workspace.file("fs_write", &work)));
+        assert!(denied(&workspace.run(&format!("cp README.md {work}"))));
+        // A folder of the same name elsewhere is not the program's.
+        let elsewhere = workspace.root.join(".flottille-update-4242-0/x");
+        assert!(!denied(
+            &workspace.file("fs_write", &elsewhere.display().to_string())
+        ));
+    }
+
+    #[test]
+    fn the_program_replaced_under_the_daemon_is_still_its_own() {
+        // After an update renamed a build over it, `/proc/self/exe` names the old file so.
+        let programs = programs(Path::new("/opt/x/flottille (deleted)"));
+        assert!(
+            programs.iter().any(|p| p == Path::new("/opt/x/flottille")),
+            "{programs:?}"
+        );
+        assert!(
+            !programs
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with("(deleted)")),
+            "{programs:?}"
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! throwaway bare repositories; the escalating programs are fakes, first on the daemon's `PATH`,
 //! and none runs.
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -1908,6 +1908,180 @@ fn a_create_refused_for_its_type_answers_with_the_types() {
     assert_eq!(calls.last().unwrap(), "jira project view --key ABC --json");
 }
 
+/// Jira's ABC, whose Bug type requires two select fields (#1042): a severity and a rate.
+fn jira_requiring_fields(user: &User) {
+    let todo = in_status(
+        work_item("ABC-1", "The login fails", "example.atlassian.net"),
+        "To Do",
+        "new",
+    );
+    user.acli_script(json!({
+        "items": {"ABC-1": todo},
+        "created": "ABC-12",
+        "types": {"ABC": ["Task", "Bug"]},
+        "required": {"ABC": {"Bug": {
+            "customfield_10100": {"name": "Severity", "allowed": ["Minor", "Major"]},
+            "customfield_10101": {"name": "Reproduction rate", "allowed": ["Sometimes", "Always"]}
+        }}},
+    }));
+}
+
+#[test]
+fn a_work_item_is_created_with_its_custom_fields() {
+    let user = user();
+    on_jira(&user);
+    jira_requiring_fields(&user);
+    let (_, mcp) = root_in(&user, None);
+    let fields = json!({"customfield_10100": {"value": "Major"},
+        "customfield_10101": {"value": "Always"}, "priority": {"name": "High"}});
+
+    let number = held(&mcp.call(
+        "tickets",
+        json!({"action": "create", "project": "ABC", "title": "The form loses its input",
+            "body": "It happens after a reload.", "type": "Bug", "labels": ["form"],
+            "fields": fields}),
+    ));
+    // The user reads what is set, field by field.
+    let card = last_card(&user);
+    assert!(
+        card.contains("It sets the field customfield_10100: {\\\"value\\\":\\\"Major\\\"}"),
+        "{card}"
+    );
+    let done = allow(&user, number);
+
+    assert!(
+        done.contains(
+            "The ticket ABC-12 was opened in ABC: https://example.atlassian.net/browse/ABC-12"
+        ),
+        "{done}"
+    );
+    let created: Vec<Value> = user
+        .acli_received()
+        .into_iter()
+        .filter(|call| call["args"][2] == "create")
+        .collect();
+    // One call: the fields reach acli as given, beside what the creation says already.
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(created[0]["args"][3], "--from-json");
+    let item = &created[0]["files"][0]["json"];
+    assert_eq!(item["projectKey"], "ABC");
+    assert_eq!(item["summary"], "The form loses its input");
+    assert_eq!(item["type"], "Bug");
+    assert_eq!(item["labels"], json!(["form"]));
+    assert_eq!(item["additionalAttributes"], fields);
+}
+
+#[test]
+fn a_missing_required_field_is_named_in_the_refusal() {
+    let user = user();
+    on_jira(&user);
+    jira_requiring_fields(&user);
+
+    let (answer, calls) = jira_asked(
+        &user,
+        json!({"action": "create", "project": "ABC", "title": "The form loses its input",
+            "type": "Bug"}),
+    );
+
+    // Jira's own words, with the values it allows, and what to do with them.
+    assert!(
+        answer.contains("Severity is required (allowed values: Minor, Major)"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("Reproduction rate is required (allowed values: Sometimes, Always)"),
+        "{answer}"
+    );
+    assert!(answer.contains("fields"), "{answer}");
+    assert!(answer.contains("customfield_"), "{answer}");
+    assert!(answer.contains("{\"value\": \"Major\"}"), "{answer}");
+    // Nothing was tried with another type.
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.starts_with("jira workitem create"))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn fields_are_refused_where_they_cannot_go_before_anything_is_asked() {
+    let user = user();
+    on_jira(&user);
+    jira_requiring_fields(&user);
+    let (_, mcp) = root_in(&user, None);
+    for (args, why) in [
+        (
+            json!({"action": "comment", "ticket": "ABC-1", "body": "x",
+                "fields": {"priority": {"name": "High"}}}),
+            "refused: tickets comment takes no fields: fields is for create and edit",
+        ),
+        (
+            json!({"action": "create", "project": "ABC", "title": "t", "type": "Bug",
+                "milestone": "v1", "fields": {"fixVersions": [{"name": "v2"}]}}),
+            "refused: fields.fixVersions and milestone both set the fix version",
+        ),
+        (
+            json!({"action": "create", "project": "ABC", "title": "t",
+                "fields": {"priority": {"name": "High"}}}),
+            "refused: tickets create with fields needs type: acli creates a work item",
+        ),
+    ] {
+        let answer = mcp.call("tickets", args);
+        assert!(answer.error, "{}", answer.text);
+        assert!(answer.text.contains(why), "{}", answer.text);
+    }
+    assert!(
+        words(user.acli_received())
+            .iter()
+            .all(|call| call == "jira auth status"),
+        "{:?}",
+        user.acli_received()
+    );
+
+    // GitHub's issues have no such fields.
+    let user = self::user();
+    on_github(&user);
+    many_issues(&user);
+    let (_, mcp) = root_in(&user, None);
+    let answer = mcp.call(
+        "tickets",
+        json!({"action": "create", "title": "t", "fields": {"priority": {"name": "High"}}}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    assert!(
+        answer
+            .text
+            .contains("refused: tickets create on GitHub takes no fields: they are Jira's"),
+        "{}",
+        answer.text
+    );
+}
+
+#[test]
+fn a_types_required_fields_are_said() {
+    let user = user();
+    on_jira(&user);
+    jira_requiring_fields(&user);
+    let (_, mcp) = root_in(&user, None);
+
+    let said = read(
+        &user,
+        mcp.call("tickets", json!({"action": "types", "project": "ABC"})),
+    );
+
+    // `fields` lists a type's fields with their ids (#1065); a creation refused for one says it
+    // too, and how to give it.
+    assert!(said.contains("tickets fields"), "{said}");
+    assert!(
+        !said.contains("acli lists no type's required fields"),
+        "{said}"
+    );
+    assert!(said.contains("customfield_"), "{said}");
+}
+
 #[test]
 fn create_assigns_a_jira_work_item_to_the_user() {
     let (done, asked) = jira_written(
@@ -2190,7 +2364,7 @@ fn tickets_people_lists_the_assignable_users() {
         lines,
         [
             "- Ben Sample (557058:bbbb-0002)",
-            "- Anne Example (anne@example.org)"
+            "- Anne Example (anne@example.org), account id 557058:aaaa-0001"
         ],
         "{listed}"
     );
@@ -2199,7 +2373,11 @@ fn tickets_people_lists_the_assignable_users() {
         mcp.call("tickets", json!({"action": "people", "query": "anne"})),
     );
     let lines: Vec<&str> = narrowed.lines().filter(|l| l.starts_with("- ")).collect();
-    assert_eq!(lines, ["- Anne Example (anne@example.org)"], "{narrowed}");
+    assert_eq!(
+        lines,
+        ["- Anne Example (anne@example.org), account id 557058:aaaa-0001"],
+        "{narrowed}"
+    );
     let search = words(user.acli_received())
         .into_iter()
         .find(|call| call.starts_with("jira workitem search"))
@@ -2214,6 +2392,56 @@ fn tickets_people_lists_the_assignable_users() {
     let listed = read(&user, mcp.call("tickets", json!({"action": "people"})));
     let lines: Vec<&str> = listed.lines().filter(|l| l.starts_with("- ")).collect();
     assert_eq!(lines, ["- Ana Example (ana)", "- bob"], "{listed}");
+}
+
+#[test]
+fn the_tickets_tool_says_how_to_mention_on_jira() {
+    let user = user();
+    on_jira(&user);
+    let (_, mcp) = root_in(&user, None);
+    let tools = mcp.tools();
+    let tickets = tools.iter().find(|tool| tool["name"] == "tickets").unwrap();
+    let field = |name: &str| {
+        tickets["inputSchema"]["properties"][name]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // Where the agent reads what a text may hold: the Jira form, that a bare @Name does not
+    // notify, where the ids are, and GitHub's own form.
+    let body = field("body");
+    assert!(
+        body.contains("[@Display Name](mention:<accountId>)"),
+        "{body}"
+    );
+    assert!(body.contains("people"), "{body}");
+    assert!(body.contains("@Name"), "{body}");
+    assert!(body.contains("@login"), "{body}");
+    let query = field("query");
+    assert!(query.contains("account id"), "{query}");
+    // The tool's own description stays short: the details are the fields'.
+    let description = tickets["description"].as_str().unwrap();
+    assert!(description.len() < 1_000, "{}", description.len());
+}
+
+#[test]
+fn people_gives_the_account_id_for_a_mention() {
+    let user = user();
+    on_jira(&user);
+    jira_with_people(&user);
+    let (_, mcp) = root_in(&user, None);
+    let listed = read(&user, mcp.call("tickets", json!({"action": "people"})));
+    // Anne is named by her e-mail for an assignee: her account id is said beside it.
+    assert!(
+        listed.contains("- Anne Example (anne@example.org), account id 557058:aaaa-0001"),
+        "{listed}"
+    );
+    // Ben has no e-mail: his account id is already how he is named.
+    assert!(
+        listed.contains("- Ben Sample (557058:bbbb-0002)\n"),
+        "{listed}"
+    );
+    assert!(listed.contains("mention:<accountId>"), "{listed}");
 }
 
 /// GitHub's `acme/app`: Ana Example (whose name `gh` says on the issue she wrote) and Bob can be
@@ -2768,34 +2996,6 @@ fn the_sprints_of_the_project_s_board_are_listed() {
         mcp.call("tickets", json!({"action": "sprints", "project": "ABC"})),
     );
     assert!(none.contains("does not support sprints"), "{none}");
-}
-
-#[test]
-fn changing_the_parent_of_an_existing_item_is_refused_saying_why() {
-    let user = user();
-    on_jira(&user);
-    jira_planned(&user);
-    let (_, mcp) = root_in(&user, None);
-
-    let refused = mcp.call(
-        "tickets",
-        json!({"action": "edit", "ticket": "ABC-1", "parent": "ABC-10"}),
-    );
-
-    assert!(refused.error, "{}", refused.text);
-    assert!(
-        refused.text.contains("acli's workitem edit has no parent"),
-        "{}",
-        refused.text
-    );
-    assert!(refused.text.contains("Jira's REST API"), "{}", refused.text);
-    assert!(
-        refused.text.contains("nothing was written"),
-        "{}",
-        refused.text
-    );
-    assert!(no_request(&user));
-    assert!(user.acli_received().is_empty());
 }
 
 #[test]
@@ -4692,7 +4892,7 @@ fn workspace_remove_on_a_workspace_with_an_unpushed_commit_names_it_and_is_refus
     assert!(!folder.exists());
 }
 
-/// This user with a `git` first in its `PATH` that, before the `look`th `git status` of the
+/// This user with a daemon's `git` that, before the `look`th `git status` of the
 /// workspace `login`, writes an uncommitted file in it: work that appears while a removal is
 /// under way. Everything else is the real `git`.
 fn with_work_appearing_before_the_look(user: User, look: u32) -> User {
@@ -4718,8 +4918,8 @@ fn with_work_appearing_before_the_look(user: User, look: u32) -> User {
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    user.with_env("PATH", &path)
+    // The daemon's own git is the one found at its start, not the `PATH`'s first.
+    user.with_env("FLOTTILLE_TEST_GIT", program.to_str().unwrap())
 }
 
 #[test]
@@ -5269,7 +5469,11 @@ fn show_says_posted_by_an_agent_from_the_record() {
         ),
     );
     assert!(ticket.contains("kris (posted by an agent)"), "{ticket}");
-    assert!(ticket.contains("- kris: Fixed on app/login"), "{ticket}");
+    // Every comment shows its id (#934), the agent's or not: the record is what tells them apart.
+    assert!(
+        ticket.contains("- kris [comment issuecomment-502]: Fixed on app/login"),
+        "{ticket}"
+    );
 }
 
 #[test]
@@ -5739,6 +5943,12 @@ fn comment_of(id: Option<&str>) -> (String, Option<String>) {
     ("comment".to_owned(), id.map(str::to_owned))
 }
 
+/// A closing, a reopening or a merge the agent's tool made, recorded for the rounds to say whose
+/// it was (`#1625`); it holds no comment id.
+fn change_of() -> (String, Option<String>) {
+    ("change".to_owned(), None)
+}
+
 #[test]
 fn every_post_of_an_agent_on_github_is_recorded_with_the_id_gh_answers() {
     let user = user();
@@ -5804,9 +6014,12 @@ fn a_comment_that_closes_or_reopens_is_recorded_by_its_text_as_gh_and_bkt_give_n
         json!({"action": "close", "number": 12, "comment": "Superseded by #20"}),
     );
     judged_then_done(&user, answer, || words(user.gh_received()), "pr close");
-    assert_eq!(recorded(&user, "github", ".", "12"), [comment_of(None)]);
+    assert_eq!(
+        recorded(&user, "github", ".", "12"),
+        [change_of(), comment_of(None)]
+    );
     let posts = store(&user).posts("app", "github", ".", "12").unwrap();
-    assert!(posts[0].fingerprint.is_some());
+    assert!(posts[1].fingerprint.is_some());
 
     let user = self::user();
     on_bitbucket(&user);
@@ -5834,7 +6047,12 @@ fn a_comment_that_closes_or_reopens_is_recorded_by_its_text_as_gh_and_bkt_give_n
     }
     assert_eq!(
         recorded(&user, "bitbucket", ".", "3"),
-        [comment_of(None), body_of(None), comment_of(None)]
+        [
+            comment_of(None),
+            body_of(None),
+            change_of(),
+            comment_of(None)
+        ]
     );
 }
 

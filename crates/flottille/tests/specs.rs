@@ -4,7 +4,7 @@
 //! statuses, its lock, its mode and its tickets. Temporary XDG folders, throwaway projects, a Jira
 //! tracker that is declared and never read.
 
-mod common;
+use crate::common;
 
 use common::User;
 use common::mcp::Mcp;
@@ -942,7 +942,7 @@ fn an_unknown_extension_in_a_project_file_is_reported_in_extension_list() {
         errors,
         [
             "projects/app.toml: extensions.notes: unknown extension: the extensions are specs, review, \
-             connections"
+             autosubscriptions, connections"
         ]
     );
     assert_eq!(in_project(specs(&listed), "app")["error"], Value::Null);

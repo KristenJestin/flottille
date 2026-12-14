@@ -20,13 +20,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::actions::{ClaudeKind, Command, SkillWrite};
 use crate::claude::{Found, found_block};
-use crate::commands::{boxed, line_field, menu_of, perform_later, problem_line};
-use crate::shell::Shell;
+use crate::commands::{
+    boxed, boxed_short, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
+};
 
 /// How many entries of a folder the picker lists.
 const LISTED: usize = 200;
@@ -130,7 +131,7 @@ enum Writing {
 }
 
 pub struct SkillsSection {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
     /// The project's folder, as the page knows it.
     folder: String,
@@ -164,7 +165,7 @@ pub struct SkillsSection {
 }
 
 impl SkillsSection {
-    pub fn new(shell: WeakEntity<Shell>, project: String) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
         Self {
             shell,
             project,
@@ -624,27 +625,31 @@ impl SkillsSection {
             .find(|skill| skill.name == name)
             .and_then(|skill| skill.path.clone());
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("skill-removal", format!("Remove the skill {name}?"))
-            .sentence(match file {
-                Some(file) => {
-                    format!("Agents created from now on no longer see it. The file {file} stays.")
-                }
-                None => "Agents created from now on no longer see it, and its text is lost.".into(),
-            })
-            .action("Remove skill")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "skill-removal",
+            format!("Remove the skill {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(match file {
+            Some(file) => {
+                format!("Agents created from now on no longer see it. The file {file} stays.")
+            }
+            None => "Agents created from now on no longer see it, and its text is lost.".into(),
+        })
+        .action("Remove skill")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn modal(&mut self, cx: &mut Context<Self>) -> Modal {
@@ -654,12 +659,11 @@ impl SkillsSection {
             Some(name) => format!("Skill {name}"),
             None => "New skill".to_owned(),
         };
-        let modal = Modal::new("skill-modal", title)
+        let modal = crate::dialogs::modal("skill-modal", title, self.open, cx)
             .sentence(
                 "A text an agent reads when its task needs it. It sees the name and the line; it \
                  opens the skill with a tool.",
             )
-            .open(self.open)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
@@ -799,7 +803,7 @@ impl SkillsSection {
                 .child(SharedString::from(name.clone()))
                 .test_support()
                 .into_any_element(),
-            None => boxed("skill-name", Input::new(&fields.name), cx).into_any_element(),
+            None => boxed_short("skill-name", Input::new(&fields.name), cx).into_any_element(),
         };
         // The sentence is long: it has the dialog's width under the name, and its box eases to
         // the height its lines need.
@@ -816,41 +820,52 @@ impl SkillsSection {
                 )),
         );
         modal
-            .child(Field::new("skill-name-field", "Name", name))
-            .child(Field::new("skill-description", "Read it when", description))
-            .child(Field::new("skill-kind-field", "What it is", kind))
-            // The text and the path with its picker fold into each other with the choice.
             .child(
-                presence(
-                    "skill-path-block",
-                    !self.as_text,
-                    Field::new(
-                        "skill-file",
-                        "File",
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(space::SM)
-                            .child(boxed("skill-path-field", Input::new(&fields.path), cx))
-                            .child(picker),
-                    ),
-                )
-                .gap(space::LG),
+                            .gap(space::LG)
+                            .child(Field::new("skill-name-field", "Name", name))
+                            .child(Field::new("skill-description", "Read it when", description))
+                            .child(Field::new("skill-kind-field", "What it is", kind)),
+                    )
+                    // The text and the path with its picker fold into each other with the choice.
+                    .child(
+                        presence(
+                            "skill-path-block",
+                            !self.as_text,
+                            Field::new(
+                                "skill-file",
+                                "File",
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(space::SM)
+                                    .child(boxed("skill-path-field", Input::new(&fields.path), cx))
+                                    .child(picker),
+                            ),
+                        )
+                        .space(space::LG),
+                    )
+                    .child(
+                        presence(
+                            "skill-text-block",
+                            self.as_text,
+                            Field::new("skill-text-field", "Text", text),
+                        )
+                        .space(space::LG),
+                    )
+                    .child(problem_line(
+                        "skill-error",
+                        self.form_error.clone(),
+                        space::LG,
+                        cx,
+                    )),
             )
-            .child(
-                presence(
-                    "skill-text-block",
-                    self.as_text,
-                    Field::new("skill-text-field", "Text", text),
-                )
-                .gap(space::LG),
-            )
-            .child(problem_line(
-                "skill-error",
-                self.form_error.clone(),
-                space::LG,
-                cx,
-            ))
             .action(
                 Button::primary(
                     "save-skill",
@@ -912,26 +927,32 @@ impl Render for SkillsSection {
                     .leading(Icon::Plus)
                     .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
             )
-            .child(presence("skill-list-block", count > 0, list).gap(space::MD))
-            .child(
-                presence(
-                    "no-skills-block",
-                    empty,
-                    EmptyLine::new(
-                        "no-skills",
-                        Icon::File,
-                        "No skill yet: add a file of the project, or a text, that your agents \
-                         read when their task needs it.",
-                    ),
-                )
-                .gap(space::MD),
-            )
-            .child(found)
-            .child(problem_line(
-                "skills-problem",
-                self.problem.clone(),
+            .child(section_blocks(
+                "skills-blocks",
+                count > 0 || empty || !self.found_rows.is_empty() || self.problem.is_some(),
                 space::MD,
-                cx,
+                stack(space::MD)
+                    .child(presence("skill-list-block", count > 0, list).space(space::MD))
+                    .child(
+                        presence(
+                            "no-skills-block",
+                            empty,
+                            EmptyLine::new(
+                                "no-skills",
+                                Icon::File,
+                                "No skill yet: add a file of the project, or a text, that your \
+                                 agents read when their task needs it.",
+                            ),
+                        )
+                        .space(space::MD),
+                    )
+                    .child(found)
+                    .child(problem_line(
+                        "skills-problem",
+                        self.problem.clone(),
+                        space::MD,
+                        cx,
+                    )),
             ));
         div()
             .text_color(p.text)

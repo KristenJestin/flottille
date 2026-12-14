@@ -6,7 +6,7 @@
 //! their MCP server, on throwaway repositories and temporary XDG folders; a fake of each
 //! escalating program stands first on the runs' `PATH`.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -754,6 +754,42 @@ fn an_agent_marking_a_task_a_check_or_read_only_is_base() {
 }
 
 #[test]
+fn a_task_s_down_is_kept_by_an_edit_and_dropped_with_its_ready() {
+    let user = user();
+    project(&user);
+    let path = user.project_file("app");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(
+        "\n[tasks.web]\nline = \"npm run dev\"\nserve = true\nready = { line = \"up\" }\n\
+         down = { line = \"crashed\" }\n",
+    );
+    std::fs::write(&path, text).unwrap();
+
+    let shown = user
+        .call("task.show", json!({"project": "app", "name": "web"}))
+        .unwrap();
+    let edited = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "web", "line": "npm run serve"}),
+        )
+        .unwrap();
+    let kept = file(&user);
+    let dropped = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "web", "ready": null}),
+        )
+        .unwrap();
+
+    assert_eq!(shown["down"], json!({"line": "crashed"}));
+    assert_eq!(edited["down"], json!({"line": "crashed"}));
+    assert!(kept.contains(r#"down = { line = "crashed" }"#), "{kept}");
+    assert_eq!(dropped["down"], Value::Null);
+    assert!(!file(&user).contains("down ="), "{}", file(&user));
+}
+
+#[test]
 fn a_task_s_ready_and_url_are_read_and_written_by_the_user_and_the_agent() {
     let user = user();
     project(&user);
@@ -826,6 +862,99 @@ fn a_task_s_ready_and_url_are_read_and_written_by_the_user_and_the_agent() {
     approve(&user, number);
     assert!(
         file(&user).contains(r#"ready = { url = "{url}/health" }"#),
+        "{}",
+        file(&user)
+    );
+}
+
+#[test]
+fn task_add_and_task_edit_set_and_clear_a_task_s_down() {
+    let user = user();
+    project(&user);
+
+    let added = user
+        .call(
+            "task.add",
+            json!({"project": "app", "name": "web", "line": "npm run dev", "serve": true,
+                "ready": {"line": "up"}, "down": {"line": "crashed"}}),
+        )
+        .unwrap();
+    let alone = user
+        .call(
+            "task.add",
+            json!({"project": "app", "name": "api", "line": "npm run api",
+                "down": {"line": "crashed"}}),
+        )
+        .unwrap_err();
+    let edited = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "web", "down": {"line": "Waiting for file changes"}}),
+        )
+        .unwrap();
+    let written = file(&user);
+    // The window sends "" for none, since its link drops a null.
+    let emptied = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "web", "down": ""}),
+        )
+        .unwrap();
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "web", "down": {"line": "crashed"}}),
+    )
+    .unwrap();
+    let nulled = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "web", "down": null}),
+        )
+        .unwrap();
+
+    assert_eq!(added["down"], json!({"line": "crashed"}));
+    assert!(
+        alone.1.contains("only a task that says when it is ready"),
+        "{alone:?}"
+    );
+    assert_eq!(edited["down"], json!({"line": "Waiting for file changes"}));
+    assert!(
+        written.contains(r#"down = { line = "Waiting for file changes" }"#),
+        "{written}"
+    );
+    assert_eq!(emptied["down"], Value::Null);
+    assert_eq!(nulled["down"], Value::Null);
+    assert!(!file(&user).contains("down ="), "{}", file(&user));
+    assert_eq!(nulled["ready"], json!({"line": "up"}), "its ready stays");
+}
+
+#[test]
+fn the_tasks_tool_sets_and_clears_a_task_s_down() {
+    let user = user();
+    project(&user);
+    let (_, mcp) = root(&user);
+
+    let number = held(mcp.call(
+        "tasks",
+        json!({"action": "add", "name": "web", "line": "./say.sh", "serve": true,
+            "ready": {"line": "up"}, "down": {"line": "crashed"}}),
+    ));
+    let says = request(&user, number)["says"].to_string();
+    approve(&user, number);
+    let added = file(&user);
+    let shown = done(mcp.call("tasks", json!({"action": "show", "name": "web"})));
+    let number = held(mcp.call(
+        "tasks",
+        json!({"action": "edit", "name": "web", "down": null}),
+    ));
+    approve(&user, number);
+
+    assert!(says.contains("down once a line says “crashed”"), "{says}");
+    assert!(added.contains(r#"down = { line = "crashed" }"#), "{added}");
+    assert!(shown.contains("down once a line says “crashed”"), "{shown}");
+    assert!(!file(&user).contains("down ="), "{}", file(&user));
+    assert!(
+        file(&user).contains(r#"ready = { line = "up" }"#),
         "{}",
         file(&user)
     );
@@ -938,5 +1067,66 @@ fn moving_a_task_judges_its_ready_and_url_commands_again() {
     assert!(
         reasons.contains("the line it sets, sudo cat /etc/x"),
         "{reasons}"
+    );
+}
+
+/// The machine's services a task can need.
+fn services(user: &User, names: &[&str]) {
+    for name in names {
+        user.call("service.add", json!({"name": name, "line": "true"}))
+            .unwrap();
+    }
+}
+
+#[test]
+fn an_edit_of_a_task_s_needs_changes_them() {
+    let user = user();
+    project(&user);
+    services(&user, &["db"]);
+    let (_, mcp) = root(&user);
+    let number = held(mcp.call(
+        "tasks",
+        json!({"action": "add", "name": "test", "line": "./say.sh"}),
+    ));
+    approve(&user, number);
+
+    let number = held(mcp.call(
+        "tasks",
+        json!({"action": "edit", "name": "test", "needs": ["db"]}),
+    ));
+    let says = request(&user, number)["says"].to_string();
+    let delivered = approve(&user, number);
+
+    assert!(says.contains("needs the services db"), "{says}");
+    assert!(file(&user).contains(r#"needs = ["db"]"#), "{}", file(&user));
+    assert!(
+        delivered.body.contains("needs the services db"),
+        "{}",
+        delivered.body
+    );
+}
+
+#[test]
+fn an_add_with_needs_writes_them() {
+    let user = user();
+    project(&user);
+    services(&user, &["db", "cache"]);
+    let (_, mcp) = root(&user);
+
+    let number = held(mcp.call(
+        "tasks",
+        json!({"action": "add", "name": "test", "line": "./say.sh", "needs": ["db", "cache"]}),
+    ));
+    let delivered = approve(&user, number);
+
+    assert!(
+        file(&user).contains(r#"needs = ["db", "cache"]"#),
+        "{}",
+        file(&user)
+    );
+    assert!(
+        delivered.body.contains("needs the services db, cache"),
+        "{}",
+        delivered.body
     );
 }

@@ -3,7 +3,10 @@
 // Each test file uses its own part of it.
 #![allow(dead_code)]
 
+pub mod claude_drops;
+pub mod desktop;
 pub mod mcp;
+pub mod status_pages;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -83,6 +86,14 @@ const SIGN_INS: [&str; 7] = [
     "OPENAI_API_KEY",
 ];
 
+/// The marker `User::with_clean_environment` sets: the commands of this user start from an empty
+/// environment.
+const CLEAN_ENVIRONMENT: &str = "FLOTTILLE_TEST_CLEAN_ENVIRONMENT";
+
+/// The marker `User::with_stack_limit` sets: the bytes of stack the commands of this user, and so
+/// the daemon they start, are limited to, as `ulimit -s` limits them.
+const STACK_LIMIT: &str = "FLOTTILLE_TEST_STACK_LIMIT";
+
 /// The file `User::new` writes in the daemon's configuration folder, which no test's own folder
 /// listing counts (`names_in`).
 const HARNESS_FILE: &str = "tool-results.toml";
@@ -91,13 +102,17 @@ const HARNESS_FILE: &str = "tool-results.toml";
 /// user's own keyring (`docs/vault.md`).
 const KEYRING_FILE: &str = "keyring.toml";
 
+/// And this one: the daemon never checks for an update on its own (`docs/releases.md`,
+/// "Updating"), so that no test reaches the network; `with_update_check` lets it.
+const UPDATES_FILE: &str = "updates.toml";
+
 /// The names in a folder, without the file the harness itself wrote there: what a test asks is
 /// what the daemon left, not what `User::new` put.
 pub fn names_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name != HARNESS_FILE && name != KEYRING_FILE)
+        .filter(|name| ![HARNESS_FILE, KEYRING_FILE, UPDATES_FILE].contains(&name.as_str()))
         .collect();
     names.sort();
     names
@@ -163,6 +178,10 @@ impl std::ops::DerefMut for Spawned {
 /// A throwaway user: its own home and XDG folders, and the daemon it starts, stopped on drop.
 pub struct User {
     dir: TempDir,
+    /// The runtime folder, `runtime` in `dir` by a symbolic link. A real one's parent is a
+    /// folder nothing writes into (`/run/user`), and what the daemon runs may create nothing
+    /// there (`docs/vault.md`, "The runtime folder"): `dir` is where the tests' programs write.
+    _runtime: TempDir,
     /// More variables for every command, and so for the daemon the first one starts.
     env: Vec<(String, String)>,
     /// True once the user is dropped, its daemon stopped and its folder about to go: a client the
@@ -181,15 +200,33 @@ impl User {
             .prefix("flottille-test")
             .tempdir()
             .unwrap();
-        for sub in ["home", "runtime", "state", "config", "data"] {
+        for sub in ["home", "state", "config", "data", "sign-in-bin"] {
             std::fs::DirBuilder::new()
                 .mode(0o700)
                 .create(dir.path().join(sub))
                 .unwrap();
         }
+        let runtime = tempfile::Builder::new()
+            .prefix("flottille-runtime")
+            .tempdir()
+            .unwrap();
+        std::os::unix::fs::symlink(runtime.path(), dir.path().join("runtime")).unwrap();
+        // The programs a sign-in runs are looked for there alone (`docs/agents.md`, "Signing in"):
+        // a program the machine has installed is never run, and a test puts its fakes there.
+        let programs = dir.path().join("sign-in-bin").display().to_string();
         let mut user = User {
             dir,
-            env: Vec::new(),
+            _runtime: runtime,
+            // agent-browser's browser runs in a network of its own, which passt's `pasta` gives a
+            // way out (`docs/vault.md`, "The browser's network"): a test's stands on `true`, which
+            // gives none, so that no test needs passt. A test of the real one names `pasta`.
+            env: vec![
+                ("FLOTTILLE_TEST_PROGRAMS".to_owned(), programs),
+                (
+                    "FLOTTILLE_TEST_PASTA".to_owned(),
+                    program("true").display().to_string(),
+                ),
+            ],
             closed: Arc::new(Mutex::new(false)),
             reaper: None,
         };
@@ -221,6 +258,7 @@ impl User {
             .unwrap();
         std::fs::write(file.join(HARNESS_FILE), "limit = \"off\"\n").unwrap();
         std::fs::write(file.join(KEYRING_FILE), "backend = \"memory\"\n").unwrap();
+        std::fs::write(file.join(UPDATES_FILE), "check = \"never\"\n").unwrap();
         user
     }
 
@@ -231,10 +269,30 @@ impl User {
         self
     }
 
+    /// This user's daemon checks for updates as it does for everyone (at its start, then every 6
+    /// hours): every other test's daemon never does.
+    pub fn with_update_check(self) -> User {
+        std::fs::remove_file(self.dir.path().join("config/flottille").join(UPDATES_FILE)).unwrap();
+        self
+    }
+
     /// A variable for every command of this user, and so for its daemon.
     pub fn with_env(mut self, name: &str, value: &str) -> User {
         self.env.push((name.to_owned(), value.to_owned()));
         self
+    }
+
+    /// This user's daemon, and every command it starts, has the harness's environment alone: none
+    /// of the developer's (forge tokens, compositor sockets, sign-ins), only their `PATH`. A run
+    /// in Full inherits the daemon's environment as it is (`docs/tools.md`).
+    pub fn with_clean_environment(self) -> User {
+        self.with_env(CLEAN_ENVIRONMENT, "1")
+    }
+
+    /// This user's daemon, and every command it starts, has a stack limited to `bytes`, as on a
+    /// machine whose `ulimit -s` says so, whatever the limit of the machine the test runs on.
+    pub fn with_stack_limit(self, bytes: u64) -> User {
+        self.with_env(STACK_LIMIT, &bytes.to_string())
     }
 
     /// This user's daemon keeps the items of its projects up to date (`docs/items.md`): every
@@ -252,6 +310,66 @@ impl User {
         let dir = user.path("fake");
         user.with_env("FLOTTILLE_AGENT_COMMAND", fake.to_str().unwrap())
             .with_env("FLOTTILLE_FAKE_AGENT_DIR", dir.to_str().unwrap())
+    }
+
+    /// This user with the fake MCP server (`fake_mcp`) as `playwright-mcp` in its folder `bin`,
+    /// first in its `PATH`: the one program a browser connection's command may name, by its name
+    /// or by the path of the file the daemon's `PATH` finds. Run so, with none of its own
+    /// options (Flottille refuses them), it reads the script `<connection>-script.json` of this
+    /// user's folder and logs to `<connection>-log.jsonl` there, by the name of the connection's
+    /// folder it runs in.
+    pub fn with_fake_playwright(self, fake_mcp: &Path) -> User {
+        let dir = self.path("").display().to_string();
+        // The fake plays the live view's helper too (#1734), as no release build lets it.
+        self.with_playwright(fake_mcp)
+            .with_env("FLOTTILLE_FAKE_MCP_DIR", &dir)
+            .with_env(
+                "FLOTTILLE_TEST_LIVE_HELPER",
+                &fake_mcp.display().to_string(),
+            )
+    }
+
+    /// This user with the fake MCP server (`fake_mcp`) as `agent-browser` in its folder `bin`,
+    /// first in its `PATH`: the one program an agent-browser connection's command may name, by its
+    /// name or by the path of the file the daemon's `PATH` finds.
+    pub fn with_fake_agent_browser(self, fake_mcp: &Path) -> User {
+        self.with_agent_browser(fake_mcp)
+    }
+
+    /// This user with `program` as `agent-browser` in its folder `bin`, first in its `PATH`.
+    pub fn with_agent_browser(self, program: &Path) -> User {
+        std::fs::create_dir_all(self.path("bin")).unwrap();
+        std::os::unix::fs::symlink(program, self.path("bin/agent-browser")).unwrap();
+        let path = format!(
+            "{}:{}",
+            self.path("bin").display(),
+            self.env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == "PATH")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+        );
+        self.with_env("PATH", &path)
+    }
+
+    /// This user with `program` as `playwright-mcp` in its folder `bin`, first in its `PATH`, as
+    /// an install puts the program on the `PATH` a user's daemon starts with: the connection
+    /// names it `playwright-mcp`, which is the one name the daemon's `PATH` finds there.
+    pub fn with_playwright(self, program: &Path) -> User {
+        std::fs::create_dir_all(self.path("bin")).unwrap();
+        std::os::unix::fs::symlink(program, self.path("bin/playwright-mcp")).unwrap();
+        let path = format!(
+            "{}:{}",
+            self.path("bin").display(),
+            self.env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == "PATH")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+        );
+        self.with_env("PATH", &path)
     }
 
     /// A user with three providers, Claude, OpenCode and Codex, the first two enabled, each
@@ -402,6 +520,49 @@ impl User {
             .with_env("FLOTTILLE_FAKE_CLAUDE_DIR", dir.to_str().unwrap())
     }
 
+    /// The programs this user's daemon signs in with (#1185, `docs/agents.md`, "Signing in"): the
+    /// fakes named (`gh`, `glab`, `acli`, `bkt`, `claude`, `codex`), each a link in `programs`
+    /// with a folder of its own, `sign-in-<name>`. No other program is found there, whatever the
+    /// machine has installed.
+    pub fn with_sign_in_programs(self, names: &[&str]) -> User {
+        let mut user = self;
+        for name in names {
+            let fake = match *name {
+                "gh" | "glab" => fake_gh(),
+                "acli" => fake_acli(),
+                "bkt" => fake_bkt(),
+                "claude" => fake_claude(),
+                "codex" => fake_codex(),
+                other => panic!("no fake {other}"),
+            };
+            std::os::unix::fs::symlink(fake, user.path("sign-in-bin").join(name)).unwrap();
+            let dir = user.path(&format!("sign-in-{name}"));
+            std::fs::create_dir(&dir).unwrap();
+            let variable = format!("FLOTTILLE_FAKE_{}_DIR", name.to_uppercase());
+            user = user.with_env(&variable, dir.to_str().unwrap());
+        }
+        user
+    }
+
+    /// The script of the fake `name` a sign-in runs.
+    pub fn sign_in_script(&self, name: &str, script: Value) {
+        std::fs::write(
+            self.path(&format!("sign-in-{name}/script.json")),
+            script.to_string(),
+        )
+        .unwrap();
+    }
+
+    /// What the fake `name` did of its sign-in, the first first (`sign_in.rs` of the fake `gh`).
+    pub fn sign_in_record(&self, name: &str) -> Vec<Value> {
+        records(&self.path(&format!("sign-in-{name}/sign-in.jsonl")))
+    }
+
+    /// The user finishes the sign-in of the fake `name` in their browser.
+    pub fn approve_sign_in(&self, name: &str) {
+        std::fs::write(self.path(&format!("sign-in-{name}/approve")), "").unwrap();
+    }
+
     /// The fake `claude`'s script.
     pub fn claude_script(&self, script: Value) {
         std::fs::write(self.path("claude/script.json"), script.to_string()).unwrap();
@@ -442,6 +603,25 @@ impl User {
         let dir = user.path("codex");
         user.with_env("PATH", &path)
             .with_env("FLOTTILLE_FAKE_CODEX_DIR", dir.to_str().unwrap())
+    }
+
+    /// This user's `codex` says `--version` is `version`, and is the fake `codex` otherwise: a
+    /// Codex of a version other than the one Flottille was checked against, which the user allows
+    /// (`allow_unqualified_version`), so that its version is a warning and not a refusal.
+    pub fn codex_of_version(&self, version: &str) {
+        let bin = self.path("bin/codex");
+        std::fs::remove_file(&bin).unwrap();
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli {version}'; exit 0; }}\n\
+                 exec '{}' \"$@\"\n",
+                fake_codex().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
     }
 
     /// The fake `codex`'s script.
@@ -583,6 +763,24 @@ impl User {
             .unwrap_or_default()
     }
 
+    /// This user with the fake `cargo` (`crates/flottille-fake-cargo`) first in its `PATH`: it
+    /// prints recorded outputs and runs nothing.
+    pub fn with_fake_cargo(self) -> User {
+        std::fs::create_dir(self.path("cargo-bin")).unwrap();
+        std::os::unix::fs::symlink(fake_cargo(), self.path("cargo-bin/cargo")).unwrap();
+        let path = format!(
+            "{}:{}",
+            self.path("cargo-bin").display(),
+            self.env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == "PATH")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+        );
+        self.with_env("PATH", &path)
+    }
+
     /// This user with the fake `bkt` (`crates/flottille-fake-bkt`) first in its `PATH`, its folder
     /// `bkt`: no test ever calls Bitbucket nor uses anyone's sign-in.
     pub fn with_fake_bkt(self) -> User {
@@ -647,8 +845,10 @@ impl User {
             .iter()
             .map(|(alias, host)| format!("  {alias}) host={host} ;;\n"))
             .collect();
+        // Its own programs from the test's `PATH`: a push's is the system's folders alone.
         let script = format!(
             "#!/bin/sh\n\
+             PATH='{path}'\n\
              echo \"$*\" >> '{calls}'\n\
              if [ \"$1\" = -G ]; then\n\
              case \"$2\" in\n{cases}  *) echo \"ssh: Could not resolve hostname $2\" >&2; exit 255 ;;\n\
@@ -662,21 +862,41 @@ impl User {
              exec git \"${{service#git-}}\" '{remotes}'/\"$repository\"\n",
             calls = self.path("ssh-calls").display(),
             remotes = self.path("remotes").display(),
+            path = std::env::var("PATH").unwrap_or_default(),
         );
         let ssh = self.path("ssh-bin/ssh");
         std::fs::write(&ssh, script).unwrap();
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = self
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
         let path = format!(
             "{}:{}",
             self.path("ssh-bin").display(),
-            self.env
-                .iter()
-                .rev()
-                .find(|(name, _)| name == "PATH")
-                .map(|(_, value)| value.clone())
-                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+            self.programs_but_ssh(&path).display()
         );
         self.with_env("PATH", &path)
+    }
+
+    /// A folder of links to every program of `path` but `ssh`, the first of each name: the
+    /// daemon's git prefers an `ssh` owned by root to a fake one, and the machine's is.
+    pub fn programs_but_ssh(&self, path: &str) -> PathBuf {
+        let folder = self.path("programs");
+        std::fs::create_dir(&folder).unwrap();
+        for dir in std::env::split_paths(path) {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let link = folder.join(&name);
+                if name != "ssh" && std::fs::symlink_metadata(&link).is_err() {
+                    std::os::unix::fs::symlink(entry.path(), link).unwrap();
+                }
+            }
+        }
+        folder
     }
 
     /// The words of every call of the fake `ssh`, the first first.
@@ -730,6 +950,40 @@ impl User {
     /// instance, under the name it will answer to.
     pub fn command_through(&self, program: &Path, args: &[&str]) -> Command {
         command_for(program, self.dir.path(), &self.env, args)
+    }
+
+    /// Starts this user's daemon from a file of its own, then replaces that file while it runs,
+    /// as an update does: the daemon's `/proc/<pid>/exe` then names `… (deleted)`. Hard links in
+    /// the folder of the built binary, so nothing of its gigabyte is copied. The folder is kept as long as the
+    /// returned guard.
+    pub fn daemon_from_replaced_binary(&self) -> TempDir {
+        let built = Path::new(env!("CARGO_BIN_EXE_flottille"));
+        let folder = tempfile::Builder::new()
+            .prefix("flottille-replaced")
+            .tempdir_in(built.parent().unwrap())
+            .unwrap();
+        let installed = folder.path().join("flottille");
+        std::fs::hard_link(built, &installed).unwrap();
+        let output = self
+            .command_through(&installed, &["status"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // The file it runs from is gone, and a build is at its path: a link to the same file, as
+        // a rename of a link onto itself would change nothing.
+        std::fs::remove_file(&installed).unwrap();
+        std::fs::hard_link(built, &installed).unwrap();
+        let pid = std::fs::read_to_string(self.path("runtime/flottille/daemon.lock")).unwrap();
+        let running = std::fs::read_link(format!("/proc/{}/exe", pid.trim())).unwrap();
+        assert_eq!(
+            running,
+            PathBuf::from(format!("{} (deleted)", installed.display()))
+        );
+        folder
     }
 
     /// Connects to this user's daemon as a client that starts it when nobody listens (the
@@ -932,6 +1186,12 @@ fn command_of(dir: &Path, env: &[(String, String)], args: &[&str]) -> Command {
 
 fn command_for(program: &Path, dir: &Path, env: &[(String, String)], args: &[&str]) -> Command {
     let mut command = Command::new(program);
+    if env.iter().any(|(name, _)| name == CLEAN_ENVIRONMENT) {
+        command.env_clear();
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+    }
     command
         .args(args)
         .env("HOME", dir.join("home"))
@@ -941,12 +1201,43 @@ fn command_for(program: &Path, dir: &Path, env: &[(String, String)], args: &[&st
         .env("XDG_DATA_HOME", dir.join("data"))
         // Codex's machine settings are the test's own, not the machine's `/etc/codex`.
         .env("FLOTTILLE_CODEX_MACHINE_SETTINGS", dir.join("etc-codex"))
-        // No way to the machine's own session: its bus, its tmux server.
+        // No way to the machine's own session: its tmux server.
         .env("TMUX_TMPDIR", dir.join("runtime"))
+        // A session bus of the test's own, where a machine's is: the daemon keeps it from what
+        // it runs (`docs/vault.md`), not the harness.
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", dir.join("runtime/bus").display()),
+        )
+        // X11's sockets where the machine's are: the test's own folder, never `/tmp/.X11-unix`.
+        .env("FLOTTILLE_X11_SOCKETS", dir.join("x11"))
+        // No wait for the checks a pull request change may start, unless a test asks for it.
+        .env("FLOTTILLE_CHECKS_WAIT_MS", "0")
         // No round of the items unless a test asks for it (`with_fetcher`).
         .env("FLOTTILLE_TEST_NO_FETCH", "1")
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .env_remove("TMUX");
+        // Never GitHub's releases: nothing listens there. A test of the update serves its own
+        // (`with_env("FLOTTILLE_RELEASES", ..)`).
+        .env("FLOTTILLE_RELEASES", "http://127.0.0.1:9/repos/none")
+        .env_remove("TMUX")
+        // Never the machine's SSH agent: a test that lends one sets its own (`with_env`).
+        .env_remove("SSH_AUTH_SOCK")
+        // The account's home, which `ssh` reads `~` as: the test's, never the machine's
+        // `~/.ssh` (a test of another sets its own).
+        .env("FLOTTILLE_TEST_ACCOUNT_HOME", dir.join("home"));
+    // No display of the machine's: a test that wants one gives its own.
+    for name in ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"] {
+        command.env_remove(name);
+    }
+    // No sound server of the machine's: the daemon rings what needs the user, and a test never
+    // plays a sound on the machine (`desktop::with_fake_audio` records them instead).
+    for name in [
+        "PULSE_SERVER",
+        "PULSE_RUNTIME_PATH",
+        "PULSE_COOKIE",
+        "PULSE_SINK",
+    ] {
+        command.env_remove(name);
+    }
     // No sign-in of the machine: a provider is signed in only where a test says so, and the
     // daemon picks no Auto judge on the strength of the developer's own.
     for name in SIGN_INS {
@@ -955,9 +1246,33 @@ fn command_for(program: &Path, dir: &Path, env: &[(String, String)], args: &[&st
     command
         .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null());
-    // The daemon runs git: never with the machine's settings.
+    if let Some((_, bytes)) = env.iter().find(|(name, _)| name == STACK_LIMIT) {
+        let bytes: libc::rlim_t = bytes.parse().unwrap();
+        // SAFETY: the closure runs in the forked child before `exec`, and calls only `getrlimit`
+        // and `setrlimit`, which are async-signal-safe: it allocates nothing and takes no lock.
+        unsafe {
+            command.pre_exec(move || {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_STACK, &mut limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = bytes.min(limit.rlim_max);
+                if libc::setrlimit(libc::RLIMIT_STACK, &limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    // The daemon runs git: never with the machine's settings, unless a test gives its own
+    // (`with_env`).
     for (name, value) in GIT_ENV {
-        command.env(name, value);
+        if !env.iter().any(|(given, _)| given == name) {
+            command.env(name, value);
+        }
     }
     command
 }
@@ -1078,6 +1393,17 @@ pub fn fake_server() -> PathBuf {
     path
 }
 
+/// The fake `cargo`'s binary, built beside Flottille's as the fake agent is.
+pub fn fake_cargo() -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-cargo");
+    assert!(
+        path.exists(),
+        "{} is missing: run the tests from the workspace's root, or `cargo build -p flottille-fake-cargo` first",
+        path.display()
+    );
+    path
+}
+
 /// The fake `bkt`'s binary, built beside Flottille's as the fake agent is.
 pub fn fake_bkt() -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-bkt");
@@ -1180,4 +1506,91 @@ pub fn bkt_pipeline(result: &str, seconds: u64) -> Value {
     }
     json!({"build_number": 1, "state": {"name": "COMPLETED", "result": {"name": result}},
         "target": {"ref": {"name": "main"}}, "created_on": stamp(0), "completed_on": stamp(seconds)})
+}
+
+/// The ABI of the kernel's Landlock, 0 where it has none.
+pub fn landlock_abi() -> i64 {
+    // SAFETY: with a null attribute and the version flag, the call only returns a number.
+    unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u8>(),
+            0usize,
+            1u32,
+        )
+    }
+    .max(0)
+}
+
+/// Whether the kernel gives this user a user namespace in which it may mount: what the private
+/// mount namespace of a confined command needs (`mounts.rs`). A distribution may refuse either
+/// (Ubuntu's AppArmor lets the namespace be made, then refuses its mounts).
+pub fn user_namespaces() -> bool {
+    const PROBE: &str = "import ctypes, os, sys\n\
+        libc = ctypes.CDLL(None, use_errno=True)\n\
+        uid, gid = os.getuid(), os.getgid()\n\
+        if libc.unshare(0x10000000 | 0x00020000) != 0: sys.exit(1)\n\
+        open('/proc/self/setgroups', 'w').write('deny')\n\
+        open('/proc/self/uid_map', 'w').write(f'{uid} {uid} 1')\n\
+        open('/proc/self/gid_map', 'w').write(f'{gid} {gid} 1')\n\
+        sys.exit(0 if libc.mount(b'tmpfs', b'/', b'tmpfs', 0, None) == 0 else 1)\n";
+    Command::new("python3")
+        .args(["-c", PROBE])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Whether the window knows the session `id`, a row of the sidebar or not: a session an agent
+/// launched has none, its launcher's Agents panel holding it (#1537).
+pub fn known(
+    shell: &gpui_kit::Entity<flottille_window::Shell>,
+    id: &str,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> bool {
+    shell.read_with(cx, |s, _| {
+        s.snapshot().session(id).is_some() || s.snapshot().elsewhere(id).is_some()
+    })
+}
+
+/// Opens the page of the session `id` of this machine, as a link of the window does (a
+/// notification, the bell): for a test of that page, of a session the sidebar has no row of.
+pub fn open_here(
+    shell: &gpui_kit::Entity<flottille_window::Shell>,
+    id: &str,
+    cx: &mut gpui_kit::VisualTestContext,
+) {
+    let id = id.to_owned();
+    shell.update_in(cx, |shell, window, cx| shell.open_here(id, window, cx));
+}
+
+/// The menu of the root's row in an open session's Agents panel, which that row offers while
+/// the session can end: it draws no button, its row opens it with a right click (#1536).
+fn rail_menu_root() -> gpui_kit::ElementId {
+    gpui_kit::ElementId::NamedChild(std::sync::Arc::new("rail-agent-menu".into()), "root".into())
+}
+
+/// Whether the root's row of the open session's Agents panel offers its menu.
+pub fn rail_menu_offered(cx: &mut gpui_kit::VisualTestContext) -> bool {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|window, _| window.try_find(rail_menu_root()).is_some())
+}
+
+/// Opens the menu of the root's row of the open session's Agents panel, with a right click on
+/// the row.
+pub fn open_rail_menu(cx: &mut gpui_kit::VisualTestContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let row = cx.update(|window, _| {
+        window
+            .find(rail_menu_root())
+            .path()
+            .iter()
+            .rev()
+            .find(|id| id.to_string().starts_with("rail-row-"))
+            .cloned()
+            .expect("the menu sits in its row")
+    });
+    cx.update(|window, cx| window.right_click(row, cx));
 }

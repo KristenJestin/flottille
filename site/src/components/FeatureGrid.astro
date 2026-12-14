@@ -1,0 +1,28 @@
+---
+import CellGrid from './ui/CellGrid.astro';
+import SectionHeader from './ui/SectionHeader.astro';
+import Section from './ui/Section.astro';
+import { content, type Locale } from '@/data/content';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = content[locale].foundations;
+---
+
+<Section id="foundations">
+  <SectionHeader eyebrow={copy.eyebrow} title={copy.title} lead={copy.lead} align="center" />
+
+  <CellGrid class="mt-14 sm:grid-cols-2 lg:grid-cols-3">
+    {
+      copy.items.map((item) => (
+        <article class="flex flex-col gap-2.5 bg-surface p-6 transition-colors hover:bg-surface-2" data-reveal>
+          <h3 class="text-body font-semibold tracking-tight">{item.title}</h3>
+          <p class="rich text-ui leading-relaxed text-muted-foreground" set:html={item.body} />
+        </article>
+      ))
+    }
+  </CellGrid>
+</Section>

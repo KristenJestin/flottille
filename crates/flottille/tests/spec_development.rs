@@ -5,7 +5,7 @@
 //! fake ACP agent, a fake `gh`, a throwaway repository whose fetch fails at once, temporary XDG
 //! folders; no test calls GitHub.
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 
@@ -561,4 +561,27 @@ fn a_failed_start_leaves_a_workspace_that_the_error_names_and_blocks_no_later_la
     std::fs::remove_file(user.path("config/flottille/providers.toml")).unwrap();
     let answer = develop(&user, spec);
     assert_eq!(answer["workspace"], format!("spec-{spec}-2"), "{answer}");
+}
+
+#[test]
+fn a_turn_of_a_spec_s_development_session_is_counted_as_session() {
+    let user = user();
+    let spec = ready_spec(&user);
+
+    let agent = develop(&user, spec)["agent"].as_str().unwrap().to_owned();
+
+    let rows = || {
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.agent == agent)
+            .collect::<Vec<_>>()
+    };
+    eventually("its first turn", || !rows().is_empty());
+    // Developing a spec is the task's work, not the spec's.
+    for row in rows() {
+        assert_eq!(row.purpose.as_deref(), Some("session"), "{row:?}");
+    }
 }

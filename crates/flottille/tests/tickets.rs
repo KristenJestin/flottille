@@ -3,7 +3,7 @@
 //! (`crates/flottille-fake-acli`) on the daemon's `PATH`, in throwaway repositories whose `origin`
 //! looks like GitHub's. No test ever calls GitHub or Jira.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 
@@ -932,33 +932,50 @@ fn an_agent_in_the_project_folder_has_no_ticket_read() {
 }
 
 #[test]
-fn an_agent_s_acli_always_asks_the_user_and_never_runs_before() {
+fn an_agent_s_acli_read_runs_and_its_write_asks_the_user() {
     let user = User::with_fake_agent().with_fake_acli();
     fixture(&user);
     jira(&user, json!({"ABC-1": work_item("ABC-1", "Jira")}));
     let mcp = agent_in(&user, Some("login"));
 
-    for line in [
-        "acli jira workitem view ABC-1 --json",
-        "acli jira workitem comment create --key ABC-1 --body hi",
-    ] {
-        let answer = mcp.call("run", json!({"line": line}));
-        assert!(
-            answer.text.starts_with("Waiting for the user's approval"),
-            "{line}: {}",
-            answer.text
-        );
-    }
+    // A read passes as a read: it runs at once.
+    let read = mcp.call(
+        "run",
+        json!({"line": "acli jira workitem view ABC-1 --json"}),
+    );
+    assert!(
+        !read.text.starts_with("Waiting for the user's approval"),
+        "{}",
+        read.text
+    );
+    assert!(
+        calls(user.acli_received()).contains(&"jira workitem view ABC-1 --json".to_owned()),
+        "the fake was not run for the read"
+    );
+
+    // A write waits for the user, and the fake is not run for it.
+    let before = calls(user.acli_received());
+    let write = mcp.call(
+        "run",
+        json!({"line": "acli jira workitem comment create --key ABC-1 --body hi"}),
+    );
+    assert!(
+        write.text.starts_with("Waiting for the user's approval"),
+        "{}",
+        write.text
+    );
+    assert_eq!(
+        calls(user.acli_received()),
+        before,
+        "the fake ran for the write"
+    );
     let requests = user.call("approval.list", json!({})).unwrap()["requests"]
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(requests.len(), 2);
-    for request in &requests {
-        assert_eq!(request["class"], "base", "{request}");
-        assert!(request.to_string().contains("acli"), "{request}");
-    }
-    assert!(user.acli_received().is_empty(), "the fake was never run");
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0]["class"], "judge", "{}", requests[0]);
+    assert!(requests[0].to_string().contains("acli"), "{}", requests[0]);
 }
 
 /// The issue `number` as `gh issue list` and `gh issue view` answer it, changed at `updated`.
@@ -1666,4 +1683,147 @@ fn a_work_item_of_another_project_answered_by_acli_is_left_out_and_counted() {
             found.text
         );
     }
+}
+
+/// A tool's error line whose token starts at the 287th of the 300 characters kept: a cut made
+/// first would keep `ghp_` and ten characters, too few to be known as a token.
+fn long_error() -> String {
+    format!(
+        "Error: {} ghp_fakefakefakefakefakefakefake0005 refused",
+        "a".repeat(278)
+    )
+}
+
+#[test]
+fn no_cli_error_line_holds_part_of_a_secret() {
+    let user = User::new().with_fake_gh().with_fake_acli();
+    fixture(&user);
+    track(&user, github_issues());
+    let read = |ticket: &str| {
+        user.call(
+            "project.ticket",
+            json!({"project": "app", "ticket": ticket}),
+        )
+    };
+    let check = |said: String| {
+        assert!(!said.contains("ghp_"), "{said}");
+        assert!(said.contains("[masked]"), "{said}");
+    };
+
+    user.gh_script(json!({"fail": {"acme/api": long_error()}}));
+    check(format!("{:?}", read("#5")));
+
+    track(&user, jira_abc());
+    user.acli_script(json!({"fail": {"ABC-123": long_error()}}));
+    check(format!("{:?}", read("ABC-123")));
+}
+
+/// A second workspace `second` of `app`, linked to ABC-123 at its creation: nothing read yet.
+fn second_on_abc(user: &User) {
+    user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "second", "offline": true, "ticket": "ABC-123"}),
+    )
+    .unwrap();
+}
+
+fn ticket_of_second(user: &User) -> Value {
+    user.call(
+        "workspace.ticket",
+        json!({"project": "app", "name": "second"}),
+    )
+    .unwrap()
+}
+
+/// The views of ABC-123 the fake `acli` was asked for.
+fn views_of_abc(user: &User) -> usize {
+    calls(user.acli_received())
+        .iter()
+        .filter(|call| call.starts_with("jira workitem view ABC-123"))
+        .count()
+}
+
+#[test]
+fn a_ticket_shown_twice_within_its_freshness_asks_the_tracker_once() {
+    let user = User::new().with_fake_acli();
+    slow_jira(&user, 500);
+    second_on_abc(&user);
+
+    // The window asks for it from two places at once, then again a moment later.
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| ticket_of_second(&user));
+        let second = scope.spawn(|| ticket_of_second(&user));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let third = ticket_of_second(&user);
+
+    for shown in [&first, &second, &third] {
+        assert_eq!(shown["title"], "Add the login page", "{shown}");
+        assert_eq!(shown["problem"], Value::Null, "{shown}");
+    }
+    assert_eq!(views_of_abc(&user), 1, "{:?}", calls(user.acli_received()));
+}
+
+#[test]
+fn a_ticket_that_fails_for_two_calls_at_once_is_asked_of_the_tracker_once() {
+    let user = User::new().with_fake_acli();
+    fixture(&user);
+    track(&user, jira_abc());
+    user.acli_script(json!({
+        "items": {"ABC-123": work_item("ABC-123", "Add the login page")},
+        "delay_ms": 500,
+        "view_delay_ms": 500,
+        "fail": {"ABC-123": "Error: the request timed out"}
+    }));
+    second_on_abc(&user);
+
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| ticket_of_second(&user));
+        let second = scope.spawn(|| ticket_of_second(&user));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+
+    for shown in [&first, &second] {
+        let problem = shown["problem"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{shown}"));
+        assert!(problem.contains("timed out"), "{shown}");
+    }
+    assert_eq!(views_of_abc(&user), 1, "{:?}", calls(user.acli_received()));
+    // A failure is never kept: the next call asks again.
+    let third = ticket_of_second(&user);
+    assert!(third["problem"].is_string(), "{third}");
+    assert_eq!(views_of_abc(&user), 2, "{:?}", calls(user.acli_received()));
+}
+
+#[test]
+fn the_tracker_s_time_is_in_the_request_s_forge_time() {
+    let user = User::new().with_fake_acli();
+    slow_jira(&user, 400);
+    second_on_abc(&user);
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+
+    let shown = ticket_of_second(&user);
+
+    assert_eq!(shown["title"], "Add the login page", "{shown}");
+    let file = user.path("state/flottille/timings.jsonl");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let line = loop {
+        let found = std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["kind"] == "request" && line["method"] == "workspace.ticket");
+        if let Some(line) = found {
+            break line;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no line of workspace.ticket"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // The sign-in check and the view, read together: at least one delay of the tracker.
+    assert!(line["forge_ms"].as_f64().unwrap() >= 400.0, "{line}");
 }

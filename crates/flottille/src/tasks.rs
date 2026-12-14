@@ -4,9 +4,10 @@
 
 use std::sync::Arc;
 
-use flottille_core::project::{Project, Ready, Task, TaskUrl};
+use flottille_core::params::{ParamKind, TaskParam};
+use flottille_core::project::{Down, Project, Ready, Task, TaskUrl, Then};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::daemon::Daemon;
 use crate::projects::{self, Failure};
@@ -33,6 +34,9 @@ struct ToRun {
     name: String,
     /// The workspace of the session whose rail ran it; the project folder without.
     workspace: Option<String>,
+    /// The values of its parameters.
+    #[serde(default)]
+    params: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -61,10 +65,18 @@ struct Add {
     /// `null` or `""`: none.
     #[serde(default, deserialize_with = "present_or_empty")]
     ready: Option<Option<Box<Ready>>>,
+    /// `null` or `""`: none.
+    #[serde(default, deserialize_with = "present_or_empty")]
+    down: Option<Option<Box<Down>>>,
     #[serde(default, deserialize_with = "present_or_empty")]
     url: Option<Option<Box<TaskUrl>>>,
     #[serde(default)]
     needs: Vec<String>,
+    #[serde(default)]
+    params: Vec<TaskParam>,
+    /// What a run of it does once it exits with 0; `null` or `""`: nothing.
+    #[serde(default, deserialize_with = "present_or_empty")]
+    then: Option<Option<Box<Then>>>,
 }
 
 #[derive(Deserialize)]
@@ -84,10 +96,18 @@ struct Edit {
     /// removed.
     #[serde(default, deserialize_with = "present_or_empty")]
     ready: Option<Option<Box<Ready>>>,
+    /// Left out: unchanged; `null` or `""`: removed.
+    #[serde(default, deserialize_with = "present_or_empty")]
+    down: Option<Option<Box<Down>>>,
     #[serde(default, deserialize_with = "present_or_empty")]
     url: Option<Option<Box<TaskUrl>>>,
     /// The services it needs, all of them; left out: unchanged.
     needs: Option<Vec<String>>,
+    /// Its parameters, all of them; left out: unchanged.
+    params: Option<Vec<TaskParam>>,
+    /// Left out: unchanged; `null` or `""`: removed.
+    #[serde(default, deserialize_with = "present_or_empty")]
+    then: Option<Option<Box<Then>>>,
 }
 
 /// A field given, `null` and `""` being none.
@@ -133,11 +153,24 @@ impl Edit {
         if let Some(ready) = &self.ready {
             edited.ready = ready.clone();
         }
+        if let Some(down) = &self.down {
+            edited.down = down.clone();
+        }
+        // A task that no longer says when it is ready cannot say when it is down.
+        if edited.ready.is_none() {
+            edited.down = None;
+        }
         if let Some(url) = &self.url {
             edited.url = url.clone();
         }
         if let Some(needs) = &self.needs {
             edited.needs = needs.clone().into();
+        }
+        if let Some(params) = &self.params {
+            edited.params = params.clone().into();
+        }
+        if let Some(then) = &self.then {
+            edited.then = then.clone().filter(|then| !then.restart.is_empty());
         }
         edited
     }
@@ -171,7 +204,10 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                 read_only: asked.read_only,
                 ask_before_running: asked.ask_before_running,
                 added_by: None,
+                then: asked.then.flatten().filter(|then| !then.restart.is_empty()),
+                down: asked.down.flatten(),
                 needs: asked.needs.into(),
+                params: asked.params.into(),
                 ready: asked.ready.flatten(),
                 url: asked.url.flatten(),
             };
@@ -240,6 +276,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                         at + 1
                     )));
                 }
+                if let Some((other, _)) = restarting(project, &name) {
+                    return Err(Failure::refused(format!(
+                        "the task {other} restarts {name}: change it first"
+                    )));
+                }
                 let tasks = document
                     .get_mut("tasks")
                     .and_then(toml_edit::Item::as_table_like_mut)
@@ -265,10 +306,24 @@ pub async fn run(daemon: &Arc<Daemon>, params: Value) -> Answer {
     let asked: ToRun = serde_json::from_value(params)?;
     let project = projects::load_project(daemon, &asked.project)?;
     find(&project, &asked.name)?;
-    let run = crate::runs::run_for_user(daemon, &project, &asked.name, asked.workspace.as_deref())
-        .await
-        .map_err(Failure::refused)?;
+    let run = crate::runs::run_for_user(
+        daemon,
+        &project,
+        &asked.name,
+        asked.workspace.as_deref(),
+        &asked.params,
+    )
+    .await
+    .map_err(|why| Failure::refused(why.strip_prefix("refused: ").unwrap_or(&why)))?;
     Ok(json!({"project": project.name, "name": asked.name, "run": run}))
+}
+
+/// The first task that restarts the task `name` (`then.restart`).
+pub(crate) fn restarting<'a>(project: &'a Project, name: &str) -> Option<(&'a String, &'a Task)> {
+    project
+        .tasks
+        .iter()
+        .find(|(_, task)| task.restarts().iter().any(|named| named == name))
 }
 
 fn find<'a>(project: &'a Project, name: &str) -> Result<&'a Task, Failure> {
@@ -356,6 +411,14 @@ fn write(
             entry.remove("ready");
         }
     }
+    match task.down.as_deref() {
+        Some(down) => {
+            entry.insert("down", inline("line", &down.line));
+        }
+        None => {
+            entry.remove("down");
+        }
+    }
     match task.url.as_deref() {
         Some(TaskUrl::Address(url)) => {
             entry.insert("url", toml_edit::value(url));
@@ -375,7 +438,57 @@ fn write(
             toml_edit::value(task.needs.iter().collect::<toml_edit::Array>()),
         );
     }
+    // An array of inline tables, as the user writes them: `{ name = "from", kind = "string", … }`.
+    if task.params.is_empty() {
+        entry.remove("params");
+    } else {
+        let params: toml_edit::Array = task.params.iter().map(param_table).collect();
+        entry.insert("params", toml_edit::value(params));
+    }
+    // `then = { restart = ["api:dev"] }`, as the user writes it.
+    match task.then.as_deref() {
+        Some(then) => {
+            let mut table = toml_edit::InlineTable::new();
+            table.insert(
+                "restart",
+                then.restart.iter().collect::<toml_edit::Array>().into(),
+            );
+            entry.insert("then", toml_edit::value(table));
+        }
+        None => {
+            entry.remove("then");
+        }
+    }
     Ok(())
+}
+
+/// A parameter as an inline table, its keys in the order the user reads them.
+fn param_table(param: &TaskParam) -> toml_edit::Value {
+    let mut table = toml_edit::InlineTable::new();
+    table.insert("name", param.name.as_str().into());
+    let kind = match param.kind {
+        ParamKind::String => "string",
+        ParamKind::Boolean => "boolean",
+        ParamKind::Choice => "choice",
+    };
+    table.insert("kind", kind.into());
+    if let Some(pattern) = &param.pattern {
+        table.insert("pattern", pattern.as_str().into());
+    }
+    if !param.values.is_empty() {
+        let values: toml_edit::Array = param.values.iter().collect();
+        table.insert("values", values.into());
+    }
+    if let Some(position) = param.position {
+        table.insert("position", i64::from(position).into());
+    }
+    if let Some(flag) = &param.flag {
+        table.insert("flag", flag.as_str().into());
+    }
+    if param.optional {
+        table.insert("optional", true.into());
+    }
+    toml_edit::Value::InlineTable(table)
 }
 
 /// `{ <key> = "<text>" }`.
@@ -396,7 +509,10 @@ pub fn to_json(name: &str, task: &Task) -> Value {
         "read_only": task.read_only,
         "ask_before_running": task.ask_before_running,
         "ready": task.ready,
+        "down": task.down,
         "url": task.url,
         "needs": task.needs,
+        "params": task.params,
+        "then": task.then,
     })
 }

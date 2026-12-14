@@ -22,7 +22,7 @@ use flottille_core::project::Project;
 use flottille_core::protocol::WorkspaceForge;
 use flottille_core::secrets;
 use flottille_core::store::now_ms;
-use flottille_core::workspace::{Base, Workspace};
+use flottille_core::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -38,15 +38,19 @@ mod bitbucket;
 mod ci;
 mod closing;
 mod ending;
-mod events;
+pub(crate) mod events;
 pub(crate) mod followed;
 mod logs;
 pub(crate) mod people;
 mod pipelines;
 mod review;
+mod stacked;
+mod started;
+mod threads;
 mod yaml;
 
 pub(crate) use events::offer;
+pub(crate) use events::same_pull;
 pub use events::{EVENTS, target_named};
 
 /// How long a state read stays fresh, and how often a watched workspace is read again.
@@ -60,14 +64,17 @@ const SSH_TIME: Duration = Duration::from_secs(5);
 /// What `forge show` shows of one comment at most.
 const COMMENT_CHARS: usize = 2000;
 /// What `gh pr view` is asked for.
-const FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,url,\
-    mergeable,reviewDecision,statusCheckRollup,comments,reviews,body,mergedBy,mergedAt";
+const FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
+    isCrossRepository,url,mergeable,reviewDecision,statusCheckRollup,comments,reviews,body,mergedBy,mergedAt,\
+    reviewRequests";
 /// The ways `forge` `merge` merges a pull request, the first by default.
 pub const MERGE_METHODS: [&str; 3] = ["squash", "merge", "rebase"];
 pub(crate) use pipelines::{HIDDEN_EVERYWHERE, bitbucket_key, with_branch};
 /// What `forge review` posts: a comment, an approval or a request for changes.
 pub use review::VERDICTS as REVIEW_VERDICTS;
 pub(crate) use review::head_of as review_head;
+pub use threads::Thread;
+pub(crate) use threads::bitbucket_thread;
 
 /// The forge a repository's remote is on: GitHub, or Bitbucket (Cloud, or a Data Center host the
 /// project names).
@@ -212,21 +219,20 @@ async fn ssh_host(host: &str) -> Result<String, String> {
             })
             .filter(|real| !real.is_empty())
             .ok_or_else(|| not("no hostname line".into())),
-        Ok((false, _, stderr)) => Err(not(stderr
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("it failed")
-            .chars()
-            .take(200)
-            .collect())),
+        Ok((false, _, stderr)) => Err(not(masked_cut(
+            stderr
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("it failed"),
+            200,
+        ))),
         Err(Gh::Missing) => Err(not("Flottille cannot find ssh".into())),
         Err(Gh::Failed(why)) => Err(not(why)),
     }
 }
 
-/// Where a repository's remote leads, as a workspace records it and a push and `forge`'s writes
-/// check it: its fetch and push URLs as git uses them (`insteadOf` applied), credentials taken
-/// out, sorted; empty when git names none.
+/// Where a repository's remote leads: its fetch and push URLs as git uses them (`insteadOf`
+/// applied), credentials taken out, sorted; empty when git names none.
 pub async fn urls_of(folder: &Path, remote: &str) -> Vec<String> {
     let mut urls = Vec::new();
     for push in [&[][..], &["--push"][..]] {
@@ -247,35 +253,6 @@ pub async fn urls_of(folder: &Path, remote: &str) -> Vec<String> {
 }
 
 pub(crate) use flottille_core::declared::without_credentials;
-
-/// Refuses unless the repository's remote leads where it led when the workspace was created: an
-/// agent never changes it, and a push or a forge write an agent makes goes nowhere else.
-pub async fn remote_kept(folder: &Path, base: &Base) -> Result<(), String> {
-    if base.urls.is_empty() {
-        return Err(format!(
-            "refused: this workspace was created before Flottille recorded where its remote {} \
-             leads, and an agent's push or forge write goes only where that is known: say \
-             what should be done, and the user does it",
-            base.remote
-        ));
-    }
-    let now = urls_of(folder, &base.remote).await;
-    if now != base.urls {
-        return Err(format!(
-            "refused: the remote {} no longer leads where it led when the workspace was created \
-             ({}): it leads to {}; nothing was sent: say so, and the user checks the \
-             repository's remotes",
-            base.remote,
-            masked(&base.urls.join(", ")),
-            if now.is_empty() {
-                "nothing".to_owned()
-            } else {
-                masked(&now.join(", "))
-            }
-        ));
-    }
-    Ok(())
-}
 
 /// A commit a forge said, kept only as a hash: it is given to git as a revision, never anything
 /// that could read as an option.
@@ -298,6 +275,9 @@ pub struct Pull {
     /// The commit its branch was at, as a hash, when the forge says it.
     pub head_commit: Option<String>,
     pub base: String,
+    /// Whether its branch is in another repository than the one it merges into (a fork), as
+    /// GitHub says it (`isCrossRepository`) and Bitbucket by its source repository.
+    pub cross: bool,
     pub url: String,
     /// What its author wrote of it, masked; empty when nothing.
     pub description: String,
@@ -305,7 +285,8 @@ pub struct Pull {
     pub mergeable: Option<bool>,
     /// `approved`, `changes requested`, `review required`, or none.
     pub review: Option<&'static str>,
-    /// Each check's name and state: `passing`, `failing`, `pending` or `skipped`.
+    /// Each check's name and state: `passing`, `failing`, `pending`, `stopped` (Bitbucket's
+    /// `STOPPED`) or `skipped`.
     pub checks: Vec<(String, &'static str)>,
     /// The short commit whose checks have not started yet, when Bitbucket has no check for a head
     /// pushed a moment ago; none otherwise, and then no check at all means none ran.
@@ -325,6 +306,9 @@ pub struct Pull {
     /// Who merged it and when (milliseconds), when `gh pr view` says it: the closing comment is
     /// then found without asking the issue's events (`closing`).
     pub ended: Option<(String, u64)>,
+    /// Its review threads and whether it has more than were read, or why they could not be read;
+    /// none when they were not read (GitHub's are read for `detail: full` alone).
+    pub threads: Option<Result<(Vec<Thread>, bool), String>>,
 }
 
 /// A reviewer: the name Bitbucket shows, their verdict, and the handle an agent names them by
@@ -409,7 +393,7 @@ impl Comment {
 
 impl Pull {
     /// The checks as one mark: `failing` when one fails, else `pending` when one runs, else
-    /// `passing`; none without checks.
+    /// `stopped` when one was stopped, else `passing`; none without checks.
     pub fn mark(&self) -> Option<&'static str> {
         let any = |state| self.checks.iter().any(|(_, s)| *s == state);
         if self.checks.is_empty() {
@@ -418,6 +402,8 @@ impl Pull {
             Some("failing")
         } else if any("pending") {
             Some("pending")
+        } else if any("stopped") {
+            Some("stopped")
         } else {
             Some("passing")
         }
@@ -489,6 +475,7 @@ impl Pull {
             head: text(&value["headRefName"]),
             head_commit: commit_hash(&value["headRefOid"]),
             base: text(&value["baseRefName"]),
+            cross: value["isCrossRepository"] == true,
             url: text(&value["url"]),
             description: text(&value["body"]),
             mergeable: match value["mergeable"].as_str() {
@@ -502,12 +489,7 @@ impl Pull {
                 Some("REVIEW_REQUIRED") => Some("review required"),
                 _ => None,
             },
-            checks: value["statusCheckRollup"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(check_of)
-                .collect(),
+            checks: rollup(value).into_iter().map(check_of).collect(),
             not_started: None,
             comments: comments("comments"),
             reviews: comments("reviews"),
@@ -527,6 +509,7 @@ impl Pull {
                         .and_then(crate::session_read::form),
                 )
                 .map(|(login, at)| (masked(login), at)),
+            threads: None,
         })
     }
 }
@@ -536,6 +519,53 @@ impl Pull {
 pub(crate) fn is_bot(author: &Value) -> bool {
     let login = author["login"].as_str().unwrap_or_default();
     author["is_bot"] == true || login.starts_with("app/") || login.ends_with("[bot]")
+}
+
+/// The checks of a head, each counted once: its latest run (`latest`). Every read of a pull
+/// request's checks goes through it, so `forge show`, `forge merge` and the items never disagree.
+fn rollup(value: &Value) -> Vec<&Value> {
+    let started = |check: &&Value| {
+        ["startedAt", "createdAt"]
+            .iter()
+            .find_map(|key| check[*key].as_str().filter(|at| !at.starts_with("0001-")))
+            .and_then(crate::session_read::form)
+    };
+    let all = value["statusCheckRollup"].as_array().into_iter().flatten();
+    // A job is a check of its workflow, a commit status one of its own: the same name in two
+    // workflows, or as a status and a run, is two checks (as `forge checks` groups by workflow).
+    let key = |check: &&Value| match check["__typename"].as_str() {
+        Some("StatusContext") => format!("status\0{}", check["context"].as_str().unwrap_or("")),
+        _ => format!(
+            "{}\0{}",
+            check["workflowName"].as_str().unwrap_or(""),
+            check["name"].as_str().unwrap_or("")
+        ),
+    };
+    latest(all.collect(), key, started)
+}
+
+/// The latest run of each check, in the order the checks first appear: by its start, and of two
+/// that started together the one listed last. A run with no start (queued, not begun) is placed
+/// by the listing alone: it is the latest when listed after the other, so a re-run queued after a
+/// pass blocks, and a stale entry listed before the run that replaced it does not count. A run superseded by a newer one of the same check (run again, replaced, cancelled and
+/// started again) counts no more, whatever it said; the forges list them all for a head.
+pub(crate) fn latest<T>(
+    runs: Vec<T>,
+    check: impl Fn(&T) -> String,
+    started: impl Fn(&T) -> Option<u64>,
+) -> Vec<T> {
+    let mut kept: Vec<(String, Option<u64>, T)> = Vec::new();
+    for run in runs {
+        let (name, at) = (check(&run), started(&run));
+        match kept.iter_mut().find(|(other, ..)| *other == name) {
+            Some(newest) if at.is_none() || newest.1.is_none() || at >= newest.1 => {
+                *newest = (name, at, run)
+            }
+            Some(_) => {}
+            None => kept.push((name, at, run)),
+        }
+    }
+    kept.into_iter().map(|(.., run)| run).collect()
 }
 
 /// A check of `statusCheckRollup`: a check run (`status`, `conclusion`) or a commit status
@@ -683,20 +713,181 @@ pub(crate) async fn has_bitbucket_context(host: &str) -> Result<bool, String> {
     bitbucket::has_context(host).await
 }
 
-/// Whether `gh` is there and signed in: its exit code, nothing it prints.
+/// Whether `bkt context list --json`'s answer names a context on `host` (`sign_in`).
+pub(crate) fn bitbucket_lists_host(listed: &Value, host: &str) -> bool {
+    bitbucket::lists_host(listed, host)
+}
+
+/// What a command line's own status check says (#1315): signed in, not signed in (it says so
+/// itself), or could not be checked (any other failure: the network, a service that is down, a
+/// timeout, a locked keyring), which says nothing of who is signed in and is never answered with a
+/// sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Auth {
+    SignedIn,
+    NotSignedIn,
+    /// Why it could not be checked: the command line's first error line, masked, or `no answer in
+    /// N s`.
+    Unchecked(String),
+}
+
+/// The words with which `gh`, `glab` and `acli` say they hold no login (`gh auth status`: `You
+/// are not logged into any GitHub hosts`; a token the service refuses: `The token in … is
+/// invalid`, a 401). Anything else a failed status says is not a clear "not signed in": when
+/// unsure, it is "could not check".
+fn says_not_signed_in(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    [
+        "not logged in",
+        "not signed in",
+        "not authenticated",
+        "unauthenticated",
+        "no token found",
+        "unauthorized",
+        "bad credentials",
+    ]
+    .iter()
+    .any(|phrase| said.contains(phrase))
+        || (said.contains("token") && said.contains("is invalid"))
+}
+
+/// The line that says why a command line failed: the first that starts with a failure mark or
+/// says `error`, else the first that is not empty (`gh auth status` starts with the host's name).
+/// glab's own (`x gitlab.com: API call failed: …`) is said without its mark and its host. The
+/// account's login is never shown, a secret is masked, and only then is the line cut.
+pub(crate) fn error_line(stderr: &str, stdout: &str) -> Option<String> {
+    let said: Vec<&str> = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let marked = |line: &str| {
+        line.starts_with("X ")
+            || line.starts_with("x ")
+            || line.starts_with("✗")
+            || line.to_ascii_lowercase().contains("error")
+    };
+    let line = said.iter().find(|line| marked(line)).or(said.first())?;
+    let line = match line.strip_prefix("x ") {
+        // The host is said before what it answered: what it answered is the reason.
+        Some(rest) => match rest.split_once(": ") {
+            Some((host, answered)) if !host.contains(' ') => answered,
+            _ => rest,
+        },
+        None => line,
+    };
+    Some(cut(&masked(&without_login(line))))
+}
+
+/// A line cut to what a row can show.
+fn cut(line: &str) -> String {
+    line.chars().take(200).collect()
+}
+
+/// `line` with the login that follows `account` said by its first letter (`X Timeout trying to log
+/// in to github.com account octocat (keyring)`).
+fn without_login(line: &str) -> String {
+    let Some(at) = line.find(" account ") else {
+        return line.to_owned();
+    };
+    let (before, rest) = line.split_at(at + " account ".len());
+    let (login, after) = rest.split_once(' ').unwrap_or((rest, ""));
+    let shown = crate::sign_in::account_masked(login).unwrap_or_default();
+    format!("{before}{shown} {after}").trim_end().to_owned()
+}
+
+/// The cause `gh auth status` prints on its `- Error:` line. For every failure of its API call but
+/// a timeout (DNS, refused, a 5xx, a rate limit) gh prints the shape of a bad token (`X Failed to
+/// log in…`, `- The token in keyring is invalid.`), with the real cause on that line.
+fn gh_cause(said: &str) -> Option<&str> {
+    said.lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("- Error:"))
+        .map(str::trim)
+        .filter(|cause| !cause.is_empty())
+}
+
+/// Whether the cause of a failed API call is the service refusing the login: a 401, bad
+/// credentials or an expired token.
+fn refuses_the_login(cause: &str) -> bool {
+    let cause = cause.to_ascii_lowercase();
+    ["http 401", "bad credentials", "expired", "unauthorized"]
+        .iter()
+        .any(|phrase| cause.contains(phrase))
+}
+
+/// How a time is said: whole seconds, at least one.
+pub(crate) fn no_answer(time: Duration) -> String {
+    format!(
+        "no answer in {} s",
+        time.as_secs_f64().ceil().max(1.) as u64
+    )
+}
+
+/// What a command line's status check says (`program`'s `auth status`, as run). A command line
+/// that is not there is the caller's to say.
+pub(crate) fn auth_of(program: &str, ran: Result<(bool, String, String), Gh>) -> Auth {
+    match ran {
+        Ok((true, _, _)) => Auth::SignedIn,
+        Ok((false, stdout, stderr)) => {
+            let said = format!("{stderr}\n{stdout}");
+            // gh says every failure as a bad token: its own cause is what says which it is.
+            if program == "gh"
+                && let Some(cause) = gh_cause(&said)
+            {
+                return match refuses_the_login(cause) {
+                    true => Auth::NotSignedIn,
+                    false => Auth::Unchecked(cut(&masked(cause))),
+                };
+            }
+            match says_not_signed_in(&said) {
+                true => Auth::NotSignedIn,
+                false => Auth::Unchecked(
+                    error_line(&stderr, &stdout)
+                        .unwrap_or_else(|| format!("{program} failed without saying why")),
+                ),
+            }
+        }
+        Err(Gh::Missing) => Auth::Unchecked(format!("{program} went missing")),
+        Err(Gh::Failed(why)) => Auth::Unchecked(masked(&why)),
+    }
+}
+
+/// The sentence of a check that could not be made: for a read, what is shown could not be
+/// refreshed; for a write, nothing was written.
+pub(crate) fn unchecked(program: &str, why: &str, write: bool) -> String {
+    let after = match write {
+        true => "nothing was written",
+        false => "what is shown could not be refreshed",
+    };
+    format!("{program} could not be checked: {why}; {after}")
+}
+
+/// Whether `gh` is there and signed in: its exit code, and its first error line when it fails
+/// without saying it holds no login.
 pub(crate) async fn signed_in() -> Result<(), String> {
+    signed_in_for(false).await
+}
+
+/// `signed_in`, for a write: a check that could not be made says nothing was written.
+pub(crate) async fn signed_in_to_write() -> Result<(), String> {
+    signed_in_for(true).await
+}
+
+pub(crate) async fn signed_in_for(write: bool) -> Result<(), String> {
     match gh(&["auth", "status", "--hostname", "github.com"]).await {
         Err(Gh::Missing) => Err("Flottille cannot find gh, GitHub's command line: install \
              it (https://cli.github.com) and sign in with `gh auth login` to see the pull \
              requests; the rest of Flottille works without it"
             .into()),
-        Err(Gh::Failed(why)) => Err(format!("gh cannot run: {why}")),
-        Ok((false, _, _)) => Err(
-            "gh is not signed in to github.com: run `gh auth login` to see \
-             the pull requests; the rest of Flottille works without it"
-                .into(),
-        ),
-        Ok((true, _, _)) => Ok(()),
+        ran => match auth_of("gh", ran) {
+            Auth::SignedIn => Ok(()),
+            Auth::NotSignedIn => Err("gh is not signed in to github.com: run `gh auth login` \
+                 to see the pull requests; the rest of Flottille works without it"
+                .into()),
+            Auth::Unchecked(why) => Err(unchecked("gh", &why, write)),
+        },
     }
 }
 
@@ -740,7 +931,7 @@ pub(crate) async fn gh(args: &[&str]) -> Result<(bool, String, String), Gh> {
 }
 
 /// `program <args>`, spawned without a shell with the daemon's environment (the user's own
-/// sign-in) but for what is set or removed, cut after `GH_TIME`: whether it succeeded, its output
+/// sign-in) but for what is set or removed, cut after `gh_time()`: whether it succeeded, its output
 /// and its errors.
 async fn run(
     program: &str,
@@ -748,7 +939,16 @@ async fn run(
     remove: &[&str],
     args: &[&str],
 ) -> Result<(bool, String, String), Gh> {
-    run_for(program, GH_TIME, set, remove, args).await
+    run_for(program, gh_time(), set, remove, args).await
+}
+
+/// How long a call of `gh` or `bkt` may take before it is cut.
+pub(crate) fn gh_time() -> Duration {
+    // Tests shorten it, so that a call that hangs is seen cut without waiting half a minute.
+    std::env::var("FLOTTILLE_FORGE_TIMEOUT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(GH_TIME, Duration::from_millis)
 }
 
 /// `run`, cut after `time`.
@@ -759,6 +959,25 @@ async fn run_for(
     remove: &[&str],
     args: &[&str],
 ) -> Result<(bool, String, String), Gh> {
+    let ran = crate::timings::waiting(
+        crate::timings::Part::Forge,
+        run_within(program, time, set, remove, args),
+    );
+    match ran.await? {
+        Some(output) => Ok(output),
+        None => Err(Gh::Failed(no_answer(time))),
+    }
+}
+
+/// `run`, cut after `time`: none when it was cut, which a caller that must tell a slow call from a
+/// failed one reads.
+async fn run_within(
+    program: &str,
+    time: Duration,
+    set: &[(&str, &str)],
+    remove: &[&str],
+    args: &[&str],
+) -> Result<Option<(bool, String, String)>, Gh> {
     let mut command = tokio::process::Command::new(program);
     command.args(args).envs(set.iter().copied());
     for name in remove {
@@ -778,17 +997,22 @@ async fn run_for(
     let waited = tokio::time::timeout(time, child.wait_with_output()).await;
     Reads::ran(started.elapsed());
     match waited {
-        Ok(Ok(output)) => Ok((
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )),
+        Ok(Ok(output)) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            if !output.status.success() {
+                crate::incidents::failed(program, args, Some(&stderr));
+            }
+            Ok(Some((
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr,
+            )))
+        }
         Ok(Err(error)) => Err(Gh::Failed(error.to_string())),
-        Err(_) => Err(Gh::Failed(format!(
-            "{program} {} took more than {} s",
-            args[..2].join(" "),
-            time.as_secs()
-        ))),
+        Err(_) => {
+            crate::incidents::failed(program, args, None);
+            Ok(None)
+        }
     }
 }
 
@@ -800,10 +1024,7 @@ pub(crate) async fn gh_json(args: &[&str]) -> Result<Value, String> {
             .map_err(|error| format!("gh {shown} answered what is not JSON: {error}")),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "gh {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
@@ -836,6 +1057,12 @@ pub(crate) fn unmarked(text: &str) -> (&str, bool) {
 pub(crate) fn masked(text: &str) -> String {
     let env: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     secrets::mask(text, &env)
+}
+
+/// `text` masked as `masked` does, then kept to its first `chars` characters. The only order: a
+/// cut made first would leave a part of a secret too short to be known as one.
+pub(crate) fn masked_cut(text: &str, chars: usize) -> String {
+    masked(text).chars().take(chars).collect()
 }
 
 /// What the protocol shows of a workspace's forges (`docs/protocol.md`, `workspace.forge`).
@@ -1100,6 +1327,14 @@ pub(crate) struct ForgeCall {
     /// merge: why the user lets a pull request whose checks or review block it be merged; the
     /// gate held the call for them.
     waive: Option<String>,
+    /// merge: what an exception of the session's does to it (`exceptions.rs`). Never an argument
+    /// of the agent's.
+    #[serde(skip)]
+    excepted: Excepted,
+    /// The agent that makes the call, so that what it changes is recorded as its own
+    /// (`posts::record_change`). Never an argument of the agent's.
+    #[serde(skip)]
+    pub(crate) agent: String,
     /// merge: `squash` (the default), `merge` or `rebase`; the gate refused any other.
     method: Option<String>,
     /// merge by squash: the squashed commit's message, its subject on the first line; the gate
@@ -1116,6 +1351,8 @@ pub(crate) struct ForgeCall {
     delete_branch: Option<bool>,
     /// subscribe: the events it waits for (`EVENTS`).
     events: Option<Vec<String>>,
+    /// create: `false` opens it without the automatic subscription.
+    subscribe: Option<bool>,
     /// subscribe: whose reviews and comments count (`subscriptions::FROM`).
     from: Option<String>,
     /// subscribe: a deadline, in minutes; none when left out.
@@ -1135,6 +1372,111 @@ pub(crate) struct ForgeCall {
     /// step: `start` or `rerun`.
     #[serde(rename = "do")]
     verb: Option<String>,
+    /// reply, resolve: the review thread, as `show` with `detail: full` names it.
+    thread: Option<threads::ThreadId>,
+    /// resolve: `true` resolves the thread, `false` opens it again.
+    resolved: Option<bool>,
+}
+
+/// What an exception of the session's does to a merge (`exceptions.rs`).
+#[derive(Debug, Default)]
+pub(crate) enum Excepted {
+    #[default]
+    No,
+    /// The card of an ask is being made: what would be merged and what blocks it are read and
+    /// told (`MergeRead`), and nothing is merged.
+    Read,
+    /// The session holds the exception for the pull request of this scope: that one alone is
+    /// merged past what blocks it, while its head and what blocks it are what the user read.
+    Holds(flottille_core::approval::Scope),
+}
+
+impl Excepted {
+    /// Whether the pull request `number` of `branch` in the repository `path` is the one the
+    /// session's exception is for.
+    fn covers(&self, path: &str, branch: &str, number: u64) -> bool {
+        matches!(self, Excepted::Holds(scope)
+            if scope.repository == path && scope.branch == branch && scope.pull == Some(number))
+    }
+
+    /// Whether the pull request the exception is for is, at `head` and blocked by `blocks`, what
+    /// the user read on the card: a commit pushed or a blocker come since are not covered.
+    /// A head neither side knows covers nothing: it would cover any commit.
+    fn as_read(&self, head: Option<&str>, blocks: Option<&str>) -> bool {
+        matches!((self, head), (Excepted::Holds(scope), Some(head))
+            if scope.head.as_deref() == Some(head) && scope.blocks.as_deref() == blocks)
+    }
+
+    /// The refusal of a merge of the pull request the exception was for, which changed since the
+    /// user allowed it.
+    fn changed(&self, number: &str, branch: &str, slug: &str, blocks: &str) -> String {
+        let Excepted::Holds(scope) = self else {
+            return String::new();
+        };
+        let head = scope
+            .head
+            .as_deref()
+            .map_or("an unknown head".to_owned(), |head| {
+                head.chars().take(7).collect()
+            });
+        let then = scope.blocks.as_deref().unwrap_or("nothing");
+        format!(
+            "refused: the pull request #{number} of {branch} in {slug} is not merged: {blocks}; \
+             the session's exception covers it as the user read it, at {head} while {then}, and \
+             it changed since: ask again with exception if it should still be merged past it, \
+             or wait for its checks"
+        )
+    }
+
+    fn reads(&self) -> bool {
+        matches!(self, Excepted::Read)
+    }
+}
+
+/// The pull request a merge would merge and what blocks it, as Flottille read it on the forge:
+/// what the card of an exception's ask says.
+#[derive(Debug, serde::Serialize, Deserialize)]
+pub struct MergeRead {
+    /// The repository's path in the project.
+    pub repository: String,
+    pub slug: String,
+    pub branch: String,
+    pub base: String,
+    pub number: u64,
+    /// Its head commit, when the forge said it.
+    pub head: Option<String>,
+    /// What blocks it; none when nothing does.
+    pub blocks: Option<String>,
+    /// The forge bypasses its branch protection for the user (`gh pr merge --admin`); Bitbucket
+    /// has no such bypass, and its own merge checks still answer.
+    pub bypass: bool,
+}
+
+impl MergeRead {
+    fn said(&self) -> Outcome {
+        Outcome::Done(serde_json::to_string(self).unwrap_or_default())
+    }
+}
+
+/// What a merge of `args` would merge and what blocks it, read on the forge, nothing merged.
+pub async fn merge_read(
+    daemon: &Arc<Daemon>,
+    place: &Place,
+    args: &Value,
+) -> Result<MergeRead, String> {
+    let mut asked: ForgeCall = match arguments("forge", args.clone()) {
+        Ok(asked) => asked,
+        Err(Outcome::Done(why) | Outcome::Refused(why) | Outcome::Invalid(why))
+        | Err(Outcome::Failed(why) | Outcome::Held(why)) => return Err(why),
+    };
+    asked.excepted = Excepted::Read;
+    match forge_write(daemon, place, asked).await {
+        Outcome::Done(said) => serde_json::from_str(&said).map_err(|error| error.to_string()),
+        Outcome::Refused(why)
+        | Outcome::Invalid(why)
+        | Outcome::Failed(why)
+        | Outcome::Held(why) => Err(why),
+    }
 }
 
 impl ForgeCall {
@@ -1186,6 +1528,11 @@ impl ForgeCall {
         {
             return Some(why);
         }
+        if matches!(self.action.as_str(), "reply" | "resolve")
+            && let Some(why) = threads::malformed(self)
+        {
+            return Some(why);
+        }
         if self.action == "edit" && !self.changes() {
             return Some(
                 "refused: forge edit needs at least one of title, body, draft, reviewers_add, \
@@ -1213,7 +1560,7 @@ impl ForgeCall {
 
 /// Whether `name` is one branch name by git's rules for a reference (`git check-ref-format`), and
 /// fit to be a path of the forge's API: the base is read there before it is written.
-fn branch_name(name: &str) -> bool {
+pub(crate) fn branch_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(['-', '/'])
         && !name.ends_with(['/', '.'])
@@ -1339,9 +1686,9 @@ impl Branch {
     }
 }
 
-/// The refusal of a merge by `method` that the repository does not allow, naming those it does,
+/// The reading of a merge by `method` that the repository does not allow, naming those it does,
 /// and the forge's own strategies that no method reaches, as the forge calls them.
-fn method_refused(slug: &str, method: &str, allowed: &[&str], others: &[String]) -> Outcome {
+fn method_refused(slug: &str, method: &str, allowed: &[&str], others: &[String]) -> String {
     fn listed<S: AsRef<str>>(words: &[S]) -> String {
         match words {
             [] => String::new(),
@@ -1366,20 +1713,18 @@ fn method_refused(slug: &str, method: &str, allowed: &[&str], others: &[String])
         (false, true) => format!("{} (method)", listed(allowed)),
         (false, false) => format!("{} (method), and {own}", listed(allowed)),
     };
-    Outcome::Refused(format!(
-        "refused: {slug} does not allow merging by {method}: it allows {allowed}; nothing was \
-         merged"
-    ))
+    format!("{slug} does not allow merging by {method}: it allows {allowed}; nothing was merged")
 }
 
 /// `forge`, once the gate let it through: the pull requests of the project's repositories, read
 /// and written through the user's own `gh` or `bkt`. Never a repository outside the agent's
 /// place.
 pub async fn forge(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Value) -> Outcome {
-    let asked: ForgeCall = match arguments("forge", args) {
+    let mut asked: ForgeCall = match arguments("forge", args) {
         Ok(asked) => asked,
         Err(refusal) => return refusal,
     };
+    asked.agent = agent.to_owned();
     if asked.follow.is_some() && asked.action != "run" {
         return Outcome::Refused(format!(
             "refused: forge {} takes no follow: follow is for run",
@@ -1401,23 +1746,50 @@ pub async fn forge(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Value
         }
         ("subscribe", _) => forge_subscribe(daemon, agent, place, asked).await,
         ("unsubscribe", _) => forge_unsubscribe(daemon, agent, place, asked),
-        ("create" | "merge" | "checks", _) => {
+        ("create", _) => {
+            let (subscribe, workspace, repository) = (
+                asked.subscribe != Some(false),
+                asked.workspace.clone(),
+                asked.repository.clone(),
+            );
+            let written = forge_write(daemon, place, asked).await;
+            daemon.forges.pulls.drop_all();
+            match written {
+                Outcome::Done(text) if subscribe => {
+                    let said = created(daemon, agent, place, workspace, repository).await;
+                    Outcome::Done(text + &said)
+                }
+                other => other,
+            }
+        }
+        ("merge" | "checks", _) => {
+            let mut asked = asked;
+            if asked.action == "merge"
+                && let Some(held) = crate::exceptions::merge_held(daemon, agent)
+            {
+                asked.excepted = Excepted::Holds(held);
+            }
             let written = forge_write(daemon, place, asked).await;
             daemon.forges.pulls.drop_all();
             written
         }
         ("comment" | "edit", _) => {
-            let written = forge_note(daemon, place, asked).await;
+            let written = forge_note(daemon, agent, place, asked).await;
             daemon.forges.pulls.drop_all();
             written
         }
         ("close" | "reopen", _) => {
-            let written = forge_close(daemon, place, asked).await;
+            let written = forge_close(daemon, agent, place, asked).await;
             daemon.forges.pulls.drop_all();
             written
         }
         ("review", _) => {
             let written = review::review(daemon, place, asked).await;
+            daemon.forges.pulls.drop_all();
+            written
+        }
+        ("reply" | "resolve", _) => {
+            let written = threads::call(daemon, place, asked).await;
             daemon.forges.pulls.drop_all();
             written
         }
@@ -1431,6 +1803,42 @@ pub async fn forge(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Value
             "refused: forge has no action {action:?}: its actions are {}",
             crate::gate::FORGE_ACTIONS
         )),
+    }
+}
+
+/// A pull request the agent just opened subscribes it, a session, to the events Settings and the
+/// project set (`docs/extensions.md`, "Automatic subscriptions"), from people: what its answer
+/// says of it, nothing when no event is set or the agent is no session.
+async fn created(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    place: &Place,
+    workspace: Option<String>,
+    repository: Option<String>,
+) -> String {
+    let session = daemon
+        .read(|store| store.agent(agent))
+        .ok()
+        .flatten()
+        // A child an agent of another machine launched has no parent here, and is no session.
+        .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0);
+    let events = crate::extensions::subscribed_on_create(daemon, &place.project);
+    if !session || events.is_empty() {
+        return String::new();
+    }
+    let call = json!({"action": "subscribe", "workspace": workspace, "repository": repository,
+        "events": events, "from": "people"});
+    let asked: ForgeCall = match arguments("forge", call) {
+        Ok(asked) => asked,
+        Err(_) => return String::new(),
+    };
+    match forge_subscribe(daemon, agent, place, asked).await {
+        Outcome::Done(_) => format!("\n{}", crate::extensions::pull_sentence(&events, "")),
+        Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Failed(why) => format!(
+            "\nYou are not subscribed to it: {}; forge subscribe subscribes you.",
+            why.trim_start_matches("refused: ")
+        ),
+        _ => String::new(),
     }
 }
 
@@ -1482,6 +1890,92 @@ fn subscriptions_text(daemon: &Daemon, agent: &str) -> String {
     text
 }
 
+/// The branches an agent's call is reading or opening the pull request of right now, by
+/// (project, repository, branch), each with how many calls hold it: what the rounds see of that
+/// pull request opening meanwhile is that call's, never one opened another way
+/// (`docs/extensions.md`, "Automatic subscriptions"). Held for the call alone: what must outlive
+/// it, across a restart, is `opened_pulls` in the store.
+static OWN: crate::locks::Lock<std::collections::BTreeMap<(String, String, String), usize>> =
+    crate::locks::Lock::named("OWN", std::collections::BTreeMap::new());
+
+/// A branch held by an agent's call: let go when dropped.
+pub(crate) struct Own {
+    key: (String, String, String),
+}
+
+impl Own {
+    fn hold(project: &str, repository: &str, branch: &str) -> Own {
+        let key = (project.to_owned(), repository.to_owned(), branch.to_owned());
+        *OWN.lock().unwrap().entry(key.clone()).or_default() += 1;
+        Own { key }
+    }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        let mut own = OWN.lock().unwrap();
+        if let Some(count) = own.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                own.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// The workspaces a stored pull request is the own of: on their branch, in a repository they hold
+/// (another repository can have a branch of the same name), and not from a fork (a fork's branch
+/// of the same name is someone else's).
+pub(crate) fn workspaces_of(
+    pull: &flottille_core::item::Item,
+    workspaces: Vec<flottille_core::workspace::Workspace>,
+) -> Vec<flottille_core::workspace::Workspace> {
+    let head = pull.details["head"].as_str().unwrap_or_default();
+    if head.is_empty() || pull.details["cross"] == true {
+        return Vec::new();
+    }
+    workspaces
+        .into_iter()
+        .filter(|w| w.branch == head && w.repositories.iter().any(|r| r.path == pull.repository))
+        .collect()
+}
+
+/// How long a pull request an agent opened is remembered as its own, when no round has seen it
+/// open: the rounds come every few minutes, so a record this old was never going to be taken (a
+/// live read stored the pull request first), and must not hide one opened by hand later.
+const OPENED_FOR: u64 = 30 * 60_000;
+
+/// Whether the pull request of `branch` that a round just saw open is an agent's own call's: one
+/// a call is reading or opening now, or one `forge create` opened (taken from the store, so that
+/// the next one opened on the branch is not).
+pub(crate) fn owned(daemon: &Daemon, project: &str, repository: &str, branch: &str) -> bool {
+    let key = (project.to_owned(), repository.to_owned(), branch.to_owned());
+    if OWN.lock().unwrap().contains_key(&key) {
+        return true;
+    }
+    taken(daemon, project, repository, branch)
+}
+
+/// The record `forge create` left of the pull request of `branch`, taken: it is an agent's, and
+/// the next one opened there is not.
+fn taken(daemon: &Daemon, project: &str, repository: &str, branch: &str) -> bool {
+    let since = flottille_core::store::now_ms().saturating_sub(OPENED_FOR);
+    daemon
+        .read(|store| store.take_opened_pull((project, repository, branch), since))
+        .unwrap_or(false)
+}
+
+/// `forge create` opened the pull request of `branch`: kept in the store until a round sees it
+/// open, or `OPENED_FOR` has passed.
+fn opened(daemon: &Daemon, project: &str, repository: &str, branch: &str) {
+    let at = flottille_core::store::now_ms();
+    if let Err(error) =
+        daemon.read(|store| store.add_opened_pull((project, repository, branch), at))
+    {
+        eprintln!("flottille daemon: the pull request of {branch} could not be recorded: {error}");
+    }
+}
+
 /// `forge subscribe`: the agent is woken at each of the events it names of the pull request of a
 /// workspace's branch, until it is merged or closed; the answer comes at once, the events later as
 /// deliveries. What is already so is not an event: this read is what the next ones are compared
@@ -1525,6 +2019,7 @@ async fn forge_subscribe(
         pull,
         target,
         before,
+        _own,
     } = match found {
         Ok(found) => found,
         Err(refusal) => return refusal,
@@ -1573,6 +2068,8 @@ async fn forge_subscribe(
     if let Err(error) = subscribed {
         return Outcome::Failed(error);
     }
+    // Subscribed: the pull request is followed by this call, however it was opened.
+    taken(daemon, &place.project, &path, &pull.head);
     let from = match from {
         "people" => ", from people",
         _ => "",
@@ -1617,6 +2114,8 @@ struct Followed {
     pull: Pull,
     target: Value,
     before: crate::items::Before,
+    /// Held while the call subscribes: the pull request opening, seen by its live read, is its own.
+    _own: Own,
 }
 
 /// The pull request of a workspace's branch, read as the workspace is.
@@ -1640,6 +2139,7 @@ async fn read_of_branch(
     )?
     .remove(0)
     .path;
+    let own = Own::hold(&place.project, &path, &workspace.branch);
     // The read now is stored before the subscription opens, unless a round wrote meanwhile: what
     // is so now is no event of the next rounds.
     let before = crate::items::before_live(daemon, &place.project);
@@ -1670,6 +2170,7 @@ async fn read_of_branch(
         pull: pull.clone(),
         path,
         before,
+        _own: own,
     })
 }
 
@@ -1716,6 +2217,7 @@ async fn read_numbered(
     know_posts(daemon, &place.project, &checkout.path, &forge, &mut pull);
     Ok(Followed {
         target: events::target(&place.project, None, &checkout.path, &pull),
+        _own: Own::hold(&place.project, &checkout.path, &pull.head),
         forge: Some(forge),
         pull,
         path: checkout.path,
@@ -1733,7 +2235,7 @@ fn checks_when_subscribed(daemon: &Daemon, agent: &str, path: &str, pull: &Pull)
         .map(|(name, _)| name.as_str())
         .collect();
     let mut text = match running.is_empty() {
-        true => "\nNo check of it was running as you subscribed.".to_owned(),
+        true => "\nNo check runs on it now; you will be told if one starts.".to_owned(),
         false => format!(
             "\nIts checks running as you subscribed: {}.",
             masked(&running.join(", "))
@@ -1766,6 +2268,20 @@ fn know_posts(daemon: &Daemon, project: &str, path: &str, forge: &Forge, pull: &
         &pull.number.to_string(),
     )
     .mark_pull(pull);
+}
+
+/// Marks the comments of a pull request's review threads that an agent posted (`posts`).
+fn know_threads(daemon: &Daemon, project: &str, path: &str, forge: &Forge, pull: &mut Pull) {
+    if let Some(Ok((threads, _))) = &mut pull.threads {
+        crate::posts::Known::of(
+            daemon,
+            project,
+            forge.kind(),
+            path,
+            &pull.number.to_string(),
+        )
+        .mark_threads(threads);
+    }
 }
 
 /// What a live read found of a pull request, stored over what the items keep of it.
@@ -2144,7 +2660,8 @@ async fn forge_show(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall, numbe
                 remember(daemon, &place.project, &checkout.path, &forge, &pull);
             }
             drop(held);
-            attached(&forge, &mut pull).await;
+            attached(&forge, &mut pull, full).await;
+            know_threads(daemon, &place.project, &checkout.path, &forge, &mut pull);
             daemon.forges.pulls.put(key, pull.clone(), generation);
             shown_pull(&checkout, &forge, &pull, full, None)
         }
@@ -2167,6 +2684,106 @@ async fn pull_numbered(forge: &Forge, number: u64) -> Result<Option<Pull>, Strin
             bitbucket::pull_numbered(forge, &context, number).await
         }
     }
+}
+
+/// A pull request a review reads: the repository of the project it is on, the forge's name for
+/// it, the branch it merges into and the ref its head is fetched from.
+pub(crate) struct ToReview {
+    pub path: String,
+    pub folder: PathBuf,
+    pub remote: String,
+    pub slug: String,
+    pub base: String,
+    pub head_ref: String,
+}
+
+/// The pull request `number` of a repository of the project's own folder, read now from the
+/// forge declared for it: refused, in a sentence, when the repository has no forge or one its
+/// remote does not lead to, when the forge has no such pull request, or when its head cannot be
+/// fetched.
+pub(crate) async fn pull_to_review(
+    project: &Project,
+    repository: Option<&str>,
+    number: u64,
+) -> Result<ToReview, String> {
+    let names = || {
+        let names: Vec<&str> = project
+            .repositories
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect();
+        names.join(", ")
+    };
+    let chosen = match repository {
+        Some(asked) => project.repositories.iter().find(|r| r.path == asked),
+        None if project.repositories.len() == 1 => project.repositories.first(),
+        None => {
+            return Err(format!(
+                "the project has several repositories: say which one holds pull request \
+                 #{number} with repository, one of {}",
+                names()
+            ));
+        }
+    };
+    let Some(chosen) = chosen else {
+        return Err(format!(
+            "{} is not a repository of the project: it has {}",
+            repository.unwrap_or_default(),
+            names()
+        ));
+    };
+    let checkout = Checkout {
+        path: chosen.path.clone(),
+        folder: match chosen.path.as_str() {
+            "." => project.folder.clone(),
+            path => project.folder.join(path),
+        },
+        remote: chosen.remote.clone(),
+        declared: chosen.forge.clone(),
+    };
+    let forge = match declared_forge(&checkout).await {
+        Ok(forge) => forge,
+        Err(None) => return Err(format!("{}: {NO_FORGE}", checkout.path)),
+        Err(Some(why)) => return Err(why.trim_start_matches("refused: ").to_owned()),
+    };
+    let pull = match pull_numbered(&forge, number).await {
+        Ok(Some(pull)) => pull,
+        Ok(None) => return Err(format!("{} has no pull request #{number}", forge.slug())),
+        Err(why) if not_found(&why) => {
+            return Err(format!("{} has no pull request #{number}", forge.slug()));
+        }
+        Err(why) => return Err(why),
+    };
+    if !branch_name(&pull.base) {
+        return Err(format!(
+            "pull request #{number} merges into {:?}, which is no branch name git takes",
+            pull.base
+        ));
+    }
+    let head_ref = match &forge {
+        Forge::GitHub { .. } => format!("refs/pull/{number}/head"),
+        Forge::Bitbucket { .. } if !bitbucket::cloud(&forge) => {
+            format!("refs/pull-requests/{number}/from")
+        }
+        // Bitbucket Cloud keeps no ref of a pull request: its source branch, unless that is in a
+        // fork the remote does not have.
+        Forge::Bitbucket { .. } if pull.cross || !branch_name(&pull.head) => {
+            return Err(format!(
+                "pull request #{number} comes from a branch Flottille cannot fetch from {}: a \
+                 fork's, or one with no branch name git takes",
+                checkout.remote
+            ));
+        }
+        Forge::Bitbucket { .. } => format!("refs/heads/{}", pull.head),
+    };
+    Ok(ToReview {
+        path: checkout.path,
+        folder: checkout.folder,
+        remote: checkout.remote,
+        slug: forge.slug(),
+        base: pull.base,
+        head_ref,
+    })
 }
 
 /// What `forge show` says of a pull request of one repository: read now, or `age` ms ago.
@@ -2204,25 +2821,41 @@ fn kept_key(forge: &Forge, number: u64) -> String {
 }
 
 /// What a pull request is still told once read: the logs of its failed checks, how long its CI
-/// usually takes and the comment it was closed with. They do not depend on one another, so they
-/// are read together.
-async fn attached(forge: &Forge, pull: &mut Pull) {
+/// usually takes, the comment it was closed with and, for `full` on GitHub, its review threads.
+/// They do not depend on one another, so they are read together.
+async fn attached(forge: &Forge, pull: &mut Pull, full: bool) {
     let mut jobs = std::mem::take(&mut pull.jobs);
-    let (_, ci, closing) = futures::join!(
+    let number = pull.number;
+    let github_threads = async move {
+        match (forge, full) {
+            (Forge::GitHub { .. }, true) => Some(threads::github(forge, number).await),
+            _ => None,
+        }
+    };
+    let (_, ci, closing, threads) = futures::join!(
         logs::attach(forge, &mut jobs),
         ci::recent(forge),
-        closing::of(forge, pull)
+        closing::of(forge, pull),
+        github_threads
     );
     pull.jobs = jobs;
     pull.ci = ci;
     if let Some(closing) = closing {
         pull.closing = closing;
     }
+    if threads.is_some() {
+        pull.threads = threads;
+    }
 }
 
 /// `forge comment` and `forge edit`: a comment on a pull request of one repository of the place,
 /// or a new title or description of it.
-async fn forge_note(daemon: &Daemon, place: &Place, mut asked: ForgeCall) -> Outcome {
+async fn forge_note(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    place: &Place,
+    mut asked: ForgeCall,
+) -> Outcome {
     let verb = asked.action.clone();
     let action = verb.as_str();
     let Some(number) = asked.number else {
@@ -2256,7 +2889,7 @@ async fn forge_note(daemon: &Daemon, place: &Place, mut asked: ForgeCall) -> Out
     };
     let slug = forge.slug();
     if matches!(forge, Forge::GitHub { .. })
-        && let Err(problem) = signed_in().await
+        && let Err(problem) = signed_in_to_write().await
     {
         return Outcome::Failed(problem);
     }
@@ -2323,6 +2956,21 @@ async fn forge_note(daemon: &Daemon, place: &Place, mut asked: ForgeCall) -> Out
     {
         return refusal;
     }
+    // The branch of the pull request a base is asked for, when it is the repository's own: the
+    // workspace's base follows the forge once the forge took it.
+    let retargeted = match (action, asked.base.as_deref(), place.workspace.is_some()) {
+        ("edit", Some(_), true) => seen_of(&forge, asked.number.unwrap_or_default())
+            .await
+            .ok()
+            .filter(|seen| seen.own)
+            .map(|seen| seen.branch),
+        _ => None,
+    };
+    // What the checks were before a change that may start some, to tell what started after it.
+    let before = match action == "edit" {
+        true => Some(started::Before::read(&forge, asked.number.unwrap_or_default()).await),
+        false => None,
+    };
     // The id of the comment, where the forge answers one: `gh` prints its link, `bkt` none.
     let done = match (&forge, action) {
         (Forge::Bitbucket { .. }, "comment") => {
@@ -2370,11 +3018,106 @@ async fn forge_note(daemon: &Daemon, place: &Place, mut asked: ForgeCall) -> Out
             if let Some(body) = body {
                 crate::posts::record_body(daemon, on, body);
             }
-            Outcome::Done(format!(
-                "Pull request #{number} of {slug} was changed.{reviewers_said}"
-            ))
+            if let Some(draft) = asked.draft {
+                let what = if draft { "state:draft" } else { "state:open" };
+                crate::posts::record_change(daemon, on, &asked.agent, what);
+            }
+            let mut said = format!("Pull request #{number} of {slug} was changed.{reviewers_said}");
+            if let (Some(head), Some(to)) = (retargeted, asked.base.as_deref()) {
+                let on = Retarget {
+                    place,
+                    repository: &checkout.path,
+                    head: &head,
+                    to,
+                    number: &number,
+                };
+                said.push_str(&follow_retarget(daemon, &forge, on).await);
+            }
+            if let Some(before) = before {
+                let target = json!({"project": place.project, "repository": checkout.path,
+                    "number": number.parse::<u64>().unwrap_or_default()});
+                said.push_str(&started::after_change(daemon, agent, &target, &forge, before).await);
+            }
+            Outcome::Done(said)
         }
     }
+}
+
+/// A pull request of the workspace's own branch that the forge moved onto `to`.
+struct Retarget<'a> {
+    place: &'a Place,
+    repository: &'a str,
+    head: &'a str,
+    to: &'a str,
+    number: &'a str,
+}
+
+/// The workspace's base follows a pull request of its own branch that the forge moved onto `to`
+/// (`forge edit` with a base), but only where the repository's base rule allows a merge: `to` is
+/// one of the rule's branches, or where the workspace's own stacked base went once merged and
+/// deleted. Whatever else the forge took is the forge's: the base stays, and the merge is
+/// refused, which the answer says. The sentence to add to the answer, none when it is not the
+/// workspace's own pull request or the base was `to` already.
+async fn follow_retarget(daemon: &Arc<Daemon>, forge: &Forge, on: Retarget<'_>) -> String {
+    let Retarget {
+        place,
+        repository,
+        head,
+        to,
+        number,
+    } = on;
+    let Some(name) = &place.workspace else {
+        return String::new();
+    };
+    let Ok(Some(workspace)) = daemon.read(|store| store.workspace(&place.project, name)) else {
+        return String::new();
+    };
+    let (workspace, heads) = workspaces::follow(daemon, workspace).await;
+    let branches = workspaces::branches(&workspace, &heads);
+    let Some(at) = workspace
+        .repositories
+        .iter()
+        .position(|worktree| worktree.path == repository)
+        .filter(|at| branches[*at] == head)
+    else {
+        return String::new();
+    };
+    let recorded = workspace.repositories[at].base.branch.clone();
+    if recorded == to {
+        return String::new();
+    }
+    let rule = projects::load_project(daemon, &place.project)
+        .map(|project| repository_rule(&project, repository))
+        .unwrap_or_default();
+    let allowed = rule.iter().any(|branch| branch == to)
+        || (!rule.contains(&recorded)
+            && stacked::has_branch(forge, &recorded).await == Ok(false)
+            && stacked::successor(forge, &recorded).await.as_deref() == Some(to));
+    if !allowed {
+        return format!(
+            " The workspace's base stays {}: {} is not in the repository's base rule ({}), so \
+             the merge of #{number} into it will be refused; move the pull request back onto \
+             {} or a branch of the rule, or ask the user.",
+            masked(&recorded),
+            masked(to),
+            rule.join(", "),
+            masked(&recorded)
+        );
+    }
+    let why = format!("its pull request #{number} was moved onto it on the forge");
+    workspaces::move_base(daemon, &workspace, repository, (&recorded, to), &why)
+        .map(|said| format!(" {said}"))
+        .unwrap_or_default()
+}
+
+/// The base rule of the repository `path` as the project's file says it now.
+fn repository_rule(project: &Project, path: &str) -> Vec<String> {
+    project
+        .repositories
+        .iter()
+        .find(|repository| repository.path == path)
+        .map(|repository| repository.base.clone())
+        .unwrap_or_default()
 }
 
 /// What an `edit` asks that the forge cannot do, refused before anything is written: labels on
@@ -2394,33 +3137,21 @@ async fn edit_checked(forge: &Forge, asked: &ForgeCall) -> Result<(), Outcome> {
             )));
         }
     }
-    let Some(base) = asked.base.as_deref() else {
-        return Ok(());
-    };
-    let found = match forge {
-        Forge::GitHub { .. } => {
-            let path = format!("repos/{slug}/branches/{base}");
-            gh_text(&[
-                "api",
-                &path,
-                "--hostname",
-                declared::GITHUB,
-                "--jq",
-                ".name",
-            ])
-            .await
-            .map(|_| ())
-        }
-        Forge::Bitbucket { .. } => bitbucket::branch_exists(forge, base).await,
-    };
-    match found {
-        Ok(()) => Ok(()),
-        Err(why) if why.contains("404") || why.contains("Not Found") => {
-            Err(Outcome::Refused(format!(
-                "refused: {slug} has no branch {} on the forge; nothing was written",
-                masked(base)
-            )))
-        }
+    match asked.base.as_deref() {
+        Some(base) => base_checked(forge, base).await,
+        None => Ok(()),
+    }
+}
+
+/// Refuses a base the forge has not got, before anything is written.
+async fn base_checked(forge: &Forge, base: &str) -> Result<(), Outcome> {
+    match stacked::has_branch(forge, base).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Outcome::Refused(format!(
+            "refused: {} has no branch {} on the forge; nothing was written",
+            forge.slug(),
+            masked(base)
+        ))),
         Err(why) => Err(Outcome::Failed(why)),
     }
 }
@@ -2520,7 +3251,12 @@ async fn seen_of(forge: &Forge, number: u64) -> Result<Seen, Outcome> {
 /// `forge close` and `reopen` of a pull request of a repository of the place, by its number: only
 /// an open one is closed and only a closed one reopened, the refusal saying its state. The
 /// branch is deleted on request, unless a workspace is still on it.
-async fn forge_close(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome {
+async fn forge_close(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    place: &Place,
+    asked: ForgeCall,
+) -> Outcome {
     let action = asked.action.as_str();
     let Some(number) = asked.number else {
         return Outcome::Refused(format!(
@@ -2554,7 +3290,7 @@ async fn forge_close(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
     let comment = asked.comment.as_deref().filter(|c| !c.trim().is_empty());
     let numbered = number.to_string();
     let repo = forge.gh_repository();
-    if !bitbucket && let Err(problem) = signed_in().await {
+    if !bitbucket && let Err(problem) = signed_in_to_write().await {
         return Outcome::Failed(problem);
     }
     let seen = match seen_of(&forge, number).await {
@@ -2596,6 +3332,11 @@ async fn forge_close(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
         }
     }
     let delete = delete_branch && left.is_none();
+    // A reopened pull request may run its checks again: what they were is read before.
+    let before = match action == "reopen" {
+        true => Some(started::Before::read(&forge, number).await),
+        false => None,
+    };
     let done = if bitbucket {
         bitbucket::decline(&forge, &numbered, comment, delete).await
     } else {
@@ -2611,15 +3352,20 @@ async fn forge_close(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
     if let Err(why) = done {
         return Outcome::Failed(why);
     }
+    let on = (
+        place.project.as_str(),
+        forge.kind(),
+        checkout.path.as_str(),
+        numbered.as_str(),
+    );
+    let what = match action {
+        "close" => crate::who::CLOSED,
+        _ => "state:open",
+    };
+    crate::posts::record_change(daemon, on, agent, what);
     // Neither `gh pr close` nor `bkt pr decline` says the id of the comment it posted: the record
     // keeps its text.
     if let Some(comment) = comment {
-        let on = (
-            place.project.as_str(),
-            forge.kind(),
-            checkout.path.as_str(),
-            numbered.as_str(),
-        );
         crate::posts::record_comment(daemon, on, None, comment);
     }
     let verb = match (action, bitbucket) {
@@ -2633,9 +3379,13 @@ async fn forge_close(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
         (false, Some(why)) => format!("; its branch {branch} was left: {why}"),
         (false, None) => String::new(),
     };
-    Outcome::Done(format!(
-        "The pull request #{number} of {slug} was {verb}{tail}."
-    ))
+    let mut said = format!("The pull request #{number} of {slug} was {verb}{tail}.");
+    if let Some(before) = before {
+        let target = json!({"project": place.project, "repository": checkout.path,
+            "number": number});
+        said.push_str(&started::after_change(daemon, agent, &target, &forge, before).await);
+    }
+    Outcome::Done(said)
 }
 
 /// `forge show` without a number: the pull requests of a workspace's branch, their checks and
@@ -2696,11 +3446,16 @@ async fn forge_read(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> Ou
     drop(held);
     futures::future::join_all(read.repositories.iter_mut().filter_map(|repository| {
         match (&repository.forge, &mut repository.pull) {
-            (Some(forge), Some(pull)) => Some(attached(forge, pull)),
+            (Some(forge), Some(pull)) => Some(attached(forge, pull, full)),
             _ => None,
         }
     }))
     .await;
+    for repository in &mut read.repositories {
+        if let (Some(forge), Some(pull)) = (&repository.forge, &mut repository.pull) {
+            know_threads(daemon, &place.project, &repository.path, forge, pull);
+        }
+    }
     for repository in &read.repositories {
         if let (Some(forge), Some(pull)) = (&repository.forge, &repository.pull) {
             daemon
@@ -2750,6 +3505,11 @@ fn blocks(
     if let Some(names) = named("failing") {
         blocks.push(format!("its checks fail ({names})"));
     }
+    if let Some(names) = named("stopped") {
+        blocks.push(format!(
+            "its checks were stopped ({names}): run them again with forge checks"
+        ));
+    }
     if let Some(names) = named("pending") {
         blocks.push(format!("its checks are still running ({names})"));
     }
@@ -2792,7 +3552,7 @@ async fn on_remote(folder: &Path, remote: &str, branch: &str) -> Result<(), Stri
 
 /// `forge` `create`, `merge` and `checks`: one write to the forge of one repository of a
 /// workspace, for the workspace's branch only, through the user's own `gh` or `bkt`.
-async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome {
+async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> Outcome {
     if let Some(why) = asked.malformed() {
         return Outcome::Refused(why);
     }
@@ -2849,9 +3609,6 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
              branch first"
         ));
     }
-    if let Err(refusal) = remote_kept(&checkout.folder, &repository.base).await {
-        return Outcome::Refused(refusal);
-    }
     let forge = match declared_forge(checkout).await {
         Ok(forge) => forge,
         Err(None) => {
@@ -2863,6 +3620,9 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
         Err(Some(why)) => return Outcome::Refused(why),
     };
     let branch = head.branch_or(&workspace.branch);
+    // The pull request it opens is this call's while it runs: the round that sees it open does not
+    // take it for one opened another way. Kept in the store once it is opened.
+    let own = (asked.action == "create").then(|| Own::hold(&place.project, &checkout.path, branch));
     if asked.action == "create"
         && let Err(refusal) = on_remote(
             &workspace.folder_of(&checkout.path),
@@ -2932,17 +3692,92 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
             .any(|r| r.path == checkout.path && r.delete_branch_on_merge),
         keep_because,
     };
+    // The base a pull request goes into: the one a `create` asked for; else, when the recorded
+    // one is gone from the forge, where it went or the project's base; else the recorded one. A
+    // base that moved is recorded once the write is done.
+    let recorded = repository.base.branch.clone();
+    let mut base = recorded.clone();
+    let mut followed = None;
+    match (asked.action.as_str(), asked.base.as_deref()) {
+        ("create", Some(chosen)) => {
+            if let Err(refusal) = base_checked(&forge, chosen).await {
+                return refusal;
+            }
+            base = chosen.to_owned();
+        }
+        ("create" | "merge", _) => {
+            let rule = &repository_rule(&project, &checkout.path);
+            // A `merge` goes into a branch of the rule or nowhere: only a stacked base moves
+            // for it. A `create` has to open somewhere, whichever base is gone.
+            if (asked.action == "create" || !rule.contains(&recorded))
+                && let Some(moved) = stacked::moved(&forge, &recorded, rule).await
+            {
+                base = moved.to.clone();
+                followed = Some(moved);
+            }
+        }
+        _ => {}
+    }
+    let settle = |forge_said: &str| -> String {
+        let Some(followed) = &followed else {
+            return forge_said.to_owned();
+        };
+        let taken = match followed.by {
+            stacked::By::Merged => None,
+            stacked::By::Rule => Some("the repository's base rule"),
+            stacked::By::Default => Some("the remote's default branch"),
+        };
+        let why = match taken {
+            None => format!(
+                "{} is gone from {}, merged and deleted",
+                masked(&recorded),
+                forge.slug()
+            ),
+            Some(taken) => format!(
+                "{} was not found on {} and no merged pull request says where it went, so {taken} \
+                 is taken",
+                masked(&recorded),
+                forge.slug()
+            ),
+        };
+        let moved = workspaces::move_base(
+            daemon,
+            &workspace,
+            &checkout.path,
+            (&recorded, &followed.to),
+            &why,
+        );
+        match moved {
+            Some(moved) => format!("{forge_said} {moved}"),
+            None => forge_said.to_owned(),
+        }
+    };
     if matches!(forge, Forge::Bitbucket { .. }) {
-        let base = &repository.base.branch;
-        let on = (daemon, place.project.as_str(), checkout.path.as_str());
-        let written =
-            bitbucket::write(on, &forge, (branch, base), &reviewers, &deletion, asked).await;
+        let on = (
+            daemon.as_ref(),
+            place.project.as_str(),
+            checkout.path.as_str(),
+        );
+        let written = bitbucket::write(
+            on,
+            &forge,
+            (branch, base.as_str()),
+            &reviewers,
+            &deletion,
+            asked,
+        )
+        .await;
         return match written {
-            Outcome::Done(said) => Outcome::Done(said + &reviewers_said),
+            Outcome::Done(said) => {
+                if own.is_some() {
+                    opened(daemon, &place.project, &checkout.path, branch);
+                }
+                Outcome::Done(settle(&(said + &reviewers_said)))
+            }
             other => other,
         };
     }
-    if let Err(problem) = signed_in().await {
+    if let Err(problem) = signed_in_to_write().await {
         return Outcome::Failed(problem);
     }
     let slug = forge.slug();
@@ -2954,10 +3789,9 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
                     "refused: create needs a title: say what the pull request does".into(),
                 );
             };
-            let base = &repository.base.branch;
             let body = asked.body.unwrap_or_default();
             let mut args = vec![
-                "pr", "create", "-R", &repo, "--head", branch, "--base", base, "--title", &title,
+                "pr", "create", "-R", &repo, "--head", branch, "--base", &base, "--title", &title,
                 "--body", &body,
             ];
             if asked.draft == Some(true) {
@@ -2971,6 +3805,9 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
             }
             match gh_text(&args).await {
                 Ok(said) => {
+                    if own.is_some() {
+                        opened(daemon, &place.project, &checkout.path, branch);
+                    }
                     // `gh` prints the new pull request's link, which ends with its number.
                     let number = said.trim().rsplit('/').next().unwrap_or_default();
                     let numbered = number.parse::<u64>().is_ok();
@@ -3000,13 +3837,12 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
                                 a merge too";
                         }
                     }
-                    Outcome::Done(told + &reviewers_said)
+                    Outcome::Done(settle(&(told + &reviewers_said)))
                 }
                 Err(why) => Outcome::Failed(why),
             }
         }
         "merge" => {
-            let base = &repository.base.branch;
             let listed = match gh_json(&[
                 "pr",
                 "list",
@@ -3026,7 +3862,8 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
             };
             // `--head` names a branch, in this repository or in any fork of it.
             let ours = |pull: &&Value| {
-                pull["isCrossRepository"] == false && pull["baseRefName"].as_str() == Some(base)
+                pull["isCrossRepository"] == false
+                    && pull["baseRefName"].as_str() == Some(base.as_str())
             };
             let Some(number) = listed.iter().find(ours).and_then(|p| p["number"].as_u64()) else {
                 let why = match listed.first() {
@@ -3048,19 +3885,64 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
                      its base is merged"
                 ));
             };
+            // The session's exception is for one pull request: any other is merged as before.
+            let held = asked.excepted.covers(&checkout.path, branch, number);
+            let reading = asked.excepted.reads();
+            let number_said = number;
             let number = number.to_string();
-            if asked.waive.is_none() {
+            let mut bypass = false;
+            // The head the user read: a commit pushed between that read and the merge is not
+            // merged past the protection.
+            let mut bound: Option<String> = None;
+            if asked.waive.is_none() || held || reading {
                 let viewed =
                     match gh_json(&["pr", "view", &number, "-R", &repo, "--json", FIELDS]).await {
                         Ok(viewed) => viewed,
                         Err(why) => return Outcome::Failed(why),
                     };
                 // A pull request that cannot be read is one nothing verified.
-                let blocked = match Pull::of(&viewed) {
-                    Some(pull) => pull.blocks(),
-                    None => Some("it could not be read, so nothing verified it".to_owned()),
+                let (blocked, head) = match Pull::of(&viewed) {
+                    Some(pull) => (pull.blocks(), pull.head_commit),
+                    None => (
+                        Some("it could not be read, so nothing verified it".to_owned()),
+                        None,
+                    ),
                 };
-                if let Some(blocks) = blocked {
+                if reading {
+                    return MergeRead {
+                        repository: checkout.path.clone(),
+                        slug: slug.to_string(),
+                        branch: branch.to_owned(),
+                        base: base.clone(),
+                        number: number_said,
+                        head,
+                        blocks: blocked,
+                        bypass: true,
+                    }
+                    .said();
+                }
+                let covered = held && asked.excepted.as_read(head.as_deref(), blocked.as_deref());
+                // Bypassed only where a block refuses it: a merge nothing blocks is a plain one.
+                bypass = covered && blocked.is_some();
+                if bypass {
+                    bound = head;
+                }
+                if let Some(blocks) = &blocked
+                    && held
+                    && !covered
+                    && asked.waive.is_none()
+                {
+                    return Outcome::Refused(asked.excepted.changed(
+                        &number,
+                        branch,
+                        &slug.to_string(),
+                        blocks,
+                    ));
+                }
+                if let Some(blocks) = blocked
+                    && !covered
+                    && asked.waive.is_none()
+                {
                     return Outcome::Refused(format!(
                         "refused: the pull request #{number} of {branch} in {slug} is not \
                          merged: {blocks}; wait for its checks, or have it waived by the user \
@@ -3083,12 +3965,20 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
             if matches!(kept, Branch::Delete) {
                 args.push("--delete-branch");
             }
+            // What the user could do by hand on the forge, they let this session do.
+            if bypass {
+                args.push("--admin");
+            }
+            if let Some(head) = &bound {
+                args.extend(["--match-head-commit", head]);
+            }
             let message = asked.message.as_deref().map(squash_message);
             if let Some((subject, body)) = &message {
                 args.extend(["--subject", subject, "--body", body]);
             }
             match gh_text(&args).await {
                 Ok(_) => {
+                    crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
                     // `gh` was told to leave it, but the repository's own setting may not.
                     let said = match &kept {
                         Branch::Left(why) if own_deletion(&repo).await => format!(
@@ -3098,10 +3988,10 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
                         ),
                         _ => kept.said(branch),
                     };
-                    Outcome::Done(format!(
+                    Outcome::Done(settle(&format!(
                         "The pull request #{number} of {branch} was merged by {method} into \
                          {base} in {slug}{said}."
-                    ))
+                    )))
                 }
                 Err(why) => {
                     // Refused by the forge: when the repository forbids the method, say which
@@ -3118,7 +4008,10 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
                             if allowed.contains(&method) {
                                 Outcome::Failed(why)
                             } else {
-                                method_refused(&slug, method, &allowed, &[])
+                                Outcome::Refused(format!(
+                                    "refused: {}",
+                                    method_refused(&slug, method, &allowed, &[])
+                                ))
                             }
                         }
                         Err(_) => Outcome::Failed(why),
@@ -3137,7 +4030,7 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
                 "--limit",
                 "50",
                 "--json",
-                "databaseId,headSha,conclusion,workflowName",
+                "databaseId,headSha,conclusion,workflowName,createdAt",
             ])
             .await
             {
@@ -3145,11 +4038,23 @@ async fn forge_write(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcom
                 Err(why) => return Outcome::Failed(why),
             };
             let runs = runs.as_array().cloned().unwrap_or_default();
-            // The runs of the branch's last commit, the newest listed first.
+            // The runs of the branch's last commit, the newest listed first; of each workflow, its
+            // latest run alone, as the pull request's checks count them.
             let head = runs.first().and_then(|run| run["headSha"].as_str());
-            let failed: Vec<&Value> = runs
+            let of_head: Vec<&Value> = runs
                 .iter()
-                .filter(|run| run["headSha"].as_str() == head && run["conclusion"] == "failure")
+                .filter(|run| run["headSha"].as_str() == head)
+                .rev()
+                .collect();
+            let workflow = |run: &&Value| run["workflowName"].as_str().unwrap_or("").to_owned();
+            let created = |run: &&Value| {
+                run["createdAt"]
+                    .as_str()
+                    .and_then(crate::session_read::form)
+            };
+            let failed: Vec<&Value> = latest(of_head, workflow, created)
+                .into_iter()
+                .filter(|run| run["conclusion"] == "failure")
                 .collect();
             if failed.is_empty() {
                 return Outcome::Refused(format!(
@@ -3218,10 +4123,7 @@ pub(crate) async fn gh_text(args: &[&str]) -> Result<String, String> {
         Ok((true, stdout, _)) => Ok(masked(&stdout)),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "gh {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
@@ -3377,7 +4279,22 @@ fn pull_text(
         };
         text.push_str(&format!("  closing comment{who}: {body}\n"));
     }
-    for (title, comments) in [("comments", &pull.comments), ("reviews", &pull.reviews)] {
+    // Bitbucket gives a thread's comments among the others: they are said in their thread.
+    let in_threads: Vec<&str> = match &pull.threads {
+        Some(Ok((threads, _))) => threads
+            .iter()
+            .flat_map(|t| &t.comments)
+            .filter_map(|c| c.id.as_deref())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let comments: Vec<Comment> = pull
+        .comments
+        .iter()
+        .filter(|c| !full || c.id.as_deref().is_none_or(|id| !in_threads.contains(&id)))
+        .cloned()
+        .collect();
+    for (title, comments) in [("comments", &comments), ("reviews", &pull.reviews)] {
         let said: Vec<&Comment> = comments.iter().filter(|c| !c.body.is_empty()).collect();
         if said.is_empty() {
             continue;
@@ -3404,13 +4321,72 @@ fn pull_text(
             text.push_str(&format!("  - {}{agent}{state}: {body}\n", comment.author));
         }
     }
+    threads_text(text, pull, full, again);
+}
+
+/// A pull request's review threads, as `forge show` says them: with `full`, each with its file,
+/// line, side and state, then its comments with their author and date; otherwise how many, and
+/// how many are unresolved.
+fn threads_text(text: &mut String, pull: &Pull, full: bool, again: &str) {
+    let (threads, more) = match &pull.threads {
+        None => return,
+        Some(Err(why)) => {
+            text.push_str(&format!("  review threads: could not be read: {why}\n"));
+            return;
+        }
+        Some(Ok((threads, _))) if threads.is_empty() => return,
+        Some(Ok((threads, more))) => (threads, *more),
+    };
+    let open = threads.iter().filter(|t| t.resolved == Some(false)).count();
+    let counted = match more {
+        true => format!("{} read, the forge has more", threads.len()),
+        false => threads.len().to_string(),
+    };
+    if !full {
+        text.push_str(&format!(
+            "  review threads: {counted}, {open} unresolved, read them with forge {again}\n"
+        ));
+        return;
+    }
+    text.push_str(&format!(
+        "  review threads ({counted}, {open} unresolved; reply {{thread, body}} answers in one, \
+         resolve {{thread, resolved}} marks it):\n"
+    ));
+    for thread in threads {
+        // A thread with more comments than were read says so: its last ones are not shown.
+        let cut = match thread.comments_total {
+            Some(total) if total > thread.comments.len() as u64 => format!(
+                " ({total} comments, only the first {} shown)",
+                thread.comments.len()
+            ),
+            _ => String::new(),
+        };
+        text.push_str(&format!(
+            "  - thread {} on {}, {}{cut}:\n",
+            thread.id,
+            thread.place(),
+            thread.state()
+        ));
+        for comment in &thread.comments {
+            let (body, agent) = comment_body(comment);
+            let agent = match agent {
+                true => format!(" ({BY_AGENT})"),
+                false => String::new(),
+            };
+            let at = comment.at.map_or(String::new(), |at| {
+                format!(", {}", crate::session_read::shown_date(at))
+            });
+            let body = body.replace("\n    ", "\n      ");
+            text.push_str(&format!("    - {}{agent}{at}: {body}\n", comment.author));
+        }
+    }
 }
 
 /// What `gh pr list` is asked of each pull request a round of the items lists: the cheap fields
 /// alone. The checks, reviews and comments nested in a list of a whole history are what makes
 /// GitHub's GraphQL time out; they are read one pull request at a time (`Pulls::detail`).
-const LIST_FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,url,\
-    author,assignees,labels,updatedAt,createdAt";
+const LIST_FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
+    isCrossRepository,url,author,assignees,labels,updatedAt,createdAt,reviewRequests";
 /// The most pull requests or issues one list asks `gh` for.
 pub(crate) const ALL: &str = "1000";
 const ALL_COUNT: usize = 1000;
@@ -3544,11 +4520,22 @@ impl Pulls {
         let pull = Pull::of(&viewed)
             .ok_or_else(|| format!("gh pr view {number} answered no pull request"))?;
         let read = fetched_pull(&self.path, "github", &pull, true);
+        // What the list said of it that `gh pr view` is not asked: whom a review waits on.
+        let requested = fetched.item.details["requested"].take();
         fetched.item.details = read.item.details;
+        // Whose review is asked, as read now when `gh pr view` says it, else as the list said it.
+        let requested = match viewed["reviewRequests"].is_array() {
+            true => self::requested(&viewed["reviewRequests"]).into(),
+            false => requested,
+        };
+        if !requested.is_null() {
+            fetched.item.details["requested"] = requested;
+        }
         fetched.item.checks = github_checks(&viewed);
         fetched.comments = read.comments;
         fetched.reviews = read.reviews;
         fetched.detailed = true;
+        fetched.merged_by = read.merged_by;
         Ok(true)
     }
 
@@ -3586,10 +4573,33 @@ fn listed_pull(path: &str, value: &Value) -> Option<crate::items::Fetched> {
     item.assignees = names_of(&value["assignees"], "login");
     item.labels = names_of(&value["labels"], "name");
     item.updated_at = value["updatedAt"].as_str().map(masked);
+    item.details["requested"] = requested(&value["reviewRequests"]).into();
     fetched.created_at = value["createdAt"]
         .as_str()
         .and_then(crate::session_read::form);
     Some(fetched)
+}
+
+/// The people a review is asked of and not given yet, as `gh pr list --json reviewRequests` says
+/// them (GitHub drops a reviewer from it once they reviewed): each `{name, login}`, by the name
+/// they set, else their login, never their account's id or an e-mail. The login is only compared
+/// with the user's (`blocked`). A team or a bot is no person: gh says which (`__typename`).
+fn requested(list: &Value) -> Vec<Value> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|who| who["__typename"].as_str().is_none_or(|kind| kind == "User"))
+        .filter(|who| who["login"].as_str().is_some_and(|login| !login.is_empty()) && !is_bot(who))
+        .map(|who| {
+            let login = masked(who["login"].as_str().unwrap_or_default());
+            let name = who["name"].as_str().unwrap_or_default();
+            let name = match name.is_empty() || name.contains('@') {
+                true => login.clone(),
+                false => masked(name),
+            };
+            json!({"name": name, "login": login})
+        })
+        .collect()
 }
 
 /// The stored open pull requests or issues (`kind`: `pr`, `issue`) of `repo` that its open list
@@ -3636,6 +4646,11 @@ pub(crate) async fn swept(
     Ok(found)
 }
 
+/// Who closed, merged or reopened the Bitbucket pull request `number` (`who`, "Who did it").
+pub(crate) async fn bitbucket_history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
+    bitbucket::history(forge, number).await
+}
+
 /// Whom the forge says the user is signed in as: GitHub's login, Bitbucket Cloud's display name
 /// (the name its pull requests say); none when it does not say, Data Center included.
 pub(crate) async fn me(forge: &Forge) -> Option<String> {
@@ -3658,6 +4673,7 @@ fn fetched_pull(path: &str, source: &str, pull: &Pull, detailed: bool) -> crate:
         "head": pull.head,
         "base": pull.base,
         "head_commit": pull.head_commit,
+        "cross": pull.cross,
     });
     // Bitbucket's list says the description, GitHub's does not.
     if detailed || source == "bitbucket" {
@@ -3706,6 +4722,7 @@ fn fetched_pull(path: &str, source: &str, pull: &Pull, detailed: bool) -> crate:
         reviews: pull.reviews.iter().map(crate::items::Said::of).collect(),
         created_at: None,
         detailed,
+        merged_by: pull.ended.as_ref().map(|(login, _)| login.clone()),
     }
 }
 
@@ -3718,10 +4735,8 @@ fn github_checks(value: &Value) -> Vec<flottille_core::item::Check> {
             .filter(|at| !at.starts_with("0001-"))
             .map(masked)
     };
-    value["statusCheckRollup"]
-        .as_array()
+    rollup(value)
         .into_iter()
-        .flatten()
         .map(|check| {
             let (name, state) = check_of(check);
             flottille_core::item::Check {
@@ -3743,6 +4758,86 @@ fn github_checks(value: &Value) -> Vec<flottille_core::item::Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `gh auth status` prints when its API call fails with `cause` (cli/cli,
+    /// `auth/status/status.go`): the shape of a bad token, whatever the cause.
+    fn gh_failing(cause: &str) -> Result<(bool, String, String), Gh> {
+        Ok((
+            false,
+            String::new(),
+            format!(
+                "github.com\n  X Failed to log in to github.com account octocat (keyring)\n  - \
+                 Active account: true\n  - The token in keyring is invalid.\n  - Error: {cause}\n"
+            ),
+        ))
+    }
+
+    #[test]
+    fn gh_failing_on_its_api_is_judged_by_its_error_line_not_by_its_bad_token_shape() {
+        for cause in [
+            "Get \"https://api.github.com/user\": dial tcp: lookup api.github.com: no such host",
+            "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+            "HTTP 403: API rate limit exceeded (https://api.github.com/graphql)",
+        ] {
+            assert_eq!(
+                auth_of("gh", gh_failing(cause)),
+                Auth::Unchecked(cause.to_owned()),
+                "{cause}"
+            );
+        }
+        for cause in [
+            "HTTP 401: Bad credentials (https://api.github.com/graphql)",
+            "HTTP 401: The token has expired",
+        ] {
+            assert_eq!(
+                auth_of("gh", gh_failing(cause)),
+                Auth::NotSignedIn,
+                "{cause}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reason_never_shows_the_login_of_an_account() {
+        // gh's timeout has no `- Error:` line: its first line names the account.
+        let ran = Ok((
+            false,
+            String::new(),
+            "github.com\n  X Timeout trying to log in to github.com account octocat (keyring)\n"
+                .to_owned(),
+        ));
+        let Auth::Unchecked(why) = auth_of("gh", ran) else {
+            panic!("a timeout says nothing of the login");
+        };
+        assert!(!why.contains("octocat"), "{why}");
+        assert!(why.contains("Timeout"), "{why}");
+    }
+
+    #[test]
+    fn glab_s_reason_is_its_failed_call_not_its_host() {
+        let ran = Ok((
+            false,
+            String::new(),
+            "gitlab.com\n  x gitlab.com: API call failed: 502 Bad Gateway\n".to_owned(),
+        ));
+
+        assert_eq!(
+            auth_of("glab", ran),
+            Auth::Unchecked("API call failed: 502 Bad Gateway".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_reason_is_masked_before_it_is_cut() {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        // The token starts before the cut and ends after it: cut first, it would be half shown.
+        let line = format!("Error: {} {token}", "x".repeat(180));
+
+        let said = error_line(&line, "").unwrap();
+
+        assert!(!said.contains("ghp_"), "{said}");
+        assert!(!said.contains("abcdefghij"), "{said}");
+    }
 
     #[test]
     fn a_recorded_url_keeps_no_credentials() {
@@ -3816,6 +4911,27 @@ mod tests {
         assert_eq!(
             blocked(&[("build", "skipped"), ("lint", "failing")]).as_deref(),
             Some("its checks fail (lint)")
+        );
+    }
+
+    #[test]
+    fn a_stopped_check_blocks_the_merge_and_says_how_to_run_it_again() {
+        let blocked = |checks: &[(&str, &'static str)]| {
+            let checks: Vec<(String, &'static str)> =
+                checks.iter().map(|(n, s)| ((*n).to_owned(), *s)).collect();
+            blocks(&checks, None, None)
+        };
+        assert_eq!(
+            blocked(&[("build", "stopped"), ("lint", "passing")]).as_deref(),
+            Some("its checks were stopped (build): run them again with forge checks")
+        );
+        // A stop is not a failure, nor a check that runs.
+        assert_eq!(
+            blocked(&[("build", "stopped"), ("lint", "pending")]).as_deref(),
+            Some(
+                "its checks were stopped (build): run them again with forge checks, \
+                 its checks are still running (lint)"
+            )
         );
     }
 

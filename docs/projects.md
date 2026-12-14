@@ -30,6 +30,13 @@ write the file where it stands, its comments kept (`project.add_repository`,
 one the daemon can use. The tab reads the repositories again when it opens and each time the
 window takes the focus back while it is shown; it has no button for it (`design.md` §10).
 
+**Notifications.** A project's Settings, Notifications tab, says for each kind of notification
+whether it rings in that project: "As Settings: …", the general level (the default, nothing kept), Ring, Centre
+only or Off (a request, a question and a vault entry cannot be Off). The choices are the
+project's, but they are kept in `notifications.toml` of the configuration folder, under
+`[projects.<name>.kinds]`, beside the user's general ones, not in the project's file
+(`docs/protocol.md`, `notifications.set_settings` with `project`); no agent reaches them.
+
 **The branch prefix** starts the branch of a workspace that is given none: `<branch prefix>/<name>`.
 It defaults to a slug of the project's name, and a file that does not hold the key keeps that. It
 may be empty (`branch_prefix = ""`): the branch is then the workspace's name alone, never
@@ -102,11 +109,39 @@ Removing a project cleans up what Flottille made for it and never loses the user
    files were read in) as `project.removal` gave them. One that changed after the preview (an
    agent wrote in it before it was stopped, a new file or more lines in a file already shown) is
    kept, and the result says it changed. A workspace whose state cannot be read is kept;
-4. the project's file is removed and `project.removed` is emitted.
+4. the project's file is removed, its own levels of what rings (`[projects.<name>.kinds]` of
+   `notifications.toml`) with it, so that a new project of the same name starts at the default, and
+   `project.removed` is emitted.
 
 The project is marked from the start: meanwhile no agent, workspace or command run starts in it
 and its file is not edited, each refused with "project <name> is being removed". The folder and the checkouts of its
 repositories are never touched: only the worktrees and the branches Flottille made.
+
+**A project whose file is gone.** Its file may disappear while Flottille still holds what it made
+for the project (a session, a workspace kept because it held work). Such a project is not known,
+but it is not forgotten: `project.list` names it under `unconfigured` with what it holds, the
+command line's `project list` says so, and `project.remove` (and `project.removal` before it) works
+on it as on any project, in the same order and with the same rule, so that a workspace holding work
+is kept, and the result says why. There is no file to remove, and its folder is never touched. The
+daemon never removes it by itself, at start or when the file goes: a start deleting what the user
+may still want is not Flottille's to decide; and the list a machine sends to the others holds only
+the sessions of the projects it knows ("One list of every machine", `docs/remote.md`). A project
+with nothing left but ended sessions is not listed: they are history. `project add` with the name
+of such a project takes over the sessions and workspaces it holds, as they were. If its file comes
+back while its removal waits for the agents to stop, the project and its file stay, and the result
+says so.
+
+The window shows such a project on its own machine only, after the user's list, with its sessions
+and the words "settings file missing" under its name. It has no page (its click folds and unfolds
+its sessions) and its menu offers Remove… alone, with the confirmation of any project, which says
+what is kept and why. Its row folds away once the daemon no longer lists it: a workspace kept
+because it holds work keeps the row.
+
+Another machine may have a project of the same name. That one is its own row (the group of the
+project, as any), and this machine's project with no file is a row of its own beside it, with
+this machine's name said after the title: the sessions of each are under its own row, an answer
+of the other machine (its removal, its page) never reaches this machine's row, and this row is
+not dragged into the user's groups.
 
 A failure partway (an agent still running after the wait, a workspace git could not remove)
 stops there and leaves the project known; the refusal says what failed and what was done
@@ -203,6 +238,8 @@ run_time_limit = 1800                 # seconds a run step of the setup may take
 never = [["git", "push"], ["rm", "-rf"]]   # programs with their leading arguments, one word per element, for the gate to refuse
 provider = "claude"                   # the provider of its agents that name none; default: the first one enabled
 model = "sonnet"                      # the model of its agents on that provider that name none; default: the provider's
+windows = true                        # its agents' runs may open windows on your screen (docs/tools.md); the user's alone, default false
+from_machine = "3f2a…"                # written by Flottille alone, on a project it made for a launch of another machine: that machine's key; its settings that travel follow that machine's (docs/remote.md, "Which project")
 
 [[repositories]]                      # at least one
 path = "."                            # relative to the folder; "." is the folder itself
@@ -211,6 +248,7 @@ base = ["develop", "main"]            # the first that exists on the remote wins
 depends_on = ["lib-core"]             # paths of repositories of the project, leaves first; no cycle
 forge = { kind = "github", repository = "acme/app" }   # its forge (docs/forges.md); none when left out
 delete_branch_on_merge = false        # "Delete the branch after merging": a merge by `forge` deletes the source branch on the forge; default false
+commit_checks = { pre_commit = ["lint-staged"], commit_msg = ["npx --no -- commitlint --edit {message_file}"] }   # run before an agent's commit ("Commit checks"); none by default
 
 [variables]                           # name -> templated value, for every command run in a workspace
 STORE = "{workspace.path}/.store"
@@ -224,6 +262,13 @@ read_only = false                     # changes nothing
 ask_before_running = false            # held for approval each time an agent runs it
 needs = ["mongo"]                     # services of the machine started first ("Services")
 
+[tasks.db-own]
+line = "tools/db own"
+params = [                            # typed, bounded values, each whole arguments after the line ("Parameters")
+  { name = "from", kind = "string", pattern = "^app(-[a-z0-9-]+)?$", flag = "--from", optional = true },
+  { name = "no_seed", kind = "boolean", flag = "--no-seed" },
+]
+
 [[setup]]                             # the steps that prepare a new workspace, in order
 copy = [".env", ".env.*"]             # globs, copied from the main checkout, never over a file
 for_each_repository = true            # in each repository of the workspace, leaves first
@@ -234,6 +279,12 @@ root_entries = true                   # the project folder's other entries, link
 [[setup]]
 run = "npm install"                   # one line, its words templated, never run by a shell
 for_each_repository = true
+
+[[teardown]]                          # the steps run when a workspace is removed, each chosen then ("The teardown")
+label = "Drop the database"           # required: what the removal's confirmation calls it
+run = "tools/db own --drop"           # or task = "<name>"; repository, for_each_repository, time_limit as a setup step
+checked = true                        # its box in the confirmation, true by default
+on_failure = "warn"                   # "warn" (default): said, the removal goes on; "block": the removal stops
 
 [tracker]                             # where its tickets are (docs/tickets.md); none when left out
 kind = "jira"
@@ -299,12 +350,13 @@ repository"). It is one of:
 `[tracker]` says where the project's tickets are (`docs/tickets.md`): `kind = "github"` with
 `repository`, the path of one of the project's repositories whose forge is GitHub (its issues), or
 `kind = "jira"` with `site` (the Jira Cloud site, `acme.atlassian.net`) and `projects`, the keys of
-its Jira projects (at least one), and optionally `worklog_token`, the name of the vault entry that
-logs time on Jira (`docs/tickets.md`, "Logging time"). A project with no `[tracker]` takes no
-ticket. With Jira chosen, the Tracker dialog has the field `Log time with`: a select of the vault
-entries the project sees (its own and the global ones; name and username, never a secret), `None`
-first, saved as `worklog_token`; under it a link, `New entry in the vault`, opens Settings, Vault on
-a new entry and goes back to the project's Tracker when that dialog closes.
+its Jira projects (at least one). Its Jira API token is not in the file: it is the tracker's key
+(`docs/vault.md`, "Feature keys"), set in the window. A project with no `[tracker]` takes no
+ticket. With Jira chosen, the Tracker dialog has **Account** (the Jira account's e-mail) and
+**Key**, a masked field emptied as soon as it is saved, the key's state under them (`Key: Set`,
+`Key: Missing`, `Key: Refused by Jira`), and **Lend it to agents too**, which makes a vault entry
+of the key for a connection. A `worklog_token` a former version wrote is read once, for the
+upgrade that makes the key, and left out at the file's next write.
 
 The forges and the tracker are set in the project's **Settings** in the window (the project page's
 header): each repository's forge is pre-filled from its remote's address, nothing is active until
@@ -462,7 +514,7 @@ run.
   the commits checked at commit time are not the only ones: those of `git cherry-pick`,
   `git am`, `git rebase`, `git pull`, a stash, a raw commit object moved onto the branch, a
   script calling git, or whose message git changed after the checks (`--cleanup`, `--trailer`,
-  `--signoff`) are checked here. Every other push is walled: `git push` inside another line or a
+  `--signoff`) are checked here. In Ask and Auto every other push is walled: `git push` inside another line or a
   script goes nowhere, and `git send-pack`, `git http-push` and git's transport helpers, which
   would push past the wall, are refused in every mode (`docs/tools.md`).
 - **What they do not see**: a commit the agent makes and never pushes stays unchecked; a ref
@@ -484,18 +536,121 @@ run.
   that takes longer than 60 s (its process group is then stopped), refuses with that reason.
   A call the agent gives up stops its checks, their process group with them.
 
+## Commit checks
+
+A repository's `commit_checks` are the command lines its `pre-commit` and `commit-msg` hooks would
+run for the user, run before an agent's `git commit` in it: `pre_commit`, in the repository's
+folder, then `commit_msg`, each with `{message_file}` standing for a file that holds the commit's
+message. None by default. Any program the project uses is a check (a commit message linter, a
+secret scanner, a test, a script of the repository such as `./scripts/check-commit.sh
+{message_file}`, spawned itself: its own `#!` line, no shell of Flottille's). They are set in the
+file, in the project's Settings, Instructions tab, "Commit checks" (each repository's two fields,
+one command line per line, Save once changed; `project.set_commit_checks`, `docs/protocol.md`), or
+with `flottille project set-commit-checks` (`docs/cli.md`); an agent never sets them.
+
+**Never read from the hooks at run time.** Git still runs no hook for an agent
+(`core.hooksPath=/dev/null`): a hook is a file the agent can write, run by git through a shell,
+outside the gate. The project's Settings and `flottille project commit-checks`
+(`project.commit_checks`) read the hooks of each repository in the project's folder only to
+**propose** lines, which nothing runs until the user saved them. For each hook, the first of:
+
+- its hook manager's own entry point, so that the whole hook runs as the project wrote it:
+  `lefthook run pre-commit` and `lefthook run commit-msg {message_file}` for a `lefthook.yml` (or
+  `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`) that has the hook,
+  `pre-commit run --hook-stage pre-commit` for a `.pre-commit-config.yaml`, and
+  `pre-commit run --hook-stage commit-msg --commit-msg-filename {message_file}` when one of its
+  `stages`, `default_stages` or `default_install_hook_types` lists `commit-msg`;
+- its hook file, `.husky/<hook>`, `.githooks/<hook>` or `.git/hooks/<hook>` (never a `.sample`):
+  one of the repository's own files with a `#!` line that can be run is proposed as itself
+  (`./.husky/commit-msg {message_file}`), the others by the commands read in them, a line each,
+  comments and husky's loading line left out, `$1` read as `{message_file}`. A command with shell
+  syntax (`pnpm test && pnpm lint`) is left out, and said with why.
+
+Every line is masked (the vault's values, those of the repository's files of secrets, the
+daemon's), and a line already saved is not proposed again. A file is read only when it is a
+regular file, not a link nor a FIFO, of 256 KiB at most.
+
+- **When**: before an agent's `git commit` (a line of `run`, or a task, at any of its layers, and
+  the user's git alias of it, read as the message checks read them, above), in the repository the
+  commit is in: the folder git works in, as the gate reads it, moved by the wrappers around it
+  (`env -C web git commit`, `env`'s options read as `env` reads them: `-vC web`, `--ch=web`, those
+  of `-S`) and its own `-C` (`git -C ../web commit`), every link and `..` followed; the `-F` file of
+  the message is read there too. The repository is the one git reads in that folder (its
+  `git rev-parse --git-common-dir`), whatever folder holds it: a worktree of `web` made inside
+  `api`, a `.git` file, a folder outside the workspace commit with `web`'s checks, which run at the
+  top of that worktree. While a repository of the project has checks, a commit (or an alias) is
+  refused when the gate cannot tell its repository:
+  - it points git at another repository than its folder's (`--git-dir`, `--work-tree`, or
+    `GIT_DIR`, `GIT_WORK_TREE` set before a program at any layer of the line): `refused: --git-dir
+    points the commit at a repository other than its folder's, whose commit checks would not run,
+    and the project's repositories have commit checks: commit in the repository's folder, with git
+    -C <folder> if it is another one; nothing was committed`;
+  - the line sets any other `GIT_*` variable before a program (`GIT_COMMON_DIR`,
+    `GIT_INDEX_FILE`), but those of who wrote and made the commit (`GIT_AUTHOR_*`,
+    `GIT_COMMITTER_*`): `refused: GIT_INDEX_FILE changes where or how git commits, past the commit
+    checks of its repository, …`;
+  - a program the gate does not know runs git (`pnpm -C ../web exec git commit`, `uv run
+    --directory ../web git commit`), or `pnpm exec` (`yarn exec`, `dlx`) with an option other
+    than `--package` (`--dir=../web`, `-c '<line>'`), one that moves to a folder of its own first
+    (`find -execdir`, `-okdir`, `fd --base-directory`), or one that fills words in (`find -exec`,
+    `-ok`, `fd -x`, `-X`, `xargs`): ``refused: `pnpm` runs git in a folder it chooses itself,
+    where Flottille cannot tell which repository's commit checks to run, …``. Under these, a git
+    whose command is not on the line (`xargs git`, `fd -x git {}`) is refused too;
+  - a repository with checks that git cannot read: `refused: the repositories' commit checks read
+    each commit before it is made, and git cannot say which repository … is in (…)`.
+
+  A `git merge`, `git commit-tree`, `cherry-pick`, `rebase`, `am`, `revert`, `stash` or `notes`
+  runs none of them, as git runs no `pre-commit` for them. A repository without checks
+  commits as before.
+- **`--no-verify`** (`-n`) on an agent's commit in a repository with checks is refused: `refused:
+  --no-verify skips the commit checks of the repository api, which are the user's, not the agent's
+  to skip: commit without it; nothing was committed`.
+- **The message**: a `commit-msg` check gets the commit's `-m` (several are paragraphs, as git
+  joins them) or its `-F` file, written in a private folder of Flottille's state, outside the
+  repository, and removed once the checks ran. A commit whose message cannot be known before it is
+  made (an editor, `-C`, `--fixup`…) is refused while the repository has `commit-msg` checks, as
+  for the message checks; its `pre-commit` checks still run without one.
+- **How**: each line is split without a shell, as a run's line is, and run by the daemon, not as
+  a call of the agent: a check is a line the user saved, so it is not judged again; in the
+  repository's folder of the place, with the environment of a run there (no forge token, no push,
+  no hook), for 300 s at most (its process group is then stopped), longer than a message check
+  since a first `pre-commit run` installs the environments of its hooks. They run in order, the
+  `pre-commit` ones first; the first that fails stops the others.
+- **What runs unjudged**: a saved check is not judged when it runs, and one that names a file of
+  the repository (`./scripts/check-commit.sh`, `lefthook run`, which runs what `lefthook.yml`
+  says, `pre-commit run`, what `.pre-commit-config.yaml` says) runs that file as it is at the
+  commit, which the agent can change, as a workspace's task or setup step runs the repository's
+  files. Saving one is trusting the repository's files as much as its tasks; a check that names
+  only programs of the machine (`commitlint --edit {message_file}`) runs nothing the agent wrote.
+- **A check that fails** refuses the commit before git runs: nothing is committed, and the agent
+  is told which check failed, how it ended and the end of its output (its last 1,200 characters,
+  ANSI colours removed, masked as a run's output is): `refused: the pre-commit check `lint-staged`
+  of the repository api refused the commit (it exited with code 1); nothing was committed: fix
+  what it says and try again. Its output: …`. A check that cannot run (its program is not found,
+  it takes too long) refuses too. All pass, the commit runs, still with no hook.
+- **What they do not see**: a `pre-commit` check runs before git, so it sees the index as the line
+  found it: what `git commit -a` or `git commit <paths>` would stage is not staged yet. The checks
+  at push time are the message checks' (above).
+
 ## Tasks
 
 `[tasks.<name>]` lists the project's command lines its agents run by name with `run`
 (tests, lint, servers), and the user with a place's ▶ on the project page, "Run a task here". Each holds `line` (one line, never run by a shell) and, when they apply,
 `repository` (where it runs; the workspace folder when left out), `serve` (it keeps running),
 `check` (tests, lint), `read_only` (it changes nothing), `ask_before_running` (held for
-approval each time an agent runs it) and `needs` (the services of the machine it needs, below). A setup step runs one with `task = "<name>"`; a task a step
+approval each time an agent runs it), `needs` (the services of the machine it needs, below),
+`params` (the values a run gives it, "Parameters") and `then` (the served tasks it restarts once
+it succeeds, below). A setup step runs one with `task = "<name>"`; a task a step
 runs cannot be removed. The project's Settings, Tasks tab, adds, edits and removes them
 (`task.*`, `docs/protocol.md`), and so does a root agent with `tasks`, each write judged
 (`docs/tools.md`). A task's menu there has "Copy to…", which adds the task to another project
 (`task.copy`): the same name, line and flags, and where it runs when that project has a
 repository of that path, else the place's folder; a name the project already has is refused.
+
+A task may change what every workspace of the project shares: a seed resets the database the
+other workspaces' servers read. An agent that reads a task (`tasks`) or runs it is told its
+recent runs and where it runs now, whoever started them, by names, places, times and states only
+(`docs/tools.md`, "Tasks and runs").
 
 A task may also say when a run of it is ready and where it answers; nothing is guessed:
 
@@ -504,27 +659,126 @@ A task may also say when a run of it is ready and where it answers; nothing is g
 | `ready = { line = "<text>" }` | Ready once a line of its output holds the text (plain text, no pattern). |
 | `ready = { url = "<url>" }` | Ready once a request to the address is answered, whatever the status, tried every second. |
 | `ready = { command = "<line>" }` | Ready once that line exits with 0, run every second in the task's folder with the run's environment, its output dropped. |
+| `down = { line = "<text>" }` | Down once a line of its output holds the text (plain text, no pattern), while it is ready: a reloader that stays when the server it restarts crashes. Only with a `ready`. |
 | `url = "<url>"` | Where it answers: an `http://` or `https://` address. |
 | `url = { command = "<line>" }` | A line that prints the address, run once in the task's folder with the run's environment as the run starts: its first line with something on it, which must be an `http(s)://` address. For a tool that gives each worktree its own address (`portless get api`). |
 
 Each is a template: the names of the variables (`{workspace}`, `{workspace.path}`, `{branch}`,
-`{project}`, `{repository}`) and, in `ready`'s `url` and `line`, `{url}`, the run's address. A
+`{project}`, `{repository}`) and, in `ready`'s `url` and `line` and in `down`'s `line`, `{url}`, the run's address. A
 line (`ready`'s `command`, `url`'s `command`) never takes `{url}`: the address is known only once
 the run starts, after the line was judged, and the line would run what nobody judged. A
 line is a task's line: split and refused as one, never run by a shell. A probe takes 5 seconds at
-most and never two run at once for one run; probing stops once the run is ready or ended. An
+most and never two run at once for one run. A run of a task whose `ready` is a `url` or a
+`command` is still probed once it is ready, every 10 seconds, to tell when it is down; probing
+stops once it ended (a service's run is probed until it is ready only). An
 HTTP probe of a host of this machine (`localhost`, a name under `.localhost`, a loopback address)
 takes its certificate as it is, since a local development server serves one of its own
 authority; any other host's is checked against the system's.
 
 Without `ready`, a run has no ready state: it runs, as before. With it, a run is `starting`, then
-`ready` (`run.ready`), or ends before it was ready, which it says. A line for the address that
+`ready` (`run.ready`), or ends before it was ready, which it says. A ready run is `down`
+(`run.down`), its process still running, once a line holds its task's `down` text or two probes
+in a row fail, with what said it (the line, or the probe's failure, masked); it is `ready` again
+once the ready line comes again or a probe answers, probed meanwhile every second. Without `down`,
+a run ready by a line is never down. A line for the address that
 fails, or prints anything but an `http(s)://` address with a host, leaves the run without one and
 says why on it (`url_error`, masked, as the address itself is); a `ready` that asks for `{url}`
 then cannot be told, and the run says so and keeps running without a ready state. The lines a
 probe or the address start are killed with every process they started once they end, pass their
 limit or the run ends. The window draws a starting
-run with its spinner, a ready one with a solid dot, and its address as a link.
+run with its spinner, a ready one with a solid dot, a down one with the error dot of a run that
+failed, which grows and fades in over it and away when it is ready again, and its address as a
+link.
+
+### Parameters
+
+Many project commands take a few bounded choices: a database made by seeding it, or copied from
+another with `--from <database>`, or left empty with `--no-seed`; a migration's name; an
+end-to-end suite's scenario. Rather than a task per variant, or a free `line` the gate judges
+each time, a task declares its **parameters**, typed and bounded, and each value a run gives
+becomes whole arguments after its line, never through a shell:
+
+```toml
+[tasks.db-own]
+line = "tools/db own"
+params = [
+  { name = "name",    kind = "string",  pattern = "^[a-z0-9-]{1,40}$", position = 1, optional = true },
+  { name = "from",    kind = "string",  pattern = "^app(-[a-z0-9-]+)?$", flag = "--from", optional = true },
+  { name = "no_seed", kind = "boolean", flag = "--no-seed" },
+]
+```
+
+| Key | |
+|---|---|
+| `name` | Required: 1 to 40 letters, digits, dashes or underscores, starting with a letter, no other parameter's. A run gives the value by it. |
+| `kind` | `string`, with a required `pattern`: a regular expression the whole value matches (it is anchored, `^…$` or not); `boolean`: a flag present or not; `choice`, with `values = ["…", …]`: one of them. Whatever its pattern allows, a string value never starts with a dash (a value is never an option of the program: `--mirror`, `--upload-pack=…`), and no value holds a control character (a newline, a carriage return, a NUL); a choice's own values may start with one, the user wrote them. |
+| `position = N` | The value is the Nth argument after the line. The positions of a task are 1 to N, none twice, and a required one never comes after an optional one. |
+| `flag = "--x"` | The value follows the flag, `--x <value>`; a boolean is the flag alone, when it is `true`. One word starting with a dash, no other parameter's. |
+| `optional = true` | It may be left out; a boolean always may, as `false`. |
+
+A parameter has exactly one of `position` and `flag`, but a boolean, which has `flag`. The values
+come after the line in that order: the positional ones by position, then the flags in the order
+they are declared. `run {"task": "db-own", "params": {"from": "app"}}` runs `tools/db own --from
+app`; `{"name": "login", "no_seed": true}` runs `tools/db own login --no-seed`. A value is never
+templated nor split: `{workspace}` in one stays as it is.
+
+A value outside its pattern or its list, a parameter the task does not have, a required one left
+out, a positional value given while one before it is not, or `params` on a task with none, is
+refused before anything runs or is asked, naming the parameter and its bounds (`refused: from must
+match ^app(-[a-z0-9-]+)?$`). The task is judged as it is declared, its line without the values,
+once, whatever value within its bounds is given: a task the gate lets through runs with any of
+them, one marked `ask_before_running` is held as it always is. What the gate refuses whatever the
+mode (a launcher, a login's place, a forbidden path) and what the project's never list holds are
+read on the line with its values: a value never makes a line the gate would refuse or hold. Whether
+a run pushes, and is lent the user's credentials for it, is read on the declared line alone.
+Setting or changing a task's parameters is the user's word: an agent's `tasks` write that gives
+`params` is held for the user, as `check` and `read_only` are, and so is a setup or a teardown step
+an agent writes with values, which then play at each new workspace without the gate; the steps a
+new workspace plays are judged with their values. Within those checks, a value that matches its
+pattern is bounded only by that pattern: a `.+` takes any path or any ref, so a pattern says what
+the user lets any run put there, as narrow as the task needs.
+
+`tasks {"action": "list"}` and `show` say each parameter with its bounds and where its value
+goes (`from: a string matching ^app(-[a-z0-9-]+)?$, as --from <value>, optional`). A setup or a
+teardown step that runs a task gives its values the same way, `task = "db-own"` and `params = {
+from = "app" }`, checked against the task's bounds when the file is read; a step that gives
+`params` with `run` is refused. A run the user restarts runs with the values it was given.
+
+In the window, a place's ▶ "Run a task here", the Tasks tab's Run and a session's Run a task ask
+the values of a task that has parameters first, in a dialog: a field per string, a list per
+choice, a box per boolean, each with its name and its bounds; a value outside them is said under
+its field and nothing runs. The Tasks tab's form edits the parameters: each a row, a click opens
+its form under the list (its name, its kind and pattern or values, where its value goes, whether it
+may be left out), checked as the file would be before it is kept.
+
+A task may also say what a run of it does once it succeeds, with `then`. A served task reads some
+of its configuration only when it starts (which database it uses, an environment file); a task
+that changes it says which served tasks to restart:
+
+```toml
+[tasks.db-own]
+line = "tools/db own"
+then = { restart = ["api:dev"] }
+```
+
+When a run of `db-own` exits with 0, every run of `api:dev` still running in the same place (the
+workspace, or `main`), whoever started it, is restarted as the user's `run.restart` does: stopped,
+started again with its own line, values, environment and owner, its `notify` kept, so that its
+starter is told when it is ready again, and told it was restarted as `db-own` asks; the run
+stopped says it was stopped to be restarted (`stopped_by` `restart`). A restarted run is not
+judged again: its line and its values were judged when it first ran. Since a restart stops runs
+that are not the writer's own (the user's, another session's), an agent's `tasks` write that sets
+a `restart` is the user's word, held for the user, as `params` is. A run whose process already
+ended is not running: two tasks that restart each other and end at once never wait on each other. A run that fails,
+or a task named that does not run there, restarts nothing. The run's output ends with what was
+done, which `run`'s answer and the `command-ended` delivery hold: `flottille: Restarted api:dev
+(run <id>), as db-own asks`, or `flottille: api:dev was not running here: nothing restarted`. A
+setup step that runs such a task restarts what its workspace runs, which is nothing at its
+creation; its output says it the same way. Each name in `restart` must be a served task (`serve =
+true`) of the project: anything else is refused when the task is written (the Settings, `tasks`,
+the file read), naming it, and a served task another restarts can be neither removed nor made
+one that does not keep running while it does. The Tasks tab's form edits it: "Restarts", the
+project's served tasks to pick from.
 
 In a monorepo, one task per server reads best, each with its own `ready` and `url`:
 
@@ -588,6 +842,37 @@ has no workspace, so its templates fill only `{url}`, in `ready`'s `url` and `li
   agent the user allowed; when the daemon stops, its services stop with it, their process groups
   as a run's are. Stopping a service does not stop what it needs nor what needs it: the state of
   those that need it says what they need is not running.
+- **What runs and needs it is followed.** While a run of a task goes on, each service its `needs`
+  reaches (through the needs of a service too) is followed, Flottille's or `outside`: the end of
+  one Flottille runs is known at once, one that runs outside Flottille, or no longer runs, is
+  tried every 15 s at its `ready` address (a connection, 5 s at most; a `ready` command is never
+  run for this, no gate judged it), and nothing is followed once no run needs it. When one stops,
+  the run's state says it (`needs auth, stopped`, in `run_status`, `run.list` and the run's row in
+  the window), and the agent that started the run is told once, a delivery `service-stopped`:
+  `auth, which dev-api needs, stopped` (`was stopped by the user` when the user stopped it). When
+  it runs again (started again, or answering again at its address once the user started their
+  own: it is `outside` again), the run's state no longer says it, and the agent is told once, a
+  delivery `service-back`: `auth, which dev-api needs, runs again`. It says so again if it stops
+  and comes back again; the daemon's own stop tells nobody.
+- **Stopping what something running needs asks first.** A service that a run of a task needs, or
+  another service that runs and needs it, directly or through another, is not stopped in one
+  click: the window's Stop opens the confirmation `Stop auth?`, `app's dev-api needs it and is
+  running: it goes on without it.`, with Stop and Cancel; `flottille service stop` refuses with the
+  same sentence unless `--force`; an agent's `services stop`, held for the user every time,
+  says it in its request. Nothing running needs it: it stops at once, as before. The services
+  page marks, in a service's "Needed by", the tasks that run now.
+- **What a daemon that died left** is ended when the next one starts, before it resumes a
+  workspace's setup or starts anything. Each run's first process is recorded with its pid, its
+  start time and the machine's boot. A record of another boot is dropped, and nothing is
+  signalled. Of this boot: while that first process still runs (same pid, same start time), its
+  session and process group are ended whole; once it is gone, only the processes of its session
+  that carry the run's marker (`FLOTTILLE_RUN=<run id>` in their environment, which the daemon
+  sets on each run, service and probe line it records) and started after it are killed (a
+  package manager's server, still holding its port). Otherwise that leftover would answer the
+  next start of the service, which would take it for one started outside Flottille, and stop
+  answering later, unseen. A program of the user's own is never touched: one in a session whose
+  id is a recorded pid carries no marker, and a pid taken by a running program since says that
+  nothing of the run is left. A leftover that cleared its environment is not found.
 - **Its run** is a run of the daemon's, of no agent and no project (`project` is empty): its
   output is kept, masked and read as a run's is (`docs/tools.md`, "Tasks and runs"), in the
   environment of a run with no place's variables, its folder's `.env` files masked. Its state is
@@ -644,7 +929,7 @@ a `.claude` folder"); nothing is written in the project's folder.
 | `link = "<path>"` | Links one entry of the main checkout into the workspace, unless something is there already. |
 | `root_entries = true` | Links into the workspace folder every top-level entry of the project folder that is neither a repository (nor holds one), nor `.git`, nor `.gitignore`, nor already there. |
 | `run = "<line>"` | Runs one command line, without a shell (the same rules as the agents' commands: a line holding shell syntax is refused). Each word is a template. |
-| `task = "<name>"` | Runs one of the project's tasks. |
+| `task = "<name>"` | Runs one of the project's tasks; `params = { <name> = <value>, … }` gives the values of its parameters ("Parameters"). |
 
 And, for every kind but `root_entries`, where it is done:
 
@@ -668,6 +953,45 @@ The Setup section of the project's Settings adds, edits, removes and reorders th
 with its kind, where it is done and its time limit (`setup.*`, `docs/protocol.md`). A root agent
 does the same with `setup`, each write judged, a `run` step's line as a run of it
 (`docs/tools.md`).
+
+## The teardown
+
+`[[teardown]]` is the mirror of the setup: the steps that undo what the setup made outside the
+workspace folder (a database of its own, a container, a reserved port), run by the removal of a
+workspace, in order, after its checks passed and before anything of it is touched
+(`docs/workspaces.md`, "Removal"), in the workspace, with its environment and variables, as a
+setup's `run` step is run. Each step holds:
+
+| Key | |
+|---|---|
+| `label = "<text>"` | Required, and no other step's: what the removal's confirmation calls it, and what a removal names it by. |
+| `run = "<line>"` or `task = "<name>"` | What it runs, as a setup step does; `copy`, `link` and `root_entries` undo nothing and are refused. |
+| `repository`, `for_each_repository`, `time_limit` | Where it runs and how long it may take, as a setup step's, but for `for_each_repository`, which runs it in each repository of the workspace in the reverse of the setup's order, dependents first, the mirror of the setup's leaves first, `{repository}` being its path. A step none of whose repositories the workspace takes is said `skipped`. |
+| `checked = true \| false` | Its box when the confirmation opens, and whether it runs when a removal names no steps; `true` when left out. |
+| `on_failure = "warn" \| "block"` | `warn` (the default): a step that fails, or passes its time limit, is said (the removal's answer, a toast, the `workspace.removed` event) and the removal goes on. `block`: the removal stops before any worktree is touched, the workspace kept, the failure named with the end of the step's output. |
+
+**Each step is chosen at each removal.** The removal's confirmation (the user's dialog, the card of
+an agent's request) shows one box per step, its label and its line, at its default; only the steps
+left checked run. `flottille workspace remove … --step "<label>"` (once per step) or `--no-steps`,
+`workspace.remove`'s `steps`, and the `workspace` tool's `remove` with `steps` choose them the same
+way; left out, the defaults run. A label the workspace has no step for is refused before anything
+is touched, naming its steps.
+
+A removal that discards work (the user's answer said to discard what would be lost) runs them too,
+a `block` step as a `warn` one: a forced removal never stays stuck. A step that has nothing to undo
+must succeed: the project writes it so (`tools/db own --drop` on a workspace that never had its
+database does nothing). Flottille does not try to know. A step must not leave work in the
+workspace either: once the steps ran, the removal checks the workspace again as it did before
+them, and refuses, nothing of it touched, when a step left a file not committed (`the workspace
+login of project app is kept, its copies untouched: its teardown left leftover.txt holds work that
+is not committed`); a removal that discards work takes it.
+
+The teardown is snapshotted when a workspace is created, as the setup is: a workspace made before
+the project had one has none, and an edit changes only the workspaces made after it. The Setup
+section of the project's Settings has a Teardown part under it, which adds, edits, removes and
+reorders the steps with their label, their box and what their failure does (`setup.*` with
+`teardown`, `docs/protocol.md`); a root agent does the same with `setup` and `teardown: true`, each
+write judged, a step's line as a run of it (`docs/tools.md`).
 
 `crates/flottille-core/tests/fixtures/multi-repo-case.toml` describes the project of
 `docs/reference/multi-repo-case.md` (a folder that is a repository and holds six others, with

@@ -1,6 +1,6 @@
 //! The command line's side of the socket: connect, start the daemon when it is not running, ask.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
@@ -17,6 +17,9 @@ use serde_json::Value;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a client waits for a daemon that migrates its store, at most (`docs/cli.md`): past it,
+/// the mark is no longer trusted, and the wait ends as any other.
+const UPDATE_WAIT: Duration = Duration::from_secs(5 * 60);
 const POLL: Duration = Duration::from_millis(25);
 /// How long `daemon stop` waits for the daemon to answer, then to stop, before it ends it.
 const STOP_WAIT: Duration = Duration::from_secs(30);
@@ -40,13 +43,45 @@ pub struct Client {
     connection: Connection<UnixStream>,
 }
 
+/// The machine this command drives (`--machine`, `FLOTTILLE_MACHINE`), when not this one.
+static AIMED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Every request of this command goes to the machine `name`, signed with the device key.
+pub fn aim(name: String) {
+    let _ = AIMED.set(name);
+}
+
+/// The machine this command drives, when not this one.
+pub fn aimed() -> Option<&'static str> {
+    AIMED.get().map(String::as_str)
+}
+
 impl Client {
-    /// The running daemon, or `None` when there is none.
+    /// The running daemon, or `None` when there is none. Aimed at another machine, each request
+    /// is signed with this device's key, which the daemon never holds, and carried by it
+    /// (`docs/remote.md`, "Requests from another machine's clients").
     pub fn connect(paths: &Paths) -> Result<Option<Client>> {
         match UnixStream::connect(paths.socket()) {
-            Ok(stream) => Ok(Some(Client {
-                connection: Connection::new(stream),
-            })),
+            Ok(stream) => {
+                let mut connection = Connection::new(stream);
+                if let Some(machine) = aimed() {
+                    let key = crate::remote_command::device_key(paths)?;
+                    let machine = machine.to_owned();
+                    connection = connection.signing(Box::new(move |request| {
+                        let signed = flottille_link::Request::sign(
+                            &key,
+                            &request.id,
+                            &machine,
+                            &request.method,
+                            &request.params,
+                            std::time::SystemTime::now(),
+                        )
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                        serde_json::to_value(signed).map_err(std::io::Error::other)
+                    }));
+                }
+                Ok(Some(Client { connection }))
+            }
             // No socket, or one left by a daemon that died: nobody is listening.
             Err(error)
                 if matches!(
@@ -64,21 +99,59 @@ impl Client {
         }
     }
 
+    /// The running daemon, started when there is none. One that migrates its store first is
+    /// waited for as long as it does, said once on the standard error.
     pub fn connect_or_start(paths: &Paths) -> Result<Client> {
-        if let Some(client) = Client::connect(paths)? {
-            return Ok(client);
-        }
-        let deadline = Instant::now() + START_TIMEOUT;
-        let mut daemon = start_daemon(paths)?;
+        let mut said = false;
+        Client::connect_or_start_while(paths, || {
+            if !std::mem::replace(&mut said, true) {
+                eprintln!("Updating the store…");
+            }
+            Ok(())
+        })
+    }
+
+    /// [`Client::connect_or_start`], calling `updating` each time it finds the daemon migrating
+    /// its store: its error ends the wait (the window's, which says so and tries again).
+    pub fn connect_or_start_while(
+        paths: &Paths,
+        mut updating: impl FnMut() -> Result<()>,
+    ) -> Result<Client> {
+        let began = Instant::now();
+        let mut deadline = began + START_TIMEOUT;
+        let mut daemon: Option<Child> = None;
+        let mut updated = false;
         loop {
             if let Some(client) = Client::connect(paths)? {
                 return Ok(client);
             }
-            // Another command may have started a daemon at the same moment: ours then refuses to
-            // run, and the other one is about to listen. One that is stopping holds the lock for a
-            // moment too: try again until the deadline.
-            if daemon.try_wait()?.is_some() {
-                daemon = start_daemon(paths)?;
+            if began.elapsed() < UPDATE_WAIT && store_updating(paths) {
+                updated = true;
+                updating()?;
+                // A migration takes as long as the store is large: the wait for the daemon to
+                // listen starts once it is done.
+                deadline = Instant::now() + START_TIMEOUT;
+            } else if lock_held(paths) {
+                // A daemon is starting, or stopping, and holds its lock before it listens: another
+                // one would only refuse to run. Its socket is waited for, until the deadline.
+            } else if match daemon.as_mut() {
+                None => true,
+                // The one this command started may have ended without the lock (it failed): try
+                // again until the deadline.
+                Some(daemon) => daemon.try_wait()?.is_some(),
+            } {
+                // `None`: another command is starting one, which is waited for as any other.
+                if let Some(started) = start_daemon_once(paths)? {
+                    daemon = Some(started);
+                }
+            }
+            if Instant::now() > deadline && updated {
+                return Err(format!(
+                    "the daemon's update of the store took more than {} minutes; its log is {}",
+                    UPDATE_WAIT.as_secs() / 60,
+                    paths.log().display()
+                )
+                .into());
             }
             if Instant::now() > deadline {
                 return Err(format!(
@@ -143,6 +216,59 @@ fn is_timeout(error: &(dyn std::error::Error + 'static)) -> bool {
     )
 }
 
+/// Whether the running daemon is migrating its store: the mark names the pid the daemon holding
+/// the lock wrote in it, and the lock is held. A mark a daemon that died left, its pid taken since
+/// by any other process, is no daemon's.
+fn store_updating(paths: &Paths) -> bool {
+    let Ok(marked) = std::fs::read_to_string(paths.updating()) else {
+        return false;
+    };
+    let marked = marked.trim();
+    !marked.is_empty() && marked == locked_by(paths) && lock_held(paths)
+}
+
+/// Whether a daemon holds its lock: a shared lock is refused while it does, and let go at once.
+fn lock_held(paths: &Paths) -> bool {
+    File::open(paths.lock())
+        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
+/// [`start_daemon`], by one client at a time: the one that holds `Paths::starting` starts it and
+/// keeps the hold until it holds its lock (or ended without), so that clients that start at once
+/// start one daemon. `None` when another client is starting one, or one listens or holds its lock
+/// already.
+fn start_daemon_once(paths: &Paths) -> Result<Option<Child>> {
+    let gate = (|| -> Result<File> {
+        ensure_private_dir(&paths.runtime)?;
+        Ok(OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(paths.starting())?)
+    })()
+    .ok();
+    if let Some(gate) = &gate {
+        match gate.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            // A gate that cannot be taken is no reason not to start the daemon.
+            Err(TryLockError::Error(_)) => {}
+        }
+    }
+    // What the client that held the gate before started may hold its lock by now.
+    if lock_held(paths) || UnixStream::connect(paths.socket()).is_ok() {
+        return Ok(None);
+    }
+    let mut daemon = start_daemon(paths)?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    while !lock_held(paths) && daemon.try_wait()?.is_none() && Instant::now() < deadline {
+        std::thread::sleep(POLL);
+    }
+    Ok(Some(daemon))
+}
+
 /// Starts `flottille daemon` in its own session, detached from this terminal, its output in the
 /// daemon's log.
 fn start_daemon(paths: &Paths) -> Result<Child> {
@@ -155,6 +281,9 @@ fn start_daemon(paths: &Paths) -> Result<Child> {
     let mut command = Command::new(program_to_start(std::env::current_exe()?));
     command
         .arg("daemon")
+        // The daemon is this machine's own and drives no other: a shell that exported the
+        // variable must not stop it from starting.
+        .env_remove("FLOTTILLE_MACHINE")
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -174,7 +303,7 @@ fn start_daemon(paths: &Paths) -> Result<Child> {
 /// The program a daemon is started from: this one, or, when it was replaced while it ran
 /// (`flottille update`, `install.sh`), the new file at its path. Linux then names the running
 /// one `<path> (deleted)`, which cannot be started.
-fn program_to_start(exe: PathBuf) -> PathBuf {
+pub(crate) fn program_to_start(exe: PathBuf) -> PathBuf {
     match exe
         .to_str()
         .and_then(|path| path.strip_suffix(" (deleted)"))
@@ -207,6 +336,10 @@ pub enum Stopped {
 /// leaves unable to end on their own.
 pub fn stop(paths: &Paths, mut client: Client) -> Result<Stopped> {
     let pid = locked_by(paths);
+    // The daemon keeps its runtime folder from what it runs (`docs/vault.md`): a client that may
+    // not read the lock was started for an agent.
+    let kept_out = std::fs::File::open(paths.lock())
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
     // Opened before it is asked: the pid it held may be taken by another process once it ends.
     let daemon = pid
         .parse()
@@ -227,11 +360,14 @@ pub fn stop(paths: &Paths, mut client: Client) -> Result<Stopped> {
         // It answered and refused (a client an agent started): it runs, and is not to be ended.
         Err(error) if error.is::<DaemonError>() => return Err(error),
         // A stuck daemon cannot refuse a client an agent started: the client refuses itself. One
-        // whose ancestry cannot be read counts as one (`descends_from`).
+        // whose ancestry cannot be read counts as one (`descends_from`), and so does one kept out
+        // of the lock.
         Err(error) if is_timeout(error.as_ref()) => {
-            if daemon.as_ref().is_some_and(|daemon| {
-                crate::children::descends_from(std::process::id(), daemon.0.pid)
-            }) {
+            if kept_out
+                || daemon.as_ref().is_some_and(|daemon| {
+                    crate::children::descends_from(std::process::id(), daemon.0.pid)
+                })
+            {
                 return Err(STARTED_BY_AN_AGENT.into());
             }
             (

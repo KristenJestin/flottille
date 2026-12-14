@@ -3,7 +3,7 @@
 //! session reads as waiting on it, and the delivery says the timer woke the agent. No window opens
 //! on a screen; the daemon's clock is moved by the test.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -112,6 +112,12 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
+/// A click on the rail's Subscriptions heading, which is folded at first (#1640).
+fn unfold_subscriptions(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.click("rail-subscriptions-heading", cx));
+    settle(cx);
+}
+
 fn session_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
@@ -155,19 +161,22 @@ fn the_rail_shows_the_wake_with_its_time_and_cancel(cx: &mut TestAppContext) {
         !rows(&page, cx).is_empty()
     });
     settle(cx);
+    unfold_subscriptions(cx);
 
     let id = rows(&page, cx)[0].id.clone();
+    let title = format!("subscription-pull-{id}");
     assert_eq!(
-        label(cx, &format!("subscription-pull-{id}")).as_deref(),
+        label(cx, &title).as_deref(),
         Some("Wake: the deploy of api")
     );
+    // When it is due is in the title's tooltip, with no events to name (#1640).
+    cx.update(|window, cx| window.hover(title.clone(), cx));
+    for _ in 0..3 {
+        settle(cx);
+    }
     assert_eq!(
-        label(cx, &format!("subscription-times-{id}")),
+        label(cx, &format!("{title}-tooltip")),
         Some(format!("at {at}"))
-    );
-    assert!(
-        !present(cx, &format!("subscription-events-{id}")),
-        "a wake has no events to name"
     );
     assert_eq!(
         label(cx, &format!("subscription-cancel-{id}")).as_deref(),
@@ -185,6 +194,7 @@ fn cancel_removes_the_wake_and_its_row_folds_away(cx: &mut TestAppContext) {
         !rows(&page, cx).is_empty()
     });
     settle(cx);
+    unfold_subscriptions(cx);
     let id = rows(&page, cx)[0].id.clone();
 
     cx.update(|window, cx| window.click(format!("subscription-cancel-{id}"), cx));
@@ -279,4 +289,86 @@ fn the_delivery_of_a_wake_says_the_timer_woke_the_agent(cx: &mut TestAppContext)
     });
     let text = woken(cx).unwrap();
     assert_eq!(text.lines().next(), Some("the timer: the deploy of api"));
+}
+
+/// Whether the rail says the root waits, on its second line or in its state.
+fn rail_waits(page: &Entity<SessionPage>, lead: &str, cx: &mut VisualTestContext) -> bool {
+    let line = present(cx, &format!("rail-waiting-{lead}"));
+    let (flag, state) = page.read_with(cx, |page, cx| {
+        let rail = page.rail().read(cx);
+        let root = rail.agents().iter().find(|a| a.id == lead).unwrap();
+        (root.waits_on_subscription, root.status.read(cx).state())
+    });
+    line || flag || state == AgentState::Waiting
+}
+
+#[gpui_kit::test]
+fn a_wake_that_comes_due_clears_the_row_s_waiting_line(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (lead, _mcp) = waking(&user);
+    let (shell, cx) = open_session(&user, &lead, cx);
+    let page = session_page(&shell, cx);
+    until(
+        &shell,
+        cx,
+        "the rail says the root waits on its wake",
+        |cx| rail_waits(&page, &lead, cx),
+    );
+
+    user.call("test.advance", json!({"ms": 21 * 60_000}))
+        .unwrap();
+    eventually("the daemon says the root no longer waits", || {
+        let tree = user.call("agent.tree", json!({"agent": lead})).unwrap();
+        tree["agents"][0]["waiting_on"].is_null() && tree["agents"][0]["agent"]["state"] == "idle"
+    });
+    until(&shell, cx, "the rail no longer says the root waits", |cx| {
+        settle(cx);
+        !rail_waits(&page, &lead, cx)
+    });
+}
+
+#[gpui_kit::test]
+fn a_cancelled_subscription_clears_the_row_s_waiting_line(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (lead, _mcp) = waking(&user);
+    let (shell, cx) = open_session(&user, &lead, cx);
+    let page = session_page(&shell, cx);
+    until(
+        &shell,
+        cx,
+        "the rail says the root waits on its wake",
+        |cx| rail_waits(&page, &lead, cx),
+    );
+
+    let listed = user
+        .call("subscription.list", json!({"tree": lead}))
+        .unwrap();
+    let id = listed["subscriptions"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    user.call("subscription.cancel", json!({"subscription": id}))
+        .unwrap();
+    // The line folds away over the panel's duration: still drawn on the next frame.
+    until(
+        &shell,
+        cx,
+        "the rail no longer marks the root waiting",
+        |cx| {
+            page.read_with(cx, |page, cx| {
+                let rail = page.rail().read(cx);
+                !rail
+                    .agents()
+                    .iter()
+                    .any(|a| a.id == lead && a.waits_on_subscription)
+            })
+        },
+    );
+    one_frame(cx);
+    assert!(
+        present(cx, &format!("rail-waiting-{lead}")),
+        "the line is still drawn while it folds away"
+    );
+    settle(cx);
+    assert!(!rail_waits(&page, &lead, cx));
 }

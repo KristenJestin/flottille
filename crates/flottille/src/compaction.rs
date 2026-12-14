@@ -42,6 +42,9 @@ pub const DEFAULT: &str = include_str!("../roles/compaction.md");
 /// The longest guidance, in characters.
 pub const LIMIT: usize = 4_000;
 
+/// The name of the guidance as a value of all machines (`crate::all_settings`).
+pub const SHARED_GUIDANCE: &str = "compaction.guidance";
+
 /// The share of the context window past which an agent is compacted, until the user says another.
 pub const THRESHOLD: u64 = 70;
 /// The thresholds the user may choose, in percent.
@@ -108,6 +111,8 @@ pub struct Settings {
     /// Whether the file says anything of the compactor, one or `compactor = "none"`: Flottille
     /// picks one only while it does not.
     pub compactor_set: bool,
+    /// The compactor, or none, is all machines': this machine chose none.
+    pub compactor_from_all: bool,
     /// The agent writes its own handoff (`summary = "agent"`), not the compactor.
     pub by_agent: bool,
     pub automatic: bool,
@@ -131,6 +136,7 @@ impl Default for Settings {
         Settings {
             compactor: None,
             compactor_set: false,
+            compactor_from_all: false,
             by_agent: false,
             automatic: true,
             threshold: THRESHOLD,
@@ -148,13 +154,28 @@ fn file(paths: &Paths) -> std::path::PathBuf {
     paths.config.join("compaction.toml")
 }
 
-fn guidance_file(paths: &Paths) -> std::path::PathBuf {
+pub(crate) fn guidance_file(paths: &Paths) -> std::path::PathBuf {
     paths.config.join("compaction.md")
 }
 
 impl Settings {
-    /// Reads `compaction.toml`: the defaults when there is none.
+    /// What this machine compacts with: its own `compaction.toml` (`own`), under which all
+    /// machines' compactor applies while it chose none (one Flottille picked is no choice).
     pub fn load(paths: &Paths) -> Result<Settings, String> {
+        let mut settings = Settings::own(paths)?;
+        if (!settings.compactor_set || settings.compactor.as_ref().is_some_and(|c| c.picked))
+            && let Some(compactor) = flottille_core::all_machines::value(paths, SHARED)
+                .and_then(|value| shared_compactor(&value).ok())
+        {
+            settings.compactor = compactor;
+            settings.compactor_set = true;
+            settings.compactor_from_all = true;
+        }
+        Ok(settings)
+    }
+
+    /// Reads `compaction.toml`: the defaults when there is none.
+    pub fn own(paths: &Paths) -> Result<Settings, String> {
         match std::fs::read_to_string(file(paths)) {
             Ok(text) => Settings::parse(&text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
@@ -269,6 +290,43 @@ impl Settings {
     }
 }
 
+/// The name of the value of all machines that is the compactor.
+pub const SHARED: &str = "compactor";
+
+/// All machines' compactor, as its value says it: `none`, or `{"provider", "model", "effort"}` in
+/// JSON.
+pub fn shared_compactor(value: &str) -> Result<Option<Compactor>, String> {
+    if value == "none" {
+        return Ok(None);
+    }
+    let table: Value = serde_json::from_str(value).map_err(|error| error.to_string())?;
+    let table = table
+        .as_object()
+        .ok_or("the compactor is {provider, model, effort}, or none")?;
+    let mut compactor = Compactor {
+        provider: String::new(),
+        model: None,
+        effort: None,
+        picked: false,
+    };
+    for (key, value) in table {
+        let text = value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("compactor.{key} is a text"))?;
+        match key.as_str() {
+            "provider" => compactor.provider = text,
+            "model" => compactor.model = Some(text),
+            "effort" => compactor.effort = Some(text),
+            key => return Err(format!("unknown key `compactor.{key}`")),
+        }
+    }
+    match providers::get(&compactor.provider) {
+        Some(_) => Ok(Some(compactor)),
+        None => Err(format!("unknown provider `{}`", compactor.provider)),
+    }
+}
+
 const SUMMARY_SOURCES: &str = "summary is \"compactor\" or \"agent\"";
 
 fn threshold_range() -> String {
@@ -369,14 +427,30 @@ fn compactor_table(compactor: &Compactor) -> toml_edit::Item {
 /// is, `providers::smallest_ready`): written once, marked `picked` until the user saw the notice,
 /// and said once with `compaction.changed`.
 pub fn settings(daemon: &Daemon) -> Result<Settings, Failure> {
-    let settings =
+    let loaded =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
+    picked(daemon, loaded).map(|(settings, _)| settings)
+}
+
+/// [`settings`] from the settings `loaded` read, and whether `compaction.toml` changed since
+/// (a compactor picked): `compaction.show` reads it again only then.
+fn picked(daemon: &Daemon, loaded: Settings) -> Result<(Settings, bool), Failure> {
+    let invalid = |error: String| Failure::new("invalid-config", error);
+    let mut settings = loaded;
+    // All machines' compactor this machine lacks is ignored here: its own pick compacts.
+    if settings.compactor_from_all
+        && settings.compactor.as_ref().is_some_and(|compactor| {
+            providers::lacks(daemon, &compactor.provider, compactor.model.as_deref()).is_some()
+        })
+    {
+        settings = Settings::own(&daemon.paths).map_err(invalid)?;
+    }
     if settings.compactor_set {
-        return Ok(settings);
+        return Ok((settings, false));
     }
     let providers = flottille_core::provider::Settings::load(&daemon.paths).unwrap_or_default();
     let Some((provider, model)) = providers::smallest_ready(&providers) else {
-        return Ok(settings);
+        return Ok((settings, false));
     };
     let compactor = Compactor {
         provider: provider.to_owned(),
@@ -398,8 +472,19 @@ pub fn settings(daemon: &Daemon) -> Result<Settings, Failure> {
     })?;
     if written {
         announce(daemon)?;
+        // The pick just written: all machines' compactor, ignored here, would stand over it.
+        return Ok((Settings::own(&daemon.paths).map_err(invalid)?, true));
     }
-    Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))
+    // Another request wrote it meanwhile.
+    Ok((Settings::load(&daemon.paths).map_err(invalid)?, true))
+}
+
+/// Drops this machine's own compactor, or its choice of none: all machines' applies again.
+pub(crate) fn forget_compactor(paths: &Paths) -> Result<(), Failure> {
+    edit(paths, |before, document| {
+        Ok(before.compactor_set && document.remove("compactor").is_some())
+    })
+    .map(drop)
 }
 
 /// The user's guidance, if any: none when it is blank. A file that cannot be read whole, or holds
@@ -440,10 +525,23 @@ fn own(paths: &Paths) -> Result<Option<String>, (String, String)> {
     Ok(Some(text).filter(|text| !text.trim().is_empty()))
 }
 
-/// The compactor's instructions with the guidance read now.
+/// What is wrong with a text offered as the compaction model's guidance.
+pub fn check_guidance(text: &str) -> Result<(), String> {
+    let count = text.chars().count();
+    match count > LIMIT {
+        true => Err(format!(
+            "the compaction model's guidance is {count} characters long and may hold {LIMIT}"
+        )),
+        false => Ok(()),
+    }
+}
+
+/// The compactor's instructions with the guidance read now: the user's own on this machine, else
+/// all machines', else the default.
 fn instructions(paths: &Paths) -> Result<String, String> {
     let guidance = own(paths)
         .map_err(|(_, why)| why)?
+        .or_else(|| crate::all_settings::text(paths, SHARED_GUIDANCE))
         .unwrap_or_else(|| DEFAULT.to_owned());
     let (before, after) = FIXED
         .split_once("{guidance}")
@@ -451,7 +549,7 @@ fn instructions(paths: &Paths) -> Result<String, String> {
     Ok(format!("{before}{}{after}", guidance.trim()))
 }
 
-fn announce(daemon: &Daemon) -> Result<(), Failure> {
+pub(crate) fn announce(daemon: &Daemon) -> Result<(), Failure> {
     let shown = show(daemon)?;
     daemon
         .emit("compaction.changed", shown)
@@ -463,12 +561,20 @@ fn announce(daemon: &Daemon) -> Result<(), Failure> {
 fn show(daemon: &Daemon) -> Result<Value, Failure> {
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
+    Ok(shown(daemon, &settings))
+}
+
+/// `compaction.show`'s answer, of the settings `Settings::load` read.
+fn shown(daemon: &Daemon, settings: &Settings) -> Value {
     let (text, source, error) = match own(&daemon.paths) {
         Ok(Some(text)) => (text, "global", None),
-        Ok(None) => (DEFAULT.to_owned(), "default", None),
+        Ok(None) => match crate::all_settings::text(&daemon.paths, SHARED_GUIDANCE) {
+            Some(text) => (text, "all", None),
+            None => (DEFAULT.to_owned(), "default", None),
+        },
         Err((text, why)) => (text, "global", Some(why)),
     };
-    Ok(json!({
+    json!({
         "compactor": settings.compactor,
         "summary": if settings.by_agent { "agent" } else { "compactor" },
         "automatic": settings.automatic,
@@ -485,7 +591,7 @@ fn show(daemon: &Daemon) -> Result<Value, Failure> {
             .map(|provider| (provider.name.to_owned(), json!((provider.cache_lifetime)())))
             .collect::<serde_json::Map<_, _>>(),
         "guidance": {"text": text, "source": source, "error": error, "default": DEFAULT},
-    }))
+    })
 }
 
 /// Answers a `compaction.*` request of the user. No tool of an agent reaches them.
@@ -493,7 +599,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
     let paths = &daemon.paths;
     let changed = match method {
         "compaction.show" => {
-            settings(daemon)?;
+            // Read once: shown as they are, unless a compactor was just picked.
+            let loaded = Settings::load(paths).map_err(|e| Failure::new("invalid-config", e))?;
+            if !picked(daemon, loaded.clone())?.1 {
+                return Ok(shown(daemon, &loaded));
+            }
             false
         }
         "compaction.set" => {
@@ -576,13 +686,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     let text = params["text"].as_str().ok_or_else(|| {
                         Failure::new("invalid-params", "text is the guidance, a text")
                     })?;
-                    let count = text.chars().count();
-                    if count > LIMIT {
-                        return Err(Failure::refused(format!(
-                            "the compaction model's guidance is {count} characters long and may hold \
-                             {LIMIT}"
-                        )));
-                    }
+                    check_guidance(text).map_err(Failure::refused)?;
                     Some(text.to_owned()).filter(|text| !text.trim().is_empty())
                 }
                 _ => None,
@@ -1552,7 +1656,24 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
         model: compactor.model.as_deref(),
         effort: compactor.effort.as_deref(),
     };
-    let turned = judge::one_turn(daemon, &model, "compactor", &instructions, &prompt).await?;
+    let session = crate::tree::root_of(daemon, &found.id);
+    let review = judge::review_of(daemon, &found.id);
+    let counted = judge::Counted {
+        purpose: flottille_core::usage::Purpose::Compaction,
+        session: &session,
+        project: &found.project,
+        workspace: found.workspace.as_deref(),
+        review: review.as_deref(),
+    };
+    let turned = judge::one_turn(
+        daemon,
+        &model,
+        "compactor",
+        &instructions,
+        &prompt,
+        &counted,
+    )
+    .await?;
     let summary = turned.said.trim().to_owned();
     check(
         &summary,
@@ -1968,6 +2089,54 @@ fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1745: `compaction.show`, a third of the wait to open Settings, answers while another
+    /// request holds the store, all machines' compactor and this machine's installed provider
+    /// included (whose models it checks).
+    #[test]
+    fn settings_opens_without_waiting_for_a_request_holding_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let paths = &daemon.paths;
+        let remote = paths.state.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&paths.config).unwrap();
+        std::fs::write(remote.join("hub.json"), "{}").unwrap();
+        std::fs::write(paths.config.join("daemon.toml"), "[remote]\non = true\n").unwrap();
+        let compactor = json!({"provider": "claude", "model": "haiku"}).to_string();
+        std::fs::write(
+            remote.join("shared.json"),
+            json!({SHARED: {"value": compactor}}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            paths.config.join("providers.toml"),
+            "[claude]\nenabled = true\n",
+        )
+        .unwrap();
+
+        let (held, holding) = std::sync::mpsc::channel();
+        let holder = {
+            let daemon = daemon.clone();
+            std::thread::spawn(move || {
+                daemon
+                    .read(|_| {
+                        held.send(()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        Ok(())
+                    })
+                    .unwrap()
+            })
+        };
+        holding.recv().unwrap();
+        let began = std::time::Instant::now();
+        let shown = call(&daemon, "compaction.show", json!({})).ok().unwrap();
+        let took = began.elapsed();
+        holder.join().unwrap();
+
+        assert_eq!(shown["compactor"]["provider"], "claude", "{shown}");
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
 
     #[test]
     fn a_provider_whose_lifetime_is_unknown_gets_neither_trigger() {

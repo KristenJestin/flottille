@@ -1,0 +1,247 @@
+/* ---------------------------------------------------------------------------
+   The window demo's own tokens: the sizes, heights and widths the window's
+   components set in place, which window-tokens.css (generated from theme.rs,
+   motion.rs, typography.rs and space.rs) does not carry. Each says the Rust it
+   comes from (paths under crates/ of the Flottille checkout). Colours, radii of
+   the theme, spacing steps, motion and the body size stay window-tokens.css's
+   `--w-*`; nothing here is a colour.
+
+   A component writes no value of its own: it takes one of these, or a `--w-*`.
+   1px borders and hairlines are the only literal sizes.
+--------------------------------------------------------------------------- */
+
+.flottille-window {
+  /* --- Faces: typography.rs `UI` and `MONO`, served by @fontsource as variable fonts. */
+  --wd-font-ui: 'Geist Variable', var(--w-font-ui), ui-sans-serif, system-ui, sans-serif;
+  --wd-font-mono: 'Geist Mono Variable', var(--w-font-mono), ui-monospace, monospace;
+  /* `ui_text`: BODY × 1.5, which every text below keeps unless it is mono. */
+  --wd-leading: calc(var(--w-text-body) * var(--w-leading-body));
+
+  /* --- Type sizes, by the call that sets them. Mono ones carry their line height,
+     `mono(size)` = round(size × 1.4) (typography.rs). */
+  --wd-text-9-5: 9.5px; /* button.rs `Badge`: mono(9.5); project.rs pull state */
+  --wd-text-10: 10px; /* state.rs `Pill`: mono(10.); session.rs author letter; waiting.rs class */
+  --wd-text-10-5: 10.5px; /* lines.rs `caption`: mono(10.5); session.rs rail gauge */
+  --wd-text-11: 11px; /* rows.rs `meta`, `section_label`: mono(11.) */
+  --wd-text-11-5: 11.5px; /* tree.rs second line; rows.rs mono lines; session.rs steps */
+  --wd-text-12: 12px; /* mono(12.): places, group lines, notices; segmented.rs `TEXT` */
+  --wd-text-12-5: 12.5px; /* rows.rs list line; shell.rs search; fact lines; dropdown.rs */
+  --wd-text-13: 13px; /* rows.rs tree rows; button.rs labels; card.rs header */
+  --wd-text-14: 14px; /* session.rs title, reply field; composer.rs field; runs.rs drawer line */
+  --wd-text-15: 15px; /* modal.rs title */
+  --wd-text-22: 22px; /* page.rs `PageHeader` title */
+
+  --wd-mono-leading-9-5: 13px;
+  --wd-mono-leading-10: 14px;
+  --wd-mono-leading-10-5: 15px;
+  --wd-mono-leading-11: 15px;
+  --wd-mono-leading-11-5: 16px;
+  --wd-mono-leading-12: 17px;
+  --wd-mono-leading-12-5: 18px;
+  --wd-mono-leading-13: 18px;
+  --wd-mono-leading-14: 20px;
+  /* page.rs `PageHeader`: line_height(px(30.)); modal.rs title 22, sentence 20; field.rs 18, 17 */
+  --wd-leading-title: 30px;
+  --wd-leading-modal-title: 22px;
+  --wd-leading-modal-sentence: 20px;
+  --wd-leading-field-label: 18px;
+  --wd-leading-hint: 17px;
+  /* session.rs `Reply::render`, composer.rs `Composer::render`: line_height(px(21.)) */
+  --wd-leading-field: 21px;
+
+  /* --- The frame: shell.rs. */
+  --wd-window-width: 1440px; /* the captures' size (src/data/shots.ts) */
+  --wd-window-height: 900px;
+  --wd-top-height: 40px; /* `TopBar::render`: h(px(40.)) */
+  --wd-sidebar-width: 280px; /* `SIDEBAR` */
+  --wd-logo-tile: 20px; /* `TopBar::render`: size(px(20.)) */
+  --wd-logo-mark: 12px; /* `logo(p.on_acc).size(px(12.))` */
+  --wd-search-height: 26px; /* `top-search`: h(px(26.)) */
+
+  /* --- Rows: flottille-ui rows.rs, tree.rs. */
+  --wd-row-project: 32px; /* `TreeRow`: project 32 */
+  --wd-row-tree: 28px; /* `TreeRow`: 28 */
+  --wd-row-two-lines: 40px; /* `TWO_LINES` */
+  --wd-row-title-line: 18px; /* `TreeRow`: the title's line of a two-line row, h(px(18.)) */
+  --wd-row-second-line: 16px; /* tree.rs `LINE` */
+  --wd-mark: 16px; /* state.rs `StateIcon`: a 16 px box; tree.rs `MARK` */
+  --wd-tree-indent: 14px; /* rows.rs `tree_children`: ml(px(14.)) */
+  --wd-tree-pad: 6px; /* rows.rs `tree_children`: pl(px(6.)) */
+  --wd-tree-gap-project: 8px; /* `TreeRow`: gap 8 for a project, 7 else */
+  --wd-tree-gap: 7px;
+  --wd-section-label-top: 10px; /* rows.rs `section_label`: pt(px(10.)) */
+  --wd-section-label-bottom: 6px; /* `section_label`: pb(px(6.)) */
+  --wd-gap-1: 1px; /* rows.rs `ListRow`: gap(px(1.)) between its title and its line */
+  --wd-gap-2: 2px; /* rows.rs `tree_children`: my(px(2.)); lines.rs `LINE_GAP` */
+  --wd-gap-5: 5px; /* lines.rs `FlatRow` meta gap; session.rs author mb(px(5.)) */
+  --wd-gap-6: 6px; /* button.rs gap(px(6.)); page.rs chips gap; card.rs footer gap */
+  --wd-gap-10: 10px; /* rows.rs `ListRow`: gap(px(10.)); page.rs path gap; lines.rs `FlatRow` */
+  --wd-pad-14: 14px; /* card.rs header px(14.); lines.rs heads and rows px(14.) */
+
+  /* --- State marks: state.rs. */
+  --wd-spinner: 12px; /* `Mark::Spinner`: size(12.) */
+  --wd-spinner-stroke: 1.6px; /* `spinner`: stroke 1.6 */
+  --wd-dot: 8px; /* `Mark::Pulse`, `Mark::Hollow`: size(8.) */
+  --wd-hollow-stroke: 1.4px; /* `Mark::Hollow`: border(px(1.4)) */
+  --wd-round: 15px; /* `Mark::Check`, `Mark::Cross`: size(15.) */
+  --wd-spin-turn: 800ms; /* `SPIN_TURN` */
+  --wd-pulse-period: 1800ms; /* `PULSE_PERIOD` */
+  --wd-pulse-halo: 22px; /* `Mark::Pulse`: halo 8 + 14 at the end of a pulse */
+  --wd-pill-pad-x: 6px; /* `Pill`: px(6.) */
+  --wd-pill-pad-y: 4px; /* `Pill`: py(4.) */
+  --wd-unread: 6px; /* tree.rs unread dot: size(px(6.)) */
+
+  /* --- Buttons: button.rs. */
+  --wd-button: 30px; /* every text button, and `Round` */
+  --wd-button-icon: 28px; /* `ButtonKind::Icon` */
+  --wd-button-pad: 12px; /* px(12.) */
+  --wd-glyph: 14px; /* icons.rs `icon`: 14 px */
+  --wd-glyph-icon-button: 15px; /* button.rs: an icon button's glyph 15 */
+  --wd-stop-scale: 1.4; /* icons.rs `Icon::scale`: the stop glyph 1.4 times larger */
+  --wd-glyph-13: 13px;
+  --wd-glyph-12: 12px;
+  --wd-glyph-11: 11px;
+  --wd-glyph-10: 10px;
+  --wd-glyph-16: 16px;
+  --wd-badge: 14px; /* `Badge`: min_w and h 14, rounded 7 */
+  --wd-badge-pad: 3px; /* `Badge`: px(3.) */
+  --wd-badge-top: 1px; /* `Button`: the badge at top(px(1.)) */
+
+  /* --- Cards and pages: card.rs, lines.rs, page.rs, project.rs. */
+  --wd-card-head-y: 10px; /* card.rs header py(px(10.)) */
+  --wd-card-footer-bottom: 12px; /* card.rs footer pb(px(12.)) */
+  --wd-place-head: 46px; /* lines.rs `CardHead`: h(px(46.)) */
+  --wd-place-head-right: 6px; /* `CardHead`: pr(px(6.)) */
+  --wd-flat-row: 40px; /* lines.rs `FlatRow`, `FooterAction`: h(px(40.)) */
+  --wd-labelled-line: 26px; /* lines.rs `LabelledLine`: min_h(px(26.)) */
+  --wd-labelled-column: 112px; /* `LabelledLine`: w(px(112.)) */
+  --wd-step-row: 30px; /* lines.rs `StepRow`: min_h(px(30.)) */
+  --wd-chip: 24px; /* lines.rs `Chip`: h(px(24.)) */
+  --wd-chip-radius: 6px; /* `Chip`: rounded(px(6.)) */
+  --wd-section-head: 30px; /* page.rs `Section`: min_h(px(30.)) */
+  --wd-new-workspace-min: 150px; /* project.rs `NewWorkspace`: min_h(px(150.)) */
+  --wd-list-row-min: 52px; /* rows.rs `ListRow::in_card`: min_h(px(52.)) */
+  --wd-list-row-y: 10px; /* `in_card`: pt/pb(px(10.)) */
+  --wd-list-row-radius: 11px; /* `in_card`: rounded_t/b(px(11.)) */
+  --wd-tag-y: 1px; /* rows.rs tags: py(px(1.)) */
+
+  /* --- The composers: composer.rs, session.rs `Reply`, dropdown.rs, segmented.rs, mode.rs. */
+  --wd-reply-min: 60px; /* `Reply::render`: min_h(px(60.)) */
+  --wd-composer-rows: 3; /* composer.rs `MIN_ROWS`: `.auto_grow(MIN_ROWS, MAX_ROWS)` */
+  --wd-dock-width: 780px; /* session.rs dock: max_w(px(780.)) */
+  --wd-picker: 28px; /* dropdown.rs `TRIGGER`; session_options.rs h(px(28.)) */
+  --wd-picker-pad: 9px; /* dropdown.rs: px(9.) */
+  --wd-segmented: 26px; /* segmented.rs `HEIGHT` */
+  --wd-segmented-inset: 2px; /* segmented.rs `INSET` */
+  --wd-segmented-pad: 9px; /* segmented.rs `PAD` */
+  --wd-segmented-radius: 8px; /* `rounded(px(8.))`, its highlight 6 */
+  --wd-segmented-highlight-radius: 6px;
+  /* composer.rs, session.rs `Reply`, field.rs: the focus ring, `spread_radius: px(3.)`. */
+  --wd-focus-ring: 3px;
+
+  /* --- The session page: session.rs. */
+  --wd-session-header: 44px; /* `SessionPage::render`: h(px(44.)) */
+  --wd-rail-width: 290px; /* `RAIL` */
+  --wd-column: 780px; /* `render_item`: the conversation's column max_w(px(780.)) */
+  --wd-row-gap: 18px; /* `row_gap`: px(18.) under each item of the conversation */
+  --wd-last-gap: 20px; /* `render_item`: under the last item, px(20.) */
+  --wd-said-line: 28px; /* `said`: under a message or a reply, its time and Copy, h(px(28.)),
+                           unseen until hovered but holding its room */
+  /* The Markdown of a reply (gpui-kit `TextViewStyle`, not read: measured on the captures). */
+  --wd-md-gap: 12px;
+  --wd-md-item-gap: 4px;
+  --wd-bubble: 540px; /* `Block::Message`: max_w(px(540.)) */
+  --wd-bubble-radius: 14px; /* rounded 14, the corner it points from 4 */
+  --wd-bubble-tail: 4px;
+  --wd-reply-text: 680px; /* `Block::Text`: max_w(px(680.)) */
+  --wd-avatar: 20px; /* `Block::Text` author: size(px(20.)), rounded 6 */
+  --wd-avatar-radius: 6px;
+  --wd-thought-indent: 6px; /* `Block::Thought`: ml(px(6.)), mt(px(8.)) */
+  --wd-approval-line: 34px; /* `render_card`: h(px(34.)) */
+  --wd-approval-radius: 9px; /* `render_card`: rounded(px(9.)) */
+  --wd-command-radius: 8px; /* runs.rs `card`: rounded(px(8.)) */
+  --wd-rail-label: 32px; /* runs.rs `rail_label`: h(px(32.)) */
+  --wd-rail-row: 44px; /* `SessionRail::render`: rail row h(px(44.)) */
+  --wd-rail-gauge: 64px; /* gauge column w(px(64.)) */
+  --wd-rail-bar: 32px; /* gauge bar w(px(32.)) h(px(3.)) rounded 2 */
+  --wd-rail-bar-height: 3px;
+  --wd-rail-bar-radius: 2px;
+  --wd-rail-elbow: 9px; /* `elbow`: w(px(9.)) h(px(28.)), at left indent − 10, top −6 */
+  --wd-rail-elbow-height: 28px;
+  --wd-rail-elbow-left: 10px;
+  --wd-rail-elbow-top: 6px;
+  --wd-ended-row: 28px; /* runs.rs `ended_row`: h(px(28.)) */
+  --wd-fact-line: 24px; /* `fact_line`: min_h(px(24.)) */
+  --wd-fact-icon: 14px; /* `FACT_ICON` */
+  --wd-run-mark: 18px; /* runs.rs `run_mark`: h(px(18.)) */
+  --wd-waiting-glow: 14px; /* waiting.rs: the glow rounded(px(14.)) */
+  --wd-waiting-height: 420px; /* waiting.rs `WAITING_HEIGHT` */
+
+  /* --- The run drawer: drawer.rs `Drawer::detail`, runs.rs `CommandPanel`. */
+  --wd-drawer-width: 520px; /* `Drawer::detail`: px(520.) */
+  --wd-drawer-shadow-x: -24px; /* the panel's shadow: offset −24, blur 60, half the shadow */
+  --wd-drawer-shadow-blur: 60px;
+  --wd-drawer-slide: 24px; /* `DETAIL_SLIDE`: where the panel slides in from, right(px(−24 × (1 − t))) */
+  --wd-fact-key: 96px; /* runs.rs `fact`: w(px(96.)) */
+
+  /* --- A spec's page, on feat/specs: flottille-window extensions/specs.rs, flottille-ui page.rs. */
+  --wd-spec-status-radius: 6px; /* `SpecPage::render` the status chip: rounded(px(6.)) */
+  --wd-spec-number: 32px; /* `numbered`: the number's column w(px(32.)) */
+  --wd-spec-option-radius: 8px; /* `question_card` an option rounded(px(8.)); `field_frame` too */
+  --wd-spec-field: 32px; /* project_settings.rs `field_frame`: h(px(32.)) */
+  --wd-section-sentence-pull: -6px; /* page.rs `Section`: the sentence mt(px(-6.)) */
+  --wd-section-sentence: 640px; /* page.rs `Section`: the sentence max_w(px(640.)) */
+
+  /* --- The toasts: flottille-ui toast.rs. */
+  --wd-toast-width: 360px; /* `WIDTH` */
+  --wd-toast-edge: 20px; /* `EDGE`: from the window's right and bottom */
+  --wd-toast-gap: 8px; /* `GAP` */
+  --wd-toast-glyph: 9px; /* `card`: the mark's icon size(px(9.)), in a 15 px round */
+  --wd-toast-dismiss: 22px; /* `card`: Dismiss size(px(22.)) */
+  --wd-toast-shadow-y: 14px; /* `card`: offset 14, blur 36 */
+  --wd-toast-shadow-blur: 36px;
+  --wd-leading-toast-title: 19.5px; /* `card`: the line 13 px, line_height(px(19.5)) */
+  --wd-leading-toast-detail: 19px; /* the second line 12.5 px, line_height(px(19.)) */
+
+  /* --- The modal: modal.rs, field.rs. */
+  --wd-modal-radius: 14px; /* rounded(px(14.)) */
+  --wd-modal-shadow-y: 24px; /* offset 24, blur 60 */
+  --wd-modal-shadow-blur: 60px;
+  --wd-field: 34px; /* project.rs `input_frame` (the repositories' chips are 34 px high) */
+  --wd-take-chip: 140px; /* project.rs `NewWorkspace`: w(px(140.)) */
+
+  /* GPUI's `shadow_lg()` (the composers, session.rs `Reply`, composer.rs): Tailwind's lg, two
+     layers of black at 10 %, drawn here from the theme's shadow ink. */
+  --wd-shadow-lg:
+    0 10px 15px -3px color-mix(in srgb, var(--w-shadow) 10%, transparent),
+    0 4px 6px -4px color-mix(in srgb, var(--w-shadow) 10%, transparent);
+
+  /* The share of the shadow colour each layer takes (drawer.rs, modal.rs, state.rs). */
+  --wd-shadow-drawer: 50%;
+  --wd-shadow-modal: 60%;
+  --wd-shadow-toast: 55%; /* toast.rs `card`: p.shadow.opacity(0.55) */
+  --wd-toast-card2: 60%; /* toast.rs `card`: mix(p.card, p.card2, 0.6) */
+  --wd-halo-start: 55%; /* state.rs `Mark::Pulse`: p.wait.opacity(0.55 × (1 − ease)) */
+  --wd-waiting-border: 30%; /* waiting.rs: mix(p.wait, p.card, 0.7) */
+  --wd-waiting-base-border: 40%; /* waiting.rs: a base request, mix(p.fail, p.card, 0.6) */
+  --wd-waiting-lit: 28%; /* waiting.rs: the glow of the card pointed at, p.wait.opacity(0.28 × lit) */
+  --wd-hover-shown: 0%; /* every hover starts unseen: the still demo draws none */
+  --wd-dim: 0.5; /* lines.rs `FooterAction`: a place not ready, opacity(0.5) */
+  --wd-ended-opacity: 0.75; /* runs.rs `run_row`: an ended run at 0.75 */
+  --wd-disabled-opacity: 0.35; /* button.rs: 0.35 + 0.65 × enabled */
+  --wd-caption-count: 75%; /* lines.rs `caption`: the count at p.faint.opacity(0.75) */
+}
+
+/* interact.rs `hoverable`: a row or a card under the pointer takes the hover's colour over HOVER.
+   The film says where its pointer rests (`data-hover`); a component's own rule (a selected row)
+   wins over this one. */
+.flottille-window :where(.hoverable) {
+  transition:
+    background-color var(--w-motion-hover) var(--w-ease-out-cubic),
+    color var(--w-motion-hover) var(--w-ease-out-cubic),
+    border-color var(--w-motion-hover) var(--w-ease-out-cubic);
+}
+.flottille-window :where(.hoverable[data-hover]) {
+  background-color: var(--w-hover);
+  color: var(--w-text);
+}

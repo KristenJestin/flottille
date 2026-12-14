@@ -177,7 +177,7 @@ As built: a tool is a `Tool` of the declaration, its MCP definition, `given` (wh
 for now, and the actions of its `action` argument each may call), `harmless` (the actions that
 read or write Flottille's store and nothing else, as the core's own reads: they pass in every
 mode), `offered` (whether the project's settings still give it to those `given` names: Review's
-`agents_start` withholds `review` from the roots, and it leaves their lists as any tool does),
+`agents_start`, turned off, withholds `review` from the roots, and it leaves their lists as any tool does),
 a `gate` function (the extension's refusal of a call, or none) and a `call` function.
 `agents::tools_of` adds the tools of the extensions active in the project; the server serves them
 as its own; the gate refuses an action the caller is not given and what the extension's `gate`
@@ -253,8 +253,9 @@ migration lower, runs the core's migrations it is missing, and moves the count t
 
 An extension may also add facts to what the core says of an agent, under its own name
 (`agent.tree`'s `extensions.<name>`): the spec a session writes or develops, the compaction's
-cache state, a review's progress. As built, the declaration's `fact` gives it for an agent, or
-nothing; the window's session page shows Specs' as a "Spec" line of its rail, which opens the
+cache state, a review's progress. As built, the declaration's `fact` gives it for the agents of a
+tree at once, by agent (those it says nothing of left out), so that a tree of many agents is read
+in a few queries; the window's session page shows Specs' as a "Spec" line of its rail, which opens the
 spec's page.
 
 **The core names no extension**: a scan of the daemon's core modules refuses an extension's name
@@ -442,6 +443,7 @@ There is no "Extensions" tab, and the word never shows.
   | Specs | A spec of each task, written with you before an agent builds it. |
   | Review | Fresh eyes on a session's change before you merge it. |
   | Compaction | Long conversations summarised so agents keep going. |
+  | Automatic subscriptions | What wakes a session, without it asking. |
   | Connections | Your MCP servers, given to every agent behind the gate. |
   | Handbook (later) | One row more. |
 
@@ -477,7 +479,8 @@ There is no "Extensions" tab, and the word never shows.
 - **Long tool results** (#308, core): a section of Settings' Agents tab, since it is about what
   every agent is given, whatever runs it; it moves to the savings of Usage when Usage comes (#547).
 
-Features, in order: Specs, Review, Compaction, then Connections. The order is a number each
+Features, in order: Specs, Review, Compaction, Automatic subscriptions, Connections, then Web (the
+web tool's page, drawn by the window as Compaction's is: its search's key). The order is a number each
 declaration gives; the core's tabs and sections have their own places, and none is moved by a
 declaration.
 
@@ -679,11 +682,28 @@ or without a spec. Project-scoped.
 
 - **Launched** when the user asks: `/review` in a session's composer (a Flottille command, never
   sent to the agent) and `flottille review <session>`, which always work. No button. Two doors
-  more exist for whoever wants them, **both off by default** and set in Review's settings, in
-  Settings or per project: `auto_on_pull_request`, a review of the session when its pull request is
-  opened, and `agents_start`, the `review` tool's `start` a root calls on itself. A review does not
-  start on its own (the maintainer's decision of 2026-11-12, #783): an agent that started one on
-  its whole branch, unasked, was not wanted.
+  more exist, each a switch of Review's settings, in Settings or per project:
+  `auto_on_pull_request`, a review of the session when its pull request is opened, **off by
+  default**, and `agents_start`, the `review` tool's `start` a root calls on itself or on a session
+  it leads, **on by default** (#1061). A review does not start on its own (the maintainer's
+  decision of 2026-11-12, #783): an agent that started one on its whole branch, unasked, was not
+  wanted. That decision rests on the tool's description (start one only when the user asks for
+  one, or when the project's instructions say to), not on withholding the tool: withheld, a lead
+  asked by the user for a review of a session it leads answered it had no review tool and built a
+  review of its own with `agent_launch`.
+- **A pull request** (#1091): a root asked by the user to review a pull request (a colleague's, or
+  one of theirs already pushed, possibly only its last commits) calls `review {action: start,
+  pull_request, repository?, from?}`. It needs no session's workspace: the daemon fetches the pull
+  request's head into a detached worktree of its own (`tools.md`, "Review"), the pilot is the
+  caller's child, and the findings are delivered to the caller, never posted on the forge. A lead
+  asked for this answered, before the tool said so, that it had no review tool and read the diff by
+  hand with `forge` and `run`.
+- **A session a lead leads** (`agent_launch` `led`, `tools.md`, "Sessions an agent starts") is a
+  root of its own, in its own workspace, which the window shows under its lead: every door reviews
+  it as any session (`/review` in its composer, `flottille review <session>`, its pull request),
+  and its lead may start its review with `review {action: start, agent}`. Its findings go to it,
+  which made the change; its lead is told of them, or of a review that ended without them. The
+  pilot is that session's child, so the depth is the one below: nothing gains depth.
 - **A pilot**: the review is a child of the reviewed session. It reads the diff, decides which
   passes to run, runs them as its own children through `review`, then a verifier child; it
   dedupes and delivers the confirmed findings to the session. The depth exception of "Agents an
@@ -709,8 +729,9 @@ or without a spec. Project-scoped.
 - **In the window**: a review is **one row** of the session's rail, its own agent's: its title
   (`Review, round 1`) and, on its second line, its state (`3/4 checks · 2 findings`). A chevron at
   the end of the row, on the right as the sidebar's rows have it, folds and unfolds what is under
-  it: its checks, as children, then its findings. It is unfolded while the review runs and folded
-  once it is done; what the user chose by hand holds until the review ends. Its conversation, opened by a
+  it: its checks, as children, then its findings. It is folded until the user unfolds it, as
+  every row of the panel that holds agents, and what the user chose holds for it while the window
+  is open, whether the review runs or ended (#1804). Its conversation, opened by a
   click on the row, shows its steps and, while checks run, one line saying what it waits for
   (`Waiting for 3 checks: bugs, standards, security`).
 - **Instructions**: its fixed text, the project's rules from the base branch (the standards pass
@@ -724,12 +745,13 @@ As built (#338):
 - **Doors.** The user's, whatever the switches: `review.start {agent}` (and `extension.act`),
   `/review` alone in a session's composer (`agent.send` runs it and answers with no delivery: the
   word is never sent to the agent; with more text it is a message like any other) and `flottille
-  review <session>`. Behind a switch each, both `false` by default (an existing project's file
-  without them reads `false`, a project's own value wins over Settings'): the Core event
+  review <session>`. Behind a switch each (a project's own value wins over Settings'; one that sets
+  none reads the default, `false` for `auto_on_pull_request`, `true` for `agents_start`): the Core event
   `item.opened` of a pull request whose head is the branch of a workspace a session runs in, while
   `auto_on_pull_request` is on (refused at the cap, the session is told, `[flottille:review]`;
   refused for another reason, nothing is said; off, it starts nothing), and the `review` tool's
-  `start` for a root, while `agents_start` is on (off, the root is not given the `review` tool at
+  `start {agent?}` for a root, on itself or on a session it leads (`tree::leads`), while
+  `agents_start` is on (off, the root is not given the `review` tool at
   all, it leaves its list through `docs/tools.md`, "When the tools change", and the pilot keeps
   `run_pass` and `report`). A session in the project folder has no base to read a diff from:
   refused.
@@ -744,6 +766,12 @@ As built (#338):
   kept. `review.finding` marks one. They show under the review's row of the session's rail and,
   for a spec's development, on the spec's page.
 - **Guidance**: `review.md`, 4,000 characters, edited on Review's page.
+- **A pull request's review** (#1091) is a review whose row names the pull request (`pull_request`:
+  its repository, number, head and place) and whose `session` is the caller; it has no workspace,
+  no round after the first and no spec. The agents of it have the place as their own folder (the
+  frame's `launch` takes it, `Launched.at`), so that the gate sees their commands inside their
+  place. Its findings are kept under the caller's identifiers (`F1`, `F2`…) beside those of the
+  caller's own change, which they never count as a round of.
 - **Data**: `ext_review_reviews`, `ext_review_agents`, `ext_review_findings`. The core's scan
   looks for `extensions::review` alone, `review` being the forge's word too (`forge::review`).
 
@@ -757,9 +785,9 @@ As built (#338):
   <session>**.", then a sentence for each switch below that is on ("It also starts when a session's
   pull request opens.", "A session's agent may ask for one too.").
 - **When it starts**, one card above the checks, two switches, each with its label and its help
-  line, both off by default: **Start a review when a session's pull request opens** ("Off, a review
-  starts only when you ask for one.") and **Let agents start a review** ("Off, an agent cannot ask
-  for a review of its own change: only you can."). In a project's page they are the project's,
+  line: **Start a review when a session's pull request opens** ("Off, a review starts only when
+  you ask for one."), off by default, and **Let agents start a review** ("Off, an agent cannot ask
+  for a review: only you can."), on by default. In a project's page they are the project's,
   Settings' value when it sets none, and one it sets carries the dot and its way back.
 - **What it checks**: one card, a line per pass, each with its switch, its name, one line of what
   it looks for and its model on the right (a compact `ModelChoice`): **The spec** ("Each expected
@@ -807,6 +835,61 @@ guidance, each pass may have instructions of its own, **empty by default**:
   the Project rules check). Asked for later, it would be a value of the project's page like the
   models.
 
+### Automatic subscriptions
+
+What wakes a session without it asking (#793): an agent hears of what happens outside only when it
+is subscribed (`design.md` §5.6), and one that subscribed on its own once did not on the next pull
+request. Project-scoped, **on by default**, its switch "Subscribe sessions automatically". It
+launches no agent and reads nothing of its own: it opens subscriptions as `forge` `subscribe` and
+`tickets` `subscribe` do, which the rounds of the items feed (`forges.md`, "Subscriptions").
+
+- **Named `autosubscriptions`** (`[autosubscriptions]` of `extensions.toml`,
+  `[extensions.autosubscriptions]` of a project's file); `autosubscriptions.events {project}`
+  answers the events each subject subscribes a session of the project to now.
+- **Three subjects**, each a setting of the kind `subset` (`created_pull`, `branch_pull`,
+  `ticket`), global and overridable per project, a project's value winning: the events it
+  subscribes to, or none.
+
+  | Subject | Events offered | On by default |
+  |---|---|---|
+  | A pull request the session opens (`forge create`) | checks, review, approved, comment, merged, closed | all |
+  | The session's own pull request opened another way (on its workspace's branch, seen opening by the rounds of the items, `item.opened`) | the same | all |
+  | The ticket the session works on (its workspace's: linked before it starts, or while it runs) | commented, status, assigned, closed | none |
+
+- **From people only** (`from: people`): what a bot or an agent wrote never wakes the session.
+- **Until the target ends** (merged, closed, done), the agent ends, or `unsubscribe`: the rules
+  of every subscription. A `subscribe` of the agent's own to the same target replaces it.
+- **Said where it starts**: `forge create`'s answer (`You are subscribed to it until it is merged
+  or closed: checks, approvals, reviews, people's comments. unsubscribe to stop.`), and a delivery
+  `[flottille:autosubscriptions]` when one starts on its own (a pull request opened another way, the
+  ticket; the ticket of a session that starts goes with its first prompt). The tools'
+  descriptions say a subscription may be there already (`maybe already`), so that an agent does
+  not subscribe again. `forge create {…, subscribe: false}` opens one without it.
+- **Only a session**: a root, led or handed; never a child, nor an extension's agents (a
+  review's pilot, its passes), which all have a parent. The sessions Specs starts are root
+  sessions: they are subscribed.
+- **Its own pull request, in its own repository**: one opened on a workspace's branch subscribes
+  that workspace's sessions only when it is in a repository the workspace holds and is not from a
+  fork (GitHub's `isCrossRepository`, a Bitbucket source repository other than the destination):
+  another repository's branch of the same name, or a fork's, subscribes nobody. The review's
+  `auto_on_pull_request` reads it the same way.
+- **A pull request the agent opens is its own**: the round that then sees it open does not take
+  it for one opened another way, whether `create` subscribed or not. `forge create` records it in
+  the store (`opened_pulls`, with the posts' records, `forges.md`), so that it survives a restart;
+  a round that sees the pull request open takes the record, once, and a record no round took in
+  half an hour is dropped (a live read stored the pull request first, so no round will see it open),
+  so that it never hides one opened by hand later. A `create` that fails leaves none. While a call
+  reads or opens a pull request, the rounds also leave it to that call.
+- **A ticket the agent subscribed to itself is left as it made it**: linking the workspace to a
+  ticket it is subscribed to changes nothing and says nothing, nor does linking the same ticket
+  again. Linking another ticket, or none, ends the automatic subscription to the previous one
+  (marked as automatic: `seen` of the subscription holds `{"automatic": true}`), never the
+  agent's own.
+
+In the window, its page is the generic one, drawn from the declaration: its switch, its usage
+line, then one field per subject with a switch per event (the control of a `subset`); in a
+project, each field carries the dot "set here" and **Use Settings' value**.
+
 ### Connections
 
 Lets the user give their agents a tool that exists as an MCP server, whichever it is (a memory,
@@ -826,7 +909,68 @@ sentence on what it is for, and how to reach the server, either
 - a **local URL** (`http://127.0.0.1:…`, `localhost` or `[::1]`, Streamable HTTP, no redirect
   followed), for a server the user runs themselves; or
 - an **`https://` URL** (Streamable HTTP, the system's certificates, no redirect followed), for a
-  server elsewhere (decision 21). Its `headers` name vault entries, as `env` does.
+  server elsewhere (decision 21). Its `secrets` name vault entries, as `env` does, and say where
+  each goes in the requests: `secrets = [{in = "header"|"query"|"cookie"|"basic", name?, prefix?,
+  entry}]`. A **header** is `<name>: <prefix><secret>` (a prefix such as `Bearer ` is written in
+  the declaration, not in the entry); a **query parameter** `?<name>=<secret>` is added,
+  URL-encoded, to every request's URL by the daemon's client alone (never written in the URL
+  declared, never on an OAuth sign-in's own requests, and the URL is dropped from the client's
+  errors, its encoded value masked as the secret is); a **cookie** is `Cookie: <name>=<secret>`,
+  the cookies of a connection in one header; **basic** is `Authorization: Basic
+  base64(<entry's username>:<secret>)` and takes no name. The old `headers = { Name = { vault =
+  "<entry>" } }` is read as header lines with no prefix and written back as it was, so that a
+  connection pinned with it keeps its digest. A connection given `secrets` on an edit, without
+  `headers`, has those lines and no others: the plain header lines it had are replaced too, and
+  `secrets = null` removes them all. A header named `Cookie` beside cookie lines, or
+  `Authorization` beside basic, is refused as given twice.
+
+  A URL whose query or fragment (`#access_token=…`) holds a parameter named like a secret is
+  refused when the connection is added or edited, saying to move it to "Secrets of its requests";
+  its name is said, never its value. Its pairs are split at `&` and at `;`, which some servers
+  read as `&` (`?page=1;access_token=…` is refused). The name is read as words (`userToken`,
+  `user_token` and `UserToken` alike, a number at a word's end left out: `token2` is `token`, a
+  plural is its word: `access_tokens`, `apiKeys`, `secrets`, `passwords`): it is refused when its
+  last word is `token`, `key`, `sig`, `jwt`, `secret`, `password`, `passwd`, `pwd`, `passphrase`
+  or `signature` (`x_user_token`, `google_id_token`, `bearer_token`, `subscription-key`,
+  `app_key`, `X-Amz-Signature`, plain `key`), or when a last word run together ends with `token`,
+  `secret`, `password`, `passwd`, `passphrase`, `signature`, `apikey`, `accesskey`, `secretkey`
+  or `privatekey` (`usertoken`, `clientsecret`). A token or a key alone is excused by the words
+  before it, run together, a position, a state or an identifier the server hands out and no
+  credential:
+  - before `token`: `max`, `page`, `next`, `next_page`, `continuation`, `cursor`, `sync`,
+    `pagination`, `resume` (`max_tokens`, `maxTokens`, `pageToken`, `next_page_token`,
+    `pagetoken`, `pagination_token`, `resume_token`);
+  - before `key`: `cursor`, `project`, `idempotency`, `issue`, `space`, `partition`, `cache`,
+    `object`, `public`, `publishable`, `site`, `sort`, `last_evaluated`, `page`, `next`
+    (`cursor_key`, `project_key`, `issueKey`, `spaceKey`, `partition_key`, `sort_key`,
+    `object_key`, `public_key`, `publishable_key`, `site_key`, `last_evaluated_key`).
+
+  No word excuses the others: `project_secret`, `sync_password`, `page_passphrase` and
+  `cursor_signature` are refused. Any other plural of a secret word is refused on purpose
+  (`input_tokens`, `keys`): it goes through a vault entry, as every refused name does. It is
+  refused too when it is `session_id`, `auth`,
+  `authorization`, `bearer` or `sid`, whole or run together (`sessionid`). A word that only holds
+  one of them is allowed: `author`, `oauth_state`, `keyword`, `monkey`. Another name ending in
+  `key` or `token` for no credential is refused too: the user writes such a parameter from a
+  vault entry, a reversible cost against a credential sent in clear. The path is not looked at: a
+  token written in it is the user's to move. An error about a URL (its host, a login in it) says
+  it without its login, query and fragment. One whose scheme is no `http` or `https` says its
+  scheme alone when it is `ws`, `wss`, `ftp` or `file`, and otherwise only that it "is no http(s)
+  URL": what is read as the scheme may be a token pasted as a login without `https://`
+  (`xoxb-…:x@host`, a hex token).
+  A connection already declared with such a URL, or with one that is no `https://` URL nor
+  `http://` on this machine (written before this check, or by hand), is not refused with the file:
+  it is listed with `failing` and `url_fault` saying why, and its URL is served
+  (`connection.list`, the window, an agent's `connections list` and `show`, a request's before and
+  after) as an error says it: without its login, query and fragment, its scheme alone for a known
+  other scheme, empty for an unknown one. A card, an agent's `show` and the window's request dialog
+  (`connection.proposed`, the old value) mark it ("cleaned: its query is dropped", "cleaned: it
+  is not shown" for an unknown scheme), so that an edit to the URL served is not taken for one that keeps the rest.
+  The window's form leaves such a URL's field empty, its fault under it, for the user to type it
+  again: Save never writes the cleaned URL back by itself. Its server never starts, `login` is
+  refused with the same reason, and it is edited (its URL mended) or removed as any other; an edit
+  that keeps the URL, and its on or off, are refused with that reason until the URL is mended.
+  The other connections are untouched.
 
 A plain `http://` URL to any other address is refused: what crosses a network is encrypted.
 
@@ -843,7 +987,7 @@ command = ["almanac", "mcp"]
 env     = { ALMANAC_TOKEN = { vault = "almanac-token" } }
 only    = { }                        # limits on arguments, below
 except  = ["client-site"]            # projects whose agents do not get it
-sites   = [ ]                        # hosts an adapter adds to the browser's sites ("Adapters")
+idle_minutes = 10                    # a browser it drives, kept with no call (1 to 120)
 ```
 
 **On, it is given to every agent of every project**, and off to none, **except the projects its
@@ -863,15 +1007,59 @@ what is written is what the card showed: the request's words are made again from
 as it is then and compared with those the user read, and one that differs is not done. Once
 accepted it goes through the path of the user's own Save (added = given at once, every action
 judged). An agent's declaration is checked as the form's fields are (a command is one line split
-without a shell, shell syntax refused; a variable or a header names a vault entry that exists).
-**An agent sends a vault entry only to the entry's own host**: a header of a URL connection it
-proposes names an entry whose `url` has the connection URL's host (over `https://`, or `http://`
-on this machine); an entry with no `url`, or of another host, is refused before the user is asked,
-with a sentence naming both hosts and saying the user can bind it in their own form, which keeps
-its freedom. A header the user bound already to the same host stays when an agent edits the
-rest; an edit that moves the URL elsewhere is refused the same way, since the entry would follow
-it. A command's variables may name any entry: they are the program's, and the card says each
-loudly. The words are compared once more where they are written, under the file's lock (a `set`
+without a shell, shell syntax refused; a variable names a vault entry that exists, a secret line
+of a URL's requests one that exists or one the user is to make).
+**A secret line may name an entry still missing**: an agent proposing a connection to a server
+whose token the user has not saved yet names the entry it is to be saved as. The name must be an
+entry's name (`valid_name`) and nothing that looks like a secret: no word of it between `-`, `_`
+and `.` is longer than 19 characters, it is not mostly hexadecimal digits once those are taken out
+(more than 15 of them making four fifths of it or more: a token split by dashes, a UUID), no word
+of 8 characters or more holds letters and three numbers or more apart (`Zq7Wx3Vp9`, a token's
+piece, where a name's word holds one number, at its end: `github-token-2`, `notion-api-v2`), and no
+masking rule takes it for a token, so that a token
+written where a name goes is refused unsaid instead of being shown to the user as a name to save.
+`connection.proposed` gives each secret line's `missing`, `project` (the one project an entry is
+alone to), `share`, `to_bind`, `entry_url` and `origin` (below), and `waits`, the sentence saying what each entry still
+needs. **An entry problem never makes the request stale**: only a change of the declaration itself
+does (`current`). The request stays held and **its Accept is refused while an entry it names is
+not right for it** (`approval.approve` answers why, the request still pending): one missing, one
+project's alone (a connection is given to every project, so the entries it names are every
+project's), one bound to another use, or, for a URL's secret, one bound to no address or to
+another host (below). It becomes acceptable as soon as its entries are right, and the agent does
+not declare again. An entry that changed between the Accept and the write is refused where the
+write is decided, under the file's lock, which the vault's removal of an entry takes too: the write
+never lands with an entry whose scope and host were not checked. An entry removed after the write
+fails the connection's start (each start looks its entries up again); its host is compared there
+with nothing, the user's own form binding any.
+**An agent sends a vault entry only to the entry's own host**: a secret of a URL connection it
+proposes goes in its requests only once the entry's `url` has the connection URL's host (over
+`https://`, or `http://` on this machine). An entry with no `url`, or of another host, leaves the
+request waiting, with a sentence naming both hosts (`its url: https://…, or http:// on this
+machine`); a secret the user bound already to the same host stays when an agent edits the rest,
+and an edit that moves the URL elsewhere waits the same way, since the entry would follow it. A
+command's variables may name any entry: they are the program's, and the card says each loudly.
+An agent's `add` or `edit` naming an entry another project holds alone is refused at the call:
+only an entry of the agent's own project is offered for sharing.
+**The user mends an entry from the request, the agent never**: the request's dialog says, under
+**Where its secrets go**, `the vault entry <name> is <project>'s alone; a connection needs it for
+every project` with **Share with every project**, and `the vault entry <name> has no address; this
+connection would send it to <host>` (or `is for <other host>`) with **Bind it to <host>**. Each
+asks the window's one confirmation first, which says what it gives and to where (every project's
+agents see its metadata and every project's features may use it; its address now, or no
+address, and the origin it gets, where its secret will be sent; and that the change stays even if
+the request is then refused), then `connection.share_entry {number, entry}` or
+`connection.bind_entry {number, entry, host}`: the daemon takes only an entry the pending request
+names and can use (not one bound to another use, not one of another project than the asking
+agent's), only while the request is still current, and binds it to the origin it reads in the
+request's own declaration (`origin`: scheme, host and port), never to an address the window or an
+agent says, refusing when its host is not the `host` the confirmation showed. The dialog builds
+each line from its latest reading of the request, and shows none on a request that is no longer
+current. The line folds away, and Accept goes through on the same request. An entry made for a
+connection gets the connection's address (`docs/vault.md`, "Asking the user for an entry"), so a
+key the user types for it is bound by that alone. **The agent is told up front**: the `connections`
+tool's description, and its answer to an `add` or `edit` naming entries, say that a connection's
+entries are every project's and go to their own address, and that one the vault lacks is asked
+for with `vault {action: "ask", …, connection: "<name>"}`. The words are compared once more where they are written, under the file's lock (a `set`
 under the server's turn), so that no write of the user's lands between the comparison and the
 write. Its
 excepted projects, its OAuth client id and its switch (but through `on` and `off`) are the user's.
@@ -881,12 +1069,13 @@ A connection's name is lower-case letters, digits and `_`, 24 at most; the tool 
 so that no core tool, now or later, can take its name, and the gate's card says plainly that the
 tool is a third party's.
 
-**Secrets come from the vault** (`vault.md`). `env` (and, for a URL, `headers`) names an entry
+**Secrets come from the vault** (`vault.md`). `env` (and, for a URL, `secrets`) names an entry
 instead of holding a value: the daemon reads it when it starts the server and puts it where it goes
-(a variable of the server's environment, a header of every request to the URL).
+(a variable of the server's environment; a header, a query parameter, a cookie or basic
+authentication of every request to the URL).
 The entry must be one of every project (`vault.md`: no `project` on it), since the server is given
 to all; an entry tied to one project is refused, and so is one bound to another use than this
-connection (`vault.md`, "Bound to one use": `for = "connection:<name>"` makes it this one's alone). The agent sees neither the variable nor its
+connection (`vault.md`, "Bound to its uses": `for = "connection:<name>"` makes it this one's alone). The agent sees neither the variable nor its
 value; the value is masked in everything the daemon stores and shows, a server's output and its
 error text included.
 
@@ -928,14 +1117,21 @@ Its cost in the agent's context is about one tool line:
   is not base64 or whose bytes are not the type it says (a page labelled png: a provider
   refuses such an image, and it stays in the history), is left out with one line saying what it
   was, how big and why. One larger than 2000 px on its long side is scaled down, as a message's
-  picture is. The image is kept as a message's picture is: a file in the agent's folder of images in
+  picture is, before the 2 MiB is looked at; one still over it is scaled again, its long side
+  halved down to 500 px, a PNG being tried as a JPEG at each size before the next. A GIF and a
+  WebP are decoded and scaled the same way, into a PNG or a JPEG, and an animated one is sent as
+  its first frame whatever its size, which the line says (`the first frame of an image`). The line
+  says when an image was
+  scaled, from what to what (`[an image scaled from 6.8 MB PNG to 1.4 MB JPEG, 2000×1400, is
+  attached]`), so the agent knows it does not see the full resolution. The image is kept as a message's picture is: a file in the agent's folder of images in
   the data folder (`images/<agent>/`, gone with the agent's session as the pictures of its
   messages are), and its name in `pictures` of the call's `agent.tool_served` (`events.md`); never
   base64 in the store or in an event (what the agent's own provider reports of the call, which
   holds the bytes, is stripped of them before it becomes an event). The call's card in the window
   shows it. **An image is not scanned**: masking reads text, and it cannot read a picture, so a
   secret a screenshot shows reaches the agent as it is. A provider that cannot take an image in a
-  tool result (OpenCode) gets the line. A call the user allowed later (`tools.md`, "The gate")
+  tool result (OpenCode) gets the line. `fs_read` of an image file and `web` `read` of an image
+  page give their image the same way, with the same limits (`tools.md`, "Files", "Images"). A call the user allowed later (`tools.md`, "The gate")
   is answered by a message: its image goes with it, as the pictures of any message of the agent.
   A **sound** and a **resource** have no place in a result: each is left out with one line saying
   what it was and how big.
@@ -947,7 +1143,70 @@ Its cost in the agent's context is about one tool line:
 Calls to one connection run one at a time, in order: a browser or a desktop has one state. A call
 has 120 seconds, then it is cancelled and answers `the call failed: …`. The server starts at the
 first call, stays while a session of any project runs and for ten minutes after, and its whole
-process group is stopped then, with the daemon, and when the connection is turned off. A server that
+process group is stopped then, with the daemon, and when the connection is turned off. **A
+browser stops when unused** (#1765): each browser of Playwright MCP's (each `session`, a server
+of its own, below) is stopped, its server with it, once it has had no call for its idle time,
+whatever other agents do: `idle_minutes` of the declaration, 1 to 120, ten when it is not set,
+changed without a restart of the browser that runs (it is not what trust is given to). A
+browser shown on screen is not stopped while it is shown: its time counts from when it is
+hidden. Its card folds away as its browser ends, and the next call starts it again on its
+profile, which keeps its sign-ins, its answer ending with `Flottille: the browser was stopped
+after <n> minutes with no call; it started again on its profile, which keeps its sign-ins`.
+agent-browser's browser (#1865) stops the same way, each Chrome on its own time: the server's own
+and each `--session` an agent opened count from the last call that used them, with the same idle
+time, unless the browser is shown. The daemon closes one past its time through the server that
+runs (`agent_browser_close`, with that session for one of its own, a command that starts no
+Chrome), its card folds away, and the next call to it starts it again on its profile and says so
+in the same sentence. Its server stops once none of the Chromes it used is left and its idle time
+has passed since its last call; one stopped for anything else (a review, an edit) leaves the
+browser running, which the next server finds (below). A server with no browser keeps the rule
+above. **A
+session's browser tabs close with it** (#1846). Each tab records the agents that acted in it, and
+when unsure it records more of them, never fewer: too many only delay a close, too few would close
+a tab another agent or the user still uses. An agent acted in each tab opened while its action
+ran (by the action, a popup it caused, or the user or the browser meanwhile: the daemon cannot
+tell them apart) and in the tab its action went to, the one current before it (agents of
+Playwright MCP navigate the current tab, so a tab another agent opened becomes theirs too). An
+action on the tabs themselves (a new one, a switch, a close, their list: `browser_tabs`,
+agent-browser's `tab_*`) goes to no tab that was there: what it opens is its own, and a tab the
+browser falls back to once it closes the agent's is not the agent's. Under the action's turn
+the daemon reads which tabs are open before it, and which one is current, and again in the look
+after it. A tab no agent acted in (the user's, in a shown browser, or one the browser opened
+alone between actions) is no one's, as is a popup that opens after the action's look, until an
+agent acts in it. A look that fails after an action, while the browser runs, keeps what the
+agent acted in all the same: the tab current before it, and the tabs the next look there finds
+opened since the action (when what was open before it is not known, only tabs that have an owner
+already). A tab that was there with no owner never takes a first owner so, and the agents waiting
+so for a browser that ended own nothing of the next. Playwright MCP's tabs are told apart by the daemon's marks on its page objects
+(below, "A card per tab"), which a browser started anew gives again from 1, so the tabs of one
+that ended are forgotten. agent-browser's by its own ids, read with the daemon's own
+`agent_browser_tab_list` in the session of agent-browser's the action went to (its server's, or
+one an agent opened with `session`, another Chrome), and only while that session's Chrome runs:
+each tab's CDP target id when the answer gives them, else its `t<N>` id (agent-browser 0.27.1 and
+later, never given again by one Chrome), from the structured answer or its lines; the tabs of a
+Chrome seen ended (by the window's watch, or before an action) are forgotten, the next one giving
+its ids again, and a version whose tabs have no id, named by their place alone, has its tabs
+owned by no one. A browser started again on its page (a switch between shown and headless, by the
+user or an agent, or a login, which may reopen at another address) gives each tab it reopens the
+agents of every tab it had; agent-browser's sessions of their own, which such a switch does not
+restart, keep theirs. When an agent ends or fails (`agent.ended`, `agent.failed`, each of a tree
+that stops, deepest first), it leaves each tab it acted in, in every browser of every connection,
+and a tab whose last agent it was is closed, by the daemon's own call under the browser's turn,
+after the call that runs (one whose agent ended as it ran records its tabs, then closes them):
+`browser_run_code_unsafe` closing the pages it marked for Playwright's, `agent_browser_tab_close`
+with each id for agent-browser's, or agent-browser's command line (`tab close <id>`, with
+`--session`) when its server stopped and its browser outlived it, only in a Chrome that still runs
+(a command would start one that ended). The look after it takes them out of the card. A browser
+left with no tab open stops at once, its server with it, rather than after its idle time. For
+agent-browser's, a session whose every tab was closed so is closed whole: one of its own by
+`agent_browser_close` with that session, the server's own with the server and the browser's
+network, unless one of its sessions of their own may still run (whoever acted in it: an agent,
+the user; any state but closed or gone; not one that same end closed whole), which shares both: then the server's own Chrome closes alone (`agent_browser_close`) and
+the server stays. A tab no one owns
+is never closed by an end: it is left to the rule above. A close the server does not answer is
+logged in the daemon's log and never holds nor fails the end. An agent of another machine reaches
+a browser here only as an agent of this machine (a child or a session it launched here,
+`docs/remote.md`), whose tabs close as it ends here, with its launcher's tree. A server that
 fails to start answers `the call failed: the connection could not start: <what happened to it>`,
 and is tried again at the next call, never in the background. What happened is how its process
 ended (`the server exited with 2`, `the server was killed by signal 9`, `the server closed its
@@ -1013,7 +1272,8 @@ read**:
   description, schema, annotations) are the same, the pin moves to the new version, the settings
   stay, the connection is not cut off and an inbox line says it (`connection.version_moved`:
   `almanac 1.0.0 → 1.1.0, nothing changed in what it gives agents`). The comparison is exactly the
-  pin's, strict: anything else that differs, a doubt, is a change.
+  pin's, strict: anything else that differs, a doubt, is a change. An adapter applies at every
+  version of its server (a Playwright release keeps it), so a move keeps its locks and refusals.
   **Any other change cuts the connection off**: another server name, other instructions (given,
   removed or changed), an action added, removed or changed
   in its description, schema or annotations. An action name that is not made of letters, digits,
@@ -1032,7 +1292,7 @@ read**:
   review of a connection that nothing cut off shows no change, its actions folded away, and is the
   place to set them.
 - **A declaration the user edits** (the command, its arguments, the URL, the variables, the limits,
-  the sites an adapter adds) is a different server as far as trust goes: what it announces is
+  whether an adapter's browser is shown) is a different server as far as trust goes: what it announces is
   pinned again at once, as when it was added, against the last pin: the settings of the actions
   that did not change are kept.
   **But never a change nobody read**: a connection that has a pin is pinned at once only if what
@@ -1063,14 +1323,22 @@ one row per connection, its plug, its name, the version accepted as a tag, one l
 (`On · 12 actions`, `Waiting for its first review`, `Waiting for a review of your edit`,
 `Stopped: new version, review it`, `Signed out: sign in again`, `Failing: …`, `Off`) and a "⋯"
 menu (Edit, Review, Turn off or Turn on, **Sign in** for a URL, Remove…, which asks in a
-confirmation). A click on a row edits it. **Sign in** asks `connection.login` and opens the address
+confirmation). One that all machines declare and this machine does not has no Remove…, and says
+`From all machines` under its row (`docs/remote.md`, "Settings for all machines"). A click on a row
+edits it. **Sign in** asks `connection.login` and opens the address
 it answers with the system's default handler; meanwhile the row says `Signing in: finish it in
 your browser`, and a toast says how it ended (`Signed in to notes`, or why not), as it says a
 connection signed out or whose tokens were not saved.
 Adding or editing one is a form dialog: its name (not editable once made), what it is for, how it
 is reached (radios: a program, its command one line split as a task's, shell syntax refused under
-it; or a URL), its variables (headers for a URL), each a name and a vault entry picked among those
-every project sees and no other use is bound to, and its limits (an argument and its values,
+it; or a URL), its variables (a program's), each a name and a vault entry picked among those
+every project sees and no other use is bound to, or its **Secrets of its requests** (a URL's), one
+line each: where it goes (a header, a query parameter, a cookie or basic authentication), its name
+(not for basic), its prefix (a header's, as `Bearer `, kept as typed) and its vault entry (the name
+and the prefix fold away under a place that does not take them, and are emptied), the old
+header lines among them as header lines with no prefix; a save sends `headers` (the lines with no
+prefix, as they always were) and `secrets` (the others, in the form's order), so that one that
+changes nothing leaves the declaration and its digest as they were, and its limits (an argument and its values,
 separated by commas). The projects a connection excepts are not in the form yet: the command line
 sets them. **Review** opens the diff in a wide dialog (640 px, `Modal::wide`), its server and its
 version (`almanac 1.0.0 → 2.0.0`), a search field and filter chips under the title, a bar and the
@@ -1109,13 +1377,48 @@ server**, filled with what it would write and read-only, an edit's changed field
 value struck above the new one, a `set` its settings, **Where its secrets go**: one line per vault
 entry the declaration names, with the entry's host (its `url`, or "no address") and where it goes
 (the connection's host, or the program's environment), in the warning colour and tagged when they
-differ, under a warning, and **Accept**, **Edit** and **Refuse** (a quiet button that answers at
+differ, under a warning (an entry that names no address is said as such, `bound to no address`, and
+tagged `No address`, not as another host), and **Accept**, **Edit** and **Refuse** (a quiet button that answers at
 once, as the rail's Deny: it writes nothing, so nothing is confirmed). **Edit** opens the server's
-form with the agent's values; its Save writes the user's values and answers the request
-(`connection.add`/`.edit` with `request`), which it decides under the file's lock before it
-writes: a request accepted meanwhile is refused to the Save, and only one of them writes. A request whose declaration changed since it was asked says so, and Accept is not
-offered. Everything animates as the rest of the window does:
-the servers fold away and unfold with the switch, a row unfolds when it arrives and folds away
+form over the page the user is on (the session: it is not left) with the agent's values, the secrets of its requests among them, and says it answers the
+request `#N`: its Save writes the user's values and answers the request, its Cancel leaves it
+waiting (`connection.add`/`.edit` with `request`), which it decides under the file's lock before it
+writes: a request accepted meanwhile is refused to the Save, and only one of them writes. That Save
+is held to Accept's rules for secrets, on what it writes and under the file's lock: it waits, as
+Accept does, while a vault entry the connection names is not made yet, and a secret line new to the
+connection goes only to its entry's own host (the user's own form, answering no request, binds
+freely). A request whose declaration changed since it was asked says so, and Accept is not
+offered; an entry that is not right yet is no such change: its line and its **Share** or **Bind**
+unfold under **Where its secrets go**, and fold away once the user mended it. When Accept answers that the request names a vault entry that is not made yet, the dialog
+shows a **New entry…** button per missing entry beside that answer (only that one: no other
+failure offers them, and they fold away with their block when it goes): it opens the vault's own entry
+dialog on the entry's name and, as its address, the host the request sends it to, the secret left
+for the user to type there (the request's dialog never holds it); it opens over the request's
+dialog, which stays under it: Escape or Cancel returns to it, and once the entry is saved it
+reads the request again, and Accept goes through once the entry exists. **Accepting a request whose write needs a review leads into that review** (#1031). The edit is
+pinned only once read, so an accepted `add` or `edit` whose server now announces an action nobody
+read (a new one, or one that changed) is written and then waits **awaiting review**. The daemon's
+answer to the Accept says so (`approval.approve` waits for a connection's write, as the user's own
+Save does, and answers `connection: {name, state, review}`), and the window opens the review of the
+connection at once, over the page the user is on (the page of Connections, where the review is; the
+kit's modal host will open it in place). The toast of the Accept says how the write ended (`The server almanac was saved`, or `was not written` with why), and the review opens only when the write succeeded. **Accept** in the review gives the agent its actions.
+Closing it leaves the connection awaiting review, and a toast says so with **Review**. **A
+connection awaiting review is something that waits for the user**: the inbox lists it
+(`connection.awaiting_review`, as a connection cut off is), and the session of the agent whose
+request led to it shows a card, "<connection> waits for your review of its new actions", with
+**Review** (it unfolds when the connection starts to wait and folds away once it is reviewed,
+removed or turned off). **The agent is told what is happening**: the delivery that answers its
+request says it was accepted and that the connection waits for the user's review of the actions it
+names, and a second delivery says whether the user reviewed it (its actions are given) or left it
+off; it is never told to send the user looking for a menu. **A request on a connection awaiting
+review is not refused for that**: it is held like any other, and its card says first that the
+connection waits for its review, with **Review** beside it; a `set` is written to what the user
+read, so its Accept waits for that review (`approval.approve` answers why, the request still
+pending) and goes through once it is done; on a connection off, disabled, cut off or signed out, which
+has no review to wait for, it goes through as before. A second accepted edit while one waits
+replaces the first card and delivery of that agent: one card, one delivery.
+Everything animates as the rest of
+the window does: the servers fold away and unfold with the switch, a row unfolds when it arrives and folds away
 when it leaves, a field that a radio or a switch needs unfolds under it, the dialogs rise and
 fade, the review crossfades from its skeleton; in it, the server, the adapter's sentence, the bar,
 the search and the chips come one after the other, a row that changes setting folds away in its
@@ -1136,13 +1439,14 @@ is followed and what is left out): `flottille connection login <name>`, or the c
 **Sign in** in the window (#672), which opens the sign-in address only when it is `https://`,
 or `http://` on this machine, and says why in a toast otherwise. The daemon reads the server's challenge, its protected resource
 metadata (RFC 9728) and its authorization server's metadata (RFC 8414, OpenID Connect discovery);
-it uses the `client_id` the user declared, or registers itself (RFC 7591) when the authorization
-server lets it; the authorization code comes with PKCE `S256`, `state` and the `resource`
+it uses the `client_id` the user declared, else Flottille's own client metadata document (an
+`https://` address that serves as its client id, when the authorization server takes them: nothing
+is registered), else registers itself (RFC 7591) when the authorization server lets it; the authorization code comes with PKCE `S256`, `state` and the `resource`
 (RFC 8707) to a one-shot loopback redirect on `127.0.0.1` and a port the system picks, which waits
 five minutes; a redirect with another `state` is refused and its code never exchanged. The
 browser is opened by the client the user asked from, with the system's default handler.
 
-- **The tokens are a vault entry bound to the connection** (`vault.md`, "Bound to one use"),
+- **The tokens are a vault entry bound to the connection** (`vault.md`, "Bound to its uses"),
   `<name>.oauth`: never in a file nor the store, never shown, each of them masked from the
   moment it is received. The server is reached with `Authorization: Bearer` on every request.
 - **Refreshed before they expire**: an access token that expires within a minute is refreshed as
@@ -1156,6 +1460,18 @@ browser is opened by the client the user asked from, with the system's default h
 - Not signed in, the server's `401` makes a review or a call fail saying to sign in.
   `client_id` is not part of what trust is given to: changing it asks for no review.
 
+**Shared with another machine** (#833, `docs/remote.md`, "Connections"). An `https://` connection
+goes to another machine of the user's, a runner, with **Share with…** in its row's menu (or
+`flottille connection share <name> --machine <m>`): its declaration, and the vault entries it names
+when the user turns on **Share its vault entries too** in the dialog, which lists the runners
+online. A command, an `http://` URL and an `https://` URL of this machine are this machine's own and
+are not offered (`refused` by the daemon). The tokens of a sign-in never go: each machine signs in
+for itself. The toast of a share offers **Sign in on <machine>**, and so does the row's menu while
+the window runs; it signs in the copy there, its redirect carried back through a tunnel, and a
+line under the row says the copy's state (`On server: not signed in yet`, `signing in, finish it in
+your browser`, `signed in`): it unfolds when the connection is shared, and its words fade from one
+state to the next. The dialog rises and fades as every dialog does.
+
 **As built (#560, the daemon).** The frame gained `Scope::Global` (no switch nor setting of a
 project: a project's `[extensions.connections]` is refused), `declared` (the extension's own
 list of tables, `[[connections.server]]`, checked by it, written through the frame's `rewrite`),
@@ -1163,7 +1479,8 @@ list of tables, `[[connections.server]]`, checked by it, written through the fra
 launched, gated, performed and described to the judge by the extension), and `needs_you` (its
 events the inbox lists, kind `connections`). The pin and the settings are in
 `ext_connections_connections`. A `help` action of a server's is not offered, as `help` is
-Flottille's. The server's environment is a run's (forge tokens emptied, no `XDG_RUNTIME_DIR`),
+Flottille's. The server's environment is a run's (forge tokens emptied, no `XDG_RUNTIME_DIR`, no session bus
+and no runtime folder: `docs/vault.md`, "The runtime folder"),
 its folder `$XDG_STATE_HOME/flottille/connections/<name>`. A URL is reached with no proxy,
 whatever the daemon's environment says. Accepting stops the server the review started, and no
 server of the connection starts until the pin is written: a change it announces before the accept
@@ -1203,10 +1520,16 @@ finds a new version shows it in the diff, and Accept pins it.
 **Adapters** (#852). Every connection stays generic, but Flottille knows some servers and adds
 what is specific to them. An **adapter** is a small piece of Flottille's code for one server,
 recognised by what the server says of itself at `initialize` (its `serverInfo` name, e.g.
-`agent-browser`, and a range of its versions), **never by the command line**. Outside its range,
-or for any other server, the connection is the generic one: nothing breaks, and the review says
-`Flottille has no adapter for this version`. A version is `MAJOR.MINOR.PATCH`; a pre-release or a
-build is outside every range. What an adapter may do, and nothing else:
+`Playwright`, **at any version**), **never by the command line**. Any other server is the generic
+connection. A server an adapter knows is **never a generic connection** (#1764): the user installs
+the version of their choice, and a generic connection would offer what the adapter locks (a script
+run in the server, the browser's cookies and storage) and drop its login and its confinement. So
+the adapter applies at every version: its locks hold by what an action is, an action it does not
+know waits for the user, and what it relies on is checked as the server and its browser start,
+not assumed from the version (Playwright MCP, below). A version newer than the newest Flottille
+was tested on is a line of the review, not a refusal. There are two adapters, Playwright MCP's and
+agent-browser's (below), the user choosing per connection. What an adapter may do, and nothing
+else:
 
 1. **default settings** of the server's actions at the first pin, which the user may change, and
    actions it keeps **off while it applies**, which no setting turns on (`connection.accept`
@@ -1224,14 +1547,287 @@ A line of Flottille's own (not the server's) is added to what `help` with `for: 
 gives. The review (`connection.review`, its `adapter`) says that the adapter applies, what it
 changed, what Accept would pin, and, for each action it keeps off, why (`locked`); the window
 shows that sentence under the server's version, above the bar of what is left to the judge, so
-that the user reads why `login` is refused before Accept, and what the adapter changed unfolds
-under it. A kept-off action has its pill disabled (`Off`), no box to tick it with, so that the
+that the user reads why `login` would be refused (a proxy in the connection's `env`, an entry on
+plain `http`) before Accept, and what the adapter changed unfolds under it. A kept-off action has its pill disabled (`Off`), no box to tick it with, so that the
 bar never sets it, and the line saying why in its unfolded row instead of the four choices. The
 user can still change every other setting.
 
-**agent-browser** is the first adapter, for `agent-browser` **0.43.x** (checked on 0.43.0; a
-version Flottille was not checked on may move its tools or its plugin protocol: the range widens
-by a pull request that checks it). Its MCP `agent_browser_auth_login` takes no credential
+**Playwright MCP** is one agent's browser (#1718), one of the two adapters, for `@playwright/mcp`
+**0.0.86** at the newest, which says it is `Playwright` at the version of the playwright-core it
+carries (`1.66.0-alpha-2026-11-18`). The adapter applies at every version, since a version may
+move its tools, the folder its socket is bound in or how it writes its snapshots, each of which is
+checked rather than trusted:
+
+- an action is locked by what it is, at any version (below), and one it does not know comes in
+  off: a version that adds one is cut off until the user reviewed it, and the review says
+  `Flottille's adapter does not know <action>`. A known action whose schema takes new arguments
+  is off the same way until the user turns it on (the review names them), and an argument shaped
+  like a file's path or a script (`filename`, `path`, `function`, `code`, `expression`, `script`,
+  or a name ending so, in any case) is refused on every action;
+- the options Flottille starts it with (`--config`, `--user-data-dir`, `--output-dir`,
+  `--no-webmcp`, `--headless`): a Playwright server that refuses one (`unknown option`) does not
+  start (another server's refusal keeps its own words);
+- as its server starts, before the first call of the agent's, or a login, reaches the page:
+  Flottille takes a screenshot of its own (`browser_take_screenshot`, which launches the browser
+  and writes a file) and checks that the file is in the output folder it gave the server
+  (`--output-dir`), that no process of the server's (Chrome among them) holds a Unix socket bound
+  outside the connection's vault and display folders (read from the processes' own descriptors and
+  `/proc/net/unix`; an abstract socket is in no folder), and that the browser's socket is under the
+  runtime folder Flottille gave it (`$XDG_RUNTIME_DIR/playwright`). The sockets are checked again
+  after each of the agent's actions, and so is the snapshot: none of that action left in the
+  output folder unread (its answer linked it as Flottille reads it, below).
+
+A version that fails one is stopped, no call of the agent's reaching its page and no secret typed,
+and does not start again until another version answers, the user accepts a review or turns the
+connection off and on: kept in the store, so a daemon started again never runs it. The review, the
+connection's list and the agent's call say what changed, the version, the one Flottille was tested
+on, and that an issue should be filed. Each bump of the tested version is a
+pull request that checks those three again. Unlike agent-browser (below), whose Chrome listens on
+two TCP ports no token guards (its DevTools and its stream), which only a network namespace of its
+own (passt's `pasta`) keeps from the runs, and which breaks the `*.localhost` names of the user's
+own servers, Playwright runs Chrome on `--remote-debugging-pipe`: **no TCP port at all**, so the
+browser runs on the user's own network, with no namespace and nothing to install but Node.js and
+the browser itself.
+
+- **The user installs it, Flottille does not.** The connection's command runs `playwright-mcp` by
+  its name (or the path the daemon's `PATH` finds), or `@playwright/mcp[@<version>]` through
+  `npx`, `bunx`, `pnpm` or `yarn` (`dlx`/`exec`, no option but `-y`): never through another
+  program (`env`, a shell, `node -e`…), which could set the environment after Flottille did, and
+  never another package of that name. Node.js, the package and the browser are the user's:
+  Playwright MCP drives the Google Chrome installed (`/opt/google/chrome`) by default, else the
+  command adds `--browser chromium` after `npx playwright install chromium` (measured: without
+  either it fails at its first call, saying which), or `--executable-path <path>` for the
+  Chromium the system installed (#1763, below). A command whose program is not found says what
+  to install (`npm install --global @playwright/mcp`: Flottille never forces a version), and
+  Playwright says itself when its browser or a system library is missing. Flottille bundles
+  nothing of it.
+- **Its options are Flottille's, and a short list of the user's.** Flottille adds `--config` (a
+  file it writes in the vault folder: Chrome's arguments, the shown window's class and a 32 MiB
+  disk cache, which no option carries), `--user-data-dir` (the profile, in the folder of the
+  connection's browser, `browsers.rs`, which no other command reaches), `--output-dir` (the
+  vault folder's `output/`), `--no-webmcp` (a page would otherwise add tools of its choosing to the
+  connection) and `--headless` unless shown. The configuration says `headless` too, either way:
+  left unsaid, Playwright MCP runs headless on Linux wherever no `DISPLAY` is set, a Wayland
+  session's included (#1798); a shown Chrome also gets `--ozone-platform-hint=auto`, so it draws
+  on the session's own display server. The card says `shown` only once Chrome runs with no
+  `--headless` (nor `--ozone-platform=headless`) on its command line; Show that started one
+  headless anyway says why. The command may give the program only `--browser`
+  (a Chromium: `chromium`, `chrome…`, `msedge…`), `--device`, `--mobile`, `--viewport-size`,
+  `--user-agent`, `--timeout-action`, `--timeout-navigation`, `--timeout-settle`,
+  `--console-level`, `--test-id-attribute`, `--snapshot-mode`, `--codegen`,
+  `--block-service-workers`, `--allowed-origins`, `--blocked-origins`, `--redact-url-params`,
+  `--sandbox` and `--no-sandbox`: any other is refused, by its name alone, before anything runs
+  (a list of the dangerous ones, `--cdp-endpoint`, `--endpoint`, `--extension`, `--init-script`,
+  `--init-page`, `--port`, `--host`, `--proxy-server`, `--secrets`, `--storage-state`,
+  `--shared-browser-context`, `--caps`, `--isolated`, `--config`…, would never be whole).
+- **The system's own Chromium (#1763).** The command may give `--executable-path <path>` only
+  for a browser the system installed: an absolute path under `/usr/bin`, `/usr/lib`, `/usr/lib64`
+  or `/opt`, named as a Chromium (`chromium`, `chromium-browser`, `google-chrome…`, `chrome`,
+  `msedge…`, `brave…`), resolved one part at a time as the kernel does, each folder, link and
+  file met (those of every link's target included) owned by root and written by no one else, the
+  file a regular executable the user cannot write (`system_browser.rs`). Anything else is refused before anything runs, saying why
+  but not the path: the program named runs as the browser, with its profile and the passwords a
+  login fills. The check runs where the connection's server runs, as every check of its command.
+  The browser is confined as any (Landlock grants every path but the runtime folders and the
+  profiles, the namespace empties those: `/usr/lib/chromium` is read and run as `/opt` is). A
+  snap's Chromium (`/snap/…`) is refused, saying why: it does not start confined (Landlock's
+  `no_new_privs` keeps `snap-confine` from its privileges); a plain package does. The variables a
+  distribution's wrapper reads (`CHROMIUM_FLAGS`, `CHROMIUM_USER_FLAGS`, `CHROME_WRAPPER`, which
+  add `--load-extension` or `--remote-debugging-port`, or run another program) are refused in the
+  connection's `env` and dropped from the daemon's, as Playwright's are. Playwright is built for one Chromium version: as its server
+  starts, the browser says its version (`--version`, run confined) and the user's playwright-core
+  says the one it is built for (its `browsers.json`, beside the server's `@playwright/mcp`); more
+  than two major versions apart, the connection's row in the window and `flottille doctor` say it
+  may misbehave, naming both. It is not refused. So is the connection's `env` setting any of Playwright's variables
+  (`PLAYWRIGHT_MCP_…`, one per option, `PWTEST_…`) or a folder of the browser's (below); those of
+  the daemon's own environment are dropped from the server's.
+- **Its one way in is a Unix socket, out of every run's reach.** Playwright binds the browser to a
+  socket that drives it with no gate (another process measured it: the pages, the `HttpOnly`
+  cookies) under `$XDG_RUNTIME_DIR/playwright/browser/`, else under `$TMPDIR/pw-<hash>/`: both
+  variables name folders of the connection's, 0700, the vault folder's `run/` and `tmp/` (a shown
+  browser's runtime folder is its display folder, which holds the Wayland socket alone, below), so
+  no run reaches it. Chrome's own files outside the profile go there too (`XDG_CONFIG_HOME`,
+  `XDG_CACHE_HOME`, `XDG_DATA_HOME`, its singleton socket under `TMPDIR`), and
+  `CHROME_CONFIG_HOME` and `BREAKPAD_DUMP_LOCATION` are removed; `PLAYWRIGHT_BROWSERS_PATH` is set
+  to where Playwright would have found the browsers the user installed (the daemon's own, else
+  `ms-playwright` in its cache folder). The connection's `env` sets none of these, nor `HOME`.
+  The profile is one per connection: Playwright refuses a second server on a profile in use, and
+  several browsers are several connections, each with its card.
+- **The tools the agent sees** keep today's locks, by Playwright's names and by what a name
+  says: `browser_evaluate` and `browser_run_code_unsafe` (a script in the page or in the server: masking replaces a secret's
+  literal value alone, and its base64 came back, measured), `browser_network_requests` and
+  `browser_network_request` (headers and bodies), `browser_drop` and
+  `browser_pdf_save` (a file by its path, which reaches the profile), tracing, videos and
+  recordings, and any action whose name, in lower case and without `_` nor `-` (so camelCase
+  too), holds `cookie`, `storage`, `eval`, `runcode`, `script`, `javascript`, `exec`, `code`,
+  `tracing`, `trace`, `video`, `record`, `network`, `header`, `route`, `cdp`, `devtools`, `pdf`,
+  `upload`, `download`, `save`, `file`, `har`, `permission`, `extension` or `install` (a later
+  version's `browser_run_code`, `browserEvaluate`, `browser_set_extra_http_headers`…) are **off
+  and stay off**, never listed to the agent; the review says, for each, the word that locks it.
+  The upload (`browser_file_upload`) is not locked by these words, nor its `paths` refused as an
+  argument shaped like a path: it goes through the checks of its own (#1738, below). A `filename` of
+  `browser_snapshot`, `browser_take_screenshot`, `browser_console_messages` or `browser_find` is
+  refused (the answer comes back in the call's). A `url` of any action must be `http` or `https`
+  with a host. An action it does not know (a later version's, or one of `--caps`, which the
+  command cannot set) comes in off, the user's to turn on.
+- **An upload goes through the daemon** (#1738). `browser_file_upload` sets the files of a file
+  chooser the page opened; Playwright reads no file outside its output folder and its working
+  folder, so the daemon resolves each path itself, on the machine the session runs on (from the
+  agent's place when it is relative), with the checks of `show_link` (`docs/tools.md`, "Showing
+  a link"): the path given is no link, the real path is opened with no link anywhere on it
+  (`RESOLVE_NO_SYMLINKS`: a folder that became a link since is refused) with `O_PATH`, so that a
+  fifo or a device is told by its type and never opened to be read, and the file it finds is a
+  regular file with no execute bit; it is then opened again to be read through that descriptor.
+  One call sends 10 files at most, 20 MiB in all, checked before any is read. A file that fails
+  is refused, saying why. Where
+  the file is, whether it has another name (a hard link counts as outside the place: it may be any
+  file the agent could link) and whether it holds a secret are read from the file opened and the
+  bytes read, which are the bytes sent: the daemon writes a copy of them under the file's own name
+  in a folder of the output folder (0700) and gives the server that copy; the answer says the path
+  the agent gave, never the copy's. The copies stay while the browser is open, since Chrome reads a
+  file only when the page sends it, maybe at a later action: they go when the agent closes the
+  browser, when its server stops, and at the daemon's start. A file of the session's place in
+  whose text the masking finds no secret is sent at once (asked when the user set the action to be
+  asked). Any other, outside the place or holding what looks like a secret, is not refused: the
+  call is held for the user like any call the gate holds (`docs/design.md` §7.2, a base call:
+  never the judge's, passed in Full), the agent answered at once, and the request says which file,
+  its size and the start of its content's SHA-256, the page's address (its card's) and why. The
+  request also pins, as data and not as words, each file's whole SHA-256, size and real path, as
+  the gate read them; so does a request made because the user set the action to be asked. The
+  send compares the bytes it copies with that pin exactly (never through the masked words, which
+  a `.env` of the agent's could make alike): another file, other bytes or another size is not
+  sent, and the agent is told to call again. A call the gate let through at once is sent only if
+  its bytes still would not ask. So a file swapped between the gate and the send, or after the
+  user allowed it, is never sent in its place. Allowed, its answer is a delivery; denied, the agent is told. Without `paths` the chooser
+  is cancelled. **The secret check is a heuristic on the text**: the masking's patterns and known
+  values, on the bytes read as UTF-8; a secret in UTF-16, in a compressed or encoded file (a zip,
+  a PDF's streams, an image) is not seen, and such a file of the place goes at once. **A file
+  chooser left open** is Playwright's modal state, which refuses every other tool: when an
+  agent's action meets it, the daemon cancels the chooser (`browser_file_upload` with no paths)
+  and makes the action again, once. The tool's words say which files go at once and which ask. A
+  connection pinned while the upload was locked keeps it off until the user turns it on in its
+  review.
+- **The snapshot after an action comes back in its answer.** Playwright 0.0.86 writes the page's
+  snapshot after an action to a `.yml` of its output folder and only links it
+  (`- [Snapshot](…/page-….yml)`), so the agent would have to ask again. Flottille reads that file
+  by its name in the vault folder's `output/` (never through a link, 256 KiB at most), puts it in
+  the answer as YAML, and removes it; a link to any other file of that folder (a screenshot's) is
+  said without its path. The agent never sees a path of the folder.
+- **`headed` is Flottille's own argument** of `browser_navigate`, which Playwright does not take:
+  checked as a boolean and removed before the server's schema is checked and before the call is
+  sent. `true` shows the browser, which restarts the server shown on the same profile (0.4 s,
+  measured); any other action goes on in the mode that runs (below).
+- **Show the browser: the agent chooses at each navigation.** A connection's server runs with the
+  environment of a run, without the user's `XDG_RUNTIME_DIR` nor the display variables, so its
+  browser is **headless by default**, always: no setting of the connection shows it (the key
+  `headed` of an older `extensions.toml` is read and ignored). `browser_navigate` takes Flottille's
+  `headed`: `false` or left out runs it headless, `true` shows it. The tool's words (`help`, the
+  action's description, the line given with the server's instructions) say **when**: when the user
+  must act in the page (sign in, a captcha) or see it; never to read a page. Shown, the server
+  gets the session's display, **never the user's real `XDG_RUNTIME_DIR`** (it holds the session
+  bus, hence the keyring, and the user's other sockets): the daemon makes a runtime folder of the
+  connection's own, `$XDG_RUNTIME_DIR/flottille/display/browser-<connection>`, and
+  `browser-<connection>-<session>` for another session (the prefix keeps it apart from a run's
+  `run-<id>`, whatever the connection is named; 0700, removed when the
+  server started with it stops), holding a hard link of the session's Wayland socket alone; the
+  server's `XDG_RUNTIME_DIR` is that folder, with `WAYLAND_DISPLAY`; `DISPLAY` is given only when
+  the session has no Wayland, and `DBUS_SESSION_BUS_ADDRESS` never, shown or not. That folder is
+  the one part of the user's runtime folder Landlock leaves within the server's reach
+  (`docs/vault.md`, "The runtime folder"). When it cannot be made the browser runs headless and the
+  daemon says why, in the answer of the call that asked (`Flottille: the browser is not shown, it
+  runs headless: …`) and in the connection's `headless`, never with the real folder. With X11 the
+  browser can read the keys typed in other windows and type into them (a terminal's included), and
+  on some Wayland compositors a client can capture the screen and the clipboard: the review says
+  so.
+- **The shown browser takes neither the focus nor the pointer, when the desktop is told not to
+  give them.** Flottille never writes the user's desktop configuration. The configuration it
+  writes gives the shown browser the launch argument `--class=flottille-browser` (its `WM_CLASS`
+  class on X11, the `app_id` of its window on Wayland, read in Chromium's source; not run on a real
+  compositor by the tests, which never open a window). No action of Playwright 0.0.86 exists only to
+  raise the window; `browser_tabs` (`new`, `select`) may ask Chrome to activate it as a side effect,
+  and stays, since an agent that works in several tabs needs it. The user's own rule matches the
+  class `flottille-browser`:
+  - Hyprland 0.55 and later (Lua): `hl.window_rule({ match = { class = "^flottille-browser$" },
+    suppress_event = "activate activatefocus", no_initial_focus = true })`. Hyprland 0.53 and 0.54
+    (hyprlang): `windowrule = match:class ^(flottille-browser)$, suppress_event activate
+    activatefocus` and `windowrule = match:class ^(flottille-browser)$, no_initial_focus on`.
+    Before 0.53: `windowrule = suppressevent activate activatefocus, class:^(flottille-browser)$`
+    and `windowrule = noinitialfocus, class:^(flottille-browser)$`.
+  - Sway: `no_focus [app_id="flottille-browser"]`.
+  - X11, and the other desktops: the class `flottille-browser` is the `WM_CLASS` class, for the
+    window manager's own rules.
+  The window's switch *Show the browser* says it, in a sentence that names this section.
+- **`login`** signs in with a vault entry bound to the connection, as before: only an entry of
+  the calling agent's project (else no such entry), bound to this connection, with a URL that is
+  a web address (`https`, or `http` on this machine), a username and a secret; the connection's
+  `env` setting a proxy refuses it (the session and the password would go through it). An entry
+  of several URLs opens the one `url` names (one of its own, else refused), or its first; a page
+  of the origin of any of them is the entry's own, and nothing is typed into another. Under the
+  connection's turn, the daemon:
+  1. reads the entry again, its secret masked everywhere from then on;
+  2. keeps this visit's session cookies (below), stops the server, and starts it again with the
+     secret alone among its own: `PLAYWRIGHT_MCP_SECRETS_FILE` names a FIFO of the vault folder
+     (0600) the daemon writes `FLOTTILLE_LOGIN_SECRET='<secret>'` to as the server reads it at its
+     start, never a file on disk (quoted with a quote the secret does not hold; one that holds
+     all three, or a line's end, is refused). The pipe is removed once the server answered;
+  3. opens the entry's own URL, and refuses if the page landed on another origin (scheme, host and
+     port) than the entry's: nothing is typed. The page's address is always read by the daemon's
+     own `browser_run_code_unsafe` (`page.url()`, as JSON), never from an answer's text, which
+     the page writes into (its title, its console, an address that holds `](`); the form is
+     found in the main frame, whose address that is;
+  4. looks at the form with its own call of `browser_evaluate` (the agent's stays locked), the
+     same look as before (the first password field shown, the username field before it in its
+     form, its submit button; each selector guarded so that a page that moved matches nothing);
+  5. types the username, checks the page's origin again, types the secret's
+     **name**, which the server fills with its value (its answer shows
+     `fill(process.env['FLOTTILLE_LOGIN_SECRET'])`, never the value), and clicks the submit;
+  6. after a failure, loads the entry's page again (a password field is not restored);
+  7. keeps the visit as it is now, stops the server and starts it again **without the secret**,
+     carries the visit across, and goes back to the page the login ended on.
+
+  The secret is in no answer, event, store, log or file, and the agent never has a turn while the
+  server holds it; a login dropped while it does (the call cancelled, the daemon stopping) ends
+  that server before it lets the turn go, so a call queued behind the login never reaches it. An
+  agent's call whose arguments hold `FLOTTILLE_LOGIN_SECRET` is refused anyway. Where a run could reach the browser's socket (`docs/vault.md`, "The gaps"), no
+  browser runs, so no login either. **What remains** (measured, #1609): the secret is not tied to a host in
+  Playwright, so a page that navigates between the origin check and the fill could still receive
+  it; the window is the time of one call. A secret tied to an origin is asked upstream.
+- **Several browsers, a card each** (#1718 §5). Every action of the connection, and `login`, takes
+  **`session`**, Flottille's own argument (checked and removed before the server's schema check,
+  as `headed`): a name of the agent's choice (lower-case letters, digits and `_`, 32 at most), each
+  a browser of its own, opened at its first action; left out, the connection's first browser
+  (`default`). Each session is **a Playwright MCP server of its own**, started with the same
+  command and checks as the first, on its own folders, named `<connection>-<session>` (a
+  connection's name has no `-`): its profile (`browsers/<connection>-<session>/profile`), its
+  vault folder (its socket, its runtime and temporary folders, its output, a login's pipe) and its
+  display folder (`display/browser-<connection>-<session>`). It has its own turn (its calls run one at a time, beside the other browsers'),
+  its own card and its own Show and Hide (`connection.show_browser {session}`), its own idle stop
+  (above, "A browser stops when unused"),
+  and its own login: `login {entry, session}` restarts that session's server with the secret and
+  signs in that browser alone, its profile keeping the sign-in. A connection has **four browsers
+  open at once** at most, its first among them: a fifth session is refused before anything starts,
+  and the refusal says to go on in one or close one; `browser_close` on a session other than the
+  first ends its server too, which frees its place (the first's server stays, as Playwright keeps
+  it). The connection's stop, its edit,
+  its removal and the daemon's stop end every session; its removal takes their folders. Chosen
+  over `browser_tabs` with `isolatedContext` inside one server: those contexts share one Chrome,
+  so its mode (one Show/Hide for all), and live in its memory, so a login's restart or a switch of
+  one would drop the others' pages and sign-ins.
+
+**Its browser ends with its server.** Chrome is the server's child, launched on a pipe: it ends with
+the server (stopped, idle, cut off), and the server ends with Flottille's stop of the connection
+(its session of processes). One that outlived a server killed before it could tell it (found by
+its profile, `--user-data-dir=<profile>`) is ended at the next stop of the connection and at the
+daemon's start. A stop empties the vault folder's `tmp/` and `output/`.
+
+**agent-browser** is the other adapter (#1792), beside Playwright MCP: the user picks one per
+connection, by the command it runs. It was checked on `agent-browser` **0.43.0** and applies, as
+Playwright's does, **at any version**, recognised by its name: an action it does not know comes in
+off, and a newer version is a line of the review, never a pinned version the user must install.
+What it costs beside Playwright MCP: **passt's `pasta`** (its browser listens on TCP ports no
+token guards, which only a network namespace of its own keeps from the runs, below), and, through
+that namespace, **no `*.localhost` name of the user's own servers** (Chrome tries `::1` first, and
+pasta's forward resets it; measured, #1609). Playwright MCP needs Node.js and no namespace. Its MCP `agent_browser_auth_login` takes no credential
 provider; its command line does (`auth login <name> --credential-provider <plugin> --item <ref>
 [--url <url>]`), which resolves the secret just in time from a plugin of capability
 `credential.read` (`agent-browser.plugin.v1` over stdio) declared in a trusted config file
@@ -1242,84 +1838,209 @@ way in:
   `_auth_show`, `_auth_delete`, `agent_browser_set_credentials` (a password as an argument), its
   plugins `agent_browser_plugin_add`, `_plugin_list`, `_plugin_run`, `_plugin_show` (they run
   commands with its credential providers) and `agent_browser_with_login`, whatever the user set.
-- **Only the actions it knows do not read a typed secret directly stay on beside `login`**: an
-  allowlist, not a list of what may leak, which would miss the next one. Every other action, one it does not
-  know included (a 0.43 patch may add one), is **off at the first pin**, and **`login` is refused
-  while one of them is on**; the review says which. A page script can copy a field into what any
-  other action reads (the title, the text), and a component's state, a field's attributes or its
-  HTML follow what is typed, so masking the exact secret is not enough. The 48 actions of the
-  list, read from 0.43.0's own list and descriptions (a why each in the code), all prefixed
-  `agent_browser_`: `back`, `forward`, `reload`; the inputs (`click`, `dblclick`, `fill`, `type`,
-  `press`, `hover`, `focus`, `check`, `uncheck`, `select`, `scroll`, `scroll_into_view`, `drag`,
-  `keydown`, `keyup`, `keyboard_type`, `keyboard_insert_text`, `mouse_move`/`_down`/`_up`/`_wheel`,
-  `find`); the waits (`wait_ms`, `wait_for_selector`, `wait_for_text`, `wait_for_url`,
-  `wait_for_load`); `screenshot`, `get_text`, `get_url`, `get_title`, `get_count`, `get_box`,
-  `is_visible`, `is_enabled`, `is_checked`; `tab_list`, `tab_switch`, `tab_close`,
-  `frame_switch`, `frame_main`, `dialog_status`, `dialog_accept`, `dialog_dismiss`, `close`. Left
-  out among others: whatever runs a script (`eval`, `wait_for_function`, `batch`, `chat`, …),
-  takes a URL (`open`, `tab_new`, `pushstate`: a `javascript:` URL runs in the page) or extra
-  options, reaches another browser (`connect`, `get_cdp_url`), or gives a field's value, its HTML,
-  its attributes, a component's state or a snapshot (`get_value`, `get_attr`, `get_html`,
-  `react_*`, `snapshot`).
-- **What stays possible.** The list narrows the ways to the secret; it does not close them all,
-  and each call of these actions is still judged by the gate, which is what stands against them:
-  - **a selector oracle**: on a site whose framework copies what is typed into the field's `value`
-    attribute (React does), the allowed actions that take a selector (`get_count`, `is_visible`,
-    `wait_for_selector`, `click`…) can test `input[value^=…]`, one guess at a time;
-  - **a show-password toggle**: clicked, the field shows the secret, which `screenshot` or
-    `get_text` then read;
-  - **a login form sent with GET** puts the secret in the address, where `get_url`, `tab_list` and
-    `wait_for_url` read it;
-  - **another tab of the session** that holds a window handle to the login tab could navigate it
-    between its load and its fill, to another page of the entry's own sites (to another domain,
-    the allowlist below closes it).
-- **The session is kept to the entries' sites.** While the adapter applies and the connection has
-  an entry bound with a usable web address, the configuration Flottille writes holds
-  `"allowedDomains": [<hosts>]`: the exact hosts of the entries bound to this connection, sorted,
-  from their URLs (a port and a path are left out; an entry on plain `http` to another machine has
-  none, below). agent-browser then blocks page loads, sub-resources, WebSocket, EventSource and
-  `sendBeacon` to any other domain and turns WebRTC off, and keeps the restriction on the
-  navigation of `auth login`. So a page that redirects the login
-  elsewhere, or another tab that navigates the login tab to another domain, no longer reaches a
-  form of another site. **It is the file and not the flag `--allowed-domains`**: agent-browser's
-  MCP tool calls run in child processes that load only the `--config` file (the flags after `mcp`
-  are not theirs), and an agent's own `allowedDomains` argument is refused only when the
-  environment or that file already sets the list (otherwise it could replace it, or clear it with
-  `""`); a flag that differed from the file would also relaunch the browser. Flottille's own runs
-  (`auth login`, the reload after a failed login) pass the same file, so one list serves the
-  server's tools and them. It is **not an operating system firewall**, and agent-browser calls its
-  blocking of WebSocket and EventSource best effort. A login that redirects to another domain to
-  sign in (a single sign-on) fails, and so does a login page whose scripts or styles come from
-  another domain: those are not the entries'. **The user adds such hosts** in the connection's
-  declaration, `sites = ["sso.example.com"]` (`flottille connection add|edit --site HOST`): one
-  host each, written as a URL's host is (lower case, no scheme, port, path, comma, wildcard or
-  space; anything else is refused, saying what a host is), added to the entries' hosts in the
-  list, which the review shows where it shows the entries' sites. They are the user's alone (an
-  agent's request sets no `sites`), and **part of what trust is given to**, as the command and
-  the variables are: the user's own edit (`connection edit`, the window) stops the running server
-  at once and is given again at once by the rule of an edit, the next start writing the new list,
-  while an edit of `sites` made in the file waits for its review. **One list serves every entry
-  bound to the connection**, the entries' hosts and the `sites` alike: a host one entry's sign-in
-  needs is allowed in the login of every other, so the password of an entry whose site redirects
-  to another entry's sign-on host reaches that host. Entries whose sign-ins must not share their
-  hosts go in connections of their own. The file is written when
-  a login runs, and tool calls read it when they run: an entry bound after the server started is
-  in the list from the next of either. **An entry whose URL host holds a comma, a `*`, a space or
-  starts with `-` is no usable site** (agent-browser reads the list by commas and `*` as a
-  wildcard): `login` with it is refused, saying why, and its host is not in the list. agent-browser
-  refuses a domain list together with `--cdp`, `--auto-connect`, `--profile`, `--state`,
-  `--restore`, `-p`/`--provider` and `--args` (and `--session-name`, the legacy name of
-  `--restore`'s key): **if the server's own command uses one, or sets `--allowed-domains` itself,
-  `login` is refused**, saying why (the command already sets the browser's sites, which Flottille
-  sets from the entries), and the server starts as the user wrote it, with no list of
-  Flottille's. The review says it, in its sentence and in what the adapter changed. **The same
-  options set in the connection's environment** (`env`), as the variables agent-browser reads
-  above its configuration file (`AGENT_BROWSER_ALLOWED_DOMAINS`, `AGENT_BROWSER_PROFILE`,
-  `AGENT_BROWSER_STATE`, `AGENT_BROWSER_CDP`, `AGENT_BROWSER_AUTO_CONNECT`,
-  `AGENT_BROWSER_PROVIDER`, `AGENT_BROWSER_ARGS`, `AGENT_BROWSER_RESTORE`,
-  `AGENT_BROWSER_SESSION_NAME`), **are the adapter's too**: `login` is refused the same way, naming
-  the variable (never its value, a vault entry's) and saying to take it out of the connection's
-  `env`, and the server starts with it and no list of Flottille's. **The options that can send a
+  So are `agent_browser_connect` and `agent_browser_state_load`: they bring a browser, or a
+  session, that someone else controls, and a login would type into it.
+- **The browser's profile is never the agent's to read** (#1326). It lasts from one browser to
+  the next and keeps the sign-ins, made by hand in the shown window or through the vault, so a
+  session cookie or a token of a page's storage is a credential. `agent_browser_cookies_get`,
+  `_storage_get`, `_state_save` and `_state_show` are off and stay off: their answers are not
+  masked to names instead, since a site's cookie is no secret Flottille knows and saved state is a
+  file. So are the actions that cannot run without a file's path, which the server follows into
+  the profile however the path is made (a link a run planted under a name built in a script,
+  which the gate never sees, and swapped after any check): `upload`, `download`, `pdf`,
+  `cookies_set_curl`, `record_start`, `record_restart`. Those whose path is optional run without
+  one, a call that gives it refused: `path` and `screenshotDir` of `screenshot`, `path` of
+  `wait_for_download`, `network_har_stop`, `trace_stop` and `profiler_stop`, `output` of
+  `flow_save`, `baseline` of `diff_snapshot`, `baseline` and `output` of `diff_screenshot`. A
+  screenshot and a download given no path go to `screenshots/` and `downloads/` of the
+  connection's vault folder (`AGENT_BROWSER_SCREENSHOT_DIR`, `AGENT_BROWSER_DOWNLOAD_PATH`), out of
+  every run's reach and emptied once the browser ended: agent-browser's own default is under the
+  home. A small screenshot still comes back to the agent as an image. And the arguments
+  agent-browser takes on every action though no schema says them are refused on each:
+  `restore` and `restoreSave` (they save the cookies and storage to a file under the home),
+  `caCert` (a file the server reads and trusts), `namespace` (it moves the daemon's socket, as at
+  the start), `extraArgs` (any of agent-browser's options, `--restore` and `--screenshot-dir`
+  among them) and `capture` (`"flow"` records the session, what a login types included, for
+  `flow_save` to write under the home). Default taken, to confirm: locked outright rather than
+  confined to a folder of the server's alone, which agent-browser 0.43 cannot be told to keep to
+  for an upload.
+- **Nothing else reaches the profile, or what a page sends** (#1326, the review of its pull
+  request). `network_requests` and `network_request` are off and stay off: a request's details
+  hold its headers and body, the `Authorization: Bearer` a page builds from a token in its storage,
+  the `Cookie` it sends and the `Set-Cookie` it gets; not masked instead, as a cookie's value is no
+  secret Flottille knows. So are `batch` and `flow_run`: `batch` runs any command of
+  agent-browser's (`cookies get`, `state save`, `upload`, `get cdp-url`…), which no lock of
+  Flottille's follows, and `flow_run` replays a flow, a file under the home a run can plant; off
+  at the first pin alone, the user turning one on would open every lock. So are `chat`
+  (agent-browser's own model, which drives agent-browser through its own command function, past
+  every lock, as `batch` does), `install` (with `withDeps` it runs the package manager as root,
+  through sudo) and `upgrade` (it moves the server out of 0.43.x, after which an accepted review
+  makes the connection generic: no lock, no refusal of a url or a file). And `inspect` and
+  `dashboard_start`, as `get_cdp_url`: DevTools and the dashboard drive the browser from a local
+  port no token guards. `stream_enable` is locked too, but its lock changes nothing: 0.43.0
+  streams always ("Streaming is always enabled"), so the port `stream_status` hands out is there
+  whatever is set; what protects it is the browser's network namespace (above), not the lock,
+  and the lock's reason says so. `network_unroute`'s `url` is a pattern, as `wait_for_url`'s, not
+  an address that is opened. An `idleTimeout` is refused unless it is a number above 0: 0 keeps
+  the browser alive, so the `screenshots/` and `downloads/` folders, emptied only once the browser
+  ended, are never emptied. Checked on 0.43.0's own words
+  (no run): `webmcp_invoke` takes `params` as an object, which the server gives agent-browser as
+  JSON, never in the `@file` form its command line reads a file with, and 0.43.0's server has no
+  `add_init_script` (its init scripts are the global option `--init-script <path>`, which only
+  `extraArgs` and `batch` would carry, both refused).
+- **A tool the adapter does not know comes in off.** The adapter lists every tool of 0.43.0's
+  `tools/list --tools all`; one in none of its lists, which a 0.43 patch adds, may read what the
+  locked ones read. It is off at the review it comes in with, the first pin or any later one, and
+  the user may turn it on there: the review says it is new to the adapter.
+  The tools that are off by design (the scripts and the files below) are off at every pin alike:
+  a connection switched from agent-browser's default `core` tools to `--tools all` (same 0.43.0)
+  brings `network_har_start` and `har_stop` in off, as a first pin does, never judged. Only a
+  setting the user kept for an unchanged tool stays.
+- **`login` is offered beside every other action**, as agent-browser's own login restricts
+  nothing after it: what keeps the secret is that it never reaches the model's context (Flottille's
+  own `auth login` run fills it), the masking of the outputs, and the secret given only to a page of
+  its entry's own site (below). The actions that run a script in the page, which no gate can judge, are **off at
+  the first pin**: `eval`, `wait_for_function`, `add_init_script`, `network_route` (which serves a
+  body of its own for the page's requests). `eval`, once the user turns it on, reads the page's storage
+  (`localStorage`) and the part of `document.cookie` that is not `HttpOnly`: the tokens of a site
+  of the profile, which the locks above keep from every other action, so turning it on gives them
+  to the agent. So are those that
+  write the page's traffic, or what was typed in it, to a file, which no masking reaches:
+  `network_har_start`, `network_har_stop`, `trace_start`, `trace_stop`, and `flow_save` and
+  `flow_steps` (a session recorded to be saved as a flow: `open` and `tab_new` take `capture`, and
+  it is saving that writes the file). Both are the user's to turn on; every other
+  action is judged at the first pin, as any server's. A connection accepted with one of the first
+  on (`eval`) gets `login` beside it with no new review: the review says so (`agent_browser_eval
+  is on: a page script can read what login types`).
+- **A `url` is a web address.** While the adapter applies, a call whose `url` argument, or any
+  argument whose name starts with `url` (`url1` and `url2` of `diff_url`), is not `http` or
+  `https` with a host is refused before the server sees it (`open`, `tab_new`, `pushstate`,
+  `diff_url`, any action taking one): a `javascript:` or a `data:` URL runs in the page that is
+  open, the login form among them, and a `file:` one reads this machine. `wait_for_url` and
+  `network_route` are left out: their `url` is a pattern matched against an address, never opened.
+- **Every output of the connection's tools is masked** for the vault's secrets, those of the
+  entries bound to it among them, before the agent, the store or a log sees it (`docs/vault.md`),
+  raw and in the forms a page shows a typed secret in: an address (a form sent with GET, encoded),
+  HTML (escaped as a text, as an attribute, or with all five of `&<>"'`), JSON (escaped), and, for
+  an entry with a username, `<username>:<secret>` in base64 (an `Authorization: Basic` header).
+- **What stays possible**, as agent-browser's own docs leave it to its policies. Handled: a
+  `javascript:` or `data:` URL (refused, above), a script-running action (off at the first pin),
+  another browser or a saved session (`connect`, `state_load`, `--cdp`, `--state`: off, or
+  `login` refused), a HAR or a trace (off at the first pin). Left: a page script can copy a field
+  into what another action reads, a show-password toggle shows the secret on a screenshot (pixels
+  are not masked), a selector can test a field's `value` attribute one guess at a time, an action
+  that reads the page (`snapshot`, `get_value`, `eval`…) right after a login may see the secret in
+  a form other than those masked, and **a page saved to a file** (a HAR or a trace the user
+  turned on, written under the home since its path is refused) is not masked: Flottille masks what the tools answer, not the files
+  the browser writes. Each call of these actions is judged by the gate, which is what stands
+  against them; the user turns off what they do not want.
+- **The browser is open; the secret is kept to its site.** Flottille keeps the browser to no list
+  of sites: the configuration it writes holds no `allowedDomains`, so an agent opens any page, an
+  administration console on another host than the entry's included, as agent-browser does by
+  default. What is kept is the secret: **the vault gives an entry's secret only to a page of that
+  entry's own site**, in two places. `login` first loads the entry's own URL itself (`open`, on
+  the session it signs in), then runs `auth login --no-navigate --url <the entry's URL>`: in that
+  mode agent-browser checks, before it fills the username, before it fills the password and
+  before it clicks submit, that the page open is of that URL's origin (scheme, host and port),
+  and fails otherwise, so a page that redirects the login elsewhere (an open redirect, a single
+  sign-on on another host) gets no secret. Its normal mode, which navigates itself, checks
+  nothing after the navigation. And the daemon answers the plugin's request only for a page of
+  the entry's host: agent-browser 0.43.0 sends the plugin the URL of the login (`request.url`,
+  the command's `--url`), **not the address of the page open** (it asks before it navigates), so
+  that check holds the request to the entry's site and the page itself is agent-browser's check
+  above. A sign-in whose form lives on another host than the entry's URL (a single sign-on's)
+  fails: the user binds the entry to the URL of the form itself.
+  **What the open browser accepts** (the risks the list answered): a page of the entry's site
+  can send what is in it, the session's cookies included, to any host (the list blocked the
+  sub-resources, WebSocket, EventSource, `sendBeacon` and WebRTC to other domains); a page an
+  agent opens on any host can try to make the browser act against the entry's site with the
+  signed-in session. The secret itself is typed only into a page of its site.
+- **The browser can be shown, and the agent chooses at each opening.** A connection's server runs
+  with the environment of a run, without `XDG_RUNTIME_DIR` nor the display variables, so its
+  browser is **headless by default**, always: no setting of the connection shows it (the key
+  `headed` of an older `extensions.toml` is read and ignored, as `sites` is; a connection that was
+  shown is pinned for another declaration, so its review is due once more). The action that opens
+  the browser, `agent_browser_open`, takes `headed` (agent-browser's own argument, a boolean):
+  `false` or left out runs it headless, `true` shows it. The tool's words (`help`, the action's
+  own description, and the line given with the server's instructions) say **when**: when the user
+  must act in the page (sign in, a captcha) or see it; never to read a page. A call with
+  `headed: true` has the adapter write `"headed": true` in the configuration file it writes and
+  gives the server the session's display, **never the user's real `XDG_RUNTIME_DIR`** (it holds the
+  session bus, hence the keyring, and the user's other sockets): the daemon makes a runtime folder
+  of the connection's own, `$XDG_RUNTIME_DIR/flottille/display/<connection>` (mode 0700, removed
+  when the browser started with it is closed), holding a hard link of the session's Wayland
+  socket alone, and the server's `XDG_RUNTIME_DIR` is that folder, with `WAYLAND_DISPLAY`; `DISPLAY` is given only when
+  the session has no Wayland, and `DBUS_SESSION_BUS_ADDRESS` never. That folder is the one part of
+  the user's runtime folder Landlock leaves within the server's and its login's reach
+  (`docs/vault.md`, "The runtime folder"); the bus's address is not given, and the rest of the
+  runtime folder is denied where Landlock allows it, and is an empty folder in the server's
+  private mount namespace, with its display folder alone put back in it, so no process of its
+  connects to the bus by its path (`docs/vault.md`, "The runtime folder"). When the folder cannot be made
+  (the filesystem refuses the hard link, the socket is not there) the browser runs headless and the
+  daemon says why, in its log, in the answer of the call that asked (`Flottille: the browser is
+  not shown, it runs headless: …`) and in the connection's `headless` (kept there while a call
+  runs), never with the real folder, and asking again starts nothing. Headless, the server gets no
+  display variable of the daemon's; **whether
+  the browser is shown or not, it is never given `DBUS_SESSION_BUS_ADDRESS`**, and both the server
+  and its login run get `AGENT_BROWSER_SOCKET_DIR` naming the connection's **socket folder**, the
+  one folder of its vault folder (below), of a random name (`browser-<random>`, made the first
+  time and found again by listing it; agent-browser puts its daemon's socket there, else under
+  `$XDG_RUNTIME_DIR`, named after its session, `default`, which anyone can tell), so they reach
+  the same browser, the removal of a display folder never takes a live socket, and a run does not
+  reach that socket, which drives the browser with no gate (an init script, a route, the filled
+  password field read). **The server, its login, its reload and `close` run agent-browser in the
+  browser's network namespace** (`docs/vault.md`, "The browser's network"): agent-browser 0.43
+  starts Chrome with `--remote-debugging-port=0`, so Chrome's DevTools listens on the loopback, on
+  a port of its choice, with no token, and agent-browser's daemon on another port; in a network of
+  their own neither is on the runs' loopback, while the browser still reaches the internet and the
+  host's local servers (`localhost:<port>`) through passt's `pasta`. **Without pasta, or where the
+  kernel refuses user namespaces, its server does not start** (#1792): in the runs' network a run
+  that finds the port would drive it. The connection says why, and to install passt; `flottille
+  doctor` says the gap. Where a run would reach its daemon's socket (no private mount namespace,
+  Landlock below its ninth ABI), it does not start either, as Playwright MCP does not. The adapter keeps `get_cdp_url`, which
+  says the address, off. One browser per
+  connection, in the mode of the last `agent_browser_open` (any other action goes on in the mode
+  that runs, and a call that asks the other mode **restarts the server and closes the browser**,
+  its profile kept: the user signs in shown, the agent goes on headless). **Flottille keeps the
+  profile itself**: the configuration file it writes names `profile`, a folder of the
+  connection's own (`$XDG_STATE_HOME/flottille/browsers/<connection>/profile`), so the lasting
+  cookies and sign-ins of one browser are the next one's whatever the user's command says
+  (without it, agent-browser starts each browser on a profile of its own that is gone when it
+  closes). A cookie of the browser's session (one with no `Max-Age` nor `Expires`) and the
+  pages' `sessionStorage` are not kept: they are gone with the browser that closes at each
+  switch, as when the user quits their own. **No other command Flottille runs reaches that
+  folder** (a run, another connection's server, a project's service): it is a login's place for
+  the gate and out of every confined process's reach, but the connection's server and its login
+  (`docs/vault.md`, "The runtime folder"); it is removed with the connection, once its browser is
+  closed, so a connection made again under the same name starts signed out. A `--profile` in the
+  command, which agent-browser puts above its configuration, is the user's choice of another
+  kept profile, where they chose it: Flottille neither moves nor hides it. A command with `--allowed-domains` gets none, since
+  agent-browser refuses a profile beside it (a page restored before its containment is in
+  place); for the same reason agent-browser refuses a call's own `allowedDomains` while the
+  profile is set, so a limit to domains is the user's, in the command. The `headed` of the call reaches the server as the mode that runs: `false`
+  when the browser could not be shown, so agent-browser opens the page headless instead of
+  failing for want of a display. A login never shows a browser by itself, it goes on in the display folder of the
+  shown browser when one runs (the running server's, else the one a stopped server left) and is
+  headless otherwise, and the browser
+  agent-browser's daemon runs, which outlives the command that started it (a login's or the
+  server's, a reviewed server's included), keeps the folder it was started with: the next server or
+  login is given that folder again, never one made again at its path, which Landlock, holding a
+  folder by its inode, would keep out of the browser's reach (#1040). It is closed (`agent-browser close`, on
+  that socket folder) when the server is stopped (an edit of what trust is given to, turning it off, removing it), when a call asks the other mode and when
+  the daemon stops; one a daemon that died left (an update that killed it, a crash), shown or
+  not, is closed the same way when the next daemon starts, before it serves any tool call (one
+  whose socket folder holds anything), since the display folder it was confined with is made
+  again out of its reach and it keeps the vault folder within its reach; the next start, of the
+  server or of a login, starts a browser in the mode asked.
+  **Showing the browser has a risk, said in the review**: with
+  X11 the browser can read the keys typed in other windows and type into them (a terminal's
+  included), and on some Wayland compositors a client can capture the screen and the clipboard. The daemon
+  removes every display folder when it starts, under its lock, and makes the last folder of a
+  connection itself, never taking one over. The folder is
+  made by one function (`display.rs`), which a run that opens windows reuses. It is the
+  agent's, at each call, **within what trust is given to** (the review says that the browser may be
+  shown and what it risks): an agent's request to add or edit a connection sets no `headed`, and
+  the call is judged by the gate as any call of the server is. **The options that can send a
   signed-in session, and the password a login types, elsewhere** are refused too, in the server's
   command or as their variables in the connection's `env`: a proxy (`--proxy`,
   `AGENT_BROWSER_PROXY`, and `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` in either case, which
@@ -1328,57 +2049,419 @@ way in:
   `AGENT_BROWSER_CA_CERT`), which let a proxy read the traffic, an extension (`--extension`,
   `AGENT_BROWSER_EXTENSIONS`), another browser binary (`--executable-path`,
   `AGENT_BROWSER_EXECUTABLE_PATH`) and a script run in every page (`--init-script`,
-  `AGENT_BROWSER_INIT_SCRIPTS`). The allowed sites do not keep the session from them: while one is
-  set, `login` is refused, naming the option or the variable alone and saying to take it out, and
-  the review says it; the server starts as the user wrote it, with Flottille's list. **Its other
-  options and variables are not judged** (`AGENT_BROWSER_SESSION`, `AGENT_BROWSER_NAMESPACE`,
-  `--headers`, `--engine`…): they are the user's, passed as written. What is not covered: the
-  variables of the daemon's own environment, which a run inherits.
-- **Its start** gains `--config $XDG_STATE_HOME/flottille/connections/<name>/agent-browser.json`,
-  written by Flottille: one plugin, `flottille`, of capability `credential.read`, run as
+  `AGENT_BROWSER_INIT_SCRIPTS`): through them the password would reach more than the entry's site.
+  While one is set, `login` is refused, naming the option or the variable alone and saying to take
+  it out, and the review says it; the server starts as the user wrote it. **The options
+  agent-browser itself calls unsafe** (those its `--allowed-domains` rejects) refuse `login` the
+  same way: another profile (`--profile`, `AGENT_BROWSER_PROFILE`), a saved or restored session
+  (`--state`, `--restore`, `--session-name`, and their variables), a browser reached over CDP or
+  found running (`--cdp`, `--auto-connect`, `AGENT_BROWSER_CDP`, `AGENT_BROWSER_AUTO_CONNECT`), a
+  browser of a provider's (`-p`/`--provider`, `AGENT_BROWSER_PROVIDER`), and launch arguments of
+  the command's (`--args`, `AGENT_BROWSER_ARGS`, which could carry a `--proxy-server` or another
+  profile folder), a plugin registry (`--plugins`, `AGENT_BROWSER_PLUGINS`, which could replace
+  Flottille's credential plugin, run with the vault's access) and a namespace (`--namespace`,
+  `AGENT_BROWSER_NAMESPACE`, which puts the daemon's socket in a subfolder): `login` would type into
+  a browser, a profile or a network that is not the one Flottille made. These are looked for in the
+  server's command, the connection's `env`, and the environment the daemon itself started with,
+  which agent-browser inherits; no configuration file of the user's is read (agent-browser reads the
+  one `--config` Flottille names, and only it). **The connection's `env` never moves the browser's
+  folders**: Flottille sets `AGENT_BROWSER_SOCKET_DIR`, `TMPDIR`, `XDG_CONFIG_HOME`,
+  `XDG_CACHE_HOME` and `XDG_DATA_HOME` last, on every start of the server and of a command of
+  agent-browser's, and removes `CHROME_CONFIG_HOME` and `BREAKPAD_DUMP_LOCATION`; and `login` is
+  refused, naming the variable, while the connection's `env` names one of them or `HOME` (which
+  moves where agent-browser looks for the Chrome it downloaded and where Chrome reads
+  `~/.pki/nssdb`). **The server's command runs agent-browser itself**, in one of these forms
+  and no other: `agent-browser`, by its name, which the system finds on the `PATH` the server is
+  given; an **absolute path** that resolves (links and `..` followed) to the very file named
+  `agent-browser` on that `PATH` (a relative path, a path to another file, or one whose `PATH` is
+  set by the connection's `env`, is refused: the folder it is read from is not known); or a chain
+  of package runners (`npx`, `bunx`, `pnpm` or `yarn` with `dlx` or `exec`) with no word but `-y`
+  or `--yes` before the package, which is exactly `agent-browser` or `agent-browser@<version or
+  tag>` (`npx agent-browser mcp`, `pnpm dlx agent-browser@0.43.0 mcp`, `bunx agent-browser@latest
+  mcp`). A package name that ends in `agent-browser` is not it: a scope (`@someone/agent-browser`),
+  a GitHub shorthand (`someone/agent-browser`), a URL, a path (`./agent-browser`), an alias
+  (`agent-browser@npm:another`), a source (`agent-browser@github:…`, `@file:…`, `@git+…`) or
+  any `/`, `:` or second `@` after the `@` are refused, said without echoing the spec. Anything else
+  between Flottille and agent-browser could set the environment after Flottille did, so it is an
+  allow list, not a list of launchers: a program before agent-browser (`env`, `envdir`, `chpst`,
+  `setpriv`, `flatpak run`, a shell, `node -e`…, also inside a runner, as in `pnpm exec env -u
+  AGENT_BROWSER_SOCKET_DIR agent-browser mcp`), a runner's other option (`-p`, `-c`,
+  `--node-options`…), or an assignment `NAME=value` before the program is refused, said by the
+  program's, the option's or the variable's name, never a value; one of the folder variables set
+  that way is said as itself. The command is unwrapped as the gate unwraps a line, and only the
+  words before the program are read: agent-browser's own arguments are its own. It is checked
+  before the server starts (at the review, on an edit, at every start and reconnection: nothing
+  runs), at the accept, and again at each login, so an edit after the user accepted the
+  connection never starts it. A command that names agent-browser (a layer runs it, or a word of
+  it is its name or its path, as in `setsid …/agent-browser mcp`) is checked before its first
+  start too; one that does not (`node -e '…' mcp`) is refused when its server says it is
+  agent-browser, before it starts with the adapter. **Its other options and variables are not
+  judged** (`AGENT_BROWSER_SESSION`, `--headers`, `--engine`…): they are the user's, passed as
+  written. What is not covered: the variables of the daemon's own environment that send the
+  session elsewhere (a `HTTP_PROXY` of the user's session), which a run inherits too.
+- **The shown browser takes neither the focus nor the pointer, when the desktop is told not to
+  give them.** An agent drives a browser for the user, who works in another window: a window that
+  comes to the front takes the keyboard and, on a compositor that moves the pointer to the focused
+  window (Hyprland with `misc:focus_on_activate` and cursor warps), the mouse. Flottille never
+  writes the user's desktop configuration, so it does two things and says the third:
+  - **The browser has a window identity of its own.** The configuration the adapter writes gives the
+    shown browser the launch argument `--class=flottille-browser` (`args`, beside
+    `--disk-cache-size`, which every browser gets, `docs/vault.md`, "The browser's network"; a
+    browser nobody sees has no window to name). Read in Chromium's source: `--class` is the switch
+    `class`, which sets the window's `WM_CLASS` class on X11 and, for a browser window (not an app
+    window), the `app_id` Chrome gives `xdg_toplevel` on Wayland, so `--class` is the one flag, and
+    the desktop tells this browser from the user's own by that class or app id. It was not run on a
+    real compositor by Flottille's tests, which never open a window.
+  - **No action of agent-browser 0.43.x exists only to raise the window**: its tools (read from
+    the server's own list) have no `bring_to_front`, so there is none to keep off. Three actions
+    can ask Chrome to activate a window as a side effect (the binary holds the CDP calls
+    `Target.activateTarget` and `Page.bringToFront`, and the actions that reach them are `tab_new`,
+    `tab_switch`, `tab_close` and `window_new`, by their descriptions: not run to tell which does).
+    They stay as they are, since an agent that works in several tabs needs them, and **no Chrome
+    flag nor agent-browser option was found that stops the activation request**: what Chrome still
+    asks, the desktop's own rule below answers.
+  - **The user's own rule, which Flottille never writes** (the user's configuration, put where
+    they keep their window rules), matches the class `flottille-browser`:
+    - Hyprland 0.55 and later (Lua): `hl.window_rule({ match = { class = "^flottille-browser$" },
+      suppress_event = "activate activatefocus", no_initial_focus = true })`. Hyprland 0.53 and
+      0.54 (hyprlang): `windowrule = match:class ^(flottille-browser)$, suppress_event activate
+      activatefocus` and `windowrule = match:class ^(flottille-browser)$, no_initial_focus on`.
+      Before 0.53: `windowrule = suppressevent activate activatefocus, class:^(flottille-browser)$`
+      and `windowrule = noinitialfocus, class:^(flottille-browser)$`. `suppress_event` answers the
+      requests to activate the window (a tab switch, the page's own), and `no_initial_focus` the
+      first window's opening.
+    - Sway: `no_focus [app_id="flottille-browser"]`, which keeps a new window from being focused
+      (it has no effect on the first window of a workspace). `focus_on_window_activation` is a
+      global setting, which criteria do not scope: `none` would turn the activation off for every
+      window, so the docs do not advise it; without it, a window that asks to be activated is
+      marked urgent or focused by the compositor's own `focus_on_window_activation` default
+      (`urgent`).
+    - X11, and the other desktops: the class `flottille-browser` is the `WM_CLASS` class, for the
+      window manager's own rules.
+    The Hyprland lines are the wiki's forms for each version (the Lua one is the form of the
+    default `hyprland.lua` of 0.56), not run by Flottille's tests either. The window's switch *Show
+    the browser* says it, in a sentence that names this section.
+- **Its start** gains `--config $XDG_RUNTIME_DIR/flottille/vault/<name>/agent-browser.json`,
+  written by Flottille in the connection's vault folder (below), which no run reaches: a run that
+  rewrote it while a login starts would have its own program run as the plugin, by a browser that
+  reaches the vault. It is one plugin, `flottille`, of capability `credential.read`, run as
   `flottille vault provide <socket>`. An explicit config replaces agent-browser's discovery of the
-  user's own, and the sites of the entries (below). **A configuration file of the user's** that
-  the server's command names (`--config`, or `AGENT_BROWSER_CONFIG` in the connection's `env`) is
-  not read either: Flottille's replaces it whole, its `allowedDomains` included, and Flottille does
-  not open the user's file to merge them (it is the user's, and may hold a secret). So while one is
-  named, `login` is refused, saying that the adapter sets the allowed sites itself and that a
-  site a sign-in needs goes in the connection's `sites` (below); the review says it too, and the
-  server starts as before.
-- **`login {entry}`**, Flottille's own action: the agent names a vault entry **bound to this
+  user's own. agent-browser reads **the first `--config`** of a command line (and never the form
+  `--config=<file>`), and `AGENT_BROWSER_CONFIG` only when no `--config` is given: a configuration
+  file of the user's named by `AGENT_BROWSER_CONFIG` in the connection's `env` is not read, as
+  Flottille's flag comes first, and Flottille does not open it to merge them (it is the user's,
+  and may hold a secret). **A `--config <file>` in the server's own command** would be read
+  instead of Flottille's, whose credential provider would then be missing: while one is there,
+  `login` is refused, saying why and to take it out of the command; the review says it too, and
+  the server starts as before.
+- **`login {entry, session?}`**, Flottille's own action: the agent names a vault entry **bound to this
   connection** (`for = "connection:<name>"`, `vault.md`), whose names `help` with `for: "login"`
-  lists, never their values. An entry bound to another use, or to none, is refused, naming its use.
+  lists, never their values. **The entry may be one project's alone**: `login` reads it for the
+  calling agent's project, both when the action is called and when agent-browser's credential
+  provider asks for the secret, so an entry of one project is no entry for another project's
+  agent (`no entry <name>`, as if the vault did not hold it), and its secret is never given to
+  another project's agent. **The signed-in session is not one project's**: the connection's browser
+  is one for every project's agents, so once one project's agent has signed in, another project's
+  agent using the same connection browses signed in too. An entry bound to another use, or to none, is refused, naming
+  its use. A name the vault does not hold (for this project) is refused with the call that asks the user to add it, `vault
+  {action: "ask", name, why, url, username, for: "connection:<name>"}` (`vault.md`, "Asking the
+  user for an entry").
   **The login always opens the entry's own URL**, and takes no URL of the agent's: a page of its
   choosing, even on the entry's site, could redirect the fill elsewhere (`/go?to=…`). An entry
   without a URL, or whose URL is no web address (`http` or `https` with a host), is refused (said
   in the error and in `help`): without one, agent-browser would fill the page that is open, which
-  the agent chose. **An entry bound to plain `http` on another machine** is refused too, naming the
-  entry and its host, in the error and in the review: its password would travel in clear, and the
-  user binds it to its `https` address instead. `http` on this machine (`localhost`, a loopback
+  the agent chose. An entry without a username, or whose secret the keyring does not hold, is
+  refused before anything runs, naming the entry and the field it lacks, which the user fills in
+  Settings, Vault (#1693): agent-browser would say of the plugin's answer only that it "returned
+  invalid JSON". An entry that loses its username or its secret while the login runs is refused
+  when the plugin asks, and the login's error says which it lacks. **An entry bound to plain
+  `http` on another machine** is refused too, naming the entry and its host, in the error and in
+  the review: its password would travel in clear, and the user binds it to its `https` address
+  instead. `http` on this machine (`localhost`, a loopback
   address) signs in, as a connection's secrets may go there (`vault.md`). Under the connection's
   turn, the settings and the adapter are read again: a login whose adapter no longer applies (the
   version moved after the call was routed) is refused. Flottille runs agent-browser's
   command line itself, without a shell, under the connection's one-call-at-a-time turn: the words
   of the server's command before its `mcp` (global options kept), then `--config <the file>
-  auth login <entry> --credential-provider flottille --item <entry> --url <url>` (two words, as
-  agent-browser's own help shows them; a web address never starts with `-`), in the
+  auth login <entry> --credential-provider flottille --item <entry> --no-navigate --url <url>`
+  (two words, as agent-browser's own help shows them; a web address never starts with `-`), after
+  its own `open <url>` on the same command line ("The browser is open", above), in the
   server's folder and with its environment, so on the **same browser session and namespace** as
-  the server (`AGENT_BROWSER_SESSION`, `AGENT_BROWSER_NAMESPACE`). A connection reached by a URL,
-  or whose command has no `mcp`, refuses `login`. It has 120 seconds, as a call has. **A login that
+  the server (`AGENT_BROWSER_SESSION`, `AGENT_BROWSER_NAMESPACE`). **`session`** (optional, #1692)
+  names another session of agent-browser's open in the connection's browser (a named session an
+  agent opened for a second page or user): each of the login's commands then carries agent-browser's
+  global `--session <session>` (its `open`, its look at the form, its `auth login` and the `open`
+  after a failure), with every check above unchanged, and that session is the one signed in. A
+  session is open when its daemon answers on a socket of the connection's socket folder (below),
+  which agent-browser names after the session (`<session>.sock`); one that names no such session is
+  refused under the connection's turn, once the browser's network is found or made (which closes a
+  browser outside it, and its sessions) and before any command of the login runs, saying which
+  sessions there are (`the browser of the connection <name> has no session <session>: its sessions
+  are …`). Only the sockets of the socket folder itself count, where `--session` reaches. A
+  `session` that starts with `-`, which agent-browser could read as an option, is refused at once.
+  Without `session`, the server's own session, as before. A connection reached by a URL,
+  or whose command has no `mcp`, refuses `login`. It has 120 seconds, as a call has. **Between the
+  `open` and the `auth login`, Flottille looks at the sign-in form itself** (#1544): its own `--json
+  eval` on the same command line runs a script that lists the page's inputs and buttons (their tag,
+  type, name, id, autocomplete, label, form and whether they are shown, with a selector naming each:
+  its path from `html`, one `<tag>:nth-child(<n>)` per step; it never reads what a field holds), and
+  Flottille picks the first password field shown, the username or email field before it in its form
+  (said so by its type, its autocomplete, its label or its name, else the text field nearest before
+  the password, which may be another field of the form, a code box) and the submit button of that
+  form, and passes them as `--username-selector`, `--password-selector` and `--submit-selector`. The
+  page can answer in place of the script: a selector that is not such a path, or whose last step is
+  not the field's tag, is no field. Each is given with a guard of its type (`[type="password"]` on
+  the password's, `:not([type="password"])` on the username's, the submit's type on the button's),
+  so a page that drew itself again between the look and the fill matches nothing rather than another
+  field, and the secret never goes into a field whose value a snapshot shows. agent-browser's own
+  search, by the names and ids it assumes, takes the first text field of the page (a search box)
+  when the form's username field has none of them. A page that lacks one of them (looked at again
+  for 5 seconds, as a page's script may draw its form after the load) fails the login before
+  anything is asked of the vault, saying what it lacks and the page's host alone: `no password field
+  on <host>`, `no username or email field before the password field on <host>`, `no submit button in
+  the sign-in form on <host>`. A sign-in in two steps (the username on one page, the password on the
+  next), a form in a frame or in a shadow root therefore says `no password field`. A look that
+  cannot run (an option of the user's refuses scripts) or does not end within 10 seconds leaves the
+  search to agent-browser, as before. agent-browser asks the plugin before it looks for any field,
+  and says of a plugin that failed only "exited unsuccessfully": when nothing reached the login's
+  socket and the plugin left no reason, the error says that Flottille's credential plugin ended
+  without asking the login for the entry, and left no reason. **A login that
   fails** (or runs out of time) is followed by Flottille's own `open <the entry's URL>`, on the same
-  command line, folder, environment (without the token) and session: the page is loaded afresh, so
+  command line, folder, environment and session: the page is loaded afresh, so
   a secret typed into its form does not stay there (a browser does not restore a password field).
   It is Flottille's call, not an agent's, so it does not need `open` on. If it fails too, the
   login's error is still returned, masked, and says that the page could not be loaded again.
 - **The plugin is Flottille.** The daemon refuses every client that descends from it, so the
   login does not go through its socket: for that run alone the daemon listens on
-  `connections/<name>/vault.sock` (in a folder of the user's alone, removed when the run ends)
-  and gives the run a **one-time token** in `FLOTTILLE_VAULT_TOKEN`. `flottille vault provide` (hidden, needs no
-  folder of Flottille's) reads agent-browser's request on its standard input, sends the token and
-  the item to that socket, and writes the answer on its standard output. The daemon answers
-  **only** the token of the run it started, **once**, and only for the entry that run is for, bound
-  to this connection; without the token the plugin is refused before anything is asked. The
-  secret goes from the keyring to the page's form: never to an agent, an event, a log, an error or
-  the store, and what agent-browser prints is masked and framed as a third party's.
+  `vault.sock` in the connection's **vault folder**, `$XDG_RUNTIME_DIR/flottille/vault/<name>`
+  (removed when the run ends), and gives the run a **one-time token** in `vault.token` beside it
+  (written once the page is loaded, temporary file and rename, removed when the run ends). A file
+  and not a variable: agent-browser's session daemon, not the login's command line, starts the
+  plugin, with the environment it was started with. The vault folder is in the user's runtime
+  folder, which no run reaches (`docs/vault.md`, "The runtime folder"): a run of an agent that
+  waits for the login cannot read the token nor reach the socket, where a folder of the user's
+  under the state folder would give both to any of its processes. Only the connection's server,
+  its login's commands, `agent-browser close` and the browser they start are given it (as a
+  display folder is). It is **kept**: made once, never made again, not even by a daemon that
+  starts after one died: agent-browser's daemon outlives the server, the login and Flottille's
+  daemon, confined with the folder's inode, and is found again by its socket there (one made
+  again would be out of its reach, and its browser left running). A daemon that starts removes
+  what a login killed with its daemon left in it (`vault.token`, `vault.sock`, `vault.why`),
+  keeping the socket folder, and the configuration and plugin socket an earlier Flottille wrote
+  in the connection's state folder; the folder is removed with the connection, once its browser
+  is closed. `flottille vault provide` (hidden, needs no folder of
+  Flottille's) reads agent-browser's request on its standard input, sends the token and the item
+  and the URL agent-browser asks for to that socket, and writes the answer on its standard output.
+  agent-browser says of a plugin that failed only that it "exited unsuccessfully": the plugin also
+  writes why in `vault.why` of the vault folder (temporary file and rename: a link at its name is
+  replaced, never written through), and the login's error says it (masked) when the daemon did not
+  refuse the request itself, read without following a link and up to 1 KiB. Each request on the
+  socket is answered on its own, its question awaited 5 seconds at most, so one that says nothing
+  holds no other; a request after the token was spent is refused and is not taken for why the login
+  failed. The daemon answers **only** the token of the run it started, **once**, only for a URL of
+  the entry's own host, and only for the entry that run is for, bound to this connection; without
+  the token the plugin is refused before anything is asked. The secret goes from the keyring to the
+  page's form: never to an agent, an event, a log, an error or the store, and what agent-browser
+  prints is masked and framed as a third party's.
+
+**The browser in the window** (#1691). The user sees the browsers the agents drive without any port
+of the browser's (it has none), and nothing of the window reaches the page.
+
+- **A card per browser open.** The daemon keeps, in memory, one card per connection whose browser
+  an agent acted in. A card belongs to the sessions whose agents used the browser; it goes when its
+  browser closes (the agent's `browser_close`, the connection turned off or removed, its window
+  closed or its idle timeout, below), with a `connection.browser` event each time it opens,
+  changes or closes (`docs/protocol.md`, `connection.browsers`). Each root's line of `agent.list`
+  counts those of its session (`browsers`), which another machine's ghost carries as it carries
+  the rest of the line.
+- **A card per tab** (#1801). Whether the agent opened another browser or another tab of the same
+  one, every page it has open is seen: a card lists its browser's **tabs**, in the browser's
+  order, each with its own title, address, picture and `after <action> · time`, the one the agent
+  acts in marked `current`; the card's own title, address and picture are the current tab's (what
+  a machine of before reads). Playwright MCP numbers its tabs by their place, which moves when one
+  before closes, so each tab has an id of its own, kept while it is open: in the same look the
+  daemon's own `browser_run_code_unsafe` marks each page of the context once with an id, on
+  Playwright's page object itself, which lives as long as the page, and reads the marks in the
+  list's order. So a tab is the same page whatever closed and opened between two looks (a
+  sign-in's popup that closes itself, another that opens). Only when the marks cannot be read
+  are tabs matched by their places: with as many as at the last look each is the one at its
+  place, with fewer the closed ones are those whose address no tab at their place has, with more
+  the new ones are past the end, where Playwright adds them. A line of the list is never dropped
+  (a tab whose page crashed is listed `[crashed]` after its link, and stays a tab), so no tab
+  takes another's place. A tab's picture is refreshed after an action in it (the agent's current
+  tab); a tab that navigated drops the picture of its last page.
+- **The daemon looks itself**, after each of the agent's actions of the server, once the agent
+  has its answer and under the same turn (no other call meets it), through the server it already
+  drives: `browser_tabs` with `list` (every tab's address and title, the current one marked) and
+  `browser_take_screenshot` with no file name (the current tab), at once, once the page settled: its load done, then a quiet moment (300 ms
+  with nothing of the page changing, two seconds at most), waited by the daemon's own
+  `browser_run_code_unsafe` after the agent has its answer (#1799), with timers alone (a shown
+  window minimized or covered yields no frame), five seconds at most. A picture of one colour, a
+  page that has not painted yet, is taken again once a second later, and a blank one never
+  replaces the card's picture. Both after an agent's action alone: the window's refresh looks at
+  once. Only at a browser that runs: Chrome runs on its profile (below).
+  Playwright starts a new browser at its next call, so a look, or the window's refresh, at one the
+  user closed would open it again; none is sent, and no card is made of a browser that does not
+  run. A tab in the background that has no picture yet (one a link opened, which Playwright MCP
+  does not select) is pictured once, in the same look, by the daemon's own
+  `browser_run_code_unsafe` on that page of the context (`page.context().pages()[<its place>]`,
+  `screenshot` at the CSS pixels' scale): never by selecting it, so the agent's current tab, and
+  where its next action goes, stay as they were. It is tried once per address: a picture that
+  failed or came blank is not tried again until the tab is at another address. A picture the same as the last is no change, the daemon compares them itself. The
+  full-sized picture Playwright writes to the vault folder's `output/` for the look is removed once
+  the small one is made. It makes the picture a JPEG 480 pixels wide at most (about 19 KB for a
+  real page) and keeps it with the card; the title and the address are masked as every output of
+  the connection is (a picture's pixels are not). These calls are the daemon's, never the agent's:
+  not judged, not counted, never an action that writes where the agent reads.
+  `connection.refresh_browser` never waits for the turn: a call that holds it is followed by a
+  look of its own, so the window's looks never pile up behind it.
+- **Shown or headless, the user as the agent.** `connection.show_browser {name, shown}` (the
+  card's and the view's Show and Hide) does what the agent's `headed` does: the browser is
+  started again in that mode, on the session's display alone (above), and the agent's calls are
+  never refused for it, before, during or after. Shown means a window exists: where none can be
+  (no display), Show is refused with why, and the browser runs on as it was, even when the agent
+  asked for it shown and it runs headless. The window's Show or Hide waits for the answer, and
+  any answer ends the wait. Show and Hide ask nothing of a browser that does not run (the card of
+  a window just closed stays until the second look, below): it ends there and then as below, and
+  the answer says its browser was closed; where the processes cannot be read, nothing is changed
+  and the answer says so. **Switching carries this visit**: before the server stops, the daemon
+  reads the session cookies of the browser (those with no expiry, which the profile does not keep)
+  with its own call of `browser_run_code_unsafe` (the agent's stays locked), keeps them **in its
+  memory alone**, never in a file, gives them to the browser started again (`addCookies`), then
+  opens the address it was on; the persistent cookies and the storage are the profile's, kept
+  anyway; a form not sent, `sessionStorage` and the page's history do not come across, and the
+  card says so (`lost`). A login carries the visit the same way across its two restarts. The
+  agent's own switch carries the visit the same way. Each agent of the browser is told when the
+  user shows or hides it (a delivery of kind `browser`, read with what wakes it next), and each
+  conversation says it, and says it when the agent did (`connection.browser_shown`), with what
+  was asked and what came of it. A switch that closed the browser and could not start it again
+  says it closed: its card goes, and its agents are told (the agent whose switch it was has its
+  answer).
+- **Closing the shown window ends the browser for the agent too.** While a browser has a card,
+  the daemon looks every 2 seconds at the processes, never at the server (a call to a browser that
+  closed would start one again): Chrome is the server's child, found by its command line
+  (`--user-data-dir=<the connection's profile>`, as Playwright launches it) among the descendants
+  of the server's process, so that a process of a run that wrote the same words is none of it.
+  The user closing the window ends Chrome and leaves Playwright's server, whose next call would
+  start a new browser; an idle timeout does the same, and a server stopped (idle, turned off) takes
+  Chrome with it. So the browser ended when, seen running, it runs no Chrome on two looks in a row;
+  processes that cannot be read end nothing. A browser that ended shown had its window closed (by
+  the user, or idle past its timeout): its server is stopped so that the next one starts headless,
+  then it ends for the agents too, who are told: the user and the agent always see the same
+  browser. A headless one that ended loses its card, and nobody is told. The watch stops with the
+  last card. A browser never seen running is never said ended.
+- **agent-browser's browser keeps its own view** (#1792), as it had it before Playwright MCP:
+  one server, its browser outliving it (a server stopped for idling leaves it running, in its
+  mode); the look asks `agent_browser_get_title`, `_get_url` and `_screenshot`, only while its
+  own session answers on its socket with Chrome running; the sessions its agents opened
+  (agent-browser's `--session`, a socket each in the socket folder) are cards of their own, with
+  no tabs listed (each card is its session's one page: agent-browser 0.43 lists its tabs only
+  through another action per look, `agent_browser_tab_list`, and pictures only its active one,
+  so its view keeps one page per session, #1801), and no Show/Hide (the server neither knows nor switches their mode, and `connection.show_browser`
+  refuses them); a switch carries the visit through `agent_browser_state_save` and `_state_load`
+  (the daemon's own calls, the agent's stay locked) to a file of the vault folder, removed at
+  once, at the close and at the daemon's start; the watch reads the sockets, never the server:
+  a session nobody listens on two looks in a row ended, and the server's own once its daemon,
+  seen running Chrome, answers with none. Nothing of Playwright's view (its cards per browser of
+  the connection, its live view) changes for it, nor anything of agent-browser's for Playwright.
+- **In the window**: the rail's **Browser** section, under the Agents, holds each browser of the
+  session: its line once (the connection, and the session when it is not its first, `headless` or
+  `shown`, its own Show/Hide, which restarts the whole browser), then **one card per tab** (#1801:
+  its title, `current` on the agent's tab while there is another, the picture, the address,
+  `after click · 14:03:41`); the count is of every page open. A browser unfolds when it opens and
+  folds away when it closes, a tab's card the same as the agent opens or closes it (the cards
+  after it sliding), the `current` mark fades from tab to tab, a new picture cross-fades over the
+  old, the words fade from one to the next. A tab's picture opens its larger view, **of that tab**
+  whichever the agent acts in, the kit's large dialog, **live** (below): the address with a lock, the state,
+  Show or Hide, the page itself, and a footer line that says what acts in the page (and what the
+  last switch did not carry). The
+  session's sidebar row has a globe on its second line while one is open, with the count when
+  there are more, unfolding in width so the row's height never changes. **Machines are one**: a
+  session of another machine shows the same section, read from that machine as the rest of its
+  page is, the pictures coming over the link; Show opens the window on the screen of the machine
+  the browser runs on. A child of the session on another machine has its cards in its root's rail,
+  read there through the page's link to that launch (as its requests are, #1696), its Show and
+  Hide asked there. Its root's sidebar globe counts it as a child of the same machine (#1716): the
+  root's machine keeps a ghost of each child it launched elsewhere (`docs/remote.md`, `ghost`), and
+  the root's line adds the `browsers` of their lines there.
+
+**The live view** (#1734). The larger view is the page itself, as it is now, and the user acts in
+it, as the agent does.
+
+- **A helper of Flottille's, on the socket Playwright MCP already binds.** While a window reads
+  the view (`connection.browser_frame`, `docs/protocol.md`), the daemon runs a small script of its
+  own (`live.js`, written to the browser's vault folder at each start) with the program that runs
+  the browser's Playwright MCP (its Node, found among the server's processes by the path of
+  `@playwright/mcp` it runs, which also gives the user's own `playwright-core`), in the server's
+  environment (never the connection's secrets) and confined as the server is: Landlock with its
+  vault folder (and its display folder when shown) and its profile, its own session of
+  processes. It connects with `chromium.connect` to the socket Playwright MCP binds in that vault
+  folder (`$XDG_RUNTIME_DIR/playwright/browser/browser-<id>.sock`): **no new port and no new
+  socket**, and nothing a run reaches (`docs/vault.md`, "The gaps"). Its input and output are
+  pipes of the daemon's alone. It disconnects when nobody read the view for ten seconds, when the
+  view closes, and with the browser; the browser stays the agent's.
+- **Frames only when the page changes.** It runs Playwright's `page.screencast` on the page the
+  view shows: the tab the window asked (`tab`, #1801), found by its address (the one at its place
+  among the context's pages when several have it) and then held by the helper as a page object,
+  else the last one opened. The user's input in that view plays in the page held, never in one
+  found again by a place, which a tab closing meanwhile would shift; once that page closed, it
+  plays nowhere. The page's dialog and file chooser are those of the page held. Watching a tab
+  and acting in it never select it: Playwright MCP's current tab, where the agent's next action
+  goes, stays the agent's. A stream shows one tab: while a window views one tab, another window
+  asking another tab of the same browser waits until the first closes its view. The screencast sends a JPEG when the page changes and nothing while
+  it does not (an idle page: none; a field's blinking caret: two a second). The daemon keeps the
+  newest in memory, never in the store nor in an event, and sends **ten a second at most**, the
+  newest of those that came: a property of the stream, the same for a window on this machine and
+  on another, which reads the same method through its link (Machines are one). Measured: typing
+  about 10 frames a second, 240 KiB/s; an animation 60 a second, capped to 10, about 2.3 Mbit/s.
+- **Sharp once still.** A headless browser draws its pages at twice their size
+  (`contextOptions.deviceScaleFactor` 2 in the configuration Flottille writes; the agent's
+  screenshots stay in CSS pixels, Playwright MCP's default). The screencast's frames are CSS
+  pixels; once the page settles (no frame for 300 ms) the helper takes one
+  `page.screenshot({scale: 'device'})`, which replaces the last frame: the still page is sharp. A
+  shown browser is drawn at the screen's own scale.
+- **At the view's size.** The page's viewport follows the view's box (`setViewportSize`: the page
+  is not loaded again, its `resize` handlers run). The agent then works at that size too, while
+  the view is open: when the last window watching it closes (or its stream ends unread), the page
+  (each tab a view resized, the daemon keeping which, even those of a helper that was ended
+  since) gets back the size it had before the first view, under
+  the browser's turn as any input of the view's. The daemon keeps that size per browser, so a helper that was ended, or a view opened
+  while the last one's restore waits for the turn (it starts a stream of its own at once), never
+  makes the view's size the page's own.
+- **Its start.** The helper is run only by a process of the server's that runs
+  `@playwright/mcp`; none found, the view says so. A helper that fails to start is started again
+  after 1, 2, 4… seconds, 30 at most, the view saying why meanwhile and keeping the card's
+  picture. A Playwright with no `page.screencast` is said so; no version is required, the user's
+  install is what runs.
+- **The user acts in it.** A press, a release, a move of the mouse, the wheel, a key and a paste
+  on the picture go to the same page (`page.mouse`, `page.keyboard`, a paste as `insertText` of
+  the clipboard's text), the point mapped to the page's CSS pixels. Each waits behind the
+  browser's turn, as a call of the agent's does: during an agent's call or a vault login, the
+  user's input waits, and a login never meets it. The turn is held until the helper says the input
+  played; one that did not within 5 seconds (a page that does not take it) ends the helper there
+  and then, the turn still held, and every input carries that deadline, past which the helper
+  drops it: nothing ever plays later under the agent's call or a login, and the view starts again
+  at its next read. Measured: a click shows in the next frame within
+  40 ms, a key within 25 ms. A `viewer` device sends none (its role). The helper has **no verb that
+  runs code**: it carries coordinates, a button, a key's name and text; the daemon builds each
+  verb from what the window said, checked, and anything else is refused.
+- **What the frames do not show.** A dialog the page opens (`alert`, `confirm`, `prompt`) is not
+  drawn by Chrome in the frames, and while it is open Playwright MCP refuses every tool of the
+  agent's: the view shows it over the top of the page, its words masked, with OK (and Cancel, and
+  the prompt's field), and the answer goes back at once, never behind the turn; the input that
+  opened it counts as played. Answered by the agent (`browser_handle_dialog`) or left with its
+  page, it leaves the view, and the page takes input again; until then the page is given no other
+  input (the one that opened it stays stuck in the page until it is answered). A long text is
+  typed 20 characters at a time, each part under the turn and its own deadline, so that none
+  outlasts it; a part that opens a dialog stops the rest (the characters of it after its Enter
+  play once the dialog is answered). A
+  file chooser the user opens in the view is cancelled by the daemon's own `browser_file_upload`
+  with no file: the view offers no file of the user's disk (an agent's upload goes through the
+  daemon's checks and the gate, above). A `<select>`'s
+  list, a date picker and a native tooltip are not in the frames either: a `<select>` is left to
+  the keys (focused, its options are chosen with the arrow keys), never drawn by the view.
+- **A frame cannot be masked.** As the card's picture, a frame shows the page as it is: a secret
+  a page displays is in it. Frames go nowhere but to the window that reads them.
 
 **Examples.** The first two are invented; the others are public programs, the first cases of
 0.3.
@@ -1386,11 +2469,10 @@ way in:
 - **A personal memory server**, `almanac`, and **a notes server**, `jotter`: `search` and `read` are
   set to **passes**, `write` and `link` stay **judged**. A token is a vault entry, put in the
   server's environment. Given to every project's agents, since they are the user's own.
-- **`agent-browser mcp`** (vercel-labs/agent-browser, a browser for agents): its `eval` runs
-  arbitrary script in the page, which no gate can judge, so it is **off** (its adapter sets it so,
-  "Adapters"); a limit on `url` names
-  the addresses its `open` may reach (the exact values listed), when the user turns `open` on and
-  does without `login`; the other actions stay **judged**.
+- **`playwright-mcp`** (microsoft/playwright-mcp, a browser for agents): its `browser_evaluate`
+  runs arbitrary script in the page, which no gate can judge, so it is **off** (its adapter keeps
+  it so, "Adapters"); a limit on `url` names the addresses its `browser_navigate` may reach (the
+  exact values listed); the other actions stay **judged**.
 - **`agent-desktop mcp`** (vercel-labs/agent-desktop, driving the desktop through AT-SPI on Linux,
   its tools named `desktop_click`, `desktop_snapshot`…): the most powerful kind, since it acts in
   every application the user has open. It is declared without `--headed` (that flag, a global one

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::commands::{Command, OBSOLETE_GRANTS};
 use crate::declared::{ProjectTracker, RepositoryForge};
+use crate::params::TaskParam;
 use crate::place::{self, Place};
 
 /// Children running at once per project: the bounds of `max_children`.
@@ -63,6 +64,29 @@ pub struct Repository {
     /// on the forge, unless the merge says otherwise (`docs/projects.md`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delete_branch_on_merge: bool,
+    /// The checks an agent's `git commit` in it runs first, the user's own, never read from its
+    /// hooks (`docs/projects.md`, "Commit checks").
+    #[serde(default, skip_serializing_if = "CommitChecks::is_empty")]
+    pub commit_checks: CommitChecks,
+}
+
+/// A repository's commit checks: command lines run without a shell before an agent's commit in
+/// it, as its `pre-commit` and `commit-msg` hooks would run for the user.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitChecks {
+    /// Run in the repository's folder before the commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pre_commit: Vec<String>,
+    /// Run on the commit's message, the file `{message_file}`, before the commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commit_msg: Vec<String>,
+}
+
+impl CommitChecks {
+    pub fn is_empty(&self) -> bool {
+        self.pre_commit.is_empty() && self.commit_msg.is_empty()
+    }
 }
 
 fn default_remote() -> String {
@@ -142,6 +166,10 @@ pub struct Task {
     /// Boxed, as `url`: a task is carried by value in the gate's answers, which stay small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<Box<Ready>>,
+    /// When a ready run of it is down, its process still running. Without it, a run ready by a
+    /// line is never down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<Box<Down>>,
     /// Where a run of it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<Box<TaskUrl>>,
@@ -149,6 +177,14 @@ pub struct Task {
     /// boxed slice, not a `Vec`, for the gate's answers to stay small.
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub needs: Box<[String]>,
+    /// Its typed, bounded parameters, each value whole arguments after its line
+    /// (`crate::params`). A boxed slice, as `needs`.
+    #[serde(default, skip_serializing_if = "<[TaskParam]>::is_empty")]
+    pub params: Box<[TaskParam]>,
+    /// What a run of it does once it exits with 0: the served tasks it restarts. Boxed, as
+    /// `ready`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<Box<Then>>,
     /// Obsolete: who added it (a line the user allowed always). Read and not followed: the line
     /// is a plain task, and the daemon's migration drops the key.
     ///
@@ -190,6 +226,25 @@ impl Ready {
     }
 }
 
+/// When a ready run of a task is down (`docs/projects.md`, "Tasks"): a template, `{url}` standing
+/// for the run's address.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Down {
+    /// Once a line of its output holds this text.
+    pub line: String,
+}
+
+/// What a run of a task does once it exits with 0 (`docs/projects.md`, "Tasks").
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Then {
+    /// The served tasks of the project whose runs in the same place are restarted: a task that
+    /// changes what a server reads only when it starts (its database, an environment file).
+    #[serde(default)]
+    pub restart: Vec<String>,
+}
+
 /// Where a run of a task answers: an address, a template, or a line that prints it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -217,6 +272,11 @@ impl TaskUrl {
 }
 
 impl Task {
+    /// The served tasks a run of it restarts once it exits with 0.
+    pub fn restarts(&self) -> &[String] {
+        self.then.as_deref().map_or(&[], |then| &then.restart)
+    }
+
     /// The lines besides its own that a run of it runs: its ready's and its address's commands.
     pub fn other_lines(&self) -> Vec<&str> {
         self.ready
@@ -250,6 +310,9 @@ pub struct SetupStep {
     /// A task of the project. `command`, its name before tasks, is still read.
     #[serde(default, alias = "command", skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The values of the task's parameters, with `task` only.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, serde_json::Value>,
     /// Where the step is done; the workspace folder when left out (or, for a task, where the
     /// task says).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,6 +362,104 @@ impl SetupStep {
             kinds.push(StepKind::Task(name));
         }
         kinds
+    }
+}
+
+/// One step of the teardown, run when a workspace is removed, before anything is touched: one
+/// `run` line or one `task`, where a setup step would run it (`docs/projects.md`, "The
+/// teardown"). Chosen at each removal: `checked` is its default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeardownStep {
+    /// What the removal's confirmation calls it, and what a removal names it by. Required.
+    #[serde(default)]
+    pub label: String,
+    /// Whether it runs when the removal names no steps, and its box in the confirmation.
+    #[serde(default = "checked_by_default", skip_serializing_if = "Clone::clone")]
+    pub checked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_each_repository: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "OnFailure::is_warn")]
+    pub on_failure: OnFailure,
+    // A setup step's kinds that undo nothing: read only to be refused in their own words.
+    #[serde(default, skip_serializing)]
+    copy: Option<de::IgnoredAny>,
+    #[serde(default, skip_serializing)]
+    link: Option<de::IgnoredAny>,
+    #[serde(default, skip_serializing)]
+    root_entries: Option<de::IgnoredAny>,
+}
+
+fn checked_by_default() -> bool {
+    true
+}
+
+/// What a teardown step that fails does to the removal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnFailure {
+    /// Said, and the removal goes on.
+    #[default]
+    Warn,
+    /// The removal stops before any worktree is touched, unless it is forced.
+    Block,
+}
+
+impl OnFailure {
+    pub fn is_warn(&self) -> bool {
+        *self == OnFailure::Warn
+    }
+}
+
+impl TeardownStep {
+    /// A step running `line`, checked, warning on a failure.
+    pub fn run(label: &str, line: &str) -> TeardownStep {
+        TeardownStep {
+            label: label.into(),
+            checked: true,
+            run: Some(line.into()),
+            task: None,
+            params: serde_json::Map::new(),
+            repository: None,
+            for_each_repository: false,
+            time_limit: None,
+            on_failure: OnFailure::Warn,
+            copy: None,
+            link: None,
+            root_entries: None,
+        }
+    }
+
+    /// The setup step that would run the same line or task in the same places.
+    pub fn as_setup(&self) -> SetupStep {
+        SetupStep {
+            run: self.run.clone(),
+            task: self.task.clone(),
+            params: self.params.clone(),
+            repository: self.repository.clone(),
+            for_each_repository: self.for_each_repository,
+            time_limit: self.time_limit,
+            ..SetupStep::default()
+        }
+    }
+
+    /// What the step does: its line or its task. A step of a checked project holds one.
+    pub fn kind(&self) -> StepKind<'_> {
+        match (&self.run, &self.task) {
+            (Some(line), _) => StepKind::Run(line),
+            (None, Some(name)) => StepKind::Task(name),
+            (None, None) => panic!("a checked teardown step holds run or task"),
+        }
     }
 }
 
@@ -393,6 +554,9 @@ pub struct Project {
     /// The steps that prepare a new workspace, in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<SetupStep>,
+    /// The steps that undo what the setup made outside a workspace, run when it is removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub teardown: Vec<TeardownStep>,
     /// Texts an agent reads with `skill_read`, by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub skills: BTreeMap<String, Skill>,
@@ -420,10 +584,20 @@ pub struct Project {
     /// Its agents get its rules alone: the user's global rules are left out (`rules_alone`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rules_alone: bool,
+    /// Its agents' runs may open windows on the user's screen: each gets a runtime folder of its
+    /// own holding the session's Wayland socket alone (`docs/tools.md`). The user's alone: no
+    /// agent's call sets it. Off by default.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub windows: bool,
     /// Keys of the file that are no longer read, each with what replaces it: said, never
     /// followed nor refused.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub obsolete: Vec<String>,
+    /// The machine whose launch made the project here, when Flottille made it: its settings that
+    /// travel (`TRAVELLING`) follow that machine's at each launch (`docs/remote.md`, "What
+    /// travels"). None for a project the user registered, whose settings are the user's alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_machine: Option<String>,
 }
 
 /// What is said of a `[forges]` table, which named Bitbucket Data Center hosts before each
@@ -468,6 +642,8 @@ struct File {
     #[serde(default)]
     setup: Vec<SetupStep>,
     #[serde(default)]
+    teardown: Vec<TeardownStep>,
+    #[serde(default)]
     skills: BTreeMap<String, Skill>,
     /// Former names, read for one release (`Former`): the setup, the skills, the commands.
     #[serde(default)]
@@ -488,8 +664,11 @@ struct File {
     extensions: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     #[serde(default)]
     rules_alone: bool,
+    #[serde(default)]
+    windows: bool,
     /// Obsolete: read as nothing, and said (`OBSOLETE_FORGES`).
     forges: Option<toml::Value>,
+    from_machine: Option<String>,
 }
 
 fn all_repositories() -> RepositorySet {
@@ -560,11 +739,13 @@ impl Project {
                     depends_on: Vec::new(),
                     forge: None,
                     delete_branch_on_merge: false,
+                    commit_checks: CommitChecks::default(),
                 })
                 .collect(),
             variables: BTreeMap::new(),
             tasks: BTreeMap::new(),
             setup: Vec::new(),
+            teardown: Vec::new(),
             skills: BTreeMap::new(),
             commands: BTreeMap::new(),
             pull_requests: PullRequests::default(),
@@ -573,7 +754,9 @@ impl Project {
             rules: None,
             extensions: BTreeMap::new(),
             rules_alone: false,
+            windows: false,
             obsolete: Vec::new(),
+            from_machine: None,
         }
     }
 
@@ -842,10 +1025,21 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
             })
             .map_err(|error| format!("tasks.{task}.needs: {error}"))?;
         }
+        check_restarts(entry, &tasks).map_err(|error| format!("tasks.{task}{error}"))?;
     }
 
     for (index, step) in setup.iter().enumerate() {
         check_step(&format!("setup[{index}]"), step, &known, &tasks)?;
+    }
+    for (index, step) in file.teardown.iter().enumerate() {
+        check_teardown_step(&format!("teardown[{index}]"), step, &known, &tasks)?;
+        if file.teardown[..index].iter().any(|s| s.label == step.label) {
+            return Err(format!(
+                "teardown[{index}].label: another step is labelled \"{}\": a removal names a \
+                 step by its label",
+                step.label
+            ));
+        }
     }
     for (name, command) in &commands {
         command.check(name)?;
@@ -943,6 +1137,7 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
         variables: file.variables,
         tasks,
         setup,
+        teardown: file.teardown,
         skills,
         commands,
         pull_requests: file.pull_requests,
@@ -951,7 +1146,9 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
         rules: file.rules,
         extensions: file.extensions,
         rules_alone: file.rules_alone,
+        windows: file.windows,
         obsolete,
+        from_machine: file.from_machine,
     })
 }
 
@@ -1032,6 +1229,7 @@ pub fn check_task(name: &str, task: &Task, known: &dyn Fn(&str) -> bool) -> Resu
     if task.line.trim().is_empty() {
         return Err(".line: must not be empty".into());
     }
+    crate::params::check(&task.params)?;
     if let Some(path) = &task.repository
         && !known(path)
     {
@@ -1077,6 +1275,20 @@ pub fn check_task(name: &str, task: &Task, known: &dyn Fn(&str) -> bool) -> Resu
         }
         None => {}
     }
+    match (task.down.as_deref(), &task.ready) {
+        (Some(_), None) => {
+            return Err(
+                ".down: only a task that says when it is ready can say when it is down".into(),
+            );
+        }
+        (Some(Down { line }), Some(_)) if line.trim().is_empty() => {
+            return Err(".down: the text must not be empty".into());
+        }
+        (Some(Down { line }), Some(_)) => {
+            names(line, true).map_err(|why| format!(".down: {why}"))?;
+        }
+        (None, _) => {}
+    }
     match task.url.as_deref() {
         Some(TaskUrl::Address(template)) => address(template, false)
             .and_then(|()| names(template, false))
@@ -1088,6 +1300,26 @@ pub fn check_task(name: &str, task: &Task, known: &dyn Fn(&str) -> bool) -> Resu
             names(command, false).map_err(|why| format!(".url: {why}"))?;
         }
         None => {}
+    }
+    Ok(())
+}
+
+/// What is wrong with the tasks a task restarts, as `<.key>: <what>` to follow `tasks.<name>`:
+/// each must be a served task of the project, `tasks`.
+pub fn check_restarts(task: &Task, tasks: &BTreeMap<String, Task>) -> Result<(), String> {
+    for name in task.restarts() {
+        match tasks.get(name) {
+            None => {
+                return Err(format!(".then.restart: the project has no task \"{name}\""));
+            }
+            Some(named) if !named.serve => {
+                return Err(format!(
+                    ".then.restart: the task \"{name}\" is not a server (serve = true): only a \
+                     run that keeps going is restarted"
+                ));
+            }
+            Some(_) => {}
+        }
     }
     Ok(())
 }
@@ -1139,6 +1371,11 @@ pub fn check_step(
     if kinds.len() != 1 {
         return Err(format!(
             "{key}: must hold exactly one of copy, link, root_entries, run, task"
+        ));
+    }
+    if !step.params.is_empty() && !matches!(kinds[0], StepKind::Task(_)) {
+        return Err(format!(
+            "{key}.params: the values of a task's parameters, given with task only"
         ));
     }
     if let Some(path) = &step.repository {
@@ -1201,16 +1438,56 @@ pub fn check_step(
             }
         }
         StepKind::Task(name) => {
-            if !tasks.contains_key(name) {
+            let Some(task) = tasks.get(name) else {
                 return Err(format!("{key}.task: the project has no task \"{name}\""));
-            }
+            };
+            crate::params::arguments(name, &task.params, Some(&step.params)).map_err(|why| {
+                format!(
+                    "{key}.params: {}",
+                    why.strip_prefix("refused: ").unwrap_or(&why)
+                )
+            })?;
         }
     }
     Ok(())
 }
 
+/// One step of the teardown, `key` being `teardown[i]`: a setup's `run` or `task` step, with
+/// a label, and none of the kinds that undo nothing.
+pub fn check_teardown_step(
+    key: &str,
+    step: &TeardownStep,
+    known: &dyn Fn(&str) -> bool,
+    tasks: &BTreeMap<String, Task>,
+) -> Result<(), String> {
+    for (name, there) in [
+        ("copy", step.copy.is_some()),
+        ("link", step.link.is_some()),
+        ("root_entries", step.root_entries.is_some()),
+    ] {
+        if there {
+            return Err(format!(
+                "{key}.{name}: means nothing in a teardown, which runs a line or a task"
+            ));
+        }
+    }
+    if step.label.trim().is_empty() {
+        return Err(format!(
+            "{key}.label: required: the removal's confirmation shows it and a removal names the \
+             step by it"
+        ));
+    }
+    if step.run.is_some() == step.task.is_some() {
+        return Err(format!("{key}: must hold exactly one of run, task"));
+    }
+    check_step(key, &step.as_setup(), known, tasks)
+}
+
 /// What stands for the file holding the message in a message check.
 pub const MESSAGE: &str = "{message}";
+
+/// What stands for the file holding the commit's message in a `commit-msg` commit check.
+pub const MESSAGE_FILE: &str = "{message_file}";
 
 /// Why `format` cannot be a branch format: it is empty, or not a regular expression, said with
 /// the reason of the regex crate (`unclosed group`).
@@ -1248,6 +1525,23 @@ pub fn check_message_check(line: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a commit check cannot be run, none when it can: one line split without a shell; a
+/// `commit-msg` check (`message`) names the file that holds the message, a `pre-commit` one has
+/// none to name.
+pub fn check_commit_check(line: &str, message: bool) -> Result<(), String> {
+    let words = crate::command::split_line(line)?;
+    let named = words.iter().any(|word| word.contains(MESSAGE_FILE));
+    match (message, named) {
+        (true, false) => Err(format!(
+            "must name {MESSAGE_FILE}, the file that holds the commit's message"
+        )),
+        (false, true) => Err(format!(
+            "names {MESSAGE_FILE}, which only a commit-msg check is given"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// What each repository holds by itself: a path that is its own, a remote, a base rule.
 fn check_repositories(repositories: &[Repository]) -> Result<(), String> {
     if repositories.is_empty() {
@@ -1283,6 +1577,16 @@ fn check_repositories(repositories: &[Repository]) -> Result<(), String> {
             .any(|branch| branch.is_empty() || branch.contains(char::is_whitespace))
         {
             return Err(format!("{key}.base: must name branches without spaces"));
+        }
+        let checks = &repository.commit_checks;
+        for (hook, lines, message) in [
+            ("pre_commit", &checks.pre_commit, false),
+            ("commit_msg", &checks.commit_msg, true),
+        ] {
+            for (at, line) in lines.iter().enumerate() {
+                check_commit_check(line, message)
+                    .map_err(|error| format!("{key}.commit_checks.{hook}[{at}]: {error}"))?;
+            }
         }
     }
     Ok(())
@@ -1407,6 +1711,94 @@ pub fn slug(text: &str) -> String {
     slug.trim_end_matches('-').to_owned()
 }
 
+/// The keys of a project's file that travel with a launch to another machine (`docs/remote.md`,
+/// "What travels"): how its workspaces are prepared, its tasks and services, its checks, its
+/// rules, its branch and commit conventions. Its folder, its workspaces' folder, its caps, its
+/// provider, its forges, its tracker, its variables (whose values may be secrets) and every other
+/// key are the machine's own.
+pub const TRAVELLING: [&str; 10] = [
+    "branch_prefix",
+    "branch_format",
+    "never",
+    "tasks",
+    "setup",
+    "teardown",
+    "message_checks",
+    "pull_requests",
+    "rules",
+    "rules_alone",
+];
+
+/// The keys of a repository that travel with it, beside its path.
+pub const TRAVELLING_REPOSITORY: [&str; 3] = ["base", "depends_on", "commit_checks"];
+
+/// The settings of the project file `text` that travel: its keys of [`TRAVELLING`] as written,
+/// and `repositories`, each repository's path with its keys of [`TRAVELLING_REPOSITORY`].
+pub fn travelling(text: &str) -> Result<serde_json::Value, String> {
+    let table: toml::Table = text
+        .parse()
+        .map_err(|error: toml::de::Error| error.message().to_owned())?;
+    let json = |value: &toml::Value| serde_json::to_value(value).map_err(|e| e.to_string());
+    let mut settings = serde_json::Map::new();
+    for key in TRAVELLING {
+        if let Some(value) = table.get(key) {
+            settings.insert(key.to_owned(), json(value)?);
+        }
+    }
+    let mut repositories = Vec::new();
+    for repository in table
+        .get("repositories")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+    {
+        let mut kept = serde_json::Map::new();
+        for key in std::iter::once("path").chain(TRAVELLING_REPOSITORY) {
+            if let Some(value) = repository.get(key) {
+                kept.insert(key.to_owned(), json(value)?);
+            }
+        }
+        repositories.push(serde_json::Value::Object(kept));
+    }
+    settings.insert("repositories".to_owned(), repositories.into());
+    Ok(serde_json::Value::Object(settings))
+}
+
+/// The TOML of `settings` that came from another machine, for their keys to be laid in a
+/// project's file: refused when it holds a key that does not travel.
+pub fn travelled_toml(settings: &serde_json::Value) -> Result<String, String> {
+    let Some(keys) = settings.as_object() else {
+        return Err("the settings of a project are a table".to_owned());
+    };
+    for (key, value) in keys {
+        if key == "repositories" {
+            let repositories = value
+                .as_array()
+                .ok_or("the repositories of the settings are a list")?;
+            for repository in repositories {
+                let fields = repository
+                    .as_object()
+                    .ok_or("a repository of the settings is a table")?;
+                if !fields.get("path").is_some_and(serde_json::Value::is_string) {
+                    return Err("a repository of the settings names its path".to_owned());
+                }
+                if let Some(other) = fields
+                    .keys()
+                    .find(|key| *key != "path" && !TRAVELLING_REPOSITORY.contains(&key.as_str()))
+                {
+                    return Err(format!("repositories.{other} is no setting that travels"));
+                }
+            }
+        } else if !TRAVELLING.contains(&key.as_str()) {
+            return Err(format!("{key} is no setting that travels"));
+        }
+    }
+    let table: toml::Table =
+        serde_json::from_value(settings.clone()).map_err(|error| error.to_string())?;
+    toml::to_string(&table).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1431,6 +1823,77 @@ mod tests {
         [[repositories]]
         path = "."
     "#;
+
+    #[test]
+    fn only_the_settings_that_travel_leave_and_come_in() {
+        let text = r#"
+            folder = "/work/app"
+            workspaces_root = "/work/trees"
+            max_children = 3
+            provider = "claude"
+            branch_format = "^feat/"
+            rules = "Small commits."
+            message_checks = ["check {message}"]
+            [variables]
+            TOKEN = "kept-here"
+            [tasks.test]
+            line = "cargo test"
+            check = true
+            [[setup]]
+            run = "make deps"
+            [[repositories]]
+            path = "."
+            remote = "upstream"
+            base = ["dev"]
+            [repositories.forge]
+            kind = "github"
+        "#;
+
+        let settings = travelling(text).unwrap();
+
+        for own in [
+            "folder",
+            "workspaces_root",
+            "max_children",
+            "provider",
+            "variables",
+        ] {
+            assert!(settings.get(own).is_none(), "{own}: {settings}");
+        }
+        assert_eq!(settings["branch_format"], "^feat/");
+        assert_eq!(settings["tasks"]["test"]["line"], "cargo test");
+        assert_eq!(settings["setup"][0]["run"], "make deps");
+        assert_eq!(
+            settings["repositories"],
+            serde_json::json!([{"path": ".", "base": ["dev"]}])
+        );
+        let toml = travelled_toml(&settings).unwrap();
+        assert!(toml.contains("cargo test"), "{toml}");
+
+        // A key that is the machine's own is refused when it comes.
+        let mut sent = settings.clone();
+        sent["folder"] = "/etc".into();
+        assert!(
+            travelled_toml(&sent)
+                .unwrap_err()
+                .contains("folder is no setting that travels")
+        );
+        // Nor do the variables, whose values may be secrets.
+        let mut sent = settings.clone();
+        sent["variables"] = serde_json::json!({"TOKEN": "x"});
+        assert!(
+            travelled_toml(&sent)
+                .unwrap_err()
+                .contains("variables is no setting that travels")
+        );
+        let mut sent = settings;
+        sent["repositories"][0]["remote"] = "evil".into();
+        assert!(
+            travelled_toml(&sent)
+                .unwrap_err()
+                .contains("repositories.remote")
+        );
+    }
 
     #[test]
     fn a_repository_deletes_its_branch_on_merge_only_when_its_file_says_so() {
@@ -1619,6 +2082,108 @@ mod tests {
         );
         assert_eq!(db.url, None);
         assert_eq!(project.tasks["web"].clone(), *web);
+    }
+
+    #[test]
+    fn a_task_says_when_a_ready_run_is_down() {
+        let project = parse(&format!(
+            r#"{MINIMAL}
+            [tasks.web]
+            line = "npm run dev"
+            serve = true
+            ready = {{ line = "Listening on" }}
+            down = {{ line = "Waiting for file changes before restarting" }}
+            "#
+        ))
+        .unwrap();
+
+        assert_eq!(
+            project.tasks["web"].down.as_deref(),
+            Some(&Down {
+                line: "Waiting for file changes before restarting".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_task_s_down_is_refused_when_it_cannot_be_used() {
+        for (task, says) in [
+            (
+                r#"down = { line = "crashed" }"#,
+                "tasks.web.down: only a task that says when it is ready can say when it is down",
+            ),
+            (
+                "ready = { line = \"up\" }\ndown = { line = \" \" }",
+                "tasks.web.down: the text must not be empty",
+            ),
+            (
+                "ready = { line = \"up\" }\ndown = { line = \"{nope}\" }",
+                "{nope}",
+            ),
+            (
+                "ready = { line = \"up\" }\ndown = { url = \"http://x\" }",
+                "tasks.web.down",
+            ),
+        ] {
+            let text = format!(
+                "{MINIMAL}
+[tasks.web]
+line = \"serve\"
+{task}
+"
+            );
+            let refusal = refusal(&text);
+            assert!(refusal.contains(says), "{task}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn a_task_s_then_restart_is_read() {
+        let project = parse(&format!(
+            "{MINIMAL}
+[tasks.\"api:dev\"]
+line = \"pnpm dev\"
+serve = true
+
+[tasks.db-own]
+line = \"tools/db own\"
+then = {{ restart = [\"api:dev\"] }}
+"
+        ))
+        .unwrap();
+        assert_eq!(project.tasks["db-own"].restarts(), ["api:dev"]);
+        assert!(project.tasks["api:dev"].restarts().is_empty());
+    }
+
+    #[test]
+    fn a_restart_naming_an_unknown_or_unserved_task_is_refused_naming_it() {
+        for (restart, says) in [
+            (
+                "\"api:prod\"",
+                "tasks.db-own.then.restart: the project has no task \"api:prod\"",
+            ),
+            (
+                "\"seed\"",
+                "tasks.db-own.then.restart: the task \"seed\" is not a server",
+            ),
+        ] {
+            let text = format!(
+                "{MINIMAL}
+[tasks.\"api:dev\"]
+line = \"pnpm dev\"
+serve = true
+
+[tasks.seed]
+line = \"tools/db seed\"
+
+[tasks.db-own]
+line = \"tools/db own\"
+then = {{ restart = [\"api:dev\", {restart}] }}
+"
+            );
+            let refusal = refusal(&text);
+            assert!(refusal.contains(says), "{restart}: {refusal}");
+        }
     }
 
     #[test]
@@ -1993,6 +2558,41 @@ line = \"serve\"
     }
 
     #[test]
+    fn a_repository_s_commit_checks_are_read_and_checked() {
+        let text = format!(
+            "{MINIMAL}\n        commit_checks = {{ pre_commit = [\"lint-staged\"], commit_msg = \
+             [\"commitlint --edit {{message_file}}\"] }}\n"
+        );
+        let checks = parse(&text).unwrap().repositories[0].commit_checks.clone();
+        assert_eq!(checks.pre_commit, ["lint-staged"]);
+        assert_eq!(checks.commit_msg, ["commitlint --edit {message_file}"]);
+        assert!(
+            parse(MINIMAL).unwrap().repositories[0]
+                .commit_checks
+                .is_empty()
+        );
+
+        for (checks, said) in [
+            (
+                "{ pre_commit = [\"lint && test\"] }",
+                "repositories[0].commit_checks.pre_commit[0]: ",
+            ),
+            (
+                "{ commit_msg = [\"commitlint --edit msg\"] }",
+                "repositories[0].commit_checks.commit_msg[0]: must name {message_file}",
+            ),
+            (
+                "{ pre_commit = [\"lint {message_file}\"] }",
+                "repositories[0].commit_checks.pre_commit[0]: names {message_file}",
+            ),
+            ("{ pre_push = [\"x\"] }", "pre_push"),
+        ] {
+            let refused = refusal(&format!("{MINIMAL}\n        commit_checks = {checks}\n"));
+            assert!(refused.contains(said), "{checks}: {refused}");
+        }
+    }
+
+    #[test]
     fn a_consumer_written_before_its_library_still_comes_after_it() {
         let text = r#"
             folder = "/work/app"
@@ -2241,6 +2841,94 @@ line = \"serve\"
         );
         assert!(project.setup[0].for_each_repository);
         assert_eq!(parse(&project.to_toml().unwrap()).unwrap(), project);
+    }
+
+    #[test]
+    fn a_teardown_is_read_in_order_with_its_labels_defaults_and_failures() {
+        let text = format!(
+            r#"{TWO}
+            [[teardown]]
+            label = "Drop the database"
+            run = "tools/db own --drop"
+            [[teardown]]
+            label = "Free the port"
+            task = "install"
+            checked = false
+            on_failure = "block"
+            time_limit = 20
+            [[teardown]]
+            label = "Each"
+            run = "make clean"
+            for_each_repository = true
+            "#
+        );
+
+        let project = parse(&text).unwrap();
+
+        let first = &project.teardown[0];
+        assert_eq!(first.label, "Drop the database");
+        assert!(first.checked, "checked when left out");
+        assert_eq!(first.on_failure, OnFailure::Warn, "warn when left out");
+        assert_eq!(first.kind(), StepKind::Run("tools/db own --drop"));
+        let second = &project.teardown[1];
+        assert!(!second.checked);
+        assert_eq!(second.on_failure, OnFailure::Block);
+        assert_eq!(second.kind(), StepKind::Task("install"));
+        assert_eq!(second.time_limit, Some(20));
+        assert!(project.teardown[2].for_each_repository);
+    }
+
+    #[test]
+    fn a_teardown_step_needs_a_label_and_one_line_or_task() {
+        let refused = |step: &str| {
+            parse(&format!("{TWO}\n[[teardown]]\n{step}\n"))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            refused("run = \"make\""),
+            "projects/app.toml: teardown[0].label: required: the removal's confirmation shows \
+             it and a removal names the step by it"
+        );
+        assert_eq!(
+            refused("label = \"x\"\nrun = \"make\"\ntask = \"install\""),
+            "projects/app.toml: teardown[0]: must hold exactly one of run, task"
+        );
+        assert_eq!(
+            refused("label = \"x\"\nrun = \"make\"\nrepository = \"web\""),
+            r#"projects/app.toml: teardown[0].repository: unknown repository "web""#
+        );
+        assert_eq!(
+            refused("label = \"x\"\nrun = \"make\"\non_failure = \"stop\""),
+            "projects/app.toml: teardown[0].on_failure: unknown variant `stop`, expected `warn` \
+             or `block`"
+        );
+        let twice = format!(
+            "{TWO}\n[[teardown]]\nlabel = \"x\"\nrun = \"a\"\n[[teardown]]\nlabel = \"x\"\nrun = \"b\"\n"
+        );
+        assert_eq!(
+            parse(&twice).unwrap_err().to_string(),
+            "projects/app.toml: teardown[1].label: another step is labelled \"x\": a removal \
+             names a step by its label"
+        );
+    }
+
+    #[test]
+    fn a_teardown_step_refuses_copy_link_and_root_entries() {
+        for (step, key) in [
+            ("copy = [\".env\"]", "copy"),
+            ("link = \"x\"", "link"),
+            ("root_entries = true", "root_entries"),
+        ] {
+            let text = format!("{TWO}\n[[teardown]]\nlabel = \"x\"\nrun = \"make\"\n{step}\n");
+            assert_eq!(
+                parse(&text).unwrap_err().to_string(),
+                format!(
+                    "projects/app.toml: teardown[0].{key}: means nothing in a teardown, which \
+                     runs a line or a task"
+                )
+            );
+        }
     }
 
     #[test]

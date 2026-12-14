@@ -1,0 +1,53 @@
+# Publishes `site/oauth/` on GitHub Pages: Flottille's client metadata document
+# (`site/oauth/client.json`, docs/reference/mcp-authorization.md, section 2) is served from it, and
+# its address is the client id authorization servers know Flottille by. Only that folder is
+# published: not the rest of `site/` (the showcase site's sources, which Cloudflare builds), nor
+# anything else of the repository. Pages is enabled once, by hand, with its source set to GitHub
+# Actions.
+name: pages
+
+on:
+  push:
+    branches: [dev]
+    paths: ['site/oauth/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+# One publication after another, the last one wins; one in progress is never cut.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: site/oauth
+          persist-credentials: false
+      # The artifact holds `oauth/` alone, so that the document stays at
+      # `https://kristenjestin.github.io/flottille/oauth/client.json`.
+      - name: Gather what is published
+        run: |
+          mkdir "$RUNNER_TEMP/pages"
+          cp -r site/oauth "$RUNNER_TEMP/pages/oauth"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/pages
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      # To publish, and to prove to Pages that this workflow is the one that may.
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

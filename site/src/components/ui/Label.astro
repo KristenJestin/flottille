@@ -1,0 +1,31 @@
+---
+/**
+ * The mono capitals the window sets its section labels in. `eyebrow` opens a section,
+ * `label` names a card or a column, `caps` names a group inside a window mock-up.
+ */
+interface Props {
+  as?: 'span' | 'div' | 'p' | 'dt' | 'h2' | 'h3';
+  kind?: 'eyebrow' | 'label' | 'caps';
+  tone?: 'faint' | 'foreground';
+  class?: string;
+}
+
+const { as: Tag = 'span', kind = 'label', tone = 'faint', class: className } = Astro.props;
+
+const kinds = {
+  eyebrow: 'font-medium tracking-eyebrow',
+  label: 'tracking-label',
+  caps: 'tracking-caps',
+};
+---
+
+<Tag
+  class:list={[
+    'font-mono text-2xs uppercase',
+    kinds[kind],
+    tone === 'foreground' ? 'text-foreground' : 'text-faint',
+    className,
+  ]}
+>
+  <slot />
+</Tag>

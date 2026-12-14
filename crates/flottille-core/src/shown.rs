@@ -44,6 +44,10 @@ pub const RUN_EXTENSIONS: &[&str] = &[
     "dmg",
 ];
 
+/// The most of a picture shown that is read: a picture written in a message larger than this is
+/// not shown.
+pub const PICTURE_BYTES: u64 = 20 * 1024 * 1024;
+
 /// Whether `path` may be opened by the system's default handler, or why not. The path is taken as
 /// it is: a link is not followed, so a file that became one is refused.
 pub fn document(path: &Path) -> Result<(), String> {

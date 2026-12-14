@@ -1,7 +1,7 @@
 //! The scenarios of registering projects, asked of the daemon over its socket, with throwaway
 //! repositories and temporary XDG folders.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 
@@ -197,6 +197,46 @@ fn a_folder_that_cannot_be_registered_is_refused_in_a_sentence() {
 
         assert_eq!(code, "refused");
         assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
+fn a_folder_typed_with_a_tilde_is_the_home_s() {
+    let user = User::new();
+    let app = user.path("home/Projects/kit");
+    user.git_init(&app);
+    let home = user.path("home");
+    user.git_init(&home);
+
+    let found = user
+        .call("project.detect", folder(Path::new("~/Projects/kit")))
+        .unwrap();
+    let project = user
+        .call("project.add", folder(Path::new("~/Projects/kit")))
+        .unwrap();
+    let home_itself = user.call("project.detect", folder(Path::new("~"))).unwrap();
+
+    assert_eq!(found["folder"], app.to_str().unwrap());
+    assert_eq!(project["folder"], app.to_str().unwrap());
+    assert_eq!(home_itself["folder"], home.to_str().unwrap());
+    let file = std::fs::read_to_string(user.project_file("kit")).unwrap();
+    assert!(file.contains(app.to_str().unwrap()), "{file}");
+    assert!(!file.contains('~'), "{file}");
+}
+
+#[test]
+fn a_folder_typed_with_another_user_s_tilde_is_refused() {
+    let user = User::new();
+    user.git_init(&user.path("home/other/x"));
+
+    for typed in ["~other/x", "~other", "~x"] {
+        let (code, message) = user
+            .call("project.add", folder(Path::new(typed)))
+            .unwrap_err();
+
+        assert_eq!(code, "refused", "{typed}");
+        assert!(message.contains("must be an absolute path"), "{message}");
+        assert!(message.contains(typed), "{message}");
     }
 }
 
@@ -1811,6 +1851,273 @@ mod removal {
         user.call("project.show", json!({"name": "other"})).unwrap();
     }
 
+    /// A root the user starts in the workspace whose turn has ended: its id.
+    fn idle_root(user: &User, project: &str, workspace: &str) -> String {
+        let answer = user
+            .call(
+                "agent.run",
+                json!({"project": project, "workspace": workspace, "message": "hello"}),
+            )
+            .unwrap();
+        let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+        eventually("the root is idle", || state(user, &id) == "idle");
+        id
+    }
+
+    /// The project's file deleted while the daemon runs, whatever removed it: what Flottille made
+    /// for the project stays in its store.
+    fn lose_the_file(user: &User, project: &str) {
+        std::fs::remove_file(user.project_file(project)).unwrap();
+    }
+
+    #[test]
+    fn a_project_whose_configuration_is_gone_can_still_be_removed() {
+        let user = user();
+        let folder = project(&user, "app");
+        std::fs::write(folder.join("notes.txt"), "mine\n").unwrap();
+        let (w, branch) = workspace(&user, "app", "w");
+        let first = idle_root(&user, "app", "w");
+        let second = idle_root(&user, "app", "w");
+        let before = checkout(&user, &folder);
+        lose_the_file(&user, "app");
+
+        let removed = remove(&user, false);
+
+        assert_eq!(removed["removed"], "app", "{removed}");
+        let mut both = vec![first.clone(), second.clone()];
+        both.sort();
+        assert_eq!(ids(&removed["stopped"]["agents"]), both, "{removed}");
+        assert_eq!(state(&user, &first), "ended");
+        assert_eq!(state(&user, &second), "ended");
+        assert_eq!(ids(&removed["workspaces"]["removed"]), ["w"], "{removed}");
+        assert!(!w.exists(), "its worktree is gone");
+        assert!(!workspace_exists(&user, "app", "w"));
+        assert!(!branches(&user, &folder).contains(&branch));
+        assert_eq!(
+            checkout(&user, &folder),
+            before,
+            "the folder is never touched"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
+            "mine\n"
+        );
+        let (code, _) = user
+            .call("project.remove", json!({"name": "app"}))
+            .unwrap_err();
+        assert_eq!(code, "not-found", "nothing is left to remove");
+    }
+
+    #[test]
+    fn a_project_whose_configuration_is_gone_keeps_a_workspace_that_holds_work_and_says_why() {
+        let user = user();
+        project(&user, "app");
+        let (w, _) = workspace(&user, "app", "w");
+        std::fs::write(w.join("draft.txt"), "not committed\n").unwrap();
+        workspace(&user, "app", "clean");
+        lose_the_file(&user, "app");
+
+        let removed = remove(&user, false);
+
+        assert_eq!(
+            ids(&removed["workspaces"]["removed"]),
+            ["clean"],
+            "{removed}"
+        );
+        let kept = &removed["workspaces"]["kept"][0];
+        assert_eq!(kept["name"], "w", "{removed}");
+        assert!(kept["why"].to_string().contains("draft.txt"), "{kept}");
+        assert_eq!(
+            std::fs::read_to_string(w.join("draft.txt")).unwrap(),
+            "not committed\n"
+        );
+        // Still there, with no file: it is listed to be removed again once its work is saved.
+        let listed = user.call("project.list", json!({})).unwrap();
+        assert_eq!(listed["unconfigured"][0]["name"], "app", "{listed}");
+        std::fs::remove_file(w.join("draft.txt")).unwrap();
+        remove(&user, false);
+        assert!(!w.exists());
+        let listed = user.call("project.list", json!({})).unwrap();
+        assert_eq!(listed["unconfigured"], json!([]), "{listed}");
+    }
+
+    #[test]
+    fn a_project_whose_configuration_is_gone_says_beforehand_what_its_removal_would_do() {
+        let user = user();
+        project(&user, "app");
+        workspace(&user, "app", "w");
+        let root = idle_root(&user, "app", "w");
+        lose_the_file(&user, "app");
+
+        let said = user
+            .call("project.removal", json!({"name": "app"}))
+            .unwrap();
+
+        assert_eq!(ids(&said["sessions"]), [root], "{said}");
+        assert_eq!(said["workspaces"][0]["name"], "w", "{said}");
+        assert_eq!(said["workspaces"][0]["state"], "clean", "{said}");
+    }
+
+    #[test]
+    fn a_project_whose_configuration_is_gone_shows_on_its_own_machine() {
+        let user = user();
+        project(&user, "app");
+        project(&user, "other");
+        workspace(&user, "app", "w");
+        idle_root(&user, "app", "w");
+        idle_root(&user, "app", "w");
+        let listed = user.call("project.list", json!({})).unwrap();
+        assert_eq!(
+            listed["unconfigured"],
+            json!([]),
+            "a known project is not one"
+        );
+        lose_the_file(&user, "app");
+
+        let listed = user.call("project.list", json!({})).unwrap();
+
+        let names: Vec<&str> = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["other"], "{listed}");
+        assert_eq!(
+            listed["unconfigured"],
+            json!([{"name": "app", "sessions": 2, "workspaces": 1}]),
+            "{listed}"
+        );
+        remove(&user, false);
+        let listed = user.call("project.list", json!({})).unwrap();
+        assert_eq!(listed["unconfigured"], json!([]), "{listed}");
+    }
+
+    #[test]
+    fn a_file_restored_during_a_removal_is_kept() {
+        let (user, held, release) = holding_removals();
+        project(&user, "app");
+        workspace(&user, "app", "w");
+        let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+        lose_the_file(&user, "app");
+        let mut removed = None;
+        std::thread::scope(|scope| {
+            let removing = scope.spawn(|| user.call("project.remove", json!({"name": "app"})));
+            eventually("the removal holds", || held.exists());
+            // Put back by hand, or by `project add`, while the removal waits.
+            std::fs::write(user.project_file("app"), &text).unwrap();
+            std::fs::write(&release, "").unwrap();
+            removed = Some(removing.join().unwrap());
+        });
+
+        let removed = removed.unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(user.project_file("app")).unwrap(),
+            text,
+            "the file that came back is not deleted: {removed}"
+        );
+        assert_eq!(removed["removed"], Value::Null, "{removed}");
+        assert!(removed["project_kept"].is_string(), "{removed}");
+        let shown = user.call("project.show", json!({"name": "app"}));
+        assert!(shown.is_ok(), "the project is still known: {shown:?}");
+        let listed = user.call("project.list", json!({})).unwrap();
+        assert_eq!(listed["unconfigured"], json!([]), "{listed}");
+    }
+
+    #[test]
+    fn a_project_whose_live_sessions_are_children_only_can_still_be_removed() {
+        let user = user();
+        project(&user, "app");
+        let root = user
+            .call(
+                "agent.run",
+                json!({"project": "app", "message": "HANG here"}),
+            )
+            .unwrap()["agent"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        eventually("the root works", || state(&user, &root) == "working");
+        let lead = session(&user, "You are the root");
+        let launched = lead.call(
+            "agent_launch",
+            json!({"kind": "child", "title": "worker", "brief": "HANG on"}),
+        );
+        assert!(!launched.error, "{}", launched.text);
+        let child = user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["parent"] == root.as_str())
+            .map(|agent| agent["id"].as_str().unwrap().to_owned())
+            .expect("the child");
+        // The root's end alone, as a store left by an older version holds it: the tree stopped,
+        // then the child written back as live, its process long gone.
+        user.call("agent.stop", json!({"agent": root})).unwrap();
+        eventually("the tree ends", || state(&user, &child) == "ended");
+        let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+        db.execute(
+            "UPDATE agents SET state = 'working', ended_at = NULL WHERE id = ?1",
+            [&child],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(state(&user, &root), "ended");
+        lose_the_file(&user, "app");
+        assert_eq!(state(&user, &child), "working");
+
+        let listed = user.call("project.list", json!({})).unwrap();
+        assert_eq!(
+            listed["unconfigured"],
+            json!([{"name": "app", "sessions": 1, "workspaces": 0}]),
+            "{listed}"
+        );
+        let removed = remove(&user, false);
+
+        assert_eq!(removed["removed"], "app", "{removed}");
+        assert_eq!(
+            ids(&removed["stopped"]["agents"]),
+            std::slice::from_ref(&child),
+            "{removed}"
+        );
+        assert_eq!(state(&user, &child), "ended");
+    }
+
+    #[test]
+    fn the_command_line_lists_a_project_without_a_file_and_removes_it() {
+        let user = user();
+        project(&user, "app");
+        workspace(&user, "app", "w");
+        idle_root(&user, "app", "w");
+        lose_the_file(&user, "app");
+
+        let listed = user.run(&["project", "list"]);
+        let text = String::from_utf8_lossy(&listed.stdout).into_owned();
+        assert!(text.contains("app  1 session  1 workspace"), "{text}");
+        assert!(text.contains("flottille project remove"), "{text}");
+
+        let removed = user.run(&["project", "remove", "app"]);
+        assert!(removed.status.success(), "{removed:?}");
+        let text = String::from_utf8_lossy(&removed.stdout).into_owned();
+        assert!(text.contains("Removed the workspace w."), "{text}");
+        let listed = user.run(&["project", "list"]);
+        let text = String::from_utf8_lossy(&listed.stdout).into_owned();
+        assert!(!text.contains("app"), "{text}");
+    }
+
+    #[test]
+    fn a_name_nothing_holds_is_still_not_found() {
+        let user = user();
+        let (code, _) = user
+            .call("project.remove", json!({"name": "ghost"}))
+            .unwrap_err();
+        assert_eq!(code, "not-found");
+        let (code, _) = user
+            .call("project.removal", json!({"name": "ghost"}))
+            .unwrap_err();
+        assert_eq!(code, "not-found");
+    }
+
     #[test]
     fn the_removal_says_beforehand_what_runs_and_each_workspace_s_state() {
         let user = user();
@@ -1864,7 +2171,7 @@ mod removal {
         assert!(user.project_file("app").exists());
     }
 
-    /// The user with a `git` that runs the real one, but first `on_remove` (shell) for a
+    /// The user with a daemon's `git` that runs the real one, but first `on_remove` (shell) for a
     /// `git worktree remove`.
     fn wrapping_removals(user: User, on_remove: &str) -> User {
         let real = std::process::Command::new("sh")
@@ -1885,12 +2192,8 @@ mod removal {
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!(
-            "{}:{}",
-            bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        user.with_env("PATH", &path)
+        // The daemon's own git is the one found at its start, not the `PATH`'s first.
+        user.with_env("FLOTTILLE_TEST_GIT", script.to_str().unwrap())
     }
 
     /// A user whose `git` holds `git worktree remove` until the test releases it: `held` exists
@@ -1996,7 +2299,8 @@ mod removal {
 
     #[test]
     fn a_retry_after_a_timeout_waits_for_a_process_still_alive() {
-        let user = User::with_fake_agent();
+        // The wait for a process to be gone is two seconds, not fifteen.
+        let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_RELEASE_WAIT_MS", "2000");
         // Stuck while it opens its session, it never sees the order to stop: its process
         // outlives the wait.
         user.fake_script(json!({"stall": true}));
@@ -2037,7 +2341,7 @@ mod removal {
         assert_eq!(code, "refused", "{again}");
         assert!(again.contains(&agent) && again.contains("still"), "{again}");
         assert!(
-            started.elapsed() > Duration::from_secs(10),
+            started.elapsed() > Duration::from_millis(1300),
             "it waited for the process again"
         );
         assert!(w.exists(), "nothing is removed under a running process");
@@ -2048,4 +2352,50 @@ mod removal {
         assert_eq!(code, "refused", "{refused}");
         assert!(refused.contains(&agent), "{refused}");
     }
+}
+
+#[test]
+fn the_folders_a_project_may_be_added_from_are_listed_from_home() {
+    let user = User::new();
+    let app = user.path("home/code/app");
+    user.git_init(&app);
+    user.git_init(&app.join("web"));
+    user.git_init(&user.path("home/code/shop"));
+    add(&user, &user.path("home/code/shop"));
+    std::fs::create_dir_all(user.path("home/notes")).unwrap();
+    std::fs::create_dir_all(user.path("home/.hidden/repo")).unwrap();
+
+    let home = user.call("project.folders", json!({})).unwrap();
+    assert_eq!(home["path"], user.path("home").to_str().unwrap());
+    assert_eq!(home["shown"], "~");
+    let names: Vec<&str> = home["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|folder| folder["name"].as_str().unwrap())
+        .collect();
+    // Hidden folders left out, in alphabetical order.
+    assert_eq!(names, ["code", "notes"]);
+
+    let code = user
+        .call("project.folders", json!({"path": "~/code"}))
+        .unwrap();
+    assert_eq!(code["shown"], "~/code");
+    assert_eq!(code["parent"], user.path("home").to_str().unwrap());
+    assert_eq!(code["folders"][0]["name"], "app");
+    assert_eq!(code["folders"][0]["path"], app.to_str().unwrap());
+    // As many repositories as `project.detect` finds there.
+    assert_eq!(code["folders"][0]["repositories"], 2);
+    assert_eq!(code["folders"][0]["repository"], true);
+    assert_eq!(
+        home["folders"][0]["repository"], false,
+        "code holds repositories, is none"
+    );
+    assert_eq!(code["folders"][0]["project"], Value::Null);
+    assert_eq!(code["folders"][1]["project"], "shop");
+
+    let (kind, message) = user
+        .call("project.folders", json!({"path": "code"}))
+        .unwrap_err();
+    assert_eq!(kind, "refused", "{message}");
 }

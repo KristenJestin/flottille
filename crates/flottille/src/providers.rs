@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use flottille_core::agent::{Agent, Choices};
+use flottille_core::agent::{Agent, Choices, GateMode};
 use flottille_core::paths::Paths;
 use flottille_core::project::Project;
 use flottille_core::provider::{self, Judge, NewSession, Settings, says_default};
@@ -124,7 +124,7 @@ const FILE_AND_COMMAND_TOOLS: [&str; 8] = [
     "run_status",
 ];
 const AGENT_TOOLS: [&str; 4] = ["agent_launch", "agent_send", "agent_status", "agent_stop"];
-const ACTION_TOOLS: [&str; 4] = ["skills", "commands", "setup", "project"];
+const ACTION_TOOLS: [&str; 5] = ["skills", "commands", "setup", "project", "routine"];
 
 impl Provider {
     /// The exact tool names an agent gets, as the provider names them: what it can do decides
@@ -238,9 +238,9 @@ pub fn ready_here() -> Option<String> {
     None
 }
 
-/// Forge tokens and the folders of their command lines' configuration, and any variable named
-/// like a secret: no agent's business, whatever its provider (`docs/agents.md`, "The agent's
-/// environment"). Each provider lets its own sign-in through.
+/// Forge tokens and the folders of their command lines' configuration, the user's SSH agent, and
+/// any variable named like a secret: no agent's business, whatever its provider (`docs/agents.md`,
+/// "The agent's environment"). Each provider lets its own sign-in through.
 pub fn secret_or_forge(name: &str) -> bool {
     const FORGES: [&str; 8] = [
         "GH_TOKEN",
@@ -253,6 +253,7 @@ pub fn secret_or_forge(name: &str) -> bool {
         "GLAB_CONFIG_DIR",
     ];
     FORGES.contains(&name)
+        || name == crate::ssh_agent::VARIABLE
         || ["BITBUCKET_", "BKT_"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
@@ -282,6 +283,24 @@ pub enum Version {
     Known,
     /// `<program> --version`, given 5 s, unless an earlier check asked it of the same program.
     Ask,
+}
+
+/// What a warning of a provider is about (`warning_kinds` of `provider.list`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarningKind {
+    /// A version of its program other than the one this Flottille was checked against.
+    Version,
+    /// A sign-in the provider lacks, or refused its models for.
+    SignIn,
+}
+
+impl WarningKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WarningKind::Version => "version",
+            WarningKind::SignIn => "sign_in",
+        }
+    }
 }
 
 /// What is known of a provider on this machine: whether it is enabled, its program, its login.
@@ -413,15 +432,27 @@ impl Check {
     /// What may stop its agents that the daemon cannot tell for sure: a version other than the
     /// one this Flottille was checked against, no sign-in it can see.
     pub fn warnings(&self) -> Vec<String> {
+        self.warnings_of_kind()
+            .into_iter()
+            .map(|(_, warning)| warning)
+            .collect()
+    }
+
+    /// Each of its warnings with what it is about, as the daemon tells it: the window shows the
+    /// ones that are the user's to act on where they are, never by reading the text.
+    pub fn warnings_of_kind(&self) -> Vec<(WarningKind, String)> {
         let provider = self.provider;
         let mut warnings = Vec::new();
         if let Some(version) = self.version.as_deref()
             && !self.qualified(version)
             && !self.version_refused()
         {
-            warnings.push(format!(
-                "{} is {version}, and this Flottille was checked against {}: {}",
-                provider.program, provider.checked, provider.may_change
+            warnings.push((
+                WarningKind::Version,
+                format!(
+                    "{} is {version}, and this Flottille was checked against {}: {}",
+                    provider.program, provider.checked, provider.may_change
+                ),
             ));
         }
         if self.enabled
@@ -430,10 +461,13 @@ impl Check {
             && !self.login_present
             && self.api_key.is_none()
         {
-            warnings.push(format!(
-                "{} is not signed in where Flottille can see it, and its agents fail if it is not \
-                 signed in at all: {}",
-                provider.title, provider.sign_in
+            warnings.push((
+                WarningKind::SignIn,
+                format!(
+                    "{} is not signed in where Flottille can see it, and its agents fail if it is \
+                     not signed in at all: {}",
+                    provider.title, provider.sign_in
+                ),
             ));
         }
         warnings
@@ -604,8 +638,11 @@ pub(crate) fn models_version(check: &Check) -> Option<String> {
 /// whether they were read from the version of the provider there is now.
 pub(crate) fn last_models(daemon: &Daemon, check: &Check) -> Option<(Vec<Value>, bool)> {
     let (version, models) = daemon
-        .read(|store| store.provider_models(check.provider.name))
-        .ok()??;
+        .provider_models
+        .lock()
+        .unwrap()
+        .get(check.provider.name)
+        .cloned()?;
     let current = version == models_version(check);
     Some((models.as_array().cloned().unwrap_or_default(), current))
 }
@@ -648,6 +685,29 @@ impl std::fmt::Display for RunsOn {
 
 /// `runs_on`, in its parts.
 pub fn named(daemon: &Daemon, provider: &str, model: Option<&str>, effort: Option<&str>) -> RunsOn {
+    named_among(provider, &models_of(daemon, provider), model, effort)
+}
+
+/// The models `provider` listed last (`last_models`), as [`named_among`] takes them: a list of
+/// agents reads them once for each provider.
+pub(crate) fn models_of(daemon: &Daemon, provider: &str) -> Vec<Value> {
+    let Some(known) = get(provider) else {
+        return Vec::new();
+    };
+    Settings::load(&daemon.paths)
+        .ok()
+        .and_then(|settings| last_models(daemon, &Check::of(known, &settings, Version::Skip)))
+        .map(|(models, _)| models)
+        .unwrap_or_default()
+}
+
+/// [`named`], of the models its provider listed last, read already.
+pub(crate) fn named_among(
+    provider: &str,
+    models: &[Value],
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> RunsOn {
     let Some(known) = get(provider) else {
         return RunsOn {
             title: provider.to_owned(),
@@ -655,11 +715,6 @@ pub fn named(daemon: &Daemon, provider: &str, model: Option<&str>, effort: Optio
             effort: Some(effort.unwrap_or(EFFORT_UNKNOWN).to_owned()),
         };
     };
-    let models = Settings::load(&daemon.paths)
-        .ok()
-        .and_then(|settings| last_models(daemon, &Check::of(known, &settings, Version::Skip)))
-        .map(|(models, _)| models)
-        .unwrap_or_default();
     let ids = || models.iter().filter_map(|m| m["id"].as_str());
     let entry = match model.filter(|m| *m != provider::OWN_CHOICE) {
         Some(asked) => provider::listed_model(ids(), asked)
@@ -728,9 +783,14 @@ pub fn agent_runs_on(daemon: &Daemon, agent: &Agent) -> String {
 
 /// `agent_runs_on`, in its parts.
 pub fn agent_named(daemon: &Daemon, agent: &Agent) -> RunsOn {
-    named(
-        daemon,
+    agent_named_among(agent, &models_of(daemon, &agent.provider))
+}
+
+/// [`agent_named`], of the models its provider listed last, read already.
+pub(crate) fn agent_named_among(agent: &Agent, models: &[Value]) -> RunsOn {
+    named_among(
         &agent.provider,
+        models,
         agent
             .taken
             .model
@@ -934,9 +994,25 @@ pub fn learn(
         })
         .collect();
     let version = models_version(&check);
+    let models = Value::Array(models);
+    let changed = last_models(daemon, &check)
+        .is_none_or(|(kept, current)| !current || Value::Array(kept) != models);
+    // Kept in memory under the store's lock: two sessions learning at once leave the same list in
+    // both.
     let _ = daemon.read(|store| {
-        store.set_provider_models(provider.name, version.as_deref(), &Value::Array(models))
+        store.set_provider_models(provider.name, version.as_deref(), &models)?;
+        daemon
+            .provider_models
+            .lock()
+            .unwrap()
+            .insert(provider.name.to_owned(), (version, models.clone()));
+        Ok(())
     });
+    // The window reads the models again: a session that fails right after its start says
+    // nothing else, and its picker would offer a list the agent no longer has.
+    if changed {
+        let _ = daemon.emit("provider.models_read", json!({"name": provider.name}));
+    }
 }
 
 /// The value an option's `default` stands for, when the agent names it.
@@ -1065,9 +1141,20 @@ fn check_known(
     {
         *model = Some(listed.to_owned());
     }
-    let target = match model.as_deref().or(current) {
-        Some(model) => match models.iter().find(|m| m["id"] == model) {
-            Some(known) => Some((known, format!("model {model}"))),
+    let named = |model: &str| {
+        models
+            .iter()
+            .find(|m| m["id"] == model)
+            .map(|known| (known, format!("model {model}")))
+    };
+    // The model the agent runs on may have left the list: its session runs on what replaced it
+    // (the newest of its family, else the default), never a reason to refuse an effort.
+    let current = current
+        .and_then(|current| provider::resolved_model(offered.iter().copied(), current))
+        .and_then(named);
+    let target = match model.as_deref() {
+        Some(model) => match named(model) {
+            Some(known) => Some(known),
             None => {
                 return Err(Failure::refused(format!(
                     "provider {} offers no model {model}: it offers {}",
@@ -1076,10 +1163,12 @@ fn check_known(
                 )));
             }
         },
-        None => models
-            .iter()
-            .find(|m| m["default"] == true)
-            .and_then(|known| Some((known, format!("default model {}", known["id"].as_str()?)))),
+        None => current.or_else(|| {
+            models
+                .iter()
+                .find(|m| m["default"] == true)
+                .and_then(|known| Some((known, format!("default model {}", known["id"].as_str()?))))
+        }),
     };
     if let (Some(effort), Some((known, named))) = (effort, target)
         && let Some(efforts) = known["efforts"].as_array()
@@ -1151,6 +1240,14 @@ pub fn check_change(
     Ok(Checked { model, dropped })
 }
 
+/// The mode a session the user starts is in when the user names none: what they chose for new
+/// sessions, Auto otherwise.
+pub fn new_session_mode(daemon: &Daemon) -> Result<GateMode, Failure> {
+    Settings::load(&daemon.paths)
+        .map(|settings| settings.new_session_mode)
+        .map_err(|error| Failure::new("invalid-config", error))
+}
+
 /// The provider and the choices of a new agent, checked against the providers enabled and ready
 /// and the models they offer: a refusal names what is available.
 pub fn choose(
@@ -1215,6 +1312,7 @@ pub fn choose(
     // The model the setting gives is the one left when neither the agent nor the project names
     // one; the effort it gives belongs to that model, so it goes with another.
     let from_setting = asked.model.is_none() && project_model.is_none();
+    let from_project = asked.model.is_none() && project_model.is_some();
     let model = asked
         .model
         .or(project_model)
@@ -1225,23 +1323,32 @@ pub fn choose(
         .filter(|_| asked.effort.is_none() && model == setting_model);
     let (mut model, mut effort) = (model, asked.effort.or(setting_effort.clone()));
     // What the provider offers is known once one of its sessions said it; until then a model or
-    // an effort it does not offer fails the agent when its session opens. Without a model, an
-    // effort is the default model's, once a new session said which it is.
+    // an effort it does not offer is replaced when its session opens, and said. Without a model,
+    // an effort is the default model's, once a new session said which it is.
     let check = Check::of(provider, &settings, Version::Skip);
     if let Some(models) = known_models(daemon, &check) {
-        // What the setting gave and the provider no longer offers is let go, not refused: the
-        // session starts on what the provider proposes.
+        let offered = || models.iter().filter_map(|m| m["id"].as_str());
+        // What the setting gave and the provider no longer offers runs on the newest of its
+        // family, else is let go, not refused: the session starts on what the provider proposes.
         if from_setting && setting_model.is_some() {
-            let offered = models.iter().filter_map(|m| m["id"].as_str());
             if let Some(listed) = model
                 .as_deref()
-                .and_then(|asked| provider::listed_model(offered, asked))
+                .and_then(|asked| provider::resolved_model(offered(), asked))
             {
                 model = Some(listed.to_owned());
             } else {
                 model = None;
                 effort = effort.filter(|_| setting_effort.is_none());
             }
+        }
+        // The project's model the list dropped runs on the newest of its family; one of no
+        // family offered is refused below, naming what is offered.
+        if from_project
+            && let Some(listed) = model
+                .as_deref()
+                .and_then(|asked| provider::resolved_model(offered(), asked))
+        {
+            model = Some(listed.to_owned());
         }
         if let Some(given) = setting_effort.as_ref()
             && effort.as_ref() == Some(given)
@@ -1288,7 +1395,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 .map(|name| projects::load_project(&daemon, &name))
                 .transpose()?;
             // `--version` may take seconds: off the daemon's workers.
-            tokio::task::spawn_blocking(move || list(&daemon, project.as_ref()))
+            crate::timings::spawn_blocking(move || list(&daemon, project.as_ref()))
                 .await
                 .map_err(|e| Failure::new("unavailable", e.to_string()))?
         }
@@ -1435,6 +1542,30 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             }
             Ok(json!({"new_session": chosen}))
         }
+        "provider.set_new_session_mode" => {
+            // The user's choice only: no tool of an agent reaches this method.
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Chosen {
+                mode: String,
+            }
+            let Chosen { mode } = serde_json::from_value(params)?;
+            let mode = GateMode::parse(&mode).ok_or_else(|| {
+                Failure::new(
+                    "invalid-params",
+                    format!("there is no mode {mode}: the modes are ask, auto and full"),
+                )
+            })?;
+            if set_new_session_mode(&daemon.paths, mode)? {
+                daemon
+                    .emit(
+                        "provider.new_session_mode_changed",
+                        json!({"mode": mode.as_str()}),
+                    )
+                    .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+            }
+            Ok(json!({"new_session_mode": mode.as_str()}))
+        }
         "provider.judge_noticed" => {
             if judge_noticed(&daemon.paths)? {
                 let judge = Settings::load(&daemon.paths)
@@ -1539,6 +1670,37 @@ fn set_judge(paths: &Paths, judge: Option<&Judge>) -> Result<bool, Failure> {
     })
 }
 
+/// Drops this machine's own `[new_session]`: all machines' applies again.
+pub(crate) fn forget_new_session(paths: &Paths) -> Result<(), Failure> {
+    set_new_session(paths, None).map(drop)
+}
+
+/// Drops this machine's own judge, or its choice of none: all machines' applies again.
+pub(crate) fn forget_judge(paths: &Paths) -> Result<(), Failure> {
+    edit_judge(paths, |_, document| document.remove("judge").is_some()).map(drop)
+}
+
+/// Why this machine cannot run `model` of `provider`, as far as it knows: the provider is not
+/// ready here, or the models it said it offers have none of that name nor of its family.
+pub fn lacks(daemon: &Daemon, provider: &str, model: Option<&str>) -> Option<String> {
+    let settings = Settings::load(&daemon.paths).ok()?;
+    let provider = get(provider)?;
+    let check = Check::of(provider, &settings, Version::Known);
+    if let Some(why) = check.why_not() {
+        return Some(format!("provider {} {why}", provider.name));
+    }
+    let model = model?;
+    let models = known_models(daemon, &Check::of(provider, &settings, Version::Skip))?;
+    let offered = models.iter().filter_map(|m| m["id"].as_str());
+    match provider::resolved_model(offered, model) {
+        Some(_) => None,
+        None => Some(format!(
+            "this machine's {} offers no model {model}",
+            provider.name
+        )),
+    }
+}
+
 /// Sets `[new_session]` in `providers.toml`, or removes it when `chosen` is none: new sessions
 /// follow what the provider proposes again. The rest of the file is kept as the user wrote it.
 /// Whether it changed.
@@ -1559,6 +1721,22 @@ fn set_new_session(paths: &Paths, chosen: Option<&NewSession>) -> Result<bool, F
             }
             document.insert("new_session", toml_edit::Item::Table(table));
         }
+        true
+    })
+}
+
+/// Sets `new_session_mode` in `providers.toml`: the mode a session the user starts is in. Auto is
+/// what the file says nothing of, so it removes the key. The rest of the file is kept as the user
+/// wrote it. Whether it changed.
+fn set_new_session_mode(paths: &Paths, mode: GateMode) -> Result<bool, Failure> {
+    edit_judge(paths, |before, document| {
+        if before.new_session_mode == mode {
+            return false;
+        }
+        match mode {
+            GateMode::Auto => document.remove("new_session_mode"),
+            _ => document.insert("new_session_mode", toml_edit::value(mode.as_str())),
+        };
         true
     })
 }
@@ -1631,7 +1809,12 @@ const PICKED: &str = "# Picked by Flottille as the Auto judge: the smallest mode
 /// a judge is picked again.
 pub fn pick_judge(daemon: &Daemon) -> Option<Judge> {
     let chose_none = match chose_none(daemon) {
-        Ok(chose_none) => chose_none,
+        // While all machines say a judge, this machine's old "no judge" is not written back: it
+        // would stand over theirs, as when its user chose to use all machines' value.
+        Ok(chose_none) => {
+            chose_none
+                && flottille_core::all_machines::value(&daemon.paths, provider::JUDGE).is_none()
+        }
         Err(error) => {
             unpicked(&error.to_string());
             return None;
@@ -1851,6 +2034,23 @@ pub fn new_session_text(chosen: &Value) -> String {
     format!("New sessions start on {}.\n", new_session_words(chosen))
 }
 
+/// A mode as the command line says it: `Full`; Auto when the answer says none.
+fn mode_word(mode: &Value) -> &'static str {
+    match mode.as_str() {
+        Some("ask") => "Ask",
+        Some("full") => "Full",
+        _ => "Auto",
+    }
+}
+
+/// What `flottille provider new-session --mode` says once it set the mode a new session starts in.
+pub fn new_session_mode_text(answer: &Value) -> String {
+    format!(
+        "New sessions start in {}.\n",
+        mode_word(&answer["new_session_mode"])
+    )
+}
+
 /// `flottille provider list`: each provider, whether its agents can run, and the Auto judge,
 /// said picked by Flottille until the user saw it.
 pub fn list_text(answer: &Value) -> String {
@@ -1882,6 +2082,10 @@ pub fn list_text(answer: &Value) -> String {
         }
     });
     shown.push_str(&format!(
+        "New session mode: {}.\n",
+        mode_word(&answer["new_session_mode"])
+    ));
+    shown.push_str(&format!(
         "New sessions: {}.\n",
         new_session_words(&answer["new_session"])
     ));
@@ -1898,7 +2102,12 @@ fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
         .iter()
         .map(|check| {
             let mut entry = check.to_json();
-            entry["warnings"] = json!(check.warnings());
+            let mut warnings = check.warnings_of_kind();
+            // A listing of its models the provider refused for no login.
+            warnings.extend(crate::models::refused(check).map(|line| (WarningKind::SignIn, line)));
+            entry["warnings"] = json!(warnings.iter().map(|(_, w)| w).collect::<Vec<_>>());
+            entry["warning_kinds"] =
+                json!(warnings.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
             let last = last_models(daemon, check);
             entry["models_outdated"] = json!(last.as_ref().is_some_and(|(_, current)| !current));
             entry["models"] = json!(last.map(|(models, _)| models));
@@ -1911,6 +2120,7 @@ fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
         "providers": providers,
         "judge": settings.judge,
         "new_session": settings.new_session,
+        "new_session_mode": settings.new_session_mode.as_str(),
     });
     if let Some(project) = project {
         let provider = project_provider(project, &settings);
@@ -1926,6 +2136,35 @@ fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1745: the models a provider's agents listed last are known from the daemon's start, so
+    /// that naming a model, or opening Settings, never waits for the store.
+    #[test]
+    fn the_models_a_provider_listed_are_read_without_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            runtime: dir.path().join("runtime"),
+            state: dir.path().join("state"),
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        let store = flottille_core::store::Store::open_in_memory().unwrap();
+        let models = json!([{"id": "haiku", "name": "Haiku"}]);
+        store
+            .set_provider_models("claude", Some("override; keys "), &models)
+            .unwrap();
+        let projects = crate::projects::Projects::open(&paths).unwrap();
+        let daemon = Daemon::new(&paths, store, projects, 0, None);
+        let check = Check::of(get("claude").unwrap(), &Settings::default(), Version::Skip);
+
+        let (last, accesses) =
+            crate::tree::tests::store_accesses(&daemon, || last_models(&daemon, &check));
+        assert_eq!(
+            last.map(|(listed, _)| listed),
+            Some(vec![models[0].clone()])
+        );
+        assert_eq!(accesses, 0);
+    }
 
     fn short(tools: Vec<String>) -> Vec<String> {
         tools
@@ -1967,6 +2206,7 @@ mod tests {
                 "commands",
                 "setup",
                 "project",
+                "routine",
                 "wake",
                 "report",
                 "ask",
@@ -2009,7 +2249,7 @@ mod tests {
         for child in [&leaf, &lead_child] {
             assert!(child.contains(&"tasks".to_owned()));
             assert!(child.contains(&"workspace".to_owned()));
-            for family in ["skills", "commands", "setup", "project"] {
+            for family in ["skills", "commands", "setup", "project", "routine"] {
                 assert!(!child.contains(&family.to_owned()), "{family}");
             }
         }
@@ -2029,7 +2269,7 @@ mod tests {
         assert_eq!(forge[10], "workspace", "after skill_read");
         assert!(!forge.contains(&"tickets".to_owned()));
         let both = short(claude::PROVIDER.tools(true, false, true, true, false));
-        assert_eq!(both.len(), 30);
+        assert_eq!(both.len(), 31);
         assert_eq!(both[10], "tickets", "after skill_read");
         assert_eq!(both[11], "workspace", "after tickets");
         assert_eq!(

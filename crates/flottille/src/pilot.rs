@@ -326,7 +326,7 @@ impl ServerHandler for Pilot {
         let paths = self.paths.clone();
         let name = request.name.to_string();
         // The socket is the command line's blocking client: off the reactor.
-        let outcome = tokio::task::spawn_blocking(move || play(&paths, &name, args))
+        let outcome = crate::timings::spawn_blocking(move || play(&paths, &name, args))
             .await
             .unwrap_or_else(|error| Outcome::Failed(error.to_string()));
         let (text, error) = shown(outcome);
@@ -550,10 +550,14 @@ fn agent_start(paths: &Paths, args: Value) -> Done {
         model,
         effort,
         mode: None,
-        gate_mode: None,
+        // The default a new session starts in is for the sessions the user starts: what an outside
+        // agent starts through this door keeps Auto, whatever the user chose.
+        gate_mode: Some("auto".to_owned()),
         role,
         message,
         images: Vec::new(),
+        texts: Vec::new(),
+        upload: None,
     };
     let started = ask(paths, "agent.start", &asked)?;
     let agent = &started["agent"];
@@ -584,6 +588,8 @@ fn agent_send(paths: &Paths, args: Value) -> Done {
             agent: asked.agent_id.clone(),
             message: asked.message,
             images: Vec::new(),
+            texts: Vec::new(),
+            upload: None,
             compact: None,
         },
     )
@@ -972,6 +978,7 @@ fn events_since(paths: &Paths, args: Value) -> Done {
         .watch(WatchParams {
             after: Some(after),
             client: None,
+            forge: None,
         })
         .map_err(failure)?;
     let last = Client::connect_or_start(paths)
@@ -1074,6 +1081,16 @@ mod tests {
             assert!(!["approve", "deny"].contains(&definition.name));
             assert!(format!("mcp__flottille__{}", definition.name).len() < 128);
         }
+    }
+
+    #[test]
+    fn every_tool_of_the_door_is_one_a_claude_client_offers() {
+        let tools: Vec<Value> = TOOLS
+            .iter()
+            .map(|definition| serde_json::to_value(tool_of(definition, false)).unwrap())
+            .collect();
+        let dropped = crate::claude_drops::dropped(&tools);
+        assert!(dropped.is_empty(), "{dropped:#?}");
     }
 
     #[test]

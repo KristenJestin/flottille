@@ -1,6 +1,7 @@
 //! When a task's run is ready and where it answers (`docs/projects.md`, "Tasks"): the address its
 //! task gives, or prints with a line run once as the run starts, and the probes that say it is
-//! ready, an address answered or a line that exits with 0, tried once a second. Nothing here runs
+//! ready, an address answered or a line that exits with 0, tried once a second, then every 10
+//! seconds once it is, to tell when it is down. Nothing here runs
 //! a shell, and nothing loads the machine: one probe at a time per run, each with a short limit.
 
 use std::collections::BTreeMap;
@@ -12,7 +13,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use flottille_core::command::split_line;
-use flottille_core::project::{Ready, TaskUrl};
+use flottille_core::project::{Down, Ready, TaskUrl};
+use flottille_core::secrets;
 use flottille_core::variables::{self, Names};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -24,8 +26,13 @@ use crate::daemon::Daemon;
 
 /// How long a probe, or the line that prints an address, may take.
 pub const PROBE_LIMIT: Duration = Duration::from_secs(5);
-/// How often a starting run is probed.
+/// How often a starting run, or a run that is down, is probed.
 pub const PROBE_EVERY: Duration = Duration::from_secs(1);
+
+/// How often a ready run is probed, to tell when it is down: less often than while it starts.
+pub fn ready_probe_every() -> Duration {
+    crate::test_time::tuned("FLOTTILLE_TEST_READY_PROBE_MS", Duration::from_secs(10))
+}
 
 /// What says a run is ready, its templates filled.
 pub enum Probe {
@@ -55,6 +62,11 @@ pub fn probe(ready: &Ready, names: &Names, url: Option<&str>) -> Result<Probe, S
     })
 }
 
+/// The task's `down` text, filled for this run, `{url}` being its address (empty without one).
+pub fn down_text(down: &Down, names: &Names, url: Option<&str>) -> Result<String, String> {
+    variables::fill_also(&down.line, names, &[("url", url.unwrap_or_default())])
+}
+
 /// A line split without a shell, each word a template.
 fn words(line: &str, names: &Names, extra: &[(&str, &str)]) -> Result<Vec<String>, String> {
     split_line(line)?
@@ -70,15 +82,21 @@ pub async fn address(
     url: &TaskUrl,
     names: &Names,
     env: &BTreeMap<OsString, OsString>,
+    secret_values: &[String],
     folder: &Path,
 ) -> Result<String, String> {
+    // What the command said is masked whole before it is cut.
+    let kept = |line: &str, chars: usize| -> String {
+        let masked = secrets::mask_also(line, env, secret_values);
+        masked.chars().take(chars).collect()
+    };
     let command = match url {
         TaskUrl::Address(template) => return variables::fill(template, names),
         TaskUrl::Command { command } => command,
     };
     let words = words(command, names, &[])?;
     let shown = words.join(" ");
-    let mut child = spawn(&words, env, folder, true)
+    let mut child = spawn(&words, env, folder, true, "address")
         .map_err(|e| format!("the command for its address, `{shown}`, cannot run: {e}"))?;
     let _group = Group::new(daemon, &child, "address");
     let mut stdout = child.stdout.take().expect("piped");
@@ -106,7 +124,7 @@ pub async fn address(
             .map_or("was killed by a signal".to_owned(), |code| {
                 format!("exited with code {code}")
             });
-        return Err(match said {
+        return Err(match said.map(|said| kept(&said, 300)) {
             Some(said) => format!("the command for its address, `{shown}`, {code}: {said}"),
             None => format!("the command for its address, `{shown}`, {code}"),
         });
@@ -121,7 +139,7 @@ pub async fn address(
         Some(line) => Err(format!(
             "the command for its address, `{shown}`, printed “{}”, not an http:// or https:// \
              address",
-            line.chars().take(200).collect::<String>()
+            kept(&line, 200)
         )),
         None => Err(format!(
             "the command for its address, `{shown}`, printed nothing"
@@ -150,7 +168,8 @@ impl<'a> Group<'a> {
         if let Some(pid) = pid
             && let Some(started) = start_time(pid)
         {
-            let recorded = daemon.read(|store| store.add_run_process(pid, started, run));
+            let recorded = daemon
+                .read(|store| store.add_run_process(pid, started, run, crate::children::boot()));
             if let Err(error) = recorded {
                 eprintln!("flottille daemon: recording the probe process {pid}: {error}");
             }
@@ -176,16 +195,18 @@ fn last_line(bytes: &[u8]) -> Option<String> {
         .rev()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .map(|line| line.chars().take(300).collect())
+        .map(str::to_owned)
 }
 
 /// A line of the project's, started without a shell in a session of its own, with the
-/// run's environment; its output piped when `piped`, else dropped.
+/// run's environment and the marker of `run`, the name it is recorded under (`Group`); its
+/// output piped when `piped`, else dropped.
 fn spawn(
     words: &[String],
     env: &BTreeMap<OsString, OsString>,
     folder: &Path,
     piped: bool,
+    run: &str,
 ) -> std::io::Result<tokio::process::Child> {
     let output = || {
         if piped { Stdio::piped() } else { Stdio::null() }
@@ -195,12 +216,15 @@ fn spawn(
         .args(&words[1..])
         .env_clear()
         .envs(env)
+        .env(crate::children::MARKER, run)
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(output())
         .stderr(output())
         .kill_on_drop(true);
-    crate::children::spawn(crate::children::in_own_session(&mut command))
+    crate::children::spawn(crate::landlock::confined(crate::children::in_own_session(
+        &mut command,
+    )))
 }
 
 /// Whether the line exits with 0 within the probe's limit; killed past it.
@@ -211,7 +235,7 @@ pub async fn command_passes(
     env: &BTreeMap<OsString, OsString>,
     folder: &Path,
 ) -> bool {
-    let Ok(mut child) = spawn(words, env, folder, false) else {
+    let Ok(mut child) = spawn(words, env, folder, false, run) else {
         return false;
     };
     let _group = Group::new(daemon, &child, run);

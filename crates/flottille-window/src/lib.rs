@@ -2,30 +2,60 @@
 //! reads the store, never runs an agent and never decides anything on its own: it shows what the
 //! daemon gives, as the daemon gives it.
 
+pub mod about;
 pub mod actions;
 pub mod add_project;
+pub mod all_settings;
+pub mod arrange;
 pub mod ask_dock;
 pub mod attachments;
+pub mod browsers;
+pub mod chart;
+pub mod check;
 pub mod claude;
 pub mod commands;
+pub mod commit_checks;
 pub mod composer;
+pub mod connection_review;
 pub mod conventions;
 pub mod conversation;
+pub mod device;
+pub mod diagram;
+pub mod dialogs;
+pub mod drawn_blocks;
+pub mod end_led;
+pub mod exceptions;
 pub mod extensions;
+pub mod findings;
 pub mod glyphs;
+pub mod group_name;
+pub mod hidden_projects;
+pub mod highlight;
 pub mod history;
+pub mod inline_pictures;
 pub mod instance;
 pub mod items;
+pub mod kept;
+pub mod leads;
 pub mod leaves;
 pub mod link;
 pub mod links_card;
+pub mod live_view;
+pub mod loading;
+pub mod look;
+pub mod machines;
+pub mod machines_page;
 pub mod message_checks;
+pub mod modals;
 pub mod mode;
 pub mod model;
+pub mod notification_settings;
 pub mod open;
 pub mod page;
 pub mod picture_viewer;
+pub mod presence;
 pub mod programs;
+pub mod progress;
 pub mod project;
 pub mod project_removal;
 pub mod project_settings;
@@ -34,7 +64,9 @@ pub mod question_card;
 pub mod queued;
 pub mod rename;
 pub mod repositories;
+pub mod routines;
 pub mod rules;
+pub mod run_params;
 pub mod runs;
 pub mod services;
 pub mod session;
@@ -42,17 +74,31 @@ pub mod session_link;
 pub mod session_options;
 pub mod settings;
 pub mod setup;
+pub mod shared_mark;
 pub mod shell;
+pub mod shown_files;
+pub mod sign_in;
 pub mod skills;
 pub mod state;
 pub mod steps;
+mod stream_markdown;
 pub mod subscriptions;
 pub mod tasks;
+pub mod teardown;
+pub mod text_viewer;
+pub mod timings;
 pub mod to_end;
+pub mod tokens;
+pub mod travelled_folder;
 pub mod tree;
+pub mod tunnels;
+pub mod update_bar;
+pub mod usage;
 pub mod vault;
 pub mod vault_ask;
+pub mod version;
 pub mod waiting;
+pub mod whats_new;
 pub mod workspaces_folder;
 
 use futures::StreamExt as _;
@@ -84,20 +130,66 @@ pub fn init(cx: &mut gpui_kit::App) {
 /// [`init`] with the desktop described by `env` rather than read from the machine.
 pub fn init_with(env: gpui_design_system::omarchy::Environment, cx: &mut gpui_kit::App) {
     gpui_design_system::init(identity(env), cx);
+    // The window's own timings, which its views and its connections record to.
+    timings::window(cx);
+}
+
+/// [`init_with`] for a window that draws its first frame in the theme `memory` holds.
+pub fn start(
+    env: gpui_design_system::omarchy::Environment,
+    memory: Option<look::Memory>,
+    cx: &mut gpui_kit::App,
+) {
+    init_with(env, cx);
+    if let Some(memory) = memory {
+        look::begin(memory, cx);
+    }
 }
 
 pub use instance::Instance;
 pub use link::Connect;
 pub use shell::Shell;
 
+/// The program the window runs Flottille's own commands with, asked when one is run. The binary
+/// gives it: a file an update replaced cannot be started by the name the system then gives it.
+pub type Program = std::sync::Arc<dyn Fn() -> std::io::Result<std::path::PathBuf> + Send + Sync>;
+
+/// What the binary tells the window of itself: its `--version`, how it starts again from the
+/// binary that replaced it, the program it runs its commands with, and the page to open first.
+pub struct Build {
+    pub full: String,
+    pub reexec: shell::Reexec,
+    pub program: Program,
+    pub open: Option<String>,
+    /// The window started again from the build that replaced its own: it says the update.
+    pub updated: bool,
+    /// A connection to the daemon that only connects, never starting one: what holds the update
+    /// back while a dialog is open (`dialogs`), which must not start a daemon that was stopped.
+    pub hold: Connect,
+}
+
 /// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
-/// starting it when nobody listens. The window comes to the front when `instance` is asked to
-/// raise it (`instance.rs`).
-pub fn run(connect: Connect, instance: Option<Instance>) {
+/// starting it when nobody listens; its requests are signed with `device` for the user's other
+/// machines. The window comes to the front when `instance` is asked to raise it (`instance.rs`).
+pub fn run(
+    connect: Connect,
+    device: Option<device::Device>,
+    instance: Option<Instance>,
+    build: Build,
+) {
     gpui_kit::application()
         .with_assets(glyphs::Assets)
         .run(move |cx| {
-            init(cx);
+            // The copy of the user's theme, which the first frame is drawn in: the daemon, which
+            // keeps the choice, has not answered yet.
+            let memory = flottille_core::paths::Paths::from_env()
+                .ok()
+                .map(|paths| look::Memory::in_folder(&paths.state));
+            start(
+                gpui_design_system::omarchy::Environment::from_system(),
+                memory,
+                cx,
+            );
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -106,17 +198,32 @@ pub fn run(connect: Connect, instance: Option<Instance>) {
                 ..Default::default()
             };
             let window = gpui_kit::open_window(options, cx, |window, cx| {
+                let shell = cx.new(|cx| {
+                    let mut shell = Shell::new(connect, device, window, cx);
+                    shell.set_build(build.full, build.reexec);
+                    shell.set_program(build.program);
+                    if let Some(page) = &build.open {
+                        shell.reopen(page);
+                    }
+                    shell.set_hold_connect(build.hold);
+                    if build.updated {
+                        shell.after_update(cx);
+                    }
+                    shell
+                });
                 // Closing the window ends the program (GPUI Fast differs from GPUI on
-                // `on_window_closed`).
-                window.on_window_should_close(cx, |_, cx| {
+                // `on_window_closed`), once what its composers hold is with the daemon.
+                let closing = shell.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    closing.update(cx, |shell, cx| shell.closing(cx));
                     cx.quit();
                     true
                 });
                 frame_counter(window, cx);
                 if let Some(instance) = instance {
-                    raise_on_request(instance, window, cx);
+                    serve_asks(instance, Some(shell.clone()), window, cx);
                 }
-                cx.new(|cx| Shell::new(connect, window, cx))
+                shell
             });
             if let Err(error) = window {
                 eprintln!("flottille: the window cannot open: {error}");
@@ -139,14 +246,32 @@ fn icon() -> std::sync::Arc<image::RgbaImage> {
 /// desktop does not let a program take the focus (a Wayland compositor often only marks the
 /// window as asking for attention), that is all that can be done.
 pub fn raise_on_request(instance: Instance, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    serve_asks(instance, None, window, cx);
+}
+
+/// [`raise_on_request`], and with a `shell` the window also opens the session a command names
+/// (`flottille open`, the default action of a desktop notification).
+fn serve_asks(
+    instance: Instance,
+    shell: Option<gpui_kit::Entity<Shell>>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
     let (ask, mut asked) = futures::channel::mpsc::unbounded();
-    instance.serve(move || {
-        let _ = ask.unbounded_send(());
+    instance.serve_asks(move |what| {
+        let _ = ask.unbounded_send(what);
     });
     window
         .spawn(cx, async move |cx| {
-            while asked.next().await.is_some() {
-                if cx.update(|window, _| window.activate_window()).is_err() {
+            while let Some(what) = asked.next().await {
+                let shell = shell.clone();
+                let done = cx.update(|window, cx| {
+                    window.activate_window();
+                    if let (instance::Ask::Open(session), Some(shell)) = (what, shell) {
+                        shell.update(cx, |shell, cx| shell.show_session(&session, window, cx));
+                    }
+                });
+                if done.is_err() {
                     break;
                 }
             }

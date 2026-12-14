@@ -4,26 +4,32 @@
 //! where it is done (the project folder, each repository, or one), and a time limit for a run
 //! or a task. The window writes nothing itself: every change is the daemon's (`setup.*`), which
 //! checks the step as the file is checked, and the section shows the list the daemon gives next.
+//!
+//! The same view, made with [`SetupSection::teardown`], is the Teardown part under it
+//! (`docs/projects.md`, "The teardown"): the steps run when a workspace is removed, each a line
+//! or a task with its label, whether its box is checked by default, and whether its failure
+//! blocks the removal.
 
 use std::collections::HashMap;
 
-use flottille_core::project::SetupStep;
+use flottille_core::project::{OnFailure, SetupStep, TeardownStep};
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Section,
-    Select, SelectOption, Toast, Type, icon, palette, presence, space, toast,
+    Button, CheckState, Checkbox, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing,
+    Menu, Modal, Section, Select, SelectOption, Toast, Type, icon, palette, presence, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 
 use crate::actions::Command;
-use crate::commands::{boxed, line_field, menu_of, perform_later, problem_line};
+use crate::commands::{
+    boxed, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
+};
 use crate::project::repository_label;
-use crate::shell::Shell;
 
 /// A step of `setup.list`, without the number the daemon adds; `None` for one this window cannot
 /// read.
@@ -78,6 +84,14 @@ pub fn duration_said(seconds: u64) -> String {
         s if s != 0 && s.is_multiple_of(60) => format!("{} min", s / 60),
         s => format!("{s} s"),
     }
+}
+
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// The time limits the form offers, in seconds.
@@ -275,6 +289,8 @@ pub fn step_from(
 
 struct Fields {
     value: Entity<InputState>,
+    /// A teardown step's label.
+    label: Entity<InputState>,
 }
 
 /// The form: a new step (`number` none), or the step of that number.
@@ -285,12 +301,56 @@ struct Form {
     place: Where,
     /// The time limit in seconds, none for the project's own.
     limit: Option<u64>,
+    /// A teardown step: its box is checked when a removal's confirmation opens.
+    checked: bool,
+    /// A teardown step: its failure stops the removal.
+    block: bool,
+}
+
+/// What a teardown step holds besides what a setup step does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extra {
+    pub label: String,
+    pub checked: bool,
+    pub on_failure: OnFailure,
+}
+
+/// A teardown step of `setup.list`, without the number the daemon adds.
+pub fn teardown_of(value: &Value) -> Option<TeardownStep> {
+    let mut value = value.clone();
+    value.as_object_mut()?.remove("number");
+    serde_json::from_value(value).ok()
+}
+
+/// The teardown step the form says.
+pub fn teardown_from(step: &SetupStep, label: &str, checked: bool, block: bool) -> Value {
+    let mut value = serde_json::to_value(step).expect("a step is JSON");
+    value["label"] = label.trim().into();
+    value["checked"] = checked.into();
+    value["on_failure"] = json!(match block {
+        true => OnFailure::Block,
+        false => OnFailure::Warn,
+    });
+    value
+}
+
+/// An element id of a section: the Teardown part's says `teardown` where the setup's says
+/// `setup`.
+fn id_of(teardown: bool, text: &str) -> ElementId {
+    match teardown {
+        true => ElementId::Name(text.replace("setup", "teardown").into()),
+        false => ElementId::Name(text.to_owned().into()),
+    }
 }
 
 pub struct SetupSection {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
+    /// The Teardown part: the steps run when a workspace is removed.
+    teardown: bool,
     listed: Option<Vec<SetupStep>>,
+    /// Each teardown step's label, box and failure, beside `listed`.
+    extras: Vec<Extra>,
     /// The rows as drawn: a removed step folds away and a moved one slides before it settles.
     rows: Listing<(usize, SetupStep)>,
     menus: HashMap<String, Entity<Menu>>,
@@ -311,11 +371,13 @@ pub struct SetupSection {
 }
 
 impl SetupSection {
-    pub fn new(shell: WeakEntity<Shell>, project: String) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
         Self {
             shell,
             project,
+            teardown: false,
             listed: None,
+            extras: Vec::new(),
             rows: Listing::default(),
             menus: HashMap::new(),
             repositories: Vec::new(),
@@ -329,6 +391,70 @@ impl SetupSection {
             asked: 0,
             _subscriptions: Vec::new(),
         }
+    }
+
+    /// The Teardown part, under the setup.
+    pub fn teardown(shell: crate::commands::ShellOf, project: String) -> Self {
+        Self {
+            teardown: true,
+            ..Self::new(shell, project)
+        }
+    }
+
+    pub fn is_teardown(&self) -> bool {
+        self.teardown
+    }
+
+    fn id(&self, text: &str) -> ElementId {
+        id_of(self.teardown, text)
+    }
+
+    /// Each teardown step's label, box and failure, as last listed.
+    pub fn extras(&self) -> &[Extra] {
+        &self.extras
+    }
+
+    pub fn label_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.label)
+    }
+
+    /// The form's box and failure, for a teardown step.
+    pub fn form_teardown(&self) -> Option<(bool, bool)> {
+        self.form.as_ref().map(|form| (form.checked, form.block))
+    }
+
+    pub fn set_checked(&mut self, checked: bool, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.form {
+            form.checked = checked;
+        }
+        cx.notify();
+    }
+
+    pub fn set_block(&mut self, block: bool, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.form {
+            form.block = block;
+        }
+        cx.notify();
+    }
+
+    /// The daemon's teardown.
+    pub fn listed_teardown(
+        &mut self,
+        listed: Result<Vec<TeardownStep>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let listed = listed.map(|steps| {
+            self.extras = steps
+                .iter()
+                .map(|step| Extra {
+                    label: step.label.clone(),
+                    checked: step.checked,
+                    on_failure: step.on_failure,
+                })
+                .collect();
+            steps.iter().map(TeardownStep::as_setup).collect()
+        });
+        self.listed(listed, cx);
     }
 
     /// The steps as last listed; `None` until the daemon has said.
@@ -404,13 +530,16 @@ impl SetupSection {
     fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Fields {
         if self.fields.is_none() {
             let value = line_field("", window, cx);
-            self._subscriptions
-                .push(cx.subscribe(&value, |this, _, event, cx| {
-                    if matches!(event, InputEvent::Change) && this.form_error.take().is_some() {
-                        cx.notify();
-                    }
-                }));
-            self.fields = Some(Fields { value });
+            let label = line_field("Drop the database", window, cx);
+            for field in [&value, &label] {
+                self._subscriptions
+                    .push(cx.subscribe(field, |this, _, event, cx| {
+                        if matches!(event, InputEvent::Change) && this.form_error.take().is_some() {
+                            cx.notify();
+                        }
+                    }));
+            }
+            self.fields = Some(Fields { value, label });
         }
         self.fields.as_ref().expect("made above")
     }
@@ -419,10 +548,19 @@ impl SetupSection {
     pub fn open(&mut self, number: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let step = number
             .and_then(|n| self.listed.as_ref()?.get(n - 1).cloned())
-            .unwrap_or_else(|| SetupStep {
-                copy: Some(Vec::new()),
-                ..Default::default()
+            .unwrap_or_else(|| match self.teardown {
+                true => SetupStep {
+                    run: Some(String::new()),
+                    ..Default::default()
+                },
+                false => SetupStep {
+                    copy: Some(Vec::new()),
+                    ..Default::default()
+                },
             });
+        let extra = number
+            .and_then(|n| self.extras.get(n - 1).cloned())
+            .filter(|_| self.teardown);
         let kind = kind_of(&step).unwrap_or(Kind::Copy);
         let value = match kind {
             Kind::Copy => step.copy.clone().unwrap_or_default().join(" "),
@@ -432,20 +570,29 @@ impl SetupSection {
             Kind::Task => step.task.clone().unwrap_or_default(),
         };
         let fields = self.fields(window, cx);
-        let value_field = fields.value.clone();
+        let (value_field, label_field) = (fields.value.clone(), fields.label.clone());
         value_field.update(cx, |f, cx| {
             f.set_placeholder(kind.placeholder(), window, cx);
             f.set_value(value, window, cx);
         });
+        let label = extra.as_ref().map(|e| e.label.clone()).unwrap_or_default();
+        label_field.update(cx, |f, cx| f.set_value(label, window, cx));
         self.form = Some(Form {
             number,
             kind,
             place: Where::of(&step),
             limit: step.time_limit,
+            checked: extra.as_ref().is_none_or(|e| e.checked),
+            block: extra
+                .as_ref()
+                .is_some_and(|e| e.on_failure == OnFailure::Block),
         });
         self.form_error = None;
         self.saving = false;
-        let focus = value_field.read(cx).focus_handle(cx);
+        let focus = match self.teardown {
+            true => label_field.read(cx).focus_handle(cx),
+            false => value_field.read(cx).focus_handle(cx),
+        };
         window.focus(&focus, cx);
         cx.notify();
     }
@@ -488,10 +635,14 @@ impl SetupSection {
         self.form_error = None;
         self.problem = None;
         params["project"] = self.project.clone().into();
+        if self.teardown {
+            params["teardown"] = true.into();
+        }
         let command = Command::SetupWrite {
             project: self.project.clone(),
             method,
             params,
+            teardown: self.teardown,
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
@@ -504,7 +655,17 @@ impl SetupSection {
         };
         let value = fields.value.read(cx).value().to_string();
         let step = match step_from(form.kind, &value, &form.place, form.limit) {
-            Ok(step) => step,
+            // The values a step gives its task's parameters stay while it runs the same task.
+            Ok(mut step) => {
+                let was = form.number.and_then(|n| self.listed.as_ref()?.get(n - 1));
+                if let Some(was) = was
+                    && was.task.is_some()
+                    && was.task == step.task
+                {
+                    step.params = was.params.clone();
+                }
+                step
+            }
             Err(why) => {
                 self.form_error = Some(why.into());
                 cx.notify();
@@ -512,6 +673,25 @@ impl SetupSection {
             }
         };
         let words = what(&step);
+        let (step, added) = match self.teardown {
+            true => {
+                let label = fields.label.read(cx).value().to_string();
+                if label.trim().is_empty() {
+                    self.form_error =
+                        Some("Give it a label: the removal's confirmation shows it.".into());
+                    cx.notify();
+                    return;
+                }
+                (
+                    teardown_from(&step, &label, form.checked, form.block),
+                    format!("Removals: {}", words.to_lowercase()),
+                )
+            }
+            false => (
+                serde_json::to_value(&step).expect("a step is JSON"),
+                format!("New workspaces: {}", words.to_lowercase()),
+            ),
+        };
         match form.number {
             Some(number) => self.write(
                 "setup.edit",
@@ -524,8 +704,7 @@ impl SetupSection {
                 self.write(
                     "setup.add",
                     json!({"step": step}),
-                    Toast::success(format!("Step {number} added"))
-                        .detail(format!("New workspaces: {}", words.to_lowercase())),
+                    Toast::success(format!("Step {number} added")).detail(added),
                     cx,
                 )
             }
@@ -555,8 +734,10 @@ impl SetupSection {
             return;
         }
         self.confirming = None;
-        let said = Toast::success(format!("Step {number} removed"))
-            .detail("New workspaces skip it from now on.");
+        let said = Toast::success(format!("Step {number} removed")).detail(match self.teardown {
+            true => "Workspaces made from now on do not run it when they are removed.",
+            false => "New workspaces skip it from now on.",
+        });
         self.write("setup.remove", json!({"number": number}), said, cx);
     }
 
@@ -573,7 +754,11 @@ impl SetupSection {
                 self.read(cx);
             }
             Some(why) if self.form.is_none() => {
-                toast(Toast::failure("The setup was not changed").detail(why), cx)
+                let title = match self.teardown {
+                    true => "The teardown was not changed",
+                    false => "The setup was not changed",
+                };
+                toast(Toast::failure(title).detail(why), cx)
             }
             Some(why) => self.form_error = Some(why.into()),
         }
@@ -582,17 +767,22 @@ impl SetupSection {
 
     fn menu(&mut self, number: usize, cx: &mut Context<Self>) -> Entity<Menu> {
         let this = cx.entity().downgrade();
+        let teardown = self.teardown;
         // A step has no name: its menu is the menu of its place in the list.
         menu_of(
             &mut self.menus,
-            "setup",
+            match teardown {
+                true => "teardown",
+                false => "setup",
+            },
             &number.to_string(),
             cx,
             move |_, menu| {
+                let named = |text: String| id_of(teardown, &text);
                 let (edit, up, down, remove) =
                     (this.clone(), this.clone(), this.clone(), this.clone());
                 menu.entry(
-                    format!("edit-setup-{number}"),
+                    named(format!("edit-setup-{number}")),
                     "Edit",
                     None,
                     move |window, cx| {
@@ -601,7 +791,7 @@ impl SetupSection {
                     },
                 )
                 .entry(
-                    format!("setup-up-{number}"),
+                    named(format!("setup-up-{number}")),
                     "Move up",
                     None,
                     move |_, cx| {
@@ -612,7 +802,7 @@ impl SetupSection {
                     },
                 )
                 .entry(
-                    format!("setup-down-{number}"),
+                    named(format!("setup-down-{number}")),
                     "Move down",
                     None,
                     move |_, cx| {
@@ -621,7 +811,7 @@ impl SetupSection {
                     },
                 )
                 .danger(
-                    format!("remove-setup-{number}"),
+                    named(format!("remove-setup-{number}")),
                     "Remove…",
                     move |_, cx| {
                         remove.update(cx, |this, cx| this.remove(number, cx)).ok();
@@ -634,13 +824,30 @@ impl SetupSection {
     fn row(&mut self, number: usize, step: &SetupStep, cx: &mut Context<Self>) -> ListRow {
         let p = palette(cx);
         let menu = self.menu(number, cx);
-        let words = SharedString::from(what(step));
+        let extra = self.extras.get(number - 1).filter(|_| self.teardown);
+        let words = SharedString::from(match extra {
+            Some(extra) => extra.label.clone(),
+            None => what(step),
+        });
+        let line = match extra {
+            Some(extra) => {
+                let mut parts = vec![what(step), where_said(step)];
+                if !extra.checked {
+                    parts.push("unchecked by default".into());
+                }
+                if extra.on_failure == OnFailure::Block {
+                    parts.push("blocks the removal when it fails".into());
+                }
+                parts.join(" · ")
+            }
+            None => where_said(step),
+        };
         let dragged = Dragged {
             number,
             words: words.clone(),
         };
         let grip = div()
-            .id(ElementId::Name(format!("setup-grip-{number}").into()))
+            .id(self.id(&format!("setup-grip-{number}")))
             .cursor_grab()
             .child(icon(Icon::Grip).size(px(14.)).text_color(p.faint))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
@@ -658,72 +865,130 @@ impl SetupSection {
                     .child(SharedString::from(number.to_string())),
             );
         let this = cx.entity().downgrade();
-        ListRow::new(
-            ElementId::Name(format!("setup-step-{number}").into()),
-            words,
-        )
-        .leading_wide(lead)
-        .line(SharedString::from(where_said(step)))
-        .more(menu)
-        .decorate(move |row| {
-            row.on_drop(move |dragged: &Dragged, _, cx| {
-                let from = dragged.number;
-                this.update(cx, |this, cx| this.move_step(from, number, cx))
-                    .ok();
+        ListRow::new(self.id(&format!("setup-step-{number}")), words)
+            .leading_wide(lead)
+            .line(SharedString::from(line))
+            .more(menu)
+            .decorate(move |row| {
+                row.on_drop(move |dragged: &Dragged, _, cx| {
+                    let from = dragged.number;
+                    this.update(cx, |this, cx| this.move_step(from, number, cx))
+                        .ok();
+                })
             })
-        })
-        .on_click(cx.listener(move |this, _, window, cx| this.open(Some(number), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open(Some(number), window, cx)))
     }
 
     /// The confirmation of a removal.
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let number = self.asked;
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("setup-removal", format!("Remove setup step {number}?"))
-            .sentence("New workspaces skip it from now on; the ones made already keep what it did.")
-            .action("Remove step")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                this.update(cx, |this, cx| this.remove(number, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        let (question, sentence) = match self.teardown {
+            true => (
+                format!("Remove teardown step {number}?"),
+                "Workspaces made from now on do not run it when they are removed; the ones made \
+                 already keep it.",
+            ),
+            false => (
+                format!("Remove setup step {number}?"),
+                "New workspaces skip it from now on; the ones made already keep what it did.",
+            ),
+        };
+        crate::dialogs::confirm(
+            self.id("setup-removal"),
+            question,
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(sentence)
+        .action("Remove step")
+        .on_confirm(move |_, cx| {
+            this.update(cx, |this, cx| this.remove(number, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn modal(&mut self, cx: &mut Context<Self>) -> Modal {
+        let teardown = self.teardown;
+        let n = |text: &str| id_of(teardown, text);
         let p = palette(cx);
         let this = cx.entity().downgrade();
-        let title = match self.form.as_ref().and_then(|f| f.number) {
-            Some(number) => format!("Setup step {number}"),
-            None => "New setup step".to_owned(),
+        let part = match teardown {
+            true => "teardown",
+            false => "setup",
         };
-        let modal = Modal::new("setup-modal", title)
-            .sentence("Done for each new workspace, after the ones before it.")
-            .open(self.form.is_some())
+        let title = match self.form.as_ref().and_then(|f| f.number) {
+            Some(number) => format!("{} step {number}", capitalised(part)),
+            None => format!("New {part} step"),
+        };
+        let modal = crate::dialogs::modal(n("setup-modal"), title, self.form.is_some(), cx)
+            .sentence(match teardown {
+                true => {
+                    "Run when a workspace is removed, before anything of it is touched, after the \
+                     ones before it, if its box is left checked."
+                }
+                false => "Done for each new workspace, after the ones before it.",
+            })
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
         let (Some(form), Some(fields)) = (self.form.clone(), self.fields.as_ref()) else {
             return modal;
         };
-        let kinds = Kind::ALL
-            .into_iter()
+        // A teardown runs a line or a task: what copies or links undoes nothing.
+        let offered: Vec<Kind> = match teardown {
+            true => vec![Kind::Run, Kind::Task],
+            false => Kind::ALL.to_vec(),
+        };
+        let kinds = offered
+            .iter()
             .map(|kind| SelectOption::new(kind.word(), kind.label()).line(kind.line()));
-        let chosen_kind = Kind::ALL.iter().position(|k| *k == form.kind).unwrap_or(0);
+        let chosen_kind = offered.iter().position(|k| *k == form.kind).unwrap_or(0);
         let this = cx.entity().downgrade();
+        let choices = offered.clone();
         let kind =
-            Select::new("setup-kind", kinds, chosen_kind).on_choose(move |index, window, cx| {
-                this.update(cx, |this, cx| {
-                    this.choose_kind(Kind::ALL[index], window, cx)
-                })
-                .ok();
+            Select::new(n("setup-kind"), kinds, chosen_kind).on_choose(move |index, window, cx| {
+                this.update(cx, |this, cx| this.choose_kind(choices[index], window, cx))
+                    .ok();
             });
+        let this = cx.entity().downgrade();
+        let checked = Checkbox::new(
+            n("setup-checked"),
+            match form.checked {
+                true => CheckState::Checked,
+                false => CheckState::Empty,
+            },
+            "Checked when a removal asks",
+        )
+        .labelled()
+        .on_change(move |state, _, cx| {
+            this.update(cx, |this, cx| {
+                this.set_checked(state == CheckState::Checked, cx)
+            })
+            .ok();
+        });
+        let this = cx.entity().downgrade();
+        let failure = Select::new(
+            n("setup-failure"),
+            [
+                SelectOption::new("warn", "Say it and go on")
+                    .line("The workspace is removed; the failure is said"),
+                SelectOption::new("block", "Stop the removal")
+                    .line("The workspace is kept, unless its work is discarded"),
+            ],
+            usize::from(form.block),
+        )
+        .on_choose(move |index, _, cx| {
+            this.update(cx, |this, cx| this.set_block(index == 1, cx))
+                .ok();
+        });
         let places = [
             SelectOption::new(
                 "workspace",
@@ -743,7 +1008,7 @@ impl SetupSection {
         let first = self.repositories.first().cloned().unwrap_or_default();
         let this = cx.entity().downgrade();
         let place =
-            Select::new("setup-where", places, chosen_place).on_choose(move |index, _, cx| {
+            Select::new(n("setup-where"), places, chosen_place).on_choose(move |index, _, cx| {
                 let place = match index {
                     0 => Where::Workspace,
                     1 => Where::EachRepository,
@@ -759,7 +1024,7 @@ impl SetupSection {
         };
         let this = cx.entity().downgrade();
         let repository = Select::new(
-            "setup-repository",
+            n("setup-repository"),
             repositories.iter().map(|path| {
                 SelectOption::new(
                     SharedString::from(path.clone()),
@@ -787,7 +1052,7 @@ impl SetupSection {
         let this = cx.entity().downgrade();
         let choices = limits.clone();
         let limit = Select::new(
-            "setup-limit",
+            n("setup-limit"),
             std::iter::once(SelectOption::new("default", "The project's limit")).chain(
                 limits
                     .iter()
@@ -802,69 +1067,102 @@ impl SetupSection {
         });
         let (label, _, hint) = form.kind.field();
         let one = matches!(form.place, Where::Repository(_));
+        let label_field = match teardown {
+            true => Some(
+                div().pb(space::LG).child(
+                    Field::new(
+                        n("setup-label-field"),
+                        "Label",
+                        boxed(n("setup-label"), Input::new(&fields.label), cx),
+                    )
+                    .hint("What the removal's confirmation calls it."),
+                ),
+            ),
+            false => None,
+        };
+        let teardown_fields = match teardown {
+            true => Some(
+                div()
+                    .pt(space::LG)
+                    .flex()
+                    .flex_col()
+                    .gap(space::LG)
+                    .child(Field::new(
+                        n("setup-failure-field"),
+                        "When it fails",
+                        failure,
+                    ))
+                    .child(checked),
+            ),
+            false => None,
+        };
         let body = div()
-            .id("setup-form")
+            .id(n("setup-form"))
             .flex()
             .flex_col()
-            .gap(space::LG)
-            .child(Field::new("setup-kind-field", "What it does", kind))
+            .children(label_field)
+            .child(Field::new(n("setup-kind-field"), "What it does", kind))
             // What the kind needs unfolds as it is chosen and the rest folds away.
             .child(
                 presence(
-                    "setup-value-block",
+                    n("setup-value-block"),
                     form.kind != Kind::RootEntries,
                     Field::new(
-                        "setup-value-field",
+                        n("setup-value-field"),
                         label,
-                        boxed("setup-value", Input::new(&fields.value), cx),
+                        boxed(n("setup-value"), Input::new(&fields.value), cx),
                     )
                     .hint(hint),
                 )
-                .gap(space::LG),
+                .space(space::LG),
             )
             .child(
                 presence(
-                    "setup-root-note",
+                    n("setup-root-note"),
                     form.kind == Kind::RootEntries,
                     div().text_size(px(12.5)).text_color(p.mute).child(
                         "Links into the workspace folder every top-level entry of the project \
                          folder that is not a repository, .git or .gitignore.",
                     ),
                 )
-                .gap(space::LG),
+                .space(space::LG),
             )
             .child(
                 presence(
-                    "setup-where-block",
+                    n("setup-where-block"),
                     form.kind != Kind::RootEntries,
                     div()
                         .flex()
                         .gap(space::MD)
                         .child(div().flex_1().min_w_0().child(Field::new(
-                            "setup-where-field",
+                            n("setup-where-field"),
                             "Where",
                             place,
                         )))
                         .child(div().flex_1().min_w_0().child(presence(
-                            "setup-repository-block",
+                            n("setup-repository-block"),
                             one,
-                            Field::new("setup-repository-field", "Repository", repository),
+                            Field::new(n("setup-repository-field"), "Repository", repository),
                         ))),
                 )
-                .gap(space::LG),
+                .space(space::LG),
             )
             .child(
                 presence(
-                    "setup-limit-block",
+                    n("setup-limit-block"),
                     form.kind.runs(),
-                    Field::new("setup-limit-field", "Time limit", limit)
+                    Field::new(n("setup-limit-field"), "Time limit", limit)
                         .optional()
                         .hint("The project's limit when none is chosen."),
                 )
-                .gap(space::LG),
+                .space(space::LG),
             )
+            .children(teardown_fields)
             .child(problem_line(
-                "setup-error",
+                match teardown {
+                    true => "teardown-error",
+                    false => "setup-error",
+                },
                 self.form_error.clone(),
                 space::LG,
                 cx,
@@ -872,7 +1170,7 @@ impl SetupSection {
             .test_support();
         modal.child(body).action(
             Button::primary(
-                "save-setup",
+                n("save-setup"),
                 if form.number.is_some() { "Save" } else { "Add" },
             )
             .disabled(self.saving)
@@ -883,14 +1181,21 @@ impl SetupSection {
 
 impl Render for SetupSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let teardown = self.teardown;
+        let n = |text: &str| id_of(teardown, text);
         let p = palette(cx);
         if let Some(listed) = self.listed.clone() {
             let now = cx.background_executor().now();
             let reduce = cx.reduce_motion();
             // A step has no name: its words tell it from the others, and a repeat is numbered.
             let mut seen: HashMap<String, usize> = Default::default();
+            let extras = self.extras.clone();
             let keyed = listed.into_iter().enumerate().map(|(index, step)| {
-                let words = said(&step);
+                // A teardown step is named by its label.
+                let words = match extras.get(index).filter(|_| teardown) {
+                    Some(extra) => extra.label.clone(),
+                    None => said(&step),
+                };
                 let again = seen.entry(words.clone()).or_default();
                 *again += 1;
                 (format!("{words}#{again}"), (index + 1, step))
@@ -903,44 +1208,62 @@ impl Render for SetupSection {
             .rows()
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
             .collect();
-        let mut list = ListCard::new("setup-list");
+        let mut list = ListCard::new(n("setup-list"));
         for (key, placement, (number, step)) in drawn {
             let row = self.row(number, &step, cx);
-            list = list.item(
-                ElementId::Name(format!("setup-item-{key}").into()),
-                placement,
-                row,
-            );
+            list = list.item(n(&format!("setup-item-{key}")), placement, row);
         }
         let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
         let modal = self.modal(cx);
-        let section = Section::new("setup", "Setup")
+        let (title, sentence, none) = match teardown {
+            true => (
+                "Teardown",
+                "Run in order when a workspace is removed, each chosen in the removal's \
+                 confirmation. Drag to reorder.",
+                "No step yet: removing a workspace runs nothing first. Drop the database the \
+                 setup made, stop its containers, free its port.",
+            ),
+            false => (
+                "Setup",
+                "Done in order when a workspace is made. Drag to reorder.",
+                "No step yet: a new workspace is a copy of the repositories alone. Copy the .env \
+                 files, link what is shared, run the install.",
+            ),
+        };
+        let section = Section::new(n("setup"), title)
             .count(count.to_string())
-            .sentence("Done in order when a workspace is made. Drag to reorder.")
+            .sentence(sentence)
             .action(
-                Button::secondary("add-setup", "New step")
+                Button::secondary(n("add-setup"), "New step")
                     .leading(Icon::Plus)
                     .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
             )
-            .child(presence("setup-list-block", count > 0, list).gap(space::MD))
-            .child(
-                presence(
-                    "no-setup-block",
-                    empty,
-                    EmptyLine::new(
-                        "no-setup",
-                        Icon::Folder,
-                        "No step yet: a new workspace is a copy of the repositories alone. Copy the .env \
-                         files, link what is shared, run the install.",
-                    ),
-                )
-                .gap(space::MD),
-            )
-            .child(problem_line(
-                "setup-problem",
-                self.problem.clone(),
+            .child(section_blocks(
+                match teardown {
+                    true => "teardown-blocks",
+                    false => "setup-blocks",
+                },
+                count > 0 || empty || self.problem.is_some(),
                 space::MD,
-                cx,
+                stack(space::MD)
+                    .child(presence(n("setup-list-block"), count > 0, list).space(space::MD))
+                    .child(
+                        presence(
+                            n("no-setup-block"),
+                            empty,
+                            EmptyLine::new(n("no-setup"), Icon::Folder, none),
+                        )
+                        .space(space::MD),
+                    )
+                    .child(problem_line(
+                        match teardown {
+                            true => "teardown-problem",
+                            false => "setup-problem",
+                        },
+                        self.problem.clone(),
+                        space::MD,
+                        cx,
+                    )),
             ));
         div()
             .text_color(p.text)

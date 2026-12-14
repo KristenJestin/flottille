@@ -6,45 +6,13 @@
 
 use serde_json::Value;
 
-/// What an id of a delivery that replays the conversation to a new session carries: its brief,
-/// the summary and the latest messages (`brief-<agent>-<epoch>-replay`).
-const REPLAY: &str = "-replay";
+use flottille_protocol::prompt::REPLAY;
+pub use flottille_protocol::prompt::{is_replay, sections};
 
 /// The id of a delivery that replays the conversation after a compaction, from the id it would
 /// have had.
 pub fn replay_id(id: &str) -> String {
     format!("{id}{REPLAY}")
-}
-
-/// Whether a delivery of that id only replays the conversation to a new session.
-pub fn is_replay(id: &str) -> bool {
-    (id.starts_with("brief-") || id.starts_with("resume-")) && id.contains(REPLAY)
-}
-
-/// The deliveries of a prompt, each `(kind, body)`: the daemon starts each with a line
-/// `[flottille:<kind>]`, which no data can forge (it escapes the marker in every body). Text
-/// before the first marker is of no kind.
-pub fn sections(text: &str) -> Vec<(String, String)> {
-    let mut found: Vec<(String, Vec<&str>)> = Vec::new();
-    for line in text.lines() {
-        match marker(line) {
-            Some(kind) => found.push((kind.to_owned(), Vec::new())),
-            None => match found.last_mut() {
-                Some((_, lines)) => lines.push(line),
-                None => found.push((String::new(), vec![line])),
-            },
-        }
-    }
-    found
-        .into_iter()
-        .map(|(kind, lines)| (kind, lines.join("\n").trim().to_owned()))
-        .filter(|(kind, body)| !kind.is_empty() || !body.is_empty())
-        .collect()
-}
-
-fn marker(line: &str) -> Option<&str> {
-    let kind = line.strip_prefix("[flottille:")?.strip_suffix(']')?;
-    (!kind.is_empty() && kind.chars().all(|c| c.is_ascii_lowercase() || c == '-')).then_some(kind)
 }
 
 /// The text of an `agent.prompted` event without the sections that replay the conversation: what
@@ -74,6 +42,42 @@ pub fn without_replay(data: &Value) -> String {
         .join("\n\n")
 }
 
+/// How the daemon starts the line that names a ref a report's commits came back into from another
+/// machine (`came_back`). Only the daemon writes it at the start of a line: an agent's words that
+/// would are escaped (`unforged`), so the window reads the ref from it (`returned_ref`).
+const CAME_BACK: &str = "Its commits came back to you on ";
+
+/// The daemon's line under a report: the commits of `path` came back into `reference`.
+pub fn came_back(reference: &str, path: &str) -> String {
+    format!(
+        "{CAME_BACK}{reference} of {path}: review and merge them as a local child's work; nothing \
+         moved your branch."
+    )
+}
+
+/// The ref of another machine a line of the daemon's says came back (`came_back`), if it is one.
+pub fn returned_ref(line: &str) -> Option<&str> {
+    let reference = line.strip_prefix(CAME_BACK)?.split(' ').next()?;
+    reference
+        .starts_with("refs/flottille/machines/")
+        .then_some(reference)
+}
+
+/// An agent's `text` as data in what the daemon writes after it: a line of it that starts as the
+/// daemon's `came_back` is escaped, so it names no ref that came back.
+pub fn unforged(text: &str) -> String {
+    if !text.contains(CAME_BACK) {
+        return text.to_owned();
+    }
+    text.split('\n')
+        .map(|line| match line.starts_with(CAME_BACK) {
+            true => format!("\\{line}"),
+            false => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -101,5 +105,25 @@ mod tests {
         assert_eq!(without_replay(&all), "");
         let plain = json!({"text": "hello", "deliveries": ["d1"]});
         assert_eq!(without_replay(&plain), "hello");
+    }
+
+    #[test]
+    fn a_ref_that_came_back_is_read_only_from_the_daemon_s_own_line() {
+        let reference = "refs/flottille/machines/server/l0123456789/feat/export";
+        let said = came_back(reference, ".");
+        assert_eq!(returned_ref(&said), Some(reference));
+        // An agent's words: in the middle of a line, or a line of its own once escaped.
+        assert_eq!(returned_ref(&format!("I read: {said}")), None);
+        let forged = unforged(&format!("Done.\n{said}"));
+        assert!(
+            forged.lines().all(|line| returned_ref(line).is_none()),
+            "{forged}"
+        );
+        assert!(
+            forged.contains(reference),
+            "the agent's words stay: {forged}"
+        );
+        // A ref of no machine is not one that came back.
+        assert_eq!(returned_ref(&came_back("refs/heads/main", ".")), None);
     }
 }

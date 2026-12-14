@@ -1,15 +1,17 @@
 //! Every method the daemon answers, with its class (`docs/remote.md`, "Roles"). The daemon
 //! answers no other: a method left out of it is unknown.
 
-use Class::{Drive, Read};
+use Class::{Drive, Local, Read};
 
 /// What a method does: `Read` changes nothing (a list, a show, a read, `events.watch`), `Drive`
 /// changes something. A device that may only view is allowed `Read` alone, so a method in doubt
-/// is `Drive`.
+/// is `Drive`. `Local` is answered only to a client of the machine itself, never over a link,
+/// whatever the caller's role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     Read,
     Drive,
+    Local,
 }
 
 /// The catalogue, by family in the order of `docs/protocol.md`.
@@ -20,6 +22,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("project.list", Read),
     ("project.show", Read),
     // It looks through any folder the client names, and serves only `project.add`.
+    ("project.folders", Drive),
     ("project.detect", Drive),
     ("project.add", Drive),
     ("project.removal", Read),
@@ -33,7 +36,18 @@ pub const METHODS: &[(&str, Class)] = &[
     ("project.set_settings", Drive),
     ("project.set_conventions", Drive),
     ("project.set_message_checks", Drive),
+    ("project.commit_checks", Read),
+    ("project.set_commit_checks", Drive),
     ("project.ticket", Read),
+    ("project.progress", Read),
+    ("about.show", Read),
+    ("about.set", Drive),
+    ("about.reset", Drive),
+    ("about.share", Drive),
+    ("settings.shared", Read),
+    ("settings.check", Read),
+    ("settings.share", Drive),
+    ("settings.use_all", Drive),
     ("rules.show", Read),
     ("rules.set", Drive),
     ("rules.reset", Drive),
@@ -47,6 +61,23 @@ pub const METHODS: &[(&str, Class)] = &[
     ("compaction.noticed", Drive),
     ("developer.show", Read),
     ("developer.set", Drive),
+    ("developer.reports", Read),
+    ("developer.report_filed", Drive),
+    ("developer.report_issues", Read),
+    ("developer.reports_export", Drive),
+    ("developer.timings", Read),
+    ("update.show", Read),
+    ("update.set", Drive),
+    ("update.check", Drive),
+    // They replace this machine's binary and restart its daemon: asked on the machine only.
+    ("update.download", Local),
+    ("update.cancel", Local),
+    ("update.restart", Local),
+    ("update.hold", Local),
+    ("update.release", Local),
+    ("whatsnew.show", Read),
+    ("whatsnew.seen", Drive),
+    ("whatsnew.fetch", Drive),
     ("extension.list", Read),
     ("extension.set", Drive),
     ("extension.act", Drive),
@@ -59,6 +90,18 @@ pub const METHODS: &[(&str, Class)] = &[
     ("connection.accept", Drive),
     ("connection.login", Drive),
     ("connection.proposed", Read),
+    // The user's Share and Bind of a vault entry an agent's request names.
+    ("connection.share_entry", Drive),
+    ("connection.bind_entry", Drive),
+    ("connection.share", Drive),
+    // The browsers the agents drive, as the window shows them (#1691).
+    ("connection.browsers", Read),
+    ("connection.show_browser", Drive),
+    // It looks at a browser through its server, which changes nothing.
+    ("connection.refresh_browser", Read),
+    // The live view of a browser (#1734): its frames are read; the user's input acts in the page.
+    ("connection.browser_frame", Read),
+    ("connection.browser_input", Drive),
     ("spec.new", Drive),
     ("spec.from_ticket", Drive),
     ("spec.answer", Drive),
@@ -83,20 +126,65 @@ pub const METHODS: &[(&str, Class)] = &[
     ("review.show", Read),
     ("review.set", Drive),
     ("review.reset", Drive),
+    ("autosubscriptions.events", Read),
     ("appearance.show", Read),
     ("appearance.set", Drive),
     ("tool_results.show", Read),
     ("tool_results.set", Drive),
     ("sessions.show", Read),
     ("sessions.set", Drive),
+    ("travelled_folder.show", Read),
+    ("travelled_folder.set", Drive),
     ("workspaces_folder.show", Read),
     ("workspaces_folder.set", Drive),
+    // What the user left in the window is of the machine: a device that follows over a link reads
+    // none of it.
+    ("draft.get", Local),
+    ("draft.set", Local),
+    ("draft.clear", Local),
+    ("draft.list", Local),
+    ("window.get", Local),
+    ("window.set", Local),
+    // Which projects this machine's window hides: its user's view of this machine alone.
+    ("project.hide", Local),
+    ("project.unhide", Local),
+    ("project.hidden", Local),
     ("vault.list", Read),
     ("vault.set", Drive),
     ("vault.remove", Drive),
+    ("vault.share", Drive),
+    ("vault.from_file", Drive),
     ("vault.asks", Read),
-    ("vault.ask_set", Drive),
     ("vault.ask_dismiss", Drive),
+    ("vault.ask_accept", Drive),
+    ("key.list", Read),
+    ("key.set", Drive),
+    ("key.remove", Drive),
+    ("key.lend", Drive),
+    ("key.told", Drive),
+    ("remote.machines", Read),
+    ("remote.members", Read),
+    ("remote.launches", Read),
+    ("remote.sessions", Read),
+    ("remote.ghost", Read),
+    ("remote.change", Drive),
+    // It points this machine at a hub, with the code its host printed: the machine's user only.
+    ("remote.pair", Local),
+    // As `remote.pair`: the declaration of this machine by the device that paired.
+    ("remote.declare", Local),
+    ("remote.close", Local),
+    // Whether remote is on, and its change: the machine's own user, never another machine's
+    // device (a link could turn the machine off from afar).
+    ("remote.settings", Local),
+    ("remote.configure", Local),
+    // What the window says of the user, told to the hub for the phones (`docs/remote.md`,
+    // "Notifications"): this machine's own clients only.
+    ("client.presence", Local),
+    // It opens a port on the client's machine for a run's port on this one: a user's act.
+    ("tunnel.open", Drive),
+    // What a machine's daemon carries is its own: the listeners are here, never over a link.
+    ("tunnel.list", Local),
+    ("tunnel.close", Local),
     ("skill.list", Read),
     ("skill.show", Read),
     ("skill.add", Drive),
@@ -160,10 +248,12 @@ pub const METHODS: &[(&str, Class)] = &[
     // `agent.start`'s name before it.
     ("agent.run", Drive),
     ("agent.send", Drive),
+    ("agent.upload", Drive),
     ("agent.send_now", Drive),
     ("agent.unqueue", Drive),
     ("agent.answer", Drive),
     ("agent.image", Read),
+    ("agent.file", Read),
     ("agent.cancel", Drive),
     ("agent.stop", Drive),
     ("agent.resume", Drive),
@@ -171,6 +261,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.reload_tools", Drive),
     ("agent.compact", Drive),
     ("agent.rename", Drive),
+    ("agent.ending", Read),
     ("agent.detach", Drive),
     ("agent.mode", Drive),
     ("agent.options", Drive),
@@ -188,18 +279,68 @@ pub const METHODS: &[(&str, Class)] = &[
     ("subscription.resume", Drive),
     ("leave.list", Read),
     ("leave.withdraw", Drive),
+    ("exception.list", Read),
+    ("exception.withdraw", Drive),
     ("inbox.list", Read),
+    ("notifications.list", Read),
+    ("notifications.read", Drive),
+    ("notifications.status", Read),
+    ("notifications.settings", Read),
+    ("notifications.set_settings", Drive),
+    // The window's toast it could not draw, told by the window it was for.
+    ("notifications.unshown", Local),
+    // The window's own presence, told on the connection it keeps: only a window of this machine.
+    ("presence.set", Local),
+    ("routine.list", Read),
+    ("routine.show", Read),
+    ("routine.add", Drive),
+    ("routine.edit", Drive),
+    ("routine.run", Drive),
+    ("routine.pause", Drive),
+    ("routine.resume", Drive),
+    ("routine.remove", Drive),
+    ("routine.open", Drive),
+    ("usage.stats", Read),
     ("provider.list", Read),
     ("provider.enable", Drive),
     ("provider.disable", Drive),
     ("provider.set_judge", Drive),
     ("provider.set_new_session", Drive),
+    ("provider.set_new_session_mode", Drive),
     ("provider.judge_noticed", Drive),
+    // A program's own sign-in (#1185): the list is a read, every step of a sign-in the user's.
+    ("signin.list", Read),
+    ("signin.start", Drive),
+    ("signin.code", Drive),
+    ("signin.cancel", Drive),
+    ("signin.sign_out", Drive),
     // The tests' own, answered only when the daemon runs with their variable.
     ("test.hold", Drive),
     ("test.wait", Drive),
     ("test.advance", Drive),
+    ("test.travel", Drive),
+    ("test.travel_back", Drive),
 ];
+
+/// The methods that start an agent's process (`docs/remote.md`, "Roles"): a machine whose member
+/// is no runner runs no agent, so it refuses them. Each may start one: `spec.new` when it is
+/// given an idea, `agent.quota_resume` when the reset comes.
+pub const LAUNCHES: &[&str] = &[
+    "agent.start",
+    "agent.run",
+    "agent.resume",
+    "agent.quota_resume",
+    "spec.new",
+    "spec.from_ticket",
+    "spec.develop",
+    "review.start",
+    "routine.run",
+];
+
+/// Whether `method` starts an agent's process.
+pub fn launches(method: &str) -> bool {
+    LAUNCHES.contains(&method)
+}
 
 /// The class of `method`; none for a method the daemon does not answer.
 pub fn class(method: &str) -> Option<Class> {
@@ -231,6 +372,77 @@ mod tests {
         assert_eq!(class("agent.send"), Some(Drive));
         assert_eq!(class("approval.approve"), Some(Drive));
         assert_eq!(class("daemon.stop"), Some(Drive));
+    }
+
+    #[test]
+    fn what_a_session_page_writes_is_drive_and_what_it_reads_is_read() {
+        // A viewer's device may read a conversation, its tree, its pictures and its requests, and
+        // writes none of it: the machine refuses each write by this class (`docs/remote.md`, "Roles").
+        for method in [
+            "agent.send",
+            "agent.upload",
+            "agent.send_now",
+            "agent.answer",
+            "agent.cancel",
+            "agent.mode",
+            "approval.approve",
+            "approval.deny",
+        ] {
+            assert_eq!(class(method), Some(Drive), "{method}");
+        }
+        for method in [
+            "agent.show",
+            "agent.tree",
+            "agent.image",
+            "agent.file",
+            "agent.list",
+            "approval.list",
+            "events.watch",
+        ] {
+            assert_eq!(class(method), Some(Read), "{method}");
+        }
+    }
+
+    #[test]
+    fn the_drafts_and_the_window_s_state_are_of_the_machine_alone() {
+        // What the user left in the window is not read by a device that follows over a link.
+        for method in [
+            "draft.get",
+            "draft.set",
+            "draft.clear",
+            "draft.list",
+            "window.get",
+            "window.set",
+            "project.hide",
+            "project.unhide",
+            "project.hidden",
+        ] {
+            assert_eq!(class(method), Some(Local), "{method}");
+        }
+    }
+
+    #[test]
+    fn every_method_that_starts_an_agent_is_a_launch() {
+        for method in [
+            "agent.start",
+            "agent.run",
+            "agent.resume",
+            "agent.quota_resume",
+            "spec.new",
+            "spec.from_ticket",
+            "spec.develop",
+            "review.start",
+        ] {
+            assert!(launches(method), "{method}");
+        }
+        // A command, a message to a session that runs, a read: no agent starts.
+        for method in ["task.run", "agent.send", "agent.list", "spec.list"] {
+            assert!(!launches(method), "{method}");
+        }
+        // Each launch is a method of the catalogue, and changes something.
+        for method in LAUNCHES {
+            assert_eq!(class(method), Some(Drive), "{method}");
+        }
     }
 
     #[test]

@@ -109,6 +109,9 @@ pub struct Fetched {
     pub created_at: Option<u64>,
     /// Its checks, reviews and comments were read; a listed one keeps those stored.
     pub detailed: bool,
+    /// Who merged it, when the forge's read of the pull request says it (`gh pr view`): the
+    /// history of the item need not be read to say who made a merge (`who`).
+    pub merged_by: Option<String>,
 }
 
 impl Fetched {
@@ -123,6 +126,7 @@ impl Fetched {
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         }
     }
 
@@ -207,6 +211,9 @@ pub struct Items {
     /// Why a source cannot tell which of its items are the user's, by source (`source_key`), as
     /// its last round found: `items.list` says it of each source.
     mine_unknown: crate::locks::Lock<HashMap<String, String>>,
+    /// Rung when items were stored or the user was learned: what blocks a session may have
+    /// changed with no event (a reviewer asked or withdrawn), which `blocked` reads again.
+    pub stored: tokio::sync::Notify,
 }
 
 /// A source of a project, as the maps of [`Items`] know it.
@@ -496,6 +503,14 @@ impl Reader {
         }
     }
 
+    /// The forge whose history says who made a change; none for Jira, whose `acli` gives none.
+    fn history_forge(&self) -> Option<&forge::Forge> {
+        match self {
+            Reader::Pulls(pulls) => Some(pulls.forge()),
+            Reader::Tickets(tickets) => tickets.forge(),
+        }
+    }
+
     /// The forge whose user `mine` is said of, when it can say it.
     fn forge(&self) -> Option<&forge::Forge> {
         match self {
@@ -519,8 +534,33 @@ async fn me_of(daemon: &Daemon, found: &forge::Forge) -> Option<String> {
     let me = forge::me(found).await;
     if let Some(me) = &me {
         daemon.items.me.lock().unwrap().insert(host, me.clone());
+        daemon.items.stored.notify_one();
     }
     me
+}
+
+/// Whom the forge of `item` says the user is, as a round last asked it; none before one did, and
+/// for Jira, which says no one.
+fn me_known(daemon: &Daemon, item: &Item) -> Option<String> {
+    let host = match item.source.as_str() {
+        "github" => flottille_core::declared::GITHUB.to_owned(),
+        "bitbucket" => item
+            .url
+            .as_deref()?
+            .split_once("://")?
+            .1
+            .split('/')
+            .next()?
+            .to_owned(),
+        _ => return None,
+    };
+    daemon.items.me.lock().unwrap().get(&host).cloned()
+}
+
+/// Whom the forges said the user is, each forge's: what tells the user apart from the others a
+/// pull request or a ticket names (`blocked`).
+pub(crate) fn me_names(daemon: &Daemon) -> Vec<String> {
+    daemon.items.me.lock().unwrap().values().cloned().collect()
 }
 
 /// Whether `item` was opened by, or is assigned to, `me`.
@@ -605,16 +645,18 @@ fn failed(cursor: &mut Cursor, problem: String) {
 
 /// Writes what a round read so far, with its events, unless the project is gone meanwhile:
 /// then nothing of it is kept, and false says to stop. The subscriptions to those items are
-/// offered the events once they are stored.
+/// offered the events once they are stored, and the routines what was heard in them.
 fn flush(
     daemon: &Arc<Daemon>,
     project: &str,
     items: &mut Vec<Item>,
     events: &mut Vec<(&'static str, Value)>,
+    heard: &mut Vec<crate::routines::events::Heard>,
 ) -> Result<bool, String> {
     if !projects::exists(daemon, project) {
         items.clear();
         events.clear();
+        heard.clear();
         return Ok(false);
     }
     if items.is_empty() && events.is_empty() {
@@ -626,6 +668,8 @@ fn flush(
         .map_err(|error| format!("the items could not be stored: {error}"))?;
     crate::subscriptions::items(daemon, project, &items, &events);
     crate::extensions::heard(daemon, &events);
+    crate::routines::events::heard(daemon, project, std::mem::take(heard));
+    daemon.items.stored.notify_one();
     Ok(true)
 }
 
@@ -755,8 +799,21 @@ pub fn put_live(daemon: &Arc<Daemon>, mut fetched: Fetched) {
             true => Vec::new(),
             false => events_of(None, &fetched),
         };
+        let mut heard = match made_before {
+            true => Vec::new(),
+            false => {
+                let me = me_known(daemon, &fetched.item);
+                crate::routines::events::heard_of(None, &fetched, me.as_deref())
+            }
+        };
         let project = fetched.item.project.clone();
-        if let Err(error) = flush(daemon, &project, &mut vec![fetched.item], &mut events) {
+        if let Err(error) = flush(
+            daemon,
+            &project,
+            &mut vec![fetched.item],
+            &mut events,
+            &mut heard,
+        ) {
             eprintln!("flottille daemon: items of {project}: {error}");
         }
         return;
@@ -789,8 +846,18 @@ pub fn put_live(daemon: &Arc<Daemon>, mut fetched: Fetched) {
             .collect();
     }
     let mut events = events_of(Some(&old), &fetched);
+    // What the user was asked, or told, is heard here: the next round compares with this read,
+    // and would find nothing new.
+    let me = me_known(daemon, &fetched.item);
+    let mut heard = crate::routines::events::heard_of(Some(&old), &fetched, me.as_deref());
     let project = fetched.item.project.clone();
-    if let Err(error) = flush(daemon, &project, &mut vec![fetched.item], &mut events) {
+    if let Err(error) = flush(
+        daemon,
+        &project,
+        &mut vec![fetched.item],
+        &mut events,
+        &mut heard,
+    ) {
         eprintln!("flottille daemon: items of {project}: {error}");
     }
 }
@@ -847,6 +914,8 @@ async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source) 
     // The runs agents follow in the repository, read with its pull requests, whatever they gave.
     if let Source::Pulls(checkout) = source {
         forge::followed::round(daemon, &project.name, checkout).await;
+        // The workflow runs the project's routines wait for, read with them as well.
+        crate::routines::events::workflow_round(daemon, &project.name, checkout).await;
     }
     match outcome {
         // The project went meanwhile: nothing of it is written back.
@@ -935,8 +1004,11 @@ async fn read_round(
     };
     know_mine(daemon, swept_key.clone(), unknown);
     let (mut items, mut events) = (Vec::new(), Vec::new());
+    // What happened to the user in them, for the routines that wait for it.
+    let mut heard = Vec::new();
     let mut listed_keys = Vec::new();
     let followed = followed_work_items(daemon, &project.name);
+    let subscribed = crate::subscriptions::all(daemon);
     for mut fetched in listing.items {
         let item = &mut fetched.item;
         item.project = project.name.clone();
@@ -976,7 +1048,7 @@ async fn read_round(
                     fetched = gone;
                 }
                 Err(error) => {
-                    flush(daemon, &project.name, &mut items, &mut events)?;
+                    flush(daemon, &project.name, &mut items, &mut events, &mut heard)?;
                     return Err(error);
                 }
             }
@@ -998,14 +1070,48 @@ async fn read_round(
                 .created_at
                 .zip(cursor.first_at)
                 .is_some_and(|(made, first_at)| made + OVERLAP_MS < first_at);
-            events.extend(
-                events_of(old, &fetched)
-                    .into_iter()
-                    .filter(|(name, _)| !(*name == "item.opened" && made_before)),
-            );
+            let mut found: Vec<_> = events_of(old, &fetched)
+                .into_iter()
+                .filter(|(name, _)| !(*name == "item.opened" && made_before))
+                .collect();
+            // Read once, for a change someone made; never on a poll that found none, and for an
+            // item someone waits for alone: the others' changes need no author.
+            if crate::subscriptions::watches(&subscribed, &fetched.item) {
+                let item = &fetched.item;
+                let made = crate::posts::changes_of(
+                    daemon,
+                    &project.name,
+                    &item.source,
+                    &item.repository,
+                    &item.key,
+                );
+                crate::who::attribute(
+                    crate::who::Read {
+                        forge: reader.history_forge(),
+                        number: &fetched.item.key,
+                        me: me.as_deref(),
+                        since: old.map(|old| old.seen_at.saturating_sub(OVERLAP_MS)),
+                        round: old.map(|old| old.seen_at),
+                        merged_by: fetched.merged_by.as_deref(),
+                        made: &made,
+                    },
+                    &mut found,
+                )
+                .await;
+            }
+            events.extend(found);
+            if old.is_some() || !made_before {
+                heard.extend(crate::routines::events::heard_of(
+                    old,
+                    &fetched,
+                    me.as_deref(),
+                ));
+            }
         }
         items.push(fetched.item);
-        if items.len() >= BATCH && !flush(daemon, &project.name, &mut items, &mut events)? {
+        if items.len() >= BATCH
+            && !flush(daemon, &project.name, &mut items, &mut events, &mut heard)?
+        {
             return Ok(None);
         }
     }
@@ -1035,12 +1141,16 @@ async fn read_round(
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         events.extend(events_of(Some(old), &fetched));
         items.push(fetched.item);
     }
-    if !flush(daemon, &project.name, &mut items, &mut events)? {
+    if !flush(daemon, &project.name, &mut items, &mut events, &mut heard)? {
         return Ok(None);
+    }
+    if first {
+        crate::subject::project_read(daemon, &project.name);
     }
     if sweep || first {
         daemon
@@ -1053,12 +1163,15 @@ async fn read_round(
     Ok(Some(listing.note))
 }
 
-/// The checks as one mark: `failing` when one fails, else `pending` when one runs, else `passing`.
+/// The checks as one mark: `failing` when one fails, else `pending` when one runs, else `stopped`
+/// when one was stopped, else `passing`.
 fn mark(checks: &[Check]) -> &'static str {
     if checks.iter().any(|c| c.state == "failing") {
         "failing"
     } else if checks.iter().any(|c| c.state == "pending") {
         "pending"
+    } else if checks.iter().any(|c| c.state == "stopped") {
+        "stopped"
     } else {
         "passing"
     }
@@ -1136,6 +1249,12 @@ fn events_of(old: Option<&Item>, new: &Fetched) -> Vec<(&'static str, Value)> {
     if old.updated_at.is_some() {
         change("assignees", json!(old.assignees), json!(item.assignees));
         change("labels", json!(old.labels), json!(item.labels));
+        // A ticket moved to another milestone: what shows the milestones reads them again.
+        change(
+            "milestone",
+            old.details["milestone"].clone(),
+            item.details["milestone"].clone(),
+        );
     }
     let count = |item: &Item, key: &str| item.details[key].as_u64();
     let newest = |said: &[Said], new: u64, old: u64| -> Value {
@@ -1446,6 +1565,7 @@ mod tests {
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         }
     }
 
@@ -1555,6 +1675,7 @@ mod tests {
             reviews: vec![said("dave")],
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         let events = events_of(Some(&old), &new);
         // The decision went from none to approved: that is an approval too.
@@ -1606,6 +1727,7 @@ mod tests {
             ],
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         let events = events_of(Some(&old), &new);
         assert_eq!(names(&events), ["item.reviewed", "item.approved"]);

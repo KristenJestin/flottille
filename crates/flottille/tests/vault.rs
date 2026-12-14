@@ -3,7 +3,7 @@
 //! tests' configuration chooses (`User::new`): the user's own keyring is never reached. No real
 //! agent ever runs here.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -91,8 +91,9 @@ fn vault_list_shows_metadata_only() {
     assert_eq!(
         listed["entries"],
         json!([{"name": "jira", "description": "Logs time on Jira",
-            "url": "https://tracker.example.com", "username": "dev@example.com",
-            "project": null, "for": null}]),
+            "url": "https://tracker.example.com", "urls": ["https://tracker.example.com"],
+            "username": "dev@example.com", "project": null, "for": null, "uses": [],
+            "shared_from": null, "group": null, "every_project_only": false}]),
         "{listed}"
     );
 
@@ -393,6 +394,105 @@ fn a_remove_the_locked_keyring_refuses_keeps_the_entry_to_try_again() {
     assert!(listed_names(&user).is_empty());
 }
 
+/// The keyring's file, locked; `unlock` what its fake `Unlock` does: `"accepted"` plays the user
+/// who unlocks it at the keyring's prompt, left out the user who dismisses it.
+fn lock_the_keyring(user: &User, unlock: Option<&str>) -> std::path::PathBuf {
+    let keyring = user.path("config/flottille/keyring.toml");
+    let unlock = unlock
+        .map(|said| format!("unlock = \"{said}\"\n"))
+        .unwrap_or_default();
+    std::fs::write(
+        &keyring,
+        format!("backend = \"memory\"\nlocked = true\n{unlock}"),
+    )
+    .unwrap();
+    keyring
+}
+
+/// How many times the keyring was asked to unlock, as its file counts them.
+fn unlocks_asked(keyring: &Path) -> i64 {
+    std::fs::read_to_string(keyring)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("unlocks_asked = "))
+        .map_or(0, |count| count.parse().unwrap())
+}
+
+#[test]
+fn a_save_to_a_locked_keyring_says_the_locked_sentence_not_the_dbus_error() {
+    let user = User::new();
+    let keyring = lock_the_keyring(&user, None);
+
+    let (code, message) = user
+        .call(
+            "vault.set",
+            json!({"name": "jira", "secret": SECRET, "unlock": true}),
+        )
+        .unwrap_err();
+    assert_eq!(code, "unavailable");
+    assert_eq!(
+        message,
+        "the keyring is locked: the user must unlock it in their session, then try again"
+    );
+    assert_eq!(unlocks_asked(&keyring), 1, "the user was asked once");
+    assert!(listed_names(&user).is_empty(), "nothing is stored");
+}
+
+#[test]
+fn a_save_from_the_window_asks_the_keyring_to_unlock_and_goes_through_once_unlocked() {
+    let user = User::new();
+    let keyring = lock_the_keyring(&user, Some("accepted"));
+
+    let saved = user
+        .call(
+            "vault.set",
+            json!({"name": "jira", "secret": SECRET, "unlock": true}),
+        )
+        .unwrap();
+    assert_eq!(saved["name"], "jira");
+    assert_eq!(unlocks_asked(&keyring), 1, "asked once, then written once");
+    assert_eq!(listed_names(&user), ["jira"]);
+    // The secret is the keyring's now: the entry removes as any other.
+    user.call("vault.remove", json!({"name": "jira"})).unwrap();
+}
+
+#[test]
+fn an_agents_write_to_a_locked_keyring_is_answered_at_once_with_the_locked_sentence() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "start", "do": [{"say": "ready"}]}]}));
+    project(&user, "app");
+    // An entry the vault has: its tool is the agent's.
+    set_jira(&user);
+    let keyring = lock_the_keyring(&user, Some("accepted"));
+    agent(&user, "app", "start");
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    // The agent's ask is held for the user, at once: it prompts no one.
+    let asked = Instant::now();
+    let answer = mcp.call(
+        "vault",
+        json!({"action": "ask", "name": "staging-login", "why": "to sign in to staging"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    // A write no user is in front of (a connection's sign-in keeping its tokens, a feature's
+    // key, a share): it does not ask to unlock, and is answered the locked sentence at once.
+    let (code, message) = user
+        .call(
+            "vault.set",
+            json!({"name": "staging-login", "secret": SECRET}),
+        )
+        .unwrap_err();
+    assert!(asked.elapsed() < Duration::from_secs(3), "answered at once");
+    assert_eq!(code, "unavailable");
+    assert_eq!(
+        message,
+        "the keyring is locked: the user must unlock it in their session, then try again"
+    );
+    assert_eq!(unlocks_asked(&keyring), 0, "no one was asked to unlock");
+    assert_eq!(listed_names(&user), ["jira"]);
+}
+
 fn listed_names(user: &User) -> Vec<String> {
     user.call("vault.list", json!({})).unwrap()["entries"]
         .as_array()
@@ -479,10 +579,6 @@ fn worklog_names(user: &User, entry: &str) {
         &folder,
         &["remote", "add", "origin", "git@github.com:acme/app.git"],
     );
-    tracker_names(user, entry);
-}
-
-fn tracker_names(user: &User, entry: &str) {
     user.call(
         "project.set_settings",
         json!({"name": "app",
@@ -491,85 +587,6 @@ fn tracker_names(user: &User, entry: &str) {
                 "worklog_token": entry}}),
     )
     .unwrap();
-}
-
-#[test]
-fn removing_an_entry_in_use_names_its_feature_and_is_refused() {
-    let user = User::with_fake_agent();
-    project(&user, "app");
-    worklog_names(&user, "jira-time");
-    user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "username": "dev@example.com",
-            "project": "app", "for": "worklog:app"}),
-    )
-    .unwrap();
-
-    let (_, refused) = user
-        .call("vault.remove", json!({"name": "jira-time"}))
-        .unwrap_err();
-    assert!(
-        refused.contains("the worklog of the project app"),
-        "{refused}"
-    );
-    assert!(!refused.contains(SECRET), "{refused}");
-    assert_eq!(listed_names(&user), ["jira-time"], "kept whole");
-
-    // With the confirmation that names what stops working, it goes.
-    user.call(
-        "vault.remove",
-        json!({"name": "jira-time", "confirmed": true}),
-    )
-    .unwrap();
-    assert!(listed_names(&user).is_empty());
-
-    // Once its feature names another entry, a bound entry goes as any other.
-    user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "for": "worklog:app"}),
-    )
-    .unwrap();
-    tracker_names(&user, "another-entry");
-    user.call("vault.remove", json!({"name": "jira-time"}))
-        .unwrap();
-    assert!(listed_names(&user).is_empty());
-}
-
-#[test]
-fn an_unreadable_project_file_refuses_removing_its_worklog_entry() {
-    let user = User::with_fake_agent();
-    project(&user, "app");
-    worklog_names(&user, "jira-time");
-    user.call(
-        "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "for": "worklog:app"}),
-    )
-    .unwrap();
-    std::fs::write(user.project_file("app"), "[tracker\nkind = \n").unwrap();
-
-    // Whether the project still names it cannot be told: the removal is asked, not done.
-    let (_, refused) = user
-        .call("vault.remove", json!({"name": "jira-time"}))
-        .unwrap_err();
-    assert!(refused.contains("cannot be told"), "{refused}");
-    assert!(refused.contains("confirm"), "{refused}");
-    assert!(!refused.contains(SECRET), "{refused}");
-    assert_eq!(listed_names(&user), ["jira-time"], "kept whole");
-    // Nor is the project said to be missing when an entry is bound to its worklog.
-    let (_, refused) = user
-        .call(
-            "vault.set",
-            json!({"name": "other-time", "secret": SECRET, "for": "worklog:app"}),
-        )
-        .unwrap_err();
-    assert!(!refused.contains("no project"), "{refused}");
-    assert!(refused.contains("cannot be read"), "{refused}");
-    user.call(
-        "vault.remove",
-        json!({"name": "jira-time", "confirmed": true}),
-    )
-    .unwrap();
-    assert!(listed_names(&user).is_empty());
 }
 
 #[test]
@@ -597,95 +614,26 @@ fn an_unbound_entry_works_as_before() {
 }
 
 #[test]
-fn an_entry_bound_to_a_worklog_is_never_shown_to_another_project_s_agents() {
-    let user = User::with_fake_agent();
-    user.fake_script(json!({"turns": [{"when": "start", "do": [{"say": "ready"}]}]}));
-    project(&user, "alpha");
-    project(&user, "beta");
-    // Bound to alpha's worklog without a project: the entry is alpha's, not every project's.
-    let entry = user
-        .call(
-            "vault.set",
-            json!({"name": "jira-time", "secret": SECRET, "description": "Logs time",
-                "for": "worklog:alpha"}),
-        )
-        .unwrap();
-    assert_eq!(entry["project"], "alpha", "{entry}");
-    user.call(
-        "vault.set",
-        json!({"name": "shared", "secret": "an0ther-s3cret", "description": "For all"}),
-    )
-    .unwrap();
-    // An entry of another project cannot be bound to alpha's worklog.
-    let (_, refused) = user
-        .call(
-            "vault.set",
-            json!({"name": "other-time", "secret": SECRET, "project": "beta",
-                "for": "worklog:alpha"}),
-        )
-        .unwrap_err();
-    assert!(refused.contains("beta"), "{refused}");
-
-    // The agent of beta learns neither the entry nor the name of the project alpha.
-    agent(&user, "beta", "start");
-    let (url, authorization) = server_of(&user, 0);
-    let answer = Mcp::initialize(&url, &authorization).call("vault", json!({"action": "list"}));
-    assert!(answer.text.contains("shared"), "{}", answer.text);
-    assert!(!answer.text.contains("jira-time"), "{}", answer.text);
-    assert!(!answer.text.contains("alpha"), "{}", answer.text);
-
-    // The agent of alpha sees its entry, as the docs say: name, description, URL, username.
-    agent(&user, "alpha", "start");
-    let (url, authorization) = server_of(&user, 1);
-    let answer = Mcp::initialize(&url, &authorization).call("vault", json!({"action": "list"}));
-    assert!(answer.text.contains("jira-time"), "{}", answer.text);
-    assert!(!answer.text.contains("for:"), "{}", answer.text);
-}
-
-#[test]
 fn setting_a_bound_entry_again_checks_its_binding() {
     let user = User::with_fake_agent();
     project(&user, "alpha");
-    project(&user, "beta");
     user.call(
         "vault.set",
-        json!({"name": "jira-time", "secret": SECRET, "for": "worklog:alpha"}),
-    )
-    .unwrap();
-    user.call(
-        "vault.set",
-        json!({"name": "almanac-token", "secret": SECRET, "for": "connection:almanac"}),
+        json!({"name": "almanac.oauth", "secret": SECRET, "for": "connection:almanac"}),
     )
     .unwrap();
 
-    // Another project, without naming the use again: the binding is checked, not kept as is.
+    // Another project, without naming the use again: the binding is checked, not kept as is (the
+    // OAuth tokens of a connection are given to its server, which serves every project).
     let (_, refused) = user
         .call(
             "vault.set",
-            json!({"name": "jira-time", "secret": SECRET, "project": "beta"}),
-        )
-        .unwrap_err();
-    assert!(refused.contains("beta"), "{refused}");
-    let (_, refused) = user
-        .call(
-            "vault.set",
-            json!({"name": "almanac-token", "secret": SECRET, "project": "alpha"}),
+            json!({"name": "almanac.oauth", "secret": SECRET, "project": "alpha"}),
         )
         .unwrap_err();
     assert!(refused.contains("the connection almanac"), "{refused}");
-
     let listed = user.call("vault.list", json!({})).unwrap();
-    let project_of = |name: &str| {
-        listed["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["name"] == name)
-            .map(|entry| entry["project"].clone())
-            .unwrap()
-    };
-    assert_eq!(project_of("jira-time"), "alpha", "{listed}");
-    assert_eq!(project_of("almanac-token"), Value::Null, "{listed}");
+    assert_eq!(listed["entries"][0]["project"], Value::Null, "{listed}");
 }
 
 #[test]
@@ -713,4 +661,81 @@ fn a_binding_to_an_impossible_connection_name_is_refused() {
     )
     .unwrap();
     assert_eq!(listed_names(&user), ["token"]);
+}
+
+#[test]
+fn the_cli_edits_an_entry_without_its_secret() {
+    let user = User::new();
+    set_jira(&user);
+
+    // Nothing is given on the standard input: no secret is read, and the one kept stays.
+    let output = user.run_with_input(
+        &[
+            "vault",
+            "edit",
+            "jira",
+            "--url",
+            "https://tracker.example.org",
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("jira"), "{stdout}");
+    let listed = user.call("vault.list", json!({})).unwrap();
+    assert_eq!(listed["entries"][0]["url"], "https://tracker.example.org");
+    // What the flags did not name is kept as it was.
+    assert_eq!(listed["entries"][0]["description"], "Logs time on Jira");
+    assert_eq!(listed["entries"][0]["username"], "dev@example.com");
+
+    // An entry that does not exist cannot be edited into being: it has no secret.
+    let missing = user.run_with_input(
+        &["vault", "edit", "nowhere", "--url", "https://a.example.com"],
+        "",
+    );
+    assert!(!missing.status.success(), "{missing:?}");
+    assert_eq!(listed_names(&user), ["jira"]);
+}
+
+#[test]
+fn the_cli_edit_keeps_every_url_of_an_entry() {
+    let user = User::new();
+    let urls = json!([
+        "https://dev.example.com/login",
+        "https://staging.example.com/login"
+    ]);
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "url": urls}),
+    )
+    .unwrap();
+    // A flag on another field leaves every URL as it was.
+    let output = user.run_with_input(
+        &["vault", "edit", "sso", "--description", "The test account"],
+        "",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let listed = user.call("vault.list", json!({})).unwrap();
+    assert_eq!(listed["entries"][0]["urls"], urls, "{listed}");
+    assert_eq!(listed["entries"][0]["description"], "The test account");
+}
+
+#[test]
+fn the_cli_gives_an_entry_back_to_every_project() {
+    let user = User::new();
+    project(&user, "app");
+    set_jira(&user);
+    let bound = user.run_with_input(&["vault", "edit", "jira", "--project", "app"], "");
+    assert!(bound.status.success(), "{bound:?}");
+    assert_eq!(
+        user.call("vault.list", json!({})).unwrap()["entries"][0]["project"],
+        "app"
+    );
+
+    // An empty project is every project's: the entry is given back, not refused.
+    let given_back = user.run_with_input(&["vault", "edit", "jira", "--project", ""], "");
+    assert!(given_back.status.success(), "{given_back:?}");
+    let listed = user.call("vault.list", json!({})).unwrap();
+    assert!(listed["entries"][0]["project"].is_null(), "{listed}");
+    assert_eq!(listed["entries"][0]["description"], "Logs time on Jira");
 }

@@ -1,0 +1,31 @@
+---
+/** What comes after this release, as Flottille's milestones plan it: two cells, no dates. */
+import CellGrid from './ui/CellGrid.astro';
+import Label from './ui/Label.astro';
+import SectionHeader from './ui/SectionHeader.astro';
+import Section from './ui/Section.astro';
+import { content, type Locale } from '@/data/content';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = content[locale].next;
+---
+
+<Section id="next">
+  <SectionHeader eyebrow={copy.eyebrow} title={copy.title} lead={copy.lead} align="center" />
+
+  <CellGrid as="ol" class="mx-auto mt-14 max-w-4xl md:grid-cols-2">
+    {
+      copy.items.map((item) => (
+        <li class="flex flex-col gap-2.5 bg-surface p-7" data-reveal>
+          <Label>{item.label}</Label>
+          <h3 class="text-body font-semibold tracking-tight">{item.title}</h3>
+          <p class="text-ui leading-relaxed text-muted-foreground">{item.body}</p>
+        </li>
+      ))
+    }
+  </CellGrid>
+</Section>

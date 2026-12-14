@@ -1,0 +1,200 @@
+---
+/**
+ * The product demo: real screenshots of Flottille's window, taken in a headless
+ * compositor on an invented world, shown one chapter at a time. It advances on
+ * its own while it is in sight, stops for good once the reader picks a chapter,
+ * and never moves under reduced motion.
+ *
+ * The chapters are tabs (arrow keys move between them); the screenshot is their
+ * panel. The caption is only announced once the reader drives the demo, so the
+ * auto-advance never talks over the page.
+ *
+ * `lazy` makes its first picture lazy too: where the demo may be hidden (it is the film's
+ * fallback), a hidden lazy picture is never fetched.
+ */
+import { ChevronLeft, ChevronRight } from '@lucide/astro';
+import Icon from './ui/Icon.astro';
+import IconButton from './ui/IconButton.astro';
+import WindowFrame from './ui/WindowFrame.astro';
+import { content, type Locale } from '@/data/content';
+import { demoShots } from '@/data/shots';
+
+interface Props {
+  locale: Locale;
+  lazy?: boolean;
+}
+
+const { locale, lazy = false } = Astro.props;
+const copy = content[locale].demo;
+const chapters = demoShots.map((shot) => ({ ...shot, ...copy.chapters[shot.key] }));
+const first = chapters[0];
+const id = (index: number) => `demo-tab-${index}`;
+---
+
+<div class="flex flex-col gap-5" data-demo>
+  <WindowFrame class="relative">
+    <div
+      class="relative overflow-hidden rounded-xl"
+      style={first && `aspect-ratio: ${first.width} / ${first.height}`}
+      role="tabpanel"
+      id="demo-panel"
+      aria-labelledby={id(0)}
+    >
+      {
+        chapters.map((chapter, index) => (
+          <img
+            src={chapter.src}
+            alt={chapter.caption}
+            width={chapter.width}
+            height={chapter.height}
+            loading={index === 0 && !lazy ? 'eager' : 'lazy'}
+            fetchpriority={index === 0 && !lazy ? 'high' : undefined}
+            decoding="async"
+            data-shot
+            data-active={index === 0 ? '' : undefined}
+            aria-hidden={index === 0 ? undefined : 'true'}
+            class="pointer-events-none absolute inset-0 size-full translate-y-1.5 object-cover object-top opacity-0 transition-[opacity,translate] duration-(--motion-panel) ease-out-cubic data-active:pointer-events-auto data-active:translate-y-0 data-active:opacity-100"
+          />
+        ))
+      }
+    </div>
+  </WindowFrame>
+
+  <div class="flex flex-col items-center gap-4">
+    <p
+      class="min-h-12 max-w-2xl text-center text-body leading-relaxed text-pretty text-muted-foreground"
+      data-caption
+      aria-live="off"
+    >
+      {first?.caption}
+    </p>
+
+    <div class="flex w-full items-center justify-center gap-2">
+      <IconButton label={copy.previous} shape="round" class="shrink-0" data-step="-1">
+        <Icon icon={ChevronLeft} strokeWidth={1.8} />
+      </IconButton>
+
+      <ol class="relative flex min-w-0 gap-2 overflow-x-auto px-1 py-1 [scrollbar-width:none]" role="tablist" aria-label={copy.label}>
+        {
+          chapters.map((chapter, index) => (
+            <li role="presentation">
+              <button
+                type="button"
+                role="tab"
+                id={id(index)}
+                aria-controls="demo-panel"
+                aria-selected={index === 0 ? 'true' : 'false'}
+                tabindex={index === 0 ? 0 : -1}
+                data-chapter
+                class="group relative flex h-9 shrink-0 items-center gap-2 overflow-hidden rounded-full border border-border px-3.5 text-compact whitespace-nowrap text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground aria-selected:border-border-strong aria-selected:bg-surface aria-selected:text-foreground"
+              >
+                <span class="font-mono text-2xs text-faint">{index + 1}</span>
+                {chapter.title}
+                <span
+                  class="absolute bottom-0 left-0 h-0.5 w-full origin-left scale-x-0 bg-primary/50"
+                  data-progress
+                  aria-hidden="true"
+                />
+              </button>
+            </li>
+          ))
+        }
+      </ol>
+
+      <IconButton label={copy.next} shape="round" class="shrink-0" data-step="1">
+        <Icon icon={ChevronRight} strokeWidth={1.8} />
+      </IconButton>
+    </div>
+
+    <p class="max-w-2xl text-center font-mono text-2xs leading-relaxed text-faint">{copy.note}</p>
+  </div>
+</div>
+
+<script>
+  /** How long a chapter stays before the next, while the demo runs on its own. */
+  const DWELL = 7000;
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-demo]')) {
+    const images = [...root.querySelectorAll<HTMLImageElement>('[data-shot]')];
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-chapter]')];
+    const panel = root.querySelector<HTMLElement>('[role="tabpanel"]');
+    const caption = root.querySelector<HTMLElement>('[data-caption]');
+    const list = root.querySelector<HTMLElement>('[role="tablist"]');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let current = 0;
+    let auto = !reduced;
+    let timer: number | undefined;
+    let visible = false;
+
+    const show = (index: number) => {
+      current = (index + images.length) % images.length;
+      images.forEach((image, i) => {
+        const on = i === current;
+        image.toggleAttribute('data-active', on);
+        if (on) image.removeAttribute('aria-hidden');
+        else image.setAttribute('aria-hidden', 'true');
+      });
+      tabs.forEach((tab, i) => {
+        const on = i === current;
+        tab.setAttribute('aria-selected', String(on));
+        tab.tabIndex = on ? 0 : -1;
+        const bar = tab.querySelector<HTMLElement>('[data-progress]');
+        if (!bar) return;
+        bar.getAnimations().forEach((animation) => animation.cancel());
+        if (auto && visible && on) {
+          bar.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], {
+            duration: DWELL,
+            easing: 'linear',
+          });
+        }
+      });
+      const tab = tabs[current];
+      if (panel && tab) panel.setAttribute('aria-labelledby', tab.id);
+      // Scroll the chapter strip only: scrollIntoView would move the page too.
+      if (list && tab && list.scrollWidth > list.clientWidth) {
+        list.scrollTo({ left: tab.offsetLeft - (list.clientWidth - tab.clientWidth) / 2, behavior: 'smooth' });
+      }
+      if (caption) caption.textContent = images[current]?.alt ?? '';
+      schedule();
+    };
+
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (auto && visible) timer = window.setTimeout(() => show(current + 1), DWELL);
+    };
+
+    // The reader takes over: the demo stops for good and its caption is announced.
+    const takeOver = (index: number) => {
+      auto = false;
+      window.clearTimeout(timer);
+      caption?.setAttribute('aria-live', 'polite');
+      show(index);
+    };
+
+    tabs.forEach((tab, i) => tab.addEventListener('click', () => takeOver(i)));
+    list?.addEventListener('keydown', (event) => {
+      const moves: Record<string, number> = {
+        ArrowLeft: current - 1,
+        ArrowRight: current + 1,
+        Home: 0,
+        End: tabs.length - 1,
+      };
+      const target = moves[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      takeOver(target);
+      tabs[current]?.focus();
+    });
+    for (const button of root.querySelectorAll<HTMLButtonElement>('[data-step]')) {
+      button.addEventListener('click', () => takeOver(current + Number(button.dataset.step)));
+    }
+
+    new IntersectionObserver(
+      ([entry]) => {
+        visible = entry?.isIntersecting ?? false;
+        show(current);
+      },
+      { threshold: 0.4 },
+    ).observe(root);
+  }
+</script>

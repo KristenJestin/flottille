@@ -70,7 +70,7 @@ pub struct Where<'a> {
 /// fails, or of a commit whose message cannot be known before it is made. Nothing when the
 /// project declares none.
 pub async fn commits(at: &Where<'_>, words: &[String]) -> Result<(), String> {
-    let gits = gate::gits(words);
+    let gits = gate::gits(at.place, at.folder, words);
     if gits.is_empty() {
         return Ok(());
     }
@@ -85,11 +85,12 @@ pub async fn commits(at: &Where<'_>, words: &[String]) -> Result<(), String> {
             Checked::Commit.nothing()
         )
     };
-    let env =
-        crate::runs::environment(at.daemon, at.place, at.repository, false).map_err(unknown)?;
+    let env = crate::runs::environment(at.daemon, at.place, at.repository).map_err(unknown)?;
     for git in gits {
-        let git = unaliased(git, at.folder, &env).await.map_err(unknown)?;
-        if let Some(message) = message_of(&git, at.folder).map_err(unknown)? {
+        let words = unaliased(git.words, &git.folder, &env)
+            .await
+            .map_err(unknown)?;
+        if let Some(message) = message_of(&words, &git.folder).map_err(unknown)? {
             run_all(at, &checks, Checked::Commit, &message).await?;
         }
     }
@@ -102,8 +103,13 @@ const ALIASES_MAX: usize = 10;
 /// A git command's words with the user's alias of its command expanded, as git expands it: an
 /// alias of `ci` to `commit` makes `git ci -m x` a commit. A command git has, built in or a
 /// `git-<command>` it finds, is never an alias; one that is neither is refused, since git may
-/// run another in its place (`help.autocorrect`), which would commit unread.
-async fn unaliased(mut git: Vec<String>, folder: &Path, env: &Env) -> Result<Vec<String>, String> {
+/// run another in its place (`help.autocorrect`), which would commit unread. `folder` is where
+/// it runs, its `-C` taken (`gate::gits`).
+pub(crate) async fn unaliased(
+    mut git: Vec<String>,
+    folder: &Path,
+    env: &Env,
+) -> Result<Vec<String>, String> {
     for _ in 0..ALIASES_MAX {
         let args = &git[1..];
         let (at, globals) = gate::git_globals(args);
@@ -113,13 +119,11 @@ async fn unaliased(mut git: Vec<String>, folder: &Path, env: &Env) -> Result<Vec
         if ["commit", "merge", "commit-tree", "revert"].contains(&command.as_str()) {
             return Ok(git);
         }
-        // Where git would look for it: the line's folder and its own aliases.
-        let mut dir = folder.to_path_buf();
+        // Where git would look for it: its folder and its own aliases.
         let mut asked: Vec<String> = Vec::new();
         for (option, value) in globals {
             let alias = value.is_some_and(|v| v.to_ascii_lowercase().starts_with("alias."));
             match (option, value) {
-                ("-C", Some(value)) => dir = dir.join(value),
                 ("-c", Some(value)) if alias => asked.extend(["-c".into(), value.into()]),
                 ("--config-env", _) if alias => {
                     return Err(format!(
@@ -132,12 +136,12 @@ async fn unaliased(mut git: Vec<String>, folder: &Path, env: &Env) -> Result<Vec
         }
         asked.extend(["config".into(), "--get".into(), format!("alias.{command}")]);
         let unread = |why: String| format!("the alias git {command} could not be read ({why})");
-        let found = crate::git::run(&dir, &asked, crate::git::Class::Read)
+        let found = crate::git::run(folder, &asked, crate::git::Class::Read)
             .await
             .map_err(unread)?;
         // Where the run looks for a `git-<command>`: the `PATH` of its environment.
         let listed = ["git", "--list-cmds=builtins,main,others"];
-        let commands = crate::git::run_in(&dir, &listed, env, None)
+        let commands = crate::git::run_in(folder, &listed, env, None)
             .await
             .map_err(unread)?;
         if !commands.success {
@@ -172,14 +176,20 @@ async fn unaliased(mut git: Vec<String>, folder: &Path, env: &Env) -> Result<Vec
 }
 
 /// The environment of a run.
-type Env = BTreeMap<OsString, OsString>;
+pub(crate) type Env = BTreeMap<OsString, OsString>;
 
 /// What a push is checked against before it goes, as the project's file says it now: its message
 /// checks, run on each commit it sends, and its branch format, which each branch it makes on a
 /// remote must match (`docs/projects.md`). Git's dry run is read once for both. The refusal of the
 /// first that fails, naming it, or of a push that cannot be read; nothing when the project
-/// declares neither.
-pub async fn push(at: &Where<'_>, words: &[String], env: &Env) -> Result<(), String> {
+/// declares neither. `env` is the push's own (`runs::lifted`): its dry run runs where the push
+/// does, outside the sandbox where `outside`, and signs in the same way.
+pub async fn push(
+    at: &Where<'_>,
+    words: &[String],
+    env: &Env,
+    outside: bool,
+) -> Result<(), String> {
     let nothing = Checked::Pushed.nothing();
     let project = crate::projects::load_project(at.daemon, &at.place.project).map_err(|failure| {
         format!(
@@ -212,20 +222,46 @@ pub async fn push(at: &Where<'_>, words: &[String], env: &Env) -> Result<(), Str
     // Read before any dry run: an option given `--dry-run` as its value would make it the push.
     let said = read(&rest[..end], &PUSH)
         .map_err(|why| unknown(format!("its options cannot be read: {why}")))?;
+    // The settings that may make it recurse are read in the sandbox, from the repository itself:
+    // the folder a push outside it runs from (`push_folder`) is out of a confined command's reach.
+    let read_env: Env = env
+        .iter()
+        .filter(|(name, _)| !(outside && (*name == "GIT_DIR" || *name == "GIT_OBJECT_DIRECTORY")))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
     if !checks.is_empty() {
-        recursion(git, said.submodules, at.folder, env)
+        recursion(git, said.submodules, at.folder, &read_env)
             .await
             .map_err(unknown)?;
     }
-    let tried = dry_run(git, rest, end, at.folder, env)
+    // What it sends, and what its remote has, are read where the push runs: outside the sandbox,
+    // from its folder, which none of the repository's settings (a proxy, a rewritten URL) nor
+    // its grafts reach; a replacement or a lazy fetch of either, never.
+    let mut sends_env = match outside {
+        true => env.clone(),
+        false => read_env,
+    };
+    sends_env.insert("GIT_NO_REPLACE_OBJECTS".into(), "1".into());
+    sends_env.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
+    let sends = Reads {
+        folder: at.folder,
+        env: &sends_env,
+        outside,
+    };
+    let tried = dry_run(git, rest, end, at.folder, env, outside)
         .await
         .map_err(unknown)?;
+    if outside {
+        let mut words = said.words.clone();
+        words.extend(rest.iter().skip(end + 1).cloned());
+        asked_for(&said.rewrites, &words, &tried)?;
+    }
     format_kept(at, &project, &tried)?;
     if checks.is_empty() {
         return Ok(());
     }
-    for sha in sent(git, &tried, at.folder, env).await.map_err(unknown)? {
-        let object = read_git(git, &["cat-file", "commit", &sha], at.folder, env, None)
+    for sha in sent(git, &tried, &sends).await.map_err(unknown)? {
+        let object = read_git(git, &["cat-file", "commit", &sha], &sends, None)
             .await
             .map_err(unknown)?;
         let message = object.split_once("\n\n").map_or("", |(_, message)| message);
@@ -272,6 +308,38 @@ async fn recursion(
     }
 }
 
+/// Refuses a push whose options cannot be read as git reads them: an option given a word the
+/// daemon adds as its value (`--repo` before `--dry-run`) would change what that word does.
+pub fn push_options(words: &[String]) -> Result<(), String> {
+    let at_push = gate::git_globals(&words[1..]).0 + 1;
+    let rest = &words[at_push + 1..];
+    let end = rest
+        .iter()
+        .position(|word| word == "--" || word == "--end-of-options")
+        .unwrap_or(rest.len());
+    read(&rest[..end], &PUSH).map(|_| ()).map_err(|why| {
+        format!(
+            "refused: the push's options cannot be read ({why}); {}",
+            Checked::Pushed.nothing()
+        )
+    })
+}
+
+/// The repository the words of a push after `push` name (the first that is no option), if they
+/// name one; why they cannot be read, when they cannot.
+pub(crate) fn pushed_to(rest: &[String]) -> Result<Option<String>, String> {
+    let end = rest
+        .iter()
+        .position(|word| word == "--" || word == "--end-of-options")
+        .unwrap_or(rest.len());
+    let said = read(&rest[..end], &PUSH)?;
+    Ok(said
+        .words
+        .into_iter()
+        .chain(rest.iter().skip(end + 1).cloned())
+        .next())
+}
+
 /// A ref a push sends, as git's dry run says it: its flag (`*` a new one), its source and its
 /// destination.
 type Pushed = (String, String, String);
@@ -284,13 +352,27 @@ async fn dry_run(
     end: usize,
     folder: &Path,
     env: &Env,
+    outside: bool,
 ) -> Result<Vec<(String, Vec<Pushed>)>, String> {
     let mut dry: Vec<String> = git.to_vec();
     dry.push("push".into());
     dry.extend_from_slice(&rest[..end]);
-    dry.extend(["--dry-run", "--porcelain", "--no-quiet"].map(String::from));
+    // No submodule's own push either: the push itself makes none (`runs::unrecursed`).
+    dry.extend(
+        [
+            "--dry-run",
+            "--porcelain",
+            "--no-quiet",
+            "--no-recurse-submodules",
+        ]
+        .map(String::from),
+    );
     dry.extend_from_slice(&rest[end..]);
-    let tried = crate::git::run_in(folder, &dry, env, None).await?;
+    // Where the push runs: outside the sandbox, it signs in to the remote the same way.
+    let tried = match outside {
+        true => crate::git::run_outside(folder, &dry, env, None).await?,
+        false => crate::git::run_in(folder, &dry, env, None).await?,
+    };
     let mut remotes: Vec<(String, Vec<Pushed>)> = Vec::new();
     for line in tried.stdout.lines() {
         if let Some(url) = line.strip_prefix("To ") {
@@ -315,6 +397,46 @@ async fn dry_run(
         ));
     }
     Ok(remotes)
+}
+
+/// Refuses a push that would force or delete a ref of a remote (git's dry run, `tried`) its line
+/// does not ask to: an option that does (`rewrites`), a refspec `+…` or `:…` among its `words`.
+/// What the push sends where its line names nothing is settings' to say, and a push the gate let
+/// through runs outside the sandbox, with the user's sign-in: the gate judged the line, not them.
+fn asked_for(
+    rewrites: &[&str],
+    words: &[String],
+    tried: &[(String, Vec<Pushed>)],
+) -> Result<(), String> {
+    let forces = rewrites
+        .iter()
+        .any(|option| ["force", "force-with-lease", "mirror"].contains(option))
+        || words.iter().any(|word| word.starts_with('+'));
+    let deletes = rewrites
+        .iter()
+        .any(|option| ["delete", "prune", "mirror"].contains(option))
+        || words
+            .iter()
+            .any(|word| word.starts_with(':') || word.starts_with("+:"));
+    for (url, refs) in tried {
+        for (flag, _, destination) in refs {
+            let (what, asked, how) = match flag.as_str() {
+                "+" => ("a forced update", forces, "a +refspec or --force"),
+                "-" => ("the deletion", deletes, "a :refspec, --delete or --prune"),
+                _ => continue,
+            };
+            if !asked {
+                return Err(format!(
+                    "refused: git's dry run of the push shows {what} of {destination} on {url}, \
+                     which its line does not ask for ({how}): settings chose it (a \
+                     remote.<name>.push), and the gate judged the line alone; name the refs on \
+                     the line, and ask for it there if you mean it; {}",
+                    Checked::Pushed.nothing()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a push that makes a branch outside the project's branch format on a remote, naming the
@@ -374,8 +496,7 @@ fn format_kept(
 async fn sent(
     git: &[String],
     tried: &[(String, Vec<Pushed>)],
-    folder: &Path,
-    env: &Env,
+    reads: &Reads<'_>,
 ) -> Result<Vec<String>, String> {
     let mut commits: Vec<String> = Vec::new();
     for (url, refs) in tried {
@@ -395,7 +516,7 @@ async fn sent(
         }
         let mut input = String::new();
         for source in sources {
-            let sha = read_git(git, &["rev-parse", "--verify", source], folder, env, None).await?;
+            let sha = read_git(git, &["rev-parse", "--verify", source], reads, None).await?;
             input.push_str(sha.trim());
             input.push('\n');
         }
@@ -404,8 +525,7 @@ async fn sent(
         let read = read_git(
             git,
             &["ls-remote", "--get-url", "--end-of-options", url],
-            folder,
-            env,
+            reads,
             None,
         )
         .await?;
@@ -416,14 +536,7 @@ async fn sent(
                  has cannot be known: push without the rewrite"
             ));
         }
-        let had = read_git(
-            git,
-            &["ls-remote", "--end-of-options", url],
-            folder,
-            env,
-            None,
-        )
-        .await?;
+        let had = read_git(git, &["ls-remote", "--end-of-options", url], reads, None).await?;
         for listed in had.lines() {
             input.push_str(listed.split('\t').next().unwrap_or_default());
             input.push('\n');
@@ -431,8 +544,7 @@ async fn sent(
         let listed = read_git(
             git,
             &["rev-list", "--reverse", "--ignore-missing", "--stdin"],
-            folder,
-            env,
+            reads,
             Some(input.into_bytes()),
         )
         .await?;
@@ -471,18 +583,28 @@ async fn setting(
     }
 }
 
+/// Where the git reads of a push are made: from `folder`, with `env`, outside the sandbox where
+/// the push runs outside it.
+struct Reads<'a> {
+    folder: &'a Path,
+    env: &'a Env,
+    outside: bool,
+}
+
 /// A git command of `git`'s (`git` and the line's global options): its output, or what git
 /// said when it failed.
 async fn read_git(
     git: &[String],
     command: &[&str],
-    folder: &Path,
-    env: &Env,
+    reads: &Reads<'_>,
     input: Option<Vec<u8>>,
 ) -> Result<String, String> {
     let mut words = git.to_vec();
     words.extend(command.iter().map(|word| word.to_string()));
-    let output = crate::git::run_in(folder, &words, env, input).await?;
+    let output = match reads.outside {
+        true => crate::git::run_outside(reads.folder, &words, reads.env, input).await?,
+        false => crate::git::run_in(reads.folder, &words, reads.env, input).await?,
+    };
     match output.success {
         true => Ok(output.stdout),
         false => Err(format!(
@@ -536,10 +658,10 @@ async fn run_all(
 
 /// The file a check reads the message in, in the daemon's own state folder, removed once the
 /// checks ran.
-struct MessageFile(PathBuf);
+pub(crate) struct MessageFile(pub PathBuf);
 
 impl MessageFile {
-    fn write(daemon: &Daemon, message: &str) -> Result<MessageFile, String> {
+    pub(crate) fn write(daemon: &Daemon, message: &str) -> Result<MessageFile, String> {
         let folder = daemon.paths.state.join("messages");
         flottille_core::paths::ensure_private_dir(&folder).map_err(|e| e.to_string())?;
         let path = folder.join(new_id().map_err(|e| e.to_string())?);
@@ -572,23 +694,70 @@ impl Drop for Group {
 /// One check: split without a shell, `{message}` filled with the file, run in the place's run
 /// environment, bounded in time.
 async fn run_one(at: &Where<'_>, line: &str, file: &Path, checked: Checked) -> Result<(), String> {
+    let check = Check {
+        named: "the message check",
+        of: String::new(),
+        what: checked.what(),
+        nothing: checked.nothing(),
+        again: "change it and try again",
+        fill: Some((MESSAGE, file)),
+        limit: TIME_LIMIT,
+    };
+    run_check(at, line, &check).await
+}
+
+/// What a check is, for its refusal's words, and the file it is given.
+pub(crate) struct Check<'a> {
+    /// Its kind: `the message check`.
+    pub named: &'a str,
+    /// Said after its line: ` of the repository api`; empty for none.
+    pub of: String,
+    /// What it refuses: `the commit message`.
+    pub what: &'a str,
+    /// What was not done: `nothing was committed`.
+    pub nothing: &'a str,
+    /// What to do then: `change it and try again`.
+    pub again: &'a str,
+    /// The word that stands for the file in its line, and the file.
+    pub fill: Option<(&'a str, &'a Path)>,
+    /// What it may take before it is stopped, and counted as not run.
+    pub limit: Duration,
+}
+
+/// One check: split without a shell, its file filled in, run in the place's run environment in
+/// `at`'s folder, bounded in time. A program named by a relative path (`./scripts/check.sh`) is
+/// the folder's.
+pub(crate) async fn run_check(at: &Where<'_>, line: &str, check: &Check<'_>) -> Result<(), String> {
+    let Check {
+        named,
+        of,
+        what,
+        nothing,
+        again,
+        fill,
+        limit,
+    } = check;
     let shown = crate::mcp::masked(line, at.place);
     let not_run = |why: String| {
         format!(
-            "refused: the message check `{shown}` could not run ({why}); a check that does not \
-             run never succeeds: {}",
-            checked.nothing()
+            "refused: {named} `{shown}`{of} could not run ({why}); a check that does not run \
+             never succeeds: {nothing}"
         )
     };
-    let file = file.to_string_lossy();
     let words: Vec<String> = split_line(line)
         .map_err(not_run)?
         .iter()
-        .map(|word| word.replace(MESSAGE, &file))
+        .map(|word| match fill {
+            Some((stands, file)) => word.replace(stands, &file.to_string_lossy()),
+            None => word.clone(),
+        })
         .collect();
-    let env =
-        crate::runs::environment(at.daemon, at.place, at.repository, false).map_err(not_run)?;
-    let mut command = tokio::process::Command::new(&words[0]);
+    let env = crate::runs::environment(at.daemon, at.place, at.repository).map_err(not_run)?;
+    let program = match words[0].contains('/') {
+        true => at.folder.join(&words[0]),
+        false => PathBuf::from(&words[0]),
+    };
+    let mut command = tokio::process::Command::new(&program);
     command
         .args(&words[1..])
         .env_clear()
@@ -599,18 +768,18 @@ async fn run_one(at: &Where<'_>, line: &str, file: &Path, checked: Checked) -> R
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    let child = crate::children::spawn(&mut command)
+    let child = crate::children::spawn(crate::landlock::confined(&mut command))
         .map_err(|e| not_run(format!("cannot run {}: {e}", words[0])))?;
     // Its whole group goes once it ended, was stopped at its limit, or its call was dropped:
     // `kill_on_drop` alone stops only its first process.
     let _group = Group(child.id());
-    let output = match tokio::time::timeout(TIME_LIMIT, child.wait_with_output()).await {
+    let output = match tokio::time::timeout(*limit, child.wait_with_output()).await {
         Ok(Ok(output)) => output,
         Ok(Err(e)) => return Err(not_run(e.to_string())),
         Err(_) => {
             return Err(not_run(format!(
                 "it took longer than {} s and was stopped",
-                TIME_LIMIT.as_secs()
+                limit.as_secs()
             )));
         }
     };
@@ -629,10 +798,8 @@ async fn run_one(at: &Where<'_>, line: &str, file: &Path, checked: Checked) -> R
     said.push_str(&String::from_utf8_lossy(&output.stderr));
     let said = secrets::mask_also(&ansi::strip(&said), &env, &at.place.secret_values());
     Err(format!(
-        "refused: the message check `{shown}` refused {} ({ended}); {}: change it and try \
-         again. Its output:\n{}",
-        checked.what(),
-        checked.nothing(),
+        "refused: {named} `{shown}`{of} refused {what} ({ended}); {nothing}: {again}. Its \
+         output:\n{}",
         end_of(said.trim())
     ))
 }
@@ -658,33 +825,34 @@ fn end_of(text: &str) -> String {
     )
 }
 
-/// What a git command (its words from `git` on) run in `folder` commits as its message: `None`
-/// when it makes no commit, or why the message cannot be known before the commit, with what to
-/// do instead: an editor writes it, git takes it from another commit or writes it itself.
+/// What a git command (its words from `git` on) working in `folder` (its `-C` taken,
+/// `gate::gits`) commits as its message: `None` when it makes no commit, or why the message
+/// cannot be known before the commit, with what to do instead: an editor writes it, git takes it
+/// from another commit or writes it itself.
 pub fn message_of(git: &[String], folder: &Path) -> Result<Option<String>, String> {
     let args = &git[1..];
-    let (at, globals) = gate::git_globals(args);
-    let mut folder = folder.to_path_buf();
-    for (option, value) in globals {
-        if let ("-C", Some(value)) = (option, value) {
-            folder = folder.join(value);
-        }
-    }
+    let at = gate::git_globals(args).0;
     let Some(command) = args.get(at) else {
         return Ok(None);
     };
     let rest = &args[at + 1..];
     match command.as_str() {
-        "commit" => commit(read(rest, &COMMIT)?, &folder)
-            .map(Some)
-            .map_err(|why| format!("{why}: give the message with -m or -F")),
-        "merge" => merge(read(rest, &MERGE)?, &folder).map_err(|why| {
+        "commit" => {
+            let said = read(rest, &COMMIT)?;
+            if let Some(why) = said.elsewhere {
+                return Err(why.into());
+            }
+            commit(said, folder)
+                .map(Some)
+                .map_err(|why| format!("{why}: give the message with -m or -F"))
+        }
+        "merge" => merge(read(rest, &MERGE)?, folder).map_err(|why| {
             format!(
                 "{why}: give the message with -m or -F, or merge with --no-commit and commit with \
                  git commit -m"
             )
         }),
-        "commit-tree" => joined(read(rest, &COMMIT_TREE)?, &folder)
+        "commit-tree" => joined(read(rest, &COMMIT_TREE)?, folder)
             .and_then(|message| {
                 message.ok_or_else(|| "it reads its message from its standard input".to_owned())
             })
@@ -695,6 +863,33 @@ pub fn message_of(git: &[String], folder: &Path) -> Result<Option<String>, Strin
         "revert" => revert(&read(rest, &REVERT)?),
         _ => Ok(None),
     }
+}
+
+/// A `git commit` as the commit checks of its repository read it (`commit_checks`).
+pub(crate) struct Commit {
+    /// It says to skip the hooks (`--no-verify`, `-n`).
+    pub no_verify: bool,
+    /// Its message, or why it cannot be known before the commit, with what to do instead.
+    pub message: Result<String, String>,
+}
+
+/// What a git command (its words from `git` on) working in `folder` (its `-C` taken,
+/// `gate::gits`) is as a `git commit`: none when it is another command, an error when its options
+/// cannot be read as git reads them.
+pub(crate) fn commit_of(git: &[String], folder: &Path) -> Result<Option<Commit>, String> {
+    let args = &git[1..];
+    let at = gate::git_globals(args).0;
+    if args.get(at).map(String::as_str) != Some("commit") {
+        return Ok(None);
+    }
+    let said = read(&args[at + 1..], &COMMIT)?;
+    let no_verify = said.no_verify;
+    let message = match said.elsewhere {
+        Some(why) => Err(why.to_owned()),
+        None => commit(said, folder),
+    }
+    .map_err(|why| format!("{why}: give the message with -m or -F"));
+    Ok(Some(Commit { no_verify, message }))
 }
 
 /// `git commit`: its `-m`, as git joins them, or its last `-F` file.
@@ -788,6 +983,14 @@ struct Said {
     switches: Vec<&'static str>,
     /// The last `--recurse-submodules` of a push (empty for `--no-recurse-submodules`).
     submodules: Option<String>,
+    /// A commit says to skip its hooks (`--no-verify`, `-n`), the last of them said.
+    no_verify: bool,
+    /// Why the message comes from elsewhere than the line, the first said.
+    elsewhere: Option<&'static str>,
+    /// The options of a push on that force or delete a remote's refs (`force`, `delete`…).
+    rewrites: Vec<&'static str>,
+    /// The words that are no option, in their order (a push's remote and refspecs).
+    words: Vec<String>,
 }
 
 enum Part {
@@ -816,6 +1019,10 @@ enum Opt {
     Switch(&'static str),
     /// Says which submodules a push sends too: whether it takes a value.
     Submodules(bool),
+    /// Says whether a commit runs its hooks (`--verify`, `--no-verify`).
+    Verify(bool),
+    /// Turns on or off a push's option that forces or deletes a remote's refs: its name.
+    Rewrite(&'static str, bool),
     Flag,
 }
 
@@ -854,10 +1061,13 @@ const COMMIT: Options = Options {
             "squash",
             Opt::Elsewhere("git writes the message of a squash commit"),
         ),
+        ("verify", Opt::Verify(true)),
+        ("no-verify", Opt::Verify(false)),
     ],
     letters: &[
         ('m', Opt::Message),
         ('F', Opt::File),
+        ('n', Opt::Verify(false)),
         ('C', OTHER_COMMIT),
         ('c', OTHER_COMMIT),
         ('t', Opt::Valued),
@@ -946,8 +1156,25 @@ const PUSH: Options = Options {
     matter: &[
         ("recurse-submodules", Opt::Submodules(true)),
         ("no-recurse-submodules", Opt::Submodules(false)),
+        ("force", Opt::Rewrite("force", true)),
+        ("no-force", Opt::Rewrite("force", false)),
+        ("force-with-lease", Opt::Rewrite("force-with-lease", true)),
+        (
+            "no-force-with-lease",
+            Opt::Rewrite("force-with-lease", false),
+        ),
+        ("mirror", Opt::Rewrite("mirror", true)),
+        ("no-mirror", Opt::Rewrite("mirror", false)),
+        ("delete", Opt::Rewrite("delete", true)),
+        ("no-delete", Opt::Rewrite("delete", false)),
+        ("prune", Opt::Rewrite("prune", true)),
+        ("no-prune", Opt::Rewrite("prune", false)),
     ],
-    letters: &[('o', Opt::Valued)],
+    letters: &[
+        ('o', Opt::Valued),
+        ('f', Opt::Rewrite("force", true)),
+        ('d', Opt::Rewrite("delete", true)),
+    ],
 };
 
 /// The options of a command's words, read as git reads them, up to `--`.
@@ -970,6 +1197,8 @@ fn read(words: &[String], options: &Options) -> Result<Said, String> {
                 _ => value,
             };
             take(&mut said, opt, value.unwrap_or_default())?;
+        } else if !word.starts_with('-') || word == "-" {
+            said.words.push(word.to_owned());
         } else if let Some(cluster) = word.strip_prefix('-').filter(|c| !c.is_empty()) {
             for (index, letter) in cluster.char_indices() {
                 let opt = options
@@ -1003,9 +1232,18 @@ fn take(said: &mut Said, opt: Opt, value: &str) -> Result<(), String> {
         Opt::NoMessage => said.parts.retain(|p| !matches!(p, Part::Text(_))),
         Opt::NoFile => said.parts.retain(|p| !matches!(p, Part::File(_))),
         Opt::Edit(on) => said.edit = on,
-        Opt::Elsewhere(why) => return Err(why.into()),
+        Opt::Elsewhere(why) => {
+            said.elsewhere.get_or_insert(why);
+        }
+        Opt::Verify(on) => said.no_verify = !on,
         Opt::Switch(name) => said.switches.push(name),
         Opt::Submodules(_) => said.submodules = Some(value.to_owned()),
+        Opt::Rewrite(name, on) => {
+            said.rewrites.retain(|said| *said != name);
+            if on {
+                said.rewrites.push(name);
+            }
+        }
         Opt::Valued | Opt::Stuck | Opt::Flag => {}
     }
     Ok(())
@@ -1081,11 +1319,46 @@ mod tests {
         split_line(line).unwrap()
     }
 
+    #[test]
+    fn a_forced_deletion_the_line_asks_for_is_let_through() {
+        let tried = vec![(
+            "git@forge.invalid:acme/app.git".to_owned(),
+            vec![(
+                "-".to_owned(),
+                "(delete)".to_owned(),
+                "refs/heads/old".to_owned(),
+            )],
+        )];
+
+        let asked = asked_for(&[], &words("origin +:refs/heads/old"), &tried);
+
+        assert!(asked.is_ok(), "{asked:?}");
+        assert!(asked_for(&[], &words("origin +main"), &tried).is_err());
+    }
+
+    /// A place of one repository, in `root`.
+    fn place(root: &Path) -> Place {
+        Place {
+            project: "app".into(),
+            workspace: None,
+            root: root.to_owned(),
+            repositories: vec![(".".into(), root.to_owned())],
+            branch: String::new(),
+            variables: BTreeMap::new(),
+            home: None,
+        }
+    }
+
+    /// The git commands of a line run in `folder`.
+    fn gits(line: &str, folder: &Path) -> Vec<gate::Git> {
+        gate::gits(&place(folder), folder, &words(line))
+    }
+
     /// What the line's one git command commits as its message: `None` when it commits none.
     fn committed(line: &str) -> Result<Option<String>, String> {
-        let gits = gate::gits(&words(line));
+        let gits = gits(line, Path::new("/nowhere"));
         assert_eq!(gits.len(), 1, "{line}");
-        message_of(&gits[0], Path::new("/nowhere"))
+        message_of(&gits[0].words, &gits[0].folder)
     }
 
     fn message(line: &str) -> Result<String, String> {
@@ -1135,9 +1408,9 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("flottille-message-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("api")).unwrap();
         std::fs::write(folder.join("api/msg"), "fix: a\n").unwrap();
-        let gits = gate::gits(&words("git -C api commit -F msg"));
+        let gits = gits("git -C api commit -F msg", &folder);
         assert_eq!(
-            message_of(&gits[0], &folder),
+            message_of(&gits[0].words, &gits[0].folder),
             Ok(Some("fix: a\n".to_owned()))
         );
         std::fs::remove_dir_all(folder).unwrap();
@@ -1148,7 +1421,7 @@ mod tests {
         for line in ["git log -m", "git status", "git merge --ff-only -m x main"] {
             assert_eq!(committed(line), Ok(None), "{line}");
         }
-        assert!(gate::gits(&words("echo git commit")).is_empty());
+        assert!(gits("echo git commit", Path::new("/nowhere")).is_empty());
     }
 
     #[test]
@@ -1215,11 +1488,10 @@ mod tests {
         let fifo = folder.join("msg");
         let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-        let gits = gate::gits(&words("git commit -F msg"));
+        let gits = gits("git commit -F msg", &folder);
         // A FIFO with no writer would hold an open for reading forever.
         let (sender, answer) = std::sync::mpsc::channel();
-        let read = folder.clone();
-        std::thread::spawn(move || sender.send(message_of(&gits[0], &read)));
+        std::thread::spawn(move || sender.send(message_of(&gits[0].words, &gits[0].folder)));
         let refused = answer
             .recv_timeout(Duration::from_secs(5))
             .expect("the read of a FIFO returns")

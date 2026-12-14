@@ -1,0 +1,12 @@
+# The install scripts are read by `sh` and by people: plain text, shown in a
+# browser rather than downloaded, and cached five minutes only, so that a
+# change of channel reaches everyone soon.
+/install
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
+/install.sh
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
+/install/*
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300

@@ -1,6 +1,6 @@
 //! The scenarios of the daemon's skeleton, against the real binary, with temporary XDG folders.
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -451,6 +451,14 @@ fn start_time(pid: u32) -> u64 {
     rest.split_whitespace().nth(19).unwrap().parse().unwrap()
 }
 
+/// This machine's boot, as the daemon records it with each agent process.
+fn this_boot() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
 #[test]
 fn a_daemon_stopping_kills_only_the_processes_it_started_never_another_s_of_the_table() {
     let user = User::with_fake_agent();
@@ -467,7 +475,7 @@ fn a_daemon_stopping_kills_only_the_processes_it_started_never_another_s_of_the_
     // which the daemon under test must find in its table and leave alone.
     flottille_core::store::Store::open(&user.path("state/flottille/flottille.db"))
         .unwrap()
-        .add_process(other.id(), start_time(other.id()), &held)
+        .add_process(other.id(), start_time(other.id()), &held, &this_boot())
         .unwrap();
 
     user.run(&["daemon", "stop"]);
@@ -533,7 +541,7 @@ fn a_stuck_daemon_is_reported_by_its_watchdog() {
     // The lock, the line that took it, the thread that holds it, and since when.
     let held = line("watchdog: held: store at ");
     assert!(held.contains("src/daemon.rs:"), "{held}");
-    assert!(held.contains("by the thread main"), "{held}");
+    assert!(held.contains("by the thread flottille-daemon"), "{held}");
     assert!(held.contains(", for "), "{held}");
     line(&format!("`sudo eu-stack -p {pid}`"));
     // Once for the whole time it was stuck.
@@ -688,4 +696,21 @@ fn daemon_stop_waits_for_a_daemon_that_is_stopping() {
     );
     assert!(gone(pid));
     within(5, "its agent's process is gone", || gone(agent));
+}
+
+#[test]
+fn display_folders_are_cleaned_when_the_daemon_starts() {
+    // What a daemon that died left: the folders of the browsers it showed.
+    let user = User::new();
+    let stale = user.path("runtime/flottille/display/browser");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&stale)
+        .unwrap();
+    std::fs::write(stale.join("wayland-0"), "").unwrap();
+
+    user.status();
+
+    assert!(!user.path("runtime/flottille/display").exists());
 }

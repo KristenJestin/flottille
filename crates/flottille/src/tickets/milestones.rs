@@ -32,15 +32,17 @@ const ARGUMENTS: [(&str, &[&str]); 4] = [
 ];
 
 /// A milestone of the tracker's repository, as GitHub's API says it.
-struct Milestone {
-    number: u64,
-    title: String,
-    state: String,
+pub(super) struct Milestone {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
     /// The day it is due, when it has one.
-    due: Option<String>,
+    pub due: Option<String>,
+    /// The day it was closed, when it was.
+    pub closed_on: Option<String>,
     open: u64,
     closed: u64,
-    url: Option<String>,
+    pub url: Option<String>,
 }
 
 impl Milestone {
@@ -50,6 +52,10 @@ impl Milestone {
             title: value["title"].as_str()?.to_owned(),
             state: value["state"].as_str().unwrap_or("open").to_owned(),
             due: value["due_on"]
+                .as_str()
+                .and_then(|at| at.get(..10))
+                .map(str::to_owned),
+            closed_on: value["closed_at"]
                 .as_str()
                 .and_then(|at| at.get(..10))
                 .map(str::to_owned),
@@ -117,16 +123,6 @@ fn cannot_make(what: &str) -> String {
     )
 }
 
-/// The refusal of a fix version changed on a work item that exists.
-fn cannot_move() -> String {
-    format!(
-        "refused: acli's workitem edit takes no fix version (it has no flag for it, and its JSON \
-         takes no additionalAttributes): changing the fix version of an existing work item needs \
-         Jira's REST API, which Flottille does not call; the user changes it in Jira (the work \
-         item's Fix versions field, or {IN_JIRA}); nothing was written"
-    )
-}
-
 /// A text the agent gave, trimmed, none when it is blank.
 fn given<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args[key]
@@ -161,7 +157,6 @@ pub(super) fn unusable(project: &Project, action: &str, args: &Value) -> Option<
     if matches!(project.tracker, Some(ProjectTracker::Jira { .. })) {
         match action {
             "milestone_create" | "milestone_edit" => return Some(cannot_make(action)),
-            "edit" => return Some(cannot_move()),
             _ => {}
         }
     }
@@ -228,7 +223,7 @@ async fn forge_of(project: &Project) -> Result<Forge, String> {
 
 /// Every milestone of the repository of `state` (`open`, `closed` or `all`), page after page: `gh
 /// api` prints each page's list one after another.
-async fn read(forge: &Forge, state: &str) -> Result<Vec<Milestone>, String> {
+pub(super) async fn read(forge: &Forge, state: &str) -> Result<Vec<Milestone>, String> {
     forge::signed_in().await?;
     let path = format!(
         "repos/{}/milestones?state={state}&per_page=100",

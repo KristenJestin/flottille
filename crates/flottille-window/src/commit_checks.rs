@@ -1,0 +1,808 @@
+//! Each repository's commit checks, in the Instructions tab of the project's Settings
+//! (`docs/projects.md`, "Commit checks"): one command line each, run before an agent's commit in
+//! the repository (pre-commit) and on its message (commit-msg). The page says them and holds
+//! Edit, which opens the repository's dialog (#1650): never a field typed on the page. What the
+//! repository's hooks hold is proposed in the dialog under its fields, each line with Add, and
+//! runs only once it is saved; the page says how many lines are proposed. The window writes and
+//! reads nothing itself: the daemon reads the hooks (`project.commit_checks`) and saves
+//! (`project.set_commit_checks`), and the page shows what it says next.
+
+use std::collections::HashMap;
+
+use gpui_design_system::{
+    Button, Field, Icon, ListCard, ListRow, Listing, Modal, Section, Skeleton, Toast, Type as _,
+    awaiting, follow_theme, growing, icon, palette, presence, presence_of, space, toast,
+};
+use gpui_kit::base::input::{InputEvent, TextareaState};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
+};
+use serde_json::Value;
+
+use crate::actions::Command;
+use crate::commands::{perform_later, section_blocks, spaced, stack};
+use crate::project::{only_at_root, repository_label};
+use crate::project_settings::value_row;
+
+/// What the section says they are for.
+pub const SENTENCE: &str = "Command lines run before an agent commits in a repository: before \
+                            the commit, then on its message. One that fails refuses the commit, \
+                            and the agent is told why. They are yours: the repository's own \
+                            hooks never run, and what they hold is only proposed here.";
+
+/// The two hooks a check stands for, as the daemon names them, with the key of their lines.
+const HOOKS: [(&str, &str); 2] = [("pre-commit", "pre_commit"), ("commit-msg", "commit_msg")];
+
+/// A line of the repository's hooks: proposed to be added, or left out with why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proposal {
+    pub hook: String,
+    pub line: String,
+    pub from: String,
+    /// Why it cannot be a check (shell syntax); none for a line that can be added.
+    pub why: Option<String>,
+}
+
+impl Proposal {
+    fn key(&self) -> String {
+        format!("{}\n{}\n{}", self.hook, self.from, self.line)
+    }
+
+    /// What its row's ids are made of, the same for as long as it is proposed.
+    pub fn id(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.key().hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+}
+
+/// One repository's checks: its two fields, what was saved, what its hooks propose.
+pub struct RepositoryChecks {
+    pub path: String,
+    /// Made when first drawn, since a text field needs a window: pre-commit, then commit-msg.
+    fields: [Option<Entity<TextareaState>>; 2],
+    /// The lines as the daemon last said them, by hook.
+    saved: [Vec<String>; 2],
+    proposals: Vec<Proposal>,
+    rows: Listing<Proposal>,
+    waiting: bool,
+    /// Why the last save was refused, under the fields until the text changes.
+    problem: Option<SharedString>,
+}
+
+impl RepositoryChecks {
+    fn of(read: &Value) -> RepositoryChecks {
+        let lines = |key: &str| -> Vec<String> {
+            read[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut proposals: Vec<Proposal> = Vec::new();
+        for (key, left) in [("proposed", false), ("left_out", true)] {
+            for found in read[key].as_array().into_iter().flatten() {
+                let text = |key: &str| found[key].as_str().unwrap_or_default().to_owned();
+                proposals.push(Proposal {
+                    hook: text("hook"),
+                    line: text("line"),
+                    from: text("from"),
+                    why: left.then(|| text("why")),
+                });
+            }
+        }
+        RepositoryChecks {
+            path: read["path"].as_str().unwrap_or_default().to_owned(),
+            fields: [None, None],
+            saved: [lines(HOOKS[0].1), lines(HOOKS[1].1)],
+            proposals,
+            rows: Listing::default(),
+            waiting: false,
+            problem: None,
+        }
+    }
+
+    /// The text in the field of the hook at `at`.
+    pub fn typed(&self, at: usize, cx: &App) -> Option<String> {
+        self.fields[at]
+            .as_ref()
+            .map(|field| field.read(cx).value().to_string())
+    }
+
+    /// The checks a field holds: one a line, blank lines left out.
+    fn lines(&self, at: usize, cx: &App) -> Option<Vec<String>> {
+        self.typed(at, cx).map(|typed| {
+            typed
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+    }
+
+    /// Whether a field differs from what the daemon last said.
+    fn typing(&self, cx: &App) -> bool {
+        (0..2).any(|at| {
+            self.lines(at, cx)
+                .is_some_and(|lines| lines != self.saved[at])
+        })
+    }
+
+    pub fn savable(&self, cx: &App) -> bool {
+        !self.waiting && self.typing(cx)
+    }
+
+    pub fn saved(&self, at: usize) -> &[String] {
+        &self.saved[at]
+    }
+
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// What its hooks propose, the lines left out included, as last read.
+    pub fn proposals(&self) -> &[Proposal] {
+        &self.proposals
+    }
+
+    /// What its hooks propose that the fields do not hold yet, and what they hold that cannot be
+    /// a check.
+    pub fn shown(&self, cx: &App) -> Vec<Proposal> {
+        self.proposals
+            .iter()
+            .filter(|proposal| {
+                proposal.why.is_some()
+                    || !HOOKS.iter().enumerate().any(|(at, (hook, _))| {
+                        *hook == proposal.hook
+                            && self
+                                .lines(at, cx)
+                                .unwrap_or_else(|| self.saved[at].clone())
+                                .contains(&proposal.line)
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// How many lines its hooks propose that are not saved yet: what the page says.
+    fn proposed(&self) -> usize {
+        self.proposals
+            .iter()
+            .filter(|proposal| {
+                proposal.why.is_none()
+                    && !HOOKS.iter().enumerate().any(|(at, (hook, _))| {
+                        *hook == proposal.hook && self.saved[at].contains(&proposal.line)
+                    })
+            })
+            .count()
+    }
+}
+
+pub struct CommitChecks {
+    shell: crate::commands::ShellOf,
+    project: String,
+    /// None until the daemon answered the first read.
+    repositories: Option<Vec<RepositoryChecks>>,
+    /// Why the checks could not be read.
+    unread: Option<SharedString>,
+    /// The repository whose dialog is open.
+    editing: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl CommitChecks {
+    pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
+        Self {
+            shell,
+            project,
+            repositories: None,
+            unread: None,
+            editing: None,
+            _subscriptions: Vec::new(),
+        }
+    }
+
+    pub fn read(&mut self, cx: &mut Context<Self>) {
+        perform_later(
+            &self.shell,
+            Command::ReadCommitChecks(self.project.clone()),
+            cx,
+        );
+    }
+
+    pub fn repositories(&self) -> Option<&[RepositoryChecks]> {
+        self.repositories.as_deref()
+    }
+
+    /// Whether the daemon has answered the first read, with the checks or with a problem.
+    pub fn has_read(&self) -> bool {
+        self.repositories.is_some() || self.unread.is_some()
+    }
+
+    fn repository(&self, path: &str) -> Option<&RepositoryChecks> {
+        self.repositories
+            .as_ref()?
+            .iter()
+            .find(|repository| repository.path == path)
+    }
+
+    /// The field of `path`'s hook `hook` (`pre-commit`, `commit-msg`), once drawn.
+    pub fn field(&self, path: &str, hook: &str) -> Option<Entity<TextareaState>> {
+        let at = HOOKS.iter().position(|(name, _)| *name == hook)?;
+        self.repository(path)?.fields[at].clone()
+    }
+
+    /// Opens the dialog of `path`'s checks, its fields holding what is kept.
+    pub fn edit(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut first = None;
+        for at in 0..HOOKS.len() {
+            let field = match self.repository(path).and_then(|r| r.fields[at].clone()) {
+                Some(field) => Some(field),
+                None => self.make_field(path, at, window, cx),
+            };
+            let Some(field) = field else {
+                return;
+            };
+            let text = self
+                .repository(path)
+                .map(|r| r.saved[at].join("\n"))
+                .unwrap_or_default();
+            field.update(cx, |field, cx| field.set_value(&text, window, cx));
+            first.get_or_insert(field);
+        }
+        // The first field takes the focus, as every form's dialog gives it.
+        if let Some(field) = first {
+            let focus = field.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        if let Some(repository) = self
+            .repositories
+            .as_mut()
+            .and_then(|all| all.iter_mut().find(|r| r.path == path))
+        {
+            repository.problem = None;
+        }
+        self.editing = Some(path.to_owned());
+        cx.notify();
+    }
+
+    /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped as it opens
+    /// again.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The repository whose dialog is open.
+    pub fn editing(&self) -> Option<&str> {
+        self.editing.as_deref()
+    }
+
+    /// Adds a proposed line at the end of its field: its row folds away, since the field holds it.
+    pub fn add(
+        &mut self,
+        path: &str,
+        proposal: &Proposal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.field(path, &proposal.hook) else {
+            return;
+        };
+        let mut text = field.read(cx).value().to_string();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&proposal.line);
+        field.update(cx, |field, cx| field.set_value(&text, window, cx));
+        cx.notify();
+    }
+
+    pub fn save(&mut self, path: &str, cx: &mut Context<Self>) {
+        let project = self.project.clone();
+        let Some(repository) = self
+            .repositories
+            .as_mut()
+            .and_then(|all| all.iter_mut().find(|repository| repository.path == path))
+        else {
+            return;
+        };
+        let (Some(pre_commit), Some(commit_msg)) =
+            (repository.lines(0, cx), repository.lines(1, cx))
+        else {
+            return;
+        };
+        if !repository.savable(cx) {
+            return;
+        }
+        repository.waiting = true;
+        repository.problem = None;
+        let command = Command::SaveCommitChecks {
+            project,
+            repository: path.to_owned(),
+            pre_commit,
+            commit_msg,
+        };
+        perform_later(&self.shell, command, cx);
+        cx.notify();
+    }
+
+    /// The daemon's answer to a read, or to the save of `saved`'s repository: every repository's
+    /// checks and proposals, or why nothing was read or written. A field follows what was saved
+    /// unless something is being typed in its repository; a saved one takes what was written.
+    pub fn answered(
+        &mut self,
+        read: Result<Value, String>,
+        saved: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = match read {
+            Ok(read) => read,
+            Err(why) => {
+                match saved.as_deref().and_then(|path| {
+                    self.repositories
+                        .as_mut()?
+                        .iter_mut()
+                        .find(|r| r.path == path)
+                }) {
+                    Some(repository) => {
+                        repository.waiting = false;
+                        repository.problem = Some(why.into());
+                    }
+                    None => self.unread = Some(why.into()),
+                }
+                cx.notify();
+                return;
+            }
+        };
+        self.unread = None;
+        let mut old: HashMap<String, RepositoryChecks> = self
+            .repositories
+            .take()
+            .into_iter()
+            .flatten()
+            .map(|repository| (repository.path.clone(), repository))
+            .collect();
+        let mut repositories = Vec::new();
+        for answer in read["repositories"].as_array().into_iter().flatten() {
+            let mut new = RepositoryChecks::of(answer);
+            if let Some(kept) = old.remove(&new.path) {
+                let written = saved.as_deref() == Some(new.path.as_str());
+                let typing = kept.typing(cx) && !written;
+                new.fields = kept.fields;
+                new.rows = kept.rows;
+                new.problem = if written { None } else { kept.problem };
+                new.waiting = kept.waiting && !written;
+                if !typing {
+                    for at in 0..2 {
+                        if let Some(field) = new.fields[at].clone() {
+                            let text = new.saved[at].join("\n");
+                            field.update(cx, |field, cx| field.set_value(&text, window, cx));
+                        }
+                    }
+                }
+                if written {
+                    // Saved: its dialog closes.
+                    if self.editing.as_deref() == Some(new.path.as_str()) {
+                        self.editing = None;
+                    }
+                    let count = new.saved[0].len() + new.saved[1].len();
+                    let detail = match count {
+                        0 => "No check runs on your agents' commits in it.".to_owned(),
+                        _ => "They run on your agents' next commits in it.".to_owned(),
+                    };
+                    let label = repository_label(&self.project, &new.path);
+                    toast(
+                        Toast::success(format!("Commit checks of {label} saved")).detail(detail),
+                        cx,
+                    );
+                }
+            }
+            repositories.push(new);
+        }
+        self.repositories = Some(repositories);
+        cx.notify();
+    }
+
+    fn make_field(
+        &mut self,
+        path: &str,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TextareaState>> {
+        let placeholder = match at {
+            0 => "lint-staged",
+            _ => "npx --no -- commitlint --edit {message_file}",
+        };
+        let field = cx.new(|cx| {
+            let mut field = TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder(placeholder);
+            follow_theme(&mut field, cx);
+            field
+        });
+        let changed = path.to_owned();
+        self._subscriptions
+            .push(cx.subscribe(&field, move |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(repository) = this
+                        .repositories
+                        .as_mut()
+                        .and_then(|all| all.iter_mut().find(|r| r.path == changed))
+                    {
+                        repository.problem = None;
+                    }
+                    cx.notify();
+                }
+            }));
+        let repository = self
+            .repositories
+            .as_mut()?
+            .iter_mut()
+            .find(|repository| repository.path == path)?;
+        let text = repository.saved[at].join("\n");
+        field.update(cx, |field, cx| field.set_value(&text, window, cx));
+        repository.fields[at] = Some(field.clone());
+        Some(field)
+    }
+
+    /// One repository's block on the page: its name when the project has several, its two lists
+    /// of checks on their rows with Edit, and how many lines its hooks propose.
+    fn repository_block(&self, path: &str, named: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let project = self.project.clone();
+        let id =
+            |part: &str| ElementId::Name(format!("commit-checks-{part}-{project}-{path}").into());
+        let Some(repository) = self.repository(path) else {
+            return div().into_any_element();
+        };
+        let label = repository_label(&self.project, path);
+        let rows = HOOKS.iter().enumerate().map(|(at, (hook, _))| {
+            let editing = path.to_owned();
+            let edit = Button::secondary(id(&format!("{hook}-edit")), "Edit")
+                .disabled(repository.waiting)
+                .on_click(cx.listener(move |this, _, window, cx| this.edit(&editing, window, cx)));
+            let title = match at {
+                0 => "Before the commit (pre-commit)",
+                _ => "On its message (commit-msg)",
+            };
+            Field::new(
+                id(&format!("{hook}-field")),
+                title,
+                value_row(
+                    |part| id(&format!("{hook}-{part}")),
+                    &repository.saved[at].join("\n"),
+                    "None",
+                    edit,
+                    cx,
+                ),
+            )
+        });
+        let proposed = match repository.proposed() {
+            0 => None,
+            1 => Some(SharedString::from(
+                "Its hooks hold a line you can add: Edit to see it.",
+            )),
+            n => Some(SharedString::from(format!(
+                "Its hooks hold {n} lines you can add: Edit to see them."
+            ))),
+        };
+        let proposed_id = id("proposed");
+        // A column whose blocks each hold their own space: the proposed line comes and goes.
+        let column = stack(space::MD).children(named.then(|| {
+            spaced(
+                space::MD,
+                div()
+                    .id(id("name"))
+                    .aria_label(SharedString::from(label.clone()))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(px(13.))
+                    .child(icon(Icon::Repository).size(px(14.)).text_color(p.faint))
+                    .child(SharedString::from(label.clone()))
+                    .test_support(),
+            )
+        }));
+        div()
+            .id(id("repository"))
+            .child(
+                column
+                    .children(rows.map(|row| spaced(space::MD, row)))
+                    .child(
+                        presence_of(id("proposed-block"), proposed, move |line| {
+                            div()
+                                .id(proposed_id)
+                                .aria_label(line.clone())
+                                .text_size(px(12.5))
+                                .text_color(p.mute)
+                                .child(line)
+                                .test_support()
+                                .into_any_element()
+                        })
+                        .space(space::MD),
+                    ),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
+    /// The dialog of the repository being edited, drawn beside the project's settings: its two
+    /// fields, what its hooks propose with Add, and Save. A refusal is said under the field of
+    /// the hook it names, and the dialog stays.
+    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
+        let project = self.project.clone();
+        let open = self.editing.clone();
+        let title = match &open {
+            Some(path) => format!("Commit checks of {}", repository_label(&self.project, path)),
+            None => "Commit checks".to_owned(),
+        };
+        let body = open
+            .as_deref()
+            .map(|path| self.dialog_body(path, window, cx));
+        let this = cx.entity().downgrade();
+        let mut modal = crate::dialogs::modal(
+            ElementId::Name(format!("commit-checks-dialog-{project}").into()),
+            title,
+            open.is_some(),
+            cx,
+        )
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| this.close(cx)).ok();
+        })
+        .sentence(SENTENCE);
+        if let (Some(body), Some(path)) = (body, open) {
+            let savable = self
+                .repository(&path)
+                .is_some_and(|repository| repository.savable(cx));
+            let id = ElementId::Name(format!("commit-checks-save-{project}-{path}").into());
+            modal = modal.child(body).action(
+                Button::primary(id, "Save")
+                    .disabled(!savable)
+                    .on_click(cx.listener(move |this, _, _, cx| this.save(&path, cx))),
+            );
+        }
+        modal
+    }
+
+    /// What the dialog of `path` holds: its two fields and what its hooks propose.
+    fn dialog_body(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let project = self.project.clone();
+        let id =
+            |part: &str| ElementId::Name(format!("commit-checks-{part}-{project}-{path}").into());
+        let mut texts = Vec::new();
+        for (at, _) in HOOKS.iter().enumerate() {
+            let field = match self.repository(path).and_then(|r| r.fields[at].clone()) {
+                Some(field) => Some(field),
+                None => self.make_field(path, at, window, cx),
+            };
+            let hook = HOOKS[at].0;
+            let text = div()
+                .id(id(&format!("{hook}-text")))
+                .px(space::MD)
+                .py(space::SM)
+                .rounded(px(8.))
+                .bg(p.field)
+                .border_1()
+                .border_color(p.line2)
+                .mono(12.5)
+                .line_height(px(20.))
+                .children(field)
+                .test_support();
+            // The field grows by a line as a check is added, and its height eases there.
+            texts.push(growing(id(&format!("{hook}-height")), text));
+        }
+        let Some(repository) = self.repository(path) else {
+            return div().into_any_element();
+        };
+        // A refusal is said under the field of the hook it names, the commit-msg one otherwise.
+        let problem = repository.problem.clone();
+        let pre_commit = problem.as_ref().is_some_and(|why| {
+            why.split('`')
+                .next()
+                .is_some_and(|start| start.contains("pre-commit check"))
+        });
+        let (pre_problem, msg_problem) = match pre_commit {
+            true => (problem, None),
+            false => (None, problem),
+        };
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let shown = repository.shown(cx);
+        let mut list = ListCard::new(id("proposals-list"));
+        if let Some(repository) = self
+            .repositories
+            .as_mut()
+            .and_then(|all| all.iter_mut().find(|r| r.path == path))
+        {
+            repository.rows.sync(
+                shown.into_iter().map(|proposal| (proposal.key(), proposal)),
+                now,
+                reduce,
+            );
+        }
+        let Some(repository) = self.repository(path) else {
+            return div().into_any_element();
+        };
+        let drawn: Vec<_> = repository
+            .rows
+            .rows()
+            .map(|row| (row.value.id(), row.placement, row.value.clone()))
+            .collect();
+        let rows = drawn.len();
+        for (n, placement, proposal) in drawn {
+            let row_id = |part: &str| id(&format!("{part}-{n}"));
+            let mut row = ListRow::new(
+                row_id("proposal"),
+                SharedString::from(proposal.line.clone()),
+            )
+            .mono()
+            .leading(icon(Icon::File).size(px(14.)).text_color(p.faint))
+            .tag(SharedString::from(proposal.hook.clone()));
+            match &proposal.why {
+                Some(why) => {
+                    row = row.below(
+                        div()
+                            .id(row_id("left-out"))
+                            .aria_label(SharedString::from(format!(
+                                "Left out of {}: {why}",
+                                proposal.from
+                            )))
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .child(SharedString::from(format!(
+                                "Left out of {}: {why}",
+                                proposal.from
+                            )))
+                            .test_support(),
+                    );
+                }
+                None => {
+                    let (this, path, added) =
+                        (cx.entity().downgrade(), path.to_owned(), proposal.clone());
+                    row = row
+                        .line(SharedString::from(format!("From {}", proposal.from)))
+                        .trailing(Button::secondary(row_id("add"), "Add").on_click(
+                            move |_: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.update(cx, |this, cx| this.add(&path, &added, window, cx))
+                                    .ok();
+                            },
+                        ));
+                }
+            }
+            list = list.item(row_id("proposal-item"), placement, row);
+        }
+        let [pre_text, msg_text]: [_; 2] = match texts.try_into() {
+            Ok(texts) => texts,
+            Err(_) => {
+                return div().into_any_element();
+            }
+        };
+        div()
+            .id(id("repository-dialog"))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::MD)
+                    .child(
+                        Field::new(
+                            id("pre-commit-input-field"),
+                            "Before the commit (pre-commit)",
+                            pre_text,
+                        )
+                        .optional()
+                        .hint("One command line per line, run in the repository's folder.")
+                        .error(pre_problem),
+                    )
+                    .child(
+                        Field::new(
+                            id("commit-msg-input-field"),
+                            "On its message (commit-msg)",
+                            msg_text,
+                        )
+                        .optional()
+                        .hint(
+                            "One command line per line; {message_file} stands for the file \
+                                 that holds the message.",
+                        )
+                        .error(msg_problem),
+                    ),
+            )
+            .child(
+                presence(
+                    id("proposals-block"),
+                    rows > 0,
+                    div()
+                        .id(id("proposals"))
+                        .flex()
+                        .flex_col()
+                        .gap(space::SM)
+                        .child(
+                            div()
+                                .min_h(px(30.))
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.5))
+                                .text_color(p.mute)
+                                .child("Read in the repository's hooks, not saved yet"),
+                        )
+                        .child(list)
+                        .test_support(),
+                )
+                .space(space::MD),
+            )
+            .test_support()
+            .into_any_element()
+    }
+}
+
+impl Render for CommitChecks {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let project = self.project.clone();
+        let paths: Vec<String> = self
+            .repositories
+            .iter()
+            .flatten()
+            .map(|repository| repository.path.clone())
+            .collect();
+        let named = !only_at_root(&paths);
+        let blocks: Vec<AnyElement> = paths
+            .iter()
+            .map(|path| self.repository_block(path, named, cx))
+            .collect();
+        let pending = self.repositories.is_none() && self.unread.is_none();
+        let id = |part: &str| ElementId::Name(format!("commit-checks-{part}-{project}").into());
+        Section::new(format!("commit-checks-{project}"), "Commit checks")
+            .sentence(SENTENCE)
+            .child(awaiting(
+                id("read"),
+                pending,
+                Skeleton::new(id("skeleton")).h(px(96.)),
+                div()
+                    .id(id("repositories"))
+                    .flex()
+                    .flex_col()
+                    .gap(space::XL)
+                    .children(blocks)
+                    .test_support(),
+            ))
+            .child(section_blocks(
+                "commit-checks-blocks",
+                self.unread.is_some(),
+                space::MD,
+                stack(space::MD).child(
+                    presence_of(id("unread-block"), self.unread.clone(), move |why| {
+                        div()
+                            .id("commit-checks-unread")
+                            .aria_label(why.clone())
+                            .text_size(px(12.5))
+                            .text_color(p.fail)
+                            .child(why)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .space(space::MD),
+                ),
+            ))
+    }
+}

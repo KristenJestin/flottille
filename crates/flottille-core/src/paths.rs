@@ -68,6 +68,24 @@ impl Paths {
         self.runtime.join("daemon.lock")
     }
 
+    /// Held by the client that starts a daemon, until that daemon holds its lock: clients that
+    /// start at once start one daemon between them (`docs/cli.md`).
+    pub fn starting(&self) -> PathBuf {
+        self.runtime.join("daemon.starting")
+    }
+
+    /// There, with its pid, while the daemon migrates its store before it listens: a client
+    /// waits for it rather than give up (`docs/cli.md`).
+    pub fn updating(&self) -> PathBuf {
+        self.runtime.join("daemon.updating")
+    }
+
+    /// Why a restart to update could not start the daemon again: the next daemon says it in the
+    /// update's place, then removes it.
+    pub fn restart_failed(&self) -> PathBuf {
+        self.runtime.join("daemon.restart-failed")
+    }
+
     /// The sessions the daemon started, one a line (`<pid> <start time>`): those of its runs,
     /// setup steps and probes, which `daemon stop` ends with it, and no other session it was
     /// handed as their subreaper.
@@ -104,15 +122,39 @@ impl Paths {
         self.config.join("rules.md")
     }
 
+    /// What the user says of themselves, which every agent reads (`docs/design.md` §8); absent
+    /// while they said nothing.
+    pub fn about(&self) -> PathBuf {
+        self.config.join("about.toml")
+    }
+
     /// How the user wants the Auto judge to judge (`docs/design.md` §7.1); absent while they
     /// keep Flottille's default.
     pub fn judge(&self) -> PathBuf {
         self.config.join("judge.md")
     }
 
+    /// What rings and when, by kind and project (`docs/design.md` §10); absent while they keep
+    /// the defaults.
+    pub fn notifications(&self) -> PathBuf {
+        self.config.join("notifications.toml")
+    }
+
     /// The images the user sent to an agent, one folder per agent: never the project's.
     pub fn images(&self, agent: &str) -> PathBuf {
         self.data.join("images").join(agent)
+    }
+
+    /// The pictures and pasted texts of messages that came in chunks and wait for their message
+    /// (`agent.upload`), one folder per upload: never the project's.
+    pub fn uploads(&self) -> PathBuf {
+        self.data.join("uploads")
+    }
+
+    /// The places Review reads the pull requests it reviews in, one folder each: never a
+    /// workspace's, never the project's.
+    pub fn reviews(&self) -> PathBuf {
+        self.data.join("reviews")
     }
 
     /// One TOML file per project.

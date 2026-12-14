@@ -259,9 +259,50 @@ fn its_session(daemon: &Daemon, agent: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the agent is a session Specs started to write a spec (`its_session`, a development
+/// left out), read without a write lock: what the usage counts as `spec`.
+pub(super) fn writes_a_spec(daemon: &Daemon, agent: &str) -> bool {
+    daemon
+        .read(|store| {
+            store.read_space(EXTENSION.name, |tables| {
+                Ok(tables.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM ext_specs_specs WHERE writer = ?1 AND \
+                     writer_called = 0)",
+                    params![agent],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// The fact `agent.tree` gives of a session Specs started, while Specs is active in its project:
 /// the spec it writes or develops.
-fn spec_of_session(daemon: &Daemon, agent: &str) -> Option<Value> {
+fn spec_of_session(daemon: &Daemon, agents: &[String]) -> std::collections::HashMap<String, Value> {
+    // Its sessions, read in one query (a space reads its own tables alone), then those asked.
+    let sessions: std::collections::HashSet<String> = daemon
+        .write(|store| {
+            let space = store.space(EXTENSION.name)?;
+            let mut statement = space.tables().prepare(
+                "SELECT writer FROM ext_specs_specs WHERE writer IS NOT NULL \
+                 UNION SELECT agent FROM ext_specs_developments",
+            )?;
+            let found = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((found, None::<Event>))
+        })
+        .unwrap_or_default();
+    agents
+        .iter()
+        .filter(|agent| sessions.contains(*agent))
+        .filter_map(|agent| Some((agent.clone(), spec_of_one(daemon, agent)?)))
+        .collect()
+}
+
+/// The spec a session writes or develops, for its fact: its id, its title, its status and the
+/// work.
+fn spec_of_one(daemon: &Daemon, agent: &str) -> Option<Value> {
     let (id, work) = session_of(daemon, agent)?;
     let spec = read(daemon, id).ok().flatten()?;
     super::active(daemon, &EXTENSION, &spec.project).ok()?;
@@ -2587,8 +2628,11 @@ fn changes_said(data: &Value) -> String {
     };
     let mut said = Vec::new();
     for (key, change) in data["changes"].as_object().into_iter().flatten() {
+        let by = crate::who::said(&change["actor"], "tracker")
+            .map(|said| format!(", {said}"))
+            .unwrap_or_default();
         said.push(format!(
-            "Its {key} changed from {} to {}.",
+            "Its {key} changed from {} to {}{by}.",
             text(&change["from"]),
             text(&change["to"])
         ));

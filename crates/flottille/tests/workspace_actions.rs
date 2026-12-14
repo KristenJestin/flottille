@@ -6,7 +6,7 @@
 //! on throwaway repositories and temporary XDG folders; a fake of each escalating program stands
 //! first on the runs' `PATH`.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -184,6 +184,14 @@ fn the_workspaces_are_listed_and_shown_at_once() {
     let shown = done(mcp.call("workspace", json!({"action": "show", "name": "login"})));
     assert!(shown.contains("Workspace login: ready"), "{shown}");
     assert!(shown.contains("copy .env"), "{shown}");
+    assert!(
+        shown.contains(": done · "),
+        "a step done says how long it took: {shown}"
+    );
+    assert!(
+        shown.contains("Ready in "),
+        "and the workspace its total: {shown}"
+    );
     let unknown = refused(mcp.call("workspace", json!({"action": "show", "name": "nope"})));
     assert!(unknown.contains("login"), "{unknown}");
     assert!(no_request(&user));
@@ -544,6 +552,47 @@ fn its_running_commands_are_stopped_first_and_the_card_names_them() {
         flottille_core::run::RunState::Stopped
     );
     assert!(!folder.exists());
+}
+
+/// Stopped by the removal its agent asked for, not by the user: its result says so, and the
+/// agent that removed it is not told as if the user had stopped it.
+#[test]
+fn its_commands_stopped_by_the_removal_say_so() {
+    let user = user();
+    project(&user);
+    login(&user);
+    let (id, mcp) = root_in_login(&user);
+    let number = held(mcp.call("run", json!({"line": "sleep 300", "timeout": 1})));
+    answer(&user, "approve", number);
+    let running = || {
+        store(&user)
+            .running_runs()
+            .unwrap()
+            .into_iter()
+            .filter(|run| run.agent.as_deref() == Some(id.as_str()))
+            .collect::<Vec<_>>()
+    };
+    eventually("the run", || running().len() == 1);
+    let run = running()[0].id.clone();
+
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    answer(&user, "approve", number);
+
+    let shown = user.call("run.output", json!({"run": run})).unwrap();
+    assert_eq!(shown["stopped_by"], "workspace", "{shown}");
+    let said = done(mcp.call("run_status", json!({"run": run})));
+    assert!(
+        said.contains("was stopped because its workspace was removed"),
+        "{said}"
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    let prompts = user.received_requests("session/prompt");
+    assert!(
+        !prompts
+            .iter()
+            .any(|p| p.to_string().contains("stopped by the user")),
+        "{prompts:?}"
+    );
 }
 
 #[test]

@@ -87,11 +87,13 @@ thread_local! {
     static CROSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+#[cfg(test)]
 fn crossed() -> bool {
-    #[cfg(test)]
-    if CROSS.with(std::cell::Cell::get) {
-        return true;
-    }
+    CROSS.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn crossed() -> bool {
     false
 }
 
@@ -1286,7 +1288,7 @@ impl Guards {
                     _ => lost = true,
                 }
             }
-            let snapshot = tokio::task::spawn_blocking(move || {
+            let snapshot = crate::timings::spawn_blocking(move || {
                 let mut snapshot =
                     Snapshot::take_around(&at, home.as_deref(), &kept, &tops, &taken_in);
                 snapshot.missing |= lost;
@@ -1463,7 +1465,7 @@ async fn put_back(
         // Incomplete, it still holds the snapshots of the groups it took in: they are put back
         // with it.
         Some(taken) => {
-            match tokio::task::spawn_blocking(move || taken.restore(Path::new(&run))).await {
+            match crate::timings::spawn_blocking(move || taken.restore(Path::new(&run))).await {
                 Ok(restored) => {
                     for (.., marker) in taken_in {
                         let _ = std::fs::remove_file(marker);
@@ -1480,7 +1482,7 @@ async fn put_back(
             for (at, snapshot, marker) in taken_in {
                 if let Some(snapshot) = snapshot {
                     let run = Path::new(&run).join(&at);
-                    match tokio::task::spawn_blocking(move || snapshot.restore(run)).await {
+                    match crate::timings::spawn_blocking(move || snapshot.restore(run)).await {
                         Ok(inner) => restored.take_in(&at, inner),
                         Err(_) => continue,
                     }

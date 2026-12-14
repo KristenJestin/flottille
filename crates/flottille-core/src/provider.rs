@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::agent::GateMode;
 use crate::paths::Paths;
 
 /// Every provider Flottille knows, in the order they are listed and chosen by default.
@@ -17,29 +18,7 @@ const ENABLED_BY_DEFAULT: [&str; 1] = ["claude"];
 /// refused unless the user allows it (`allow_unqualified_version`).
 pub const QUALIFIED_ONLY: [&str; 2] = ["opencode", "codex"];
 
-/// The model a provider lists that `asked` names: the listed id itself, else the one listed id that
-/// is `asked` followed by a date (`-YYYYMMDD`), as a provider's CLI takes `claude-haiku-4-5` for
-/// `claude-haiku-4-5-20251001`. None when no listed model, or more than one, answers to it.
-pub fn listed_model<'a>(
-    offered: impl IntoIterator<Item = &'a str>,
-    asked: &str,
-) -> Option<&'a str> {
-    let offered: Vec<&str> = offered.into_iter().collect();
-    if let Some(id) = offered.iter().find(|id| **id == asked) {
-        return Some(id);
-    }
-    let mut dated = offered.into_iter().filter(|id| {
-        id.strip_prefix(asked)
-            .and_then(|rest| rest.strip_prefix('-'))
-            .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
-    });
-    let found = dated.next()?;
-    dated.next().is_none().then_some(found)
-}
-
-/// The value a provider gives for "its own choice" of a model or an effort. Flottille never leaves
-/// a session on it: it applies what it stands for, by its name.
-pub const OWN_CHOICE: &str = "default";
+pub use flottille_protocol::models::{OWN_CHOICE, listed_model, resolved_model};
 
 /// Whether a label says the word "default": a model is never shown by it, whoever worded it
 /// (Claude's adapter words its own choice "Default (recommended)").
@@ -84,9 +63,14 @@ pub struct Settings {
     /// Whether the file says anything of the judge, a judge or `judge = "none"`: Flottille picks
     /// one only while it does not, so that a user who chose none never gets one.
     pub judge_set: bool,
+    /// The judge, or no judge, is all machines' (`all_machines`): this machine chose none.
+    pub judge_from_all: bool,
     /// What a new session starts on (`[new_session]`), when the user chose: none follows what the
     /// provider proposes.
     pub new_session: Option<NewSession>,
+    /// The mode a session the user starts is in (`new_session_mode`): the user's choice, Auto when
+    /// the file says none. A session an agent starts, and a child, keep their own rules.
+    pub new_session_mode: GateMode,
 }
 
 /// The provider, model and effort a new session starts on, as `[new_session]` holds them. The
@@ -103,6 +87,34 @@ pub struct NewSession {
 
 /// What `judge = "none"` says: the user chose no judge, and Auto asks like Ask.
 pub const NO_JUDGE: &str = "none";
+
+/// The names of the values of all machines these settings read (`all_machines`).
+pub const NEW_SESSION: &str = "new_session";
+pub const JUDGE: &str = "judge";
+
+/// All machines' new session, as its value says it: `{"provider", "model", "effort"}` in JSON.
+pub fn shared_new_session(value: &str) -> Result<NewSession, String> {
+    let chosen: NewSession = serde_json::from_str(value).map_err(|error| error.to_string())?;
+    match known(&chosen.provider) {
+        true => Ok(chosen),
+        false => Err(format!("unknown provider {}", chosen.provider)),
+    }
+}
+
+/// All machines' judge, as its value says it: `none`, or `{"provider", "model"}` in JSON.
+pub fn shared_judge(value: &str) -> Result<Option<Judge>, String> {
+    if value == NO_JUDGE {
+        return Ok(None);
+    }
+    let judge: Judge = serde_json::from_str(value).map_err(|error| error.to_string())?;
+    if judge.picked {
+        return Err("picked is Flottille's to say".to_owned());
+    }
+    match known(&judge.provider) {
+        true => Ok(Some(judge)),
+        false => Err(format!("unknown provider {}", judge.provider)),
+    }
+}
 
 /// The model that judges the calls to judge in Auto (`docs/design.md` §7), as `[judge]` holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -144,7 +156,9 @@ impl Default for Settings {
             unqualified: Vec::new(),
             judge: None,
             judge_set: false,
+            judge_from_all: false,
             new_session: None,
+            new_session_mode: GateMode::default(),
         }
     }
 }
@@ -159,13 +173,38 @@ impl Settings {
         self.unqualified.contains(&name)
     }
 
+    /// What this machine runs on: its own `providers.toml` (`own`), under which all machines'
+    /// choice of a new session and of the judge applies while it made none.
+    pub fn load(paths: &Paths) -> Result<Settings, String> {
+        let mut settings = Settings::own(paths)?;
+        settings.follow(&crate::all_machines::all(paths));
+        Ok(settings)
+    }
+
     /// Reads `providers.toml`: the defaults when there is none. The error names the file and
     /// the key at fault.
-    pub fn load(paths: &Paths) -> Result<Settings, String> {
+    pub fn own(paths: &Paths) -> Result<Settings, String> {
         match std::fs::read_to_string(file(paths)) {
             Ok(text) => Settings::parse(&text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
             Err(error) => Err(format!("providers.toml: {error}")),
+        }
+    }
+
+    /// `all` machines' values, where this machine chose nothing: a judge Flottille picked is no
+    /// choice of the user's. A value that cannot be read is none.
+    fn follow(&mut self, all: &BTreeMap<String, String>) {
+        if self.new_session.is_none() {
+            self.new_session = all
+                .get(NEW_SESSION)
+                .and_then(|value| shared_new_session(value).ok());
+        }
+        if (!self.judge_set || self.judge.as_ref().is_some_and(|judge| judge.picked))
+            && let Some(judge) = all.get(JUDGE).and_then(|value| shared_judge(value).ok())
+        {
+            self.judge = judge;
+            self.judge_set = true;
+            self.judge_from_all = true;
         }
     }
 
@@ -178,6 +217,7 @@ impl Settings {
             .map_err(|e: toml::de::Error| refuse(e.message().into()))?;
         let judge = table.remove("judge");
         let new_session = table.remove("new_session");
+        let new_session_mode = table.remove("new_session_mode");
         let entries: BTreeMap<String, Entry> = serde_path_to_error::deserialize(table)
             .map_err(|error| refuse(format!("{}: {}", error.path(), error.inner().message())))?;
         let mut settings = Settings {
@@ -200,6 +240,12 @@ impl Settings {
                 )));
             }
             settings.judge = Some(judge);
+        }
+        if let Some(mode) = new_session_mode {
+            settings.new_session_mode =
+                mode.as_str().and_then(GateMode::parse).ok_or_else(|| {
+                    refuse("new_session_mode: the modes are ask, auto and full".into())
+                })?;
         }
         if let Some(new_session) = new_session {
             let chosen: NewSession =
@@ -296,6 +342,80 @@ mod tests {
     }
 
     #[test]
+    fn the_family_order_is_by_version_not_by_list_order() {
+        let listed = [
+            "default",
+            "opus",
+            "claude-fable-5-1",
+            "claude-fable-5-2",
+            "sonnet",
+            "claude-fable-5",
+            "claude-haiku-4-5-20251001",
+            "claude-opus-4-8",
+            "claude-opus-5",
+        ];
+        // An alias that left the list, and an id that left it: the newest of the family.
+        assert_eq!(resolved_model(listed, "fable"), Some("claude-fable-5-2"));
+        assert_eq!(
+            resolved_model(listed, "claude-fable-4-9"),
+            Some("claude-fable-5-2")
+        );
+        // `5` is newer than `4-8`, whichever comes first.
+        assert_eq!(
+            resolved_model(listed, "claude-opus-4-5"),
+            Some("claude-opus-5")
+        );
+        // An id with its date is matched by its version, as today.
+        assert_eq!(
+            resolved_model(listed, "claude-haiku-4"),
+            Some("claude-haiku-4-5-20251001")
+        );
+        assert_eq!(
+            resolved_model(listed, "haiku"),
+            Some("claude-haiku-4-5-20251001")
+        );
+        // Offered as is: itself, never another of its family.
+        assert_eq!(resolved_model(listed, "opus"), Some("opus"));
+        assert_eq!(
+            resolved_model(listed, "claude-fable-5"),
+            Some("claude-fable-5")
+        );
+        // No family offered.
+        assert_eq!(resolved_model(listed, "gpt-5"), None);
+        assert_eq!(resolved_model(listed, "5"), None);
+        // Of two of the same version, the newest date.
+        assert_eq!(
+            resolved_model(["m-1-20250101", "m-1-20260101"], "m"),
+            Some("m-1-20260101")
+        );
+        // What is asked is never another model of its family.
+        assert_eq!(listed_model(listed, "fable"), None);
+        assert_eq!(listed_model(listed, "claude-haiku-4-6"), None);
+    }
+
+    #[test]
+    fn a_dashed_date_is_a_date_not_a_version() {
+        let listed = ["gpt-5-mini-2025-08-07", "gpt-5.1-mini"];
+        assert_eq!(resolved_model(listed, "mini"), Some("gpt-5.1-mini"));
+        assert_eq!(
+            resolved_model(["m-1-2025-08-07", "m-1-2026-01-02"], "m"),
+            Some("m-1-2026-01-02")
+        );
+        // The two ways of writing a date compare as one.
+        assert_eq!(
+            resolved_model(["m-1-20250807", "m-1-2026-01-02"], "m"),
+            Some("m-1-2026-01-02")
+        );
+    }
+
+    #[test]
+    fn two_models_of_one_version_and_date_are_ordered_by_their_id() {
+        for listed in [["a-fable-5", "b-fable-5"], ["b-fable-5", "a-fable-5"]] {
+            assert_eq!(resolved_model(listed, "fable"), Some("b-fable-5"));
+        }
+    }
+
+    #[test]
     fn the_auto_judge_is_read_from_its_table_and_none_is_chosen_by_default() {
         assert_eq!(Settings::default().judge, None);
         let settings = Settings::parse(
@@ -346,6 +466,19 @@ mod tests {
         );
         let key = Settings::parse("[new_session]\nprovider = \"claude\"\nwho = 1\n").unwrap_err();
         assert!(key.contains("new_session"), "{key}");
+    }
+
+    #[test]
+    fn the_mode_a_new_session_starts_in_is_auto_unless_the_file_says_another() {
+        assert_eq!(Settings::default().new_session_mode, GateMode::Auto);
+        let full =
+            Settings::parse("new_session_mode = \"full\"\n[claude]\nenabled = true\n").unwrap();
+        assert_eq!(full.new_session_mode, GateMode::Full);
+        let error = Settings::parse("new_session_mode = \"yolo\"\n").unwrap_err();
+        assert!(
+            error.starts_with("providers.toml: new_session_mode"),
+            "{error}"
+        );
     }
 
     #[test]

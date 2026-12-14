@@ -1,0 +1,22 @@
+---
+/** The light/dark switch: the sun in light, the moon in dark. */
+import { Moon, Sun } from '@lucide/astro';
+import Icon from './Icon.astro';
+import IconButton from './IconButton.astro';
+
+interface Props {
+  label: string;
+  hover?: 'surface' | 'surface-2';
+}
+
+const { label, hover } = Astro.props;
+---
+
+<IconButton label={label} hover={hover} data-theme-toggle>
+  <Icon icon={Sun} class="size-4 dark:hidden" />
+  <Icon icon={Moon} class="hidden size-4 dark:block" />
+</IconButton>
+
+<script>
+  import '@/scripts/theme-toggle';
+</script>

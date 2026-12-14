@@ -72,7 +72,7 @@ pub async fn as_read(
     let room = files::page_budget(daemon).saturating_sub(said(u64::MAX, u64::MAX).len());
     // The scan of a big file is not on the thread of the call.
     let (offset, length) =
-        tokio::task::spawn_blocking(move || files::line_span(&resolved, lines, room))
+        crate::timings::spawn_blocking(move || files::line_span(&resolved, lines, room))
             .await
             .ok()?
             .ok()??;

@@ -10,25 +10,69 @@ repository.workspace = true
 # Prints the frames drawn each second on the standard error, to measure the window at rest: a
 # development build only (`--features frames`), never the shipped one.
 frames = ["gpui-kit/profiler"]
+# What only the window's scenarios may reach: the waits of the link a test shortens for the window
+# it opens. Switched on by the dev-dependency of `flottille`, never by a shipped build.
+test-support = []
 
 [dependencies]
 base64 = "0.22.1"
 flottille-client = { version = "0.1.0", path = "../flottille-client" }
 flottille-core = { version = "0.1.0", path = "../flottille-core" }
+# The device key that signs what the user does to the hub's list and each request to another
+# machine (`docs/remote.md`), as `flottille remote` signs it: already built for the binary.
+flottille-link = { version = "0.1.0", path = "../flottille-link" }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
 # The components, tokens and motion of the window, shared with other GPUI applications; on GPUI
-# Fast, with Omarchy as a desktop theme source (its default `omarchy` feature).
-gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.2.0-beta.12" }
+# Fast, with Omarchy as a desktop theme source (its default `omarchy` feature) and its charts
+# (`chart`: gpui-component's, for a reply's chart block).
+gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.33", features = ["chart"] }
 futures = { version = "0.3.32", default-features = false, features = ["std"] }
 # Already built for GPUI, which takes the window icon as one of its images; only the PNG decoder.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets"] }
 libc = "0.2.191"
+# A mermaid fence of a reply drawn as an SVG (#1731), behind `diagram.rs` alone (MIT OR
+# Apache-2.0): its SVG renderer with the dagre layout and the kinds the window draws, nothing
+# else (no layout under the EPL, no export, no font read from the system). About 19 MB.
+merman = { version = "=0.12.3", default-features = false, features = [
+  "svg",
+  "layout-dagre",
+  "diagram-flowchart",
+  "diagram-sequence",
+  "diagram-state",
+  "diagram-class",
+  "diagram-er",
+  "diagram-pie",
+] }
+# Already built under merman: only its type of a text's measure, which merman does not name.
+merman-render = { version = "=0.12.3", default-features = false }
 # Already built for GPUI's paths; only its `LineJoin` and `LineCap`, which the mark's strokes round.
 lyon_tessellation = "1.0.23"
 serde_json = "1.0.154"
+# The setup code, wiped when dropped; already built under flottille-link.
+zeroize = "1.9.1"
+# A reply's fenced code coloured (#1806, `highlight.rs`): tree-sitter and its official grammars with
+# the highlight query each ships. The first five, at the versions the daemon's `fs_read` outline
+# builds, are already in the binary; JSON, Bash, TOML, YAML, CSS, HTML and diff are added.
+tree-sitter = "0.27.2"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-go = "0.25.0"
+tree-sitter-json = "0.24.8"
+tree-sitter-bash = "0.25.1"
+tree-sitter-toml-ng = "0.7.0"
+tree-sitter-yaml = "0.7.2"
+tree-sitter-css = "0.25.0"
+tree-sitter-html = "0.23.2"
+tree-sitter-diff = "0.1.0"
 
 [dev-dependencies]
-# Already built for the derive macros; the guard of `presence` gaps reads the window's sources
-# as a syntax tree (`tests/a_presence_gap_needs_a_parent_gap.rs`).
+# Already built for the derive macros; the scan of `presence` gaps reads the window's sources
+# as a syntax tree (`tests/a_block_has_its_own_space.rs`).
 syn = { version = "2", features = ["full", "visit"] }
+# The pictures copied from a reply, read back as Markdown; already built for the kit's view.
+markdown = "1.0.0"
+# The throwaway folders of the unit tests of `shown_files`; already built for the daemon.
+tempfile = "3.27.0"

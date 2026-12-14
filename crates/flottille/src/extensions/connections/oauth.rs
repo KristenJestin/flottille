@@ -32,6 +32,9 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 const ACCEPT_FAILURES: usize = 10;
 /// The longest answer read from an authorization server or a browser.
 const LONGEST: usize = 64 * 1024;
+/// Flottille's client id: the address of its Client ID Metadata Document, published from
+/// `site/oauth/client.json`. A change makes every authorization server see a new client.
+const CLIENT_ID_URL: &str = "https://kristenjestin.github.io/flottille/oauth/client.json";
 
 /// What a sign-in keeps, as the secret of the vault entry `<name>.oauth`.
 #[derive(Clone, Serialize, Deserialize)]
@@ -127,16 +130,35 @@ async fn kept(daemon: &Daemon, name: &str) -> Result<Option<Tokens>, String> {
     Ok(Some(tokens))
 }
 
+/// The URLs the tokens' entry keeps: those it has, the user's own additions included, with the
+/// server's `url` first when it is not among them.
+fn kept_urls(has: &[String], url: &str) -> Vec<String> {
+    let mut urls = has.to_vec();
+    if !urls.iter().any(|own| own == url) {
+        urls.insert(0, url.to_owned());
+    }
+    urls
+}
+
 /// Keeps the tokens in the vault, bound to the connection, every project's.
 async fn keep(daemon: &Arc<Daemon>, name: &str, tokens: &Tokens) -> Result<(), String> {
     tokens.masked();
+    // The user's group is the user's: a sign-in again keeps it.
+    let (has, group) = daemon
+        .read(|store| store.vault_entries())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|kept| kept.name == entry(name))
+        .map(|kept| (kept.urls, kept.group))
+        .unwrap_or_default();
     crate::vault::call(
         daemon.clone(),
         "vault.set",
         json!({"name": entry(name), "secret": serde_json::to_string(tokens).expect("JSON"),
             "description": format!("The OAuth tokens of the connection {name}, kept by its \
                 sign-in (flottille connection login {name})."),
-            "url": tokens.url, "for": flottille_core::vault::connection(name)}),
+            "url": kept_urls(&has, &tokens.url), "for": flottille_core::vault::connection(name),
+            "group": group}),
     )
     .await
     .map_err(|failure| failure.message)?;
@@ -611,7 +633,8 @@ async fn authorization_metadata(issuer: &str) -> Result<Value, String> {
     ))
 }
 
-/// The client id (and secret) the sign-in uses: the one the user declared, or one registered.
+/// The client id (and secret) the sign-in uses, in the specification's order: the one the user
+/// declared, Flottille's metadata document, or one registered.
 async fn client(
     declaration: &Declaration,
     metadata: &Value,
@@ -619,6 +642,11 @@ async fn client(
 ) -> Result<(String, Option<String>), String> {
     if let Some(id) = &declaration.client_id {
         return Ok((id.clone(), None));
+    }
+    // The authorization server fetches the document itself: nothing is registered, and a public
+    // client has no secret.
+    if metadata["client_id_metadata_document_supported"] == true {
+        return Ok((CLIENT_ID_URL.to_owned(), None));
     }
     let Some(endpoint) = metadata["registration_endpoint"].as_str() else {
         return Err(format!(
@@ -656,6 +684,12 @@ async fn client(
     Ok((id.to_owned(), secret))
 }
 
+/// The loopback redirect of a sign-in on `port`: what the client sends, and what the published
+/// document's `redirect_uris` must cover.
+fn redirect_uri(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/callback")
+}
+
 // ── The sign-in ──────────────────────────────────────────────────────────────────────────────
 
 pub(super) fn random(bytes: usize) -> Result<String, String> {
@@ -685,6 +719,49 @@ struct Pending {
     base: Tokens,
 }
 
+/// A sign-in that waits for the browser, as the tunnel of another machine's client reaches it
+/// (`docs/remote.md`, "Connections").
+#[derive(Clone)]
+pub struct Waiting {
+    /// Which sign-in it is: one begun again is another.
+    pub flow: u64,
+    /// The port of its one-shot loopback redirect, and the address its listener is on.
+    pub port: u16,
+    pub address: std::net::IpAddr,
+    /// The key of the device that asked for it, from a client of another machine; none for a
+    /// client of this one.
+    pub signer: Option<flottille_link::PublicKey>,
+    /// How it ended: `Some(true)` signed in, `Some(false)` not; `None` while it waits. Its sender
+    /// gone (the sign-in begun again) is an end too.
+    pub ended: tokio::sync::watch::Receiver<Option<bool>>,
+}
+
+/// A sign-in begun, and its task.
+pub(super) struct Signing {
+    abort: tokio::task::AbortHandle,
+    waiting: Waiting,
+}
+
+/// The sign-in of the connection `name` that waits for the browser now, if one does.
+pub fn waiting(daemon: &Daemon, name: &str) -> Option<Waiting> {
+    let signing = daemon.extensions.connections.signing.lock().unwrap();
+    let waiting = &signing.get(name)?.waiting;
+    let waits = waiting.ended.borrow().is_none() && waiting.ended.has_changed().is_ok();
+    waits.then(|| waiting.clone())
+}
+
+/// The address the redirect's listener is on: `127.0.0.1`, or in a test build the loopback
+/// address `FLOTTILLE_TEST_SIGN_IN_LOOPBACK` names, so that two daemons on one host can play
+/// two machines (the redirect still names `127.0.0.1`, which the client's tunnel then holds).
+fn loopback() -> std::net::IpAddr {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("FLOTTILLE_TEST_SIGN_IN_LOOPBACK").ok())
+        .flatten()
+        .and_then(|address| address.parse::<std::net::IpAddr>().ok())
+        .filter(std::net::IpAddr::is_loopback)
+        .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into())
+}
+
 /// Begins a sign-in of the connection: the address to open in the user's browser. The daemon
 /// waits for the browser on a loopback redirect for five minutes, and says how it ended with
 /// `connection.signed_in` or `connection.sign_in_failed`. A sign-in begun again replaces the one
@@ -700,14 +777,15 @@ pub async fn begin(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<St
     let (said, scope) = challenge(url).await?;
     let (resource, issuer, scopes) = resource_metadata(url, said).await?;
     let metadata = authorization_metadata(&issuer).await?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+    let listening = loopback();
+    let listener = tokio::net::TcpListener::bind((listening, 0))
         .await
         .map_err(|error| format!("no loopback port for the redirect: {error}"))?;
     let port = listener
         .local_addr()
         .map_err(|error| error.to_string())?
         .port();
-    let redirect = format!("http://127.0.0.1:{port}/callback");
+    let redirect = redirect_uri(port);
     let (client_id, client_secret) = client(declaration, &metadata, &redirect).await?;
     let scope = scope.or(scopes);
     let verifier = random(32)?;
@@ -761,6 +839,15 @@ pub async fn begin(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<St
             expires_at: None,
         },
     };
+    static FLOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (ending, ended) = tokio::sync::watch::channel(None);
+    let waiting = Waiting {
+        flow: FLOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        port,
+        address: listening,
+        signer: crate::daemon::asked().map(|asked| asked.key),
+        ended,
+    };
     let weak = Arc::downgrade(daemon);
     let task = tokio::spawn(async move {
         let ended = tokio::time::timeout(SIGN_IN_LIMIT, received(&weak, listener, &pending))
@@ -771,9 +858,11 @@ pub async fn begin(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<St
                     SIGN_IN_LIMIT.as_secs() / 60
                 ))
             });
+        let signed = ended.is_ok();
         if let Some(daemon) = weak.upgrade() {
             super::signed_in(&daemon, &pending.name, ended).await;
         }
+        ending.send_replace(Some(signed));
     });
     let replaced = daemon
         .extensions
@@ -781,9 +870,15 @@ pub async fn begin(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<St
         .signing
         .lock()
         .unwrap()
-        .insert(declaration.name.clone(), task.abort_handle());
+        .insert(
+            declaration.name.clone(),
+            Signing {
+                abort: task.abort_handle(),
+                waiting,
+            },
+        );
     if let Some(replaced) = replaced {
-        replaced.abort();
+        replaced.abort.abort();
     }
     Ok(address.into())
 }
@@ -982,6 +1077,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sign_in_keeps_the_urls_the_user_added_to_its_entry() {
+        let added = [
+            "https://notes.example.com/mcp".to_owned(),
+            "https://notes.example.com/api".to_owned(),
+        ];
+        assert_eq!(kept_urls(&added, "https://notes.example.com/mcp"), added);
+        // The server's URL, gone from the entry, comes back first.
+        assert_eq!(
+            kept_urls(&added[1..], "https://notes.example.com/mcp"),
+            added
+        );
+        assert_eq!(kept_urls(&[], "https://notes.example.com/mcp"), added[..1]);
+    }
+
+    #[test]
     fn a_challenge_gives_its_resource_metadata_and_scope() {
         let header = "Bearer resource_metadata=\"https://notes.example.com/.well-known/\
                       oauth-protected-resource\", scope=\"files:read files:write\"";
@@ -1046,6 +1156,39 @@ mod tests {
         )
         .await;
         assert_eq!(taken.unwrap(), "a browser");
+    }
+
+    #[test]
+    fn the_published_document_agrees_with_the_client() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/oauth/client.json");
+        let text = std::fs::read_to_string(path).expect("site/oauth/client.json is published");
+        let document: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(document["client_id"], CLIENT_ID_URL);
+        assert_eq!(document["client_name"], "Flottille");
+        assert_eq!(document["token_endpoint_auth_method"], "none");
+        assert_eq!(document["application_type"], "native");
+        assert_eq!(document["response_types"], json!(["code"]));
+        assert_eq!(
+            document["grant_types"],
+            json!(["authorization_code", "refresh_token"])
+        );
+        // The port varies (RFC 8252, 7.3): the document names the loopback redirect without one,
+        // and the one the client sends, whatever its port, is that one.
+        let sent = url::Url::parse(&redirect_uri(54321)).unwrap();
+        let covered = document["redirect_uris"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|named| {
+                let named = url::Url::parse(named.as_str().unwrap()).unwrap();
+                named.scheme() == sent.scheme()
+                    && named.host_str() == sent.host_str()
+                    && named.path() == sent.path()
+                    && named.query().is_none()
+                    // A port in the document would hold the server to that one port only.
+                    && named.port().is_none()
+            });
+        assert!(covered, "no redirect_uris covers {sent}: {document}");
     }
 
     #[test]

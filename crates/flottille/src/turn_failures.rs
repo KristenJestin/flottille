@@ -30,7 +30,7 @@ fn claude(code: Option<&str>, text: &str) -> Option<&'static str> {
     login.then_some(CLAUDE_LOGIN)
 }
 
-const CODEX_LOGIN: &str = "Codex's login expired: sign in again (run codex login)";
+pub const CODEX_LOGIN: &str = "Codex's login expired: sign in again (run codex login)";
 
 /// Codex's account signed out, as the bridge tags it (`codex_bridge.rs`, `unauthorized`): its
 /// text can hold any number.
@@ -70,6 +70,17 @@ mod tests {
             recognise("claude", None, "Not logged in · Please run /login"),
             Some(CLAUDE_LOGIN)
         );
+    }
+
+    #[test]
+    fn claude_with_no_login_is_recognised_as_it_really_says_it() {
+        // Seen on a real run of Claude Code 2.1.325 in an empty home (#875): its kind and its words.
+        let words = "Not logged in · Please run /login";
+        assert_eq!(
+            recognise("claude", Some("authentication_failed"), words),
+            Some(CLAUDE_LOGIN)
+        );
+        assert_eq!(recognise("claude", None, words), Some(CLAUDE_LOGIN));
     }
 
     #[test]

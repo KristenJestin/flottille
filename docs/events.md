@@ -18,6 +18,10 @@ emits it.
 | `name` | `<subject>.<what happened>`. |
 | `data` | An object, its fields given per event below. A client ignores fields it does not know. |
 
+An event emitted while the daemon serves a request of another machine's client has one more
+field in `data`, `device`: the name of the member whose device signed the request
+(`docs/remote.md`, "Requests from another machine's clients").
+
 ## The events
 
 ### `daemon.started`
@@ -84,8 +88,9 @@ An edit of `providers.toml` by hand is not announced: it is read again at the ne
 
 The daemon read a provider's models with no prompt (`docs/agents.md`, "The models"): at its
 start, when the provider was enabled, or when its program (path or modification time), the names
-of its API keys set or the presence of its sign-in file changed. The window reads the providers
-again.
+of its API keys set or the presence of its sign-in file changed; and when a session's start finds
+the list changed (#1076), so that the window's pickers never keep a model the agent dropped. The
+window reads the providers again.
 
 | Field | |
 |---|---|
@@ -94,7 +99,7 @@ again.
 ### `provider.models_learning`
 
 The daemon started listing a provider's models (`"learning": true`), or the listing ended,
-whatever its outcome (`"learning": false`). The window shows the effort picker's skeleton for a
+whatever its outcome (`"learning": false`). The window's agent picker has no effort to say for a
 model whose efforts are not known while it lists, and reads the providers again.
 
 | Field | |
@@ -111,6 +116,15 @@ The user chose what a new session starts on, or no choice, through the daemon
 |---|---|
 | `new_session` | `{"provider", "model"?, "effort"?}`, `model` and `effort` left out for the provider's to propose; `null` when none is chosen. |
 
+### `provider.new_session_mode_changed`
+
+The user chose the mode a session the user starts is in, through the daemon
+(`provider.set_new_session_mode`). An edit of `providers.toml` by hand is not announced.
+
+| Field | |
+|---|---|
+| `mode` | `"ask"`, `"auto"` or `"full"`. |
+
 ### `provider.judge_changed`
 
 The user chose the Auto judge, or none, through the daemon (`provider.set_judge`), Flottille picked
@@ -120,6 +134,21 @@ one for a user who never chose (`"picked": true`), or the user saw the notice of
 | Field | |
 |---|---|
 | `judge` | `{"provider", "model", "picked"?}`, `model` `null` for the provider's default; `null` when none is chosen. |
+
+### `signin.changed`
+
+A program's own sign-in or sign-out, started from the window, moved (`signin.start`,
+`signin.cancel`, `signin.sign_out`; `docs/agents.md`, "Signing in"). It says the program and its
+state only: never the address nor the code, and of what the program printed only the last lines
+of a failure's error output (`why`), masked, since every event is stored. `signin.list` says the
+rest.
+
+| Field | |
+|---|---|
+| `program` | `claude`, `codex`, `gh`, `glab`, `acli` or `bkt`. |
+| `host` | The host it signs in to, `null` for an agent. |
+| `state` | `started`, `signed_in`, `failed`, `cancelled` or `signed_out`. |
+| `why` | Only for `failed`: Flottille's own sentence (the exit code, a time passed) and, when the program ended with a code, its last three lines of error output, masked, without any line holding an address, a one-time code or the code the user pasted, a token said after its name masked and an email address masked as an account is (#1529). |
 
 ### `judge.changed`
 
@@ -133,6 +162,29 @@ The user switched the developer mode (`developer.set`, `docs/developer.md`).
 | Field | |
 |---|---|
 | `log` | Whether the log is written now. |
+
+### `developer.reported`
+
+An agent filed a finding about Flottille itself or added an occurrence to one, or a finding was
+marked filed (`docs/developer.md`, "The findings").
+
+| Field | |
+|---|---|
+| `finding` | The finding's number. |
+| `new` | Whether the report made the finding (`true`), added an occurrence, or the finding was marked filed (`false`). |
+
+### `update.changed`
+
+What the daemon knows of an update of Flottille changed: a check began or ended, a download
+progressed, ended or failed, the check was switched, or a restart was asked once Flottille is idle
+(`docs/releases.md`, "Updating"). Its fields are what `update.show` answers (`docs/protocol.md`,
+"The update methods").
+
+### `whatsnew.changed`
+
+What is new since the version last run changed: the notes were read (or could not be), or the
+user opened the page (`docs/releases.md`, "What's new"). Its fields are what `whatsnew.show`
+answers (`docs/protocol.md`, "The what's new methods").
 
 ### `appearance.changed`
 
@@ -157,6 +209,34 @@ The user chose the limit above which a tool result is cut (`tool_results.set`,
 | Field | |
 |---|---|
 | `limit` | The limit in characters, or `"off"` for no cut. |
+
+### `settings.shared_changed`
+
+Values of all machines changed on this machine (changed here, taken from the hub, or dropped with
+a device removed), or the machine dropped a value of its own (`docs/remote.md`, "Settings for all
+machines"). Each setting's own change is said too, but the judge's.
+
+| Field | |
+|---|---|
+| `names` | The values' names (`about.name`, `new_session`, `connections`, …). |
+
+### `settings.share_refused`
+
+The hub refused a value of all machines the user changed on this machine, or did not answer in
+time, after `about.share` or `settings.share` answered it `sent` (`docs/remote.md`, "Settings for
+all machines"): the value stays this machine's, and is given again at the next session to the hub.
+The window shows it as a toast: a hub that did not answer is likely to keep it then, a hub that
+refused it is not until what it said is fixed and the value changed again. Emitted too, `answered`,
+`why` `the hub does not keep it` and `kept_here`, for a value this machine shared while the hub was
+out of reach that the hub answering then does not keep (one of before it), once this machine kept
+it: the window says `Saved on this machine only`, or that this machine's own value stays.
+
+| Field | |
+|---|---|
+| `name` | The value's name (`about.name`, `new_session`, …). |
+| `why` | The hub's reason, or why it did not answer. |
+| `answered` | Whether the hub answered (a refusal), rather than not in time or with its session lost. |
+| `kept_here` | For a value the hub does not keep only: `shared` when the value shared became this machine's own (or, emptied, dropped its own), `own` when this machine's own value, changed after it was shared, stays. |
 
 ### `sessions.changed`
 
@@ -198,6 +278,39 @@ or failed to start (`docs/extensions.md`, "Connections"): `connection.list` says
 | `running` | Whether its server runs. |
 | `why` | Why it failed to start, or what changed when it was cut off; `null` otherwise. |
 
+### `connection.browser`
+
+A browser an agent drives opened, changed (its page, its picture, shown or headless) or closed
+(#1691): `connection.browsers` says what it is now.
+
+| Field | |
+|---|---|
+| `name` | The connection's. |
+| `agent` | One of the agents that used it, as every event of a session names one. |
+| `session` | Always `default`: the connection's one browser. |
+| `open` | `false` once it closed. |
+| `listed` | It opened or closed: how many a session's row counts changed. |
+| `shown` | Whether its window is on the screen; `null` for a session of its own, whose mode the server does not know. |
+| `agents`, `roots` | The agents that used it, and their roots: the sessions it belongs to. |
+
+### `connection.browser_shown`
+
+The browser of a connection was shown or hidden, or its shown window was closed, in the
+conversation of each agent that used it (#1691): the agent is told by a delivery of kind `browser`
+when the user did it.
+
+| Field | |
+|---|---|
+| `agent` | The agent whose conversation says it. |
+| `name` | The connection's. |
+| `session` | Which of its browsers: `default`, its first, or the session an agent named. |
+| `by` | `user` or `agent`. |
+| `asked` | Whether it was asked to be shown (a switch). |
+| `shown` | Whether it is shown now. |
+| `why` | Why it runs headless though it was asked to be shown, else `null`. |
+| `closed` | `true` when its shown window was closed (by the user, or idle past its timeout), which ended it for the agent too, or when a switch could not start it again. |
+| `failed` | `true` when a switch closed it and could not start it again. |
+
 ### `connection.cut_off`
 
 The connection's server is no longer what the user accepted (anything agents read changed; a new
@@ -207,6 +320,18 @@ version alone is `connection.version_moved`), found as it started or when it sai
 |---|---|
 | `name`, `tool` | The connection's name and its tool (`conn_almanac`). |
 | `changed` | What changed, a sentence each (`the server is now almanac 1.1.0, not almanac 1.0.0`). |
+
+### `connection.awaiting_review`, `connection.review_waits`, `connection.review_done`
+
+An accepted request of an agent (`docs/extensions.md`, "Connections") left a connection waiting for
+the user's review of actions its server announces and nobody read. `connection.awaiting_review`,
+the connection's own event, is listed by the inbox (kind `connections`) as `connection.cut_off`
+is: `name`, `tool` and `actions` (the new or changed ones). `connection.review_waits`, an event of
+the agent that asked, opens the card of its session: `agent`, `name`, `request` (the number of the
+request) and `actions`. `connection.review_done`, of the same agent, closes it once the connection
+is reviewed, removed or turned off: the same fields and `outcome` (`reviewed`, `left`, or `superseded` when a newer accepted request of the
+same agent took its place: the connection has one card and one delivery per agent); the agent is then
+told, once, in a `connections` delivery (none for `superseded`).
 
 ### `connection.version_moved`
 
@@ -331,17 +456,177 @@ secret.
 | `for` | The use it is bound to, `null` for none; absent when it was removed. |
 | `removed` | `true` when it was removed; absent when it was set. |
 
+### `key.changed`
+
+A key of one of Flottille's features was set, removed, refused by its service or told once after
+the upgrade (`key.set`, `key.remove`, `key.told`, `docs/vault.md`, "Feature keys"). Never a
+secret.
+
+| Field | |
+|---|---|
+| `feature` | The feature (`tracker:<project>`). |
+| `removed` | `true` when it was removed; absent otherwise. |
+
 ### `vault.asked`, `vault.ask_joined`, `vault.ask_answered`
 
-An agent asked the user for a vault entry a feature of Flottille names and that is missing
-(`vault {action: "ask"}`, `docs/vault.md`, "Asking the user for an entry"), an event of that
-agent. `vault.asked` opens the request, numbered by its `seq`: `agent`, `project`, `name`, `why`
-(the agent's reason), and what Flottille prefilled, `description` and `takes_username`, and
-`taken` when another project already uses the name (the sentence the request is refused with).
-`vault.ask_joined` is another agent's ask while it is open: `agent`, `ask` (the request's
-number), `project`, `name`, `why`. `vault.ask_answered`, an event of the agent that opened it,
-closes it: `ask`, `project`, `name`, `entry` (the entry set, which is not `name` when the user
-chose another), `outcome` (`set` or `dismissed`). Never a secret.
+An agent asked the user to add a vault entry (`vault {action: "ask"}`, `docs/vault.md`, "Asking
+the user for an entry"), an event of that agent. `vault.asked` opens the request, numbered by its
+`seq`: `agent`, `project` (the agent's), `name`, `why` (the agent's reason), and what prefills the
+form of a new entry: `description` (a feature's, else `null`), `url`, `host` (where the secret
+goes, the daemon's reading of `url` as a connection's login reads it, in ASCII; `null` without a
+`url`), `username`, `for` (the use, or `null`), `every` (every project's entry) and
+`takes_username`. `vault.ask_joined` is another
+agent's ask while it is open: `agent`, `ask` (the request's number), `project`, `name`, `why`.
+`vault.ask_answered`, an event of the agent that opened it, closes it: `ask`, `project`, `name`,
+`outcome` (`set` or `dismissed`). Never a secret.
+
+### `notifications.changed`
+
+The notification centre changed (`docs/protocol.md`, `notifications.list`): a notification was
+added, resolved or marked read, or the old ones were forgotten. A client reads the list again, or
+reads on after the last number it saw.
+
+| Field | |
+|---|---|
+| `ids` | The numbers of the notifications added, resolved or marked read, sorted; empty when only the old ones went. |
+| `pruned` | `true` when notifications older than 30 days, or beyond the newest 1,000, were forgotten. |
+| `how` | `read` when a client marked them read (`notifications.read`), `kept` when the daemon added or resolved them from the events, or forgot the old. |
+
+### `notifications.settings_changed`
+
+What rings, or when, was changed (`docs/protocol.md`, `notifications.set_settings`). The data is
+what `notifications.settings` answers, so that a client draws it without asking again.
+
+### `notification.rang`
+
+A notification of the centre rang while a window is focused and does not show its session
+(`docs/design.md`, §11): the daemon sends no system notification, and the focused window draws a
+toast of its own. `id` (the notification's number, `notifications.list`), `in` (`window`), `kind`,
+`session`, `project`, `workspace`, `title`, `excerpt` (masked, as the centre keeps them),
+`needs_you`, `request` (the request's number for a request, what Deny answers; `null` for the
+others), and `whole`: the call and why the gate held it, one line each and uncut, when they can
+be said whole (`docs/design.md`, §11), the toast's text then and the only case it offers Allow;
+`null` otherwise; `waited`, how many notifications the quiet hours or Do not disturb held since the
+last that rang (`0` for none), which the toast says (`3 new while quiet`). A notification that
+rings with no window focused is sent to the desktop and says
+no event. Its sound is played by the daemon in either case.
+
+### `routine.changed`
+
+A routine was added, edited, paused, resumed, delayed or removed, or a run of it started
+(`docs/protocol.md`, "The routine methods").
+
+| Field | |
+|---|---|
+| `routine` | The routine as `routine.show` gives it; `{"id", "name"}` alone when it was removed. |
+| `run` | The run that started, with its session; absent for any other change. |
+| `removed` | `true` when it was removed; absent otherwise. |
+| `project` | The routine's project. |
+
+### `routine.ran`
+
+A run of a routine has its outcome: it ended with its result (`something`, `nothing`, or
+`goes_on`, its session going on), it was skipped (its last run still ran, it was missed too
+long ago, or its event was delivered to the last run's session still open), or it failed (its session ended without its result, or could not start). The
+notification centre makes a row of a run with something to say whose routine rings (`rings`
+`something`, or `new` when the run's `items` hold one marked `new`), and of a run that could not
+start; nothing else rings.
+
+| Field | |
+|---|---|
+| `routine` | The routine, as `routine.show` gives it. |
+| `run` | The run, its `outcome`, `summary`, `why`, `session` and `trigger` (what started a run of an event). |
+| `project` | The routine's project. |
+
+### `routine.opened`
+
+The user opened a run's result (`routine.open`): its routine has one result less unread.
+
+| Field | |
+|---|---|
+| `routine` | `{"id", "name"}`. |
+| `run` | The run, with `opened` true. |
+| `project` | The routine's project. |
+
+### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
+
+The member list this machine checked changed (`docs/remote.md`, "Pairing"), whoever changed it and
+whenever this machine heard it: a machine off when it happened says it when it connects to the hub
+again. `name`, `fingerprint` and `at` (when this machine heard it, in milliseconds since the Unix
+epoch), then: `role` (`runner`, `controller` or `viewer`) and `added_by` (`the hub` for a device
+it paired, the name of the member whose signature added it before pair mode) for an addition, which
+a client announces as `New device: pixel (control only), added at 18:42 by the hub`; `removed_by`
+for a removal (`the hub` for one made on its host); `from` (the name before) and `renamed_by` for a
+renaming; `role`, the new one, for a role the hub's host changed. The machine that paired says its
+own addition.
+
+### `remote.connected`, `remote.disconnected`
+
+A link to another machine of the user's was made, or ended (`docs/remote.md`, "The transport"):
+`name` and `fingerprint` of the machine, and, when it ended, `reason` (`it was removed from the
+member list`, for a machine whose member was removed: its link is cut at once).
+
+### `remote.machine_changed`
+
+What this machine knows of another of the user's changed with no link made or ended
+(`docs/remote.md`, "The transport"): a try to link failed another way than the last (`name`,
+`state`, as `remote.machines` says it, `offline` or `needs an update`, and `reason`), or what a
+machine linked offers changed (`name` alone). A try that fails as the last did says nothing.
+
+### `remote.configured`
+
+Remote was turned on or off, or how the phones are told changed (`remote.configure`, `flottille
+remote on | off`): `on` and `notify`, as `remote.settings` answers them. A change that changes
+nothing says nothing.
+
+### `remote.sessions`
+
+The sessions of another machine, as this machine keeps them, changed (`docs/remote.md`, "One list of
+every machine"): `name`, the machine's, and `session` when only what this machine's ghost of that
+session says of it changed (its line, what its tree follows), or it went.
+
+### `remote.hub`
+
+The state of this machine's session to the hub, or the reason it gives, changed (`docs/remote.md`,
+"The hub"): `state`, as `remote.machines`' `hub` says it (`connected`, `unreachable`, …). The
+reason and the time are read there; the event only says that they changed.
+
+### `remote.delivery_dropped`
+
+A message this machine kept for another was dropped (`docs/remote.md`, "Deliveries across
+machines"): that machine did not link for 30 days, or it refused the message, or this machine did
+not keep it. `machine` (its name), `launch`, `kind` (the delivery's kind, or the tool of a call),
+`agent` (the agent there it was for), `kept_at`, `refused` (that machine's reason, or `null`) and
+`unkept` (why this machine did not keep it: as many messages wait for that machine as may, or the
+delivery is too long; `null` otherwise). The inbox lists it, of kind `dropped`.
+
+### `incident.opened`, `incident.resolved`
+
+An outside service's status page listed an incident the daemon did not know open, or no longer
+lists one it did (`docs/tools.md`, "An outside service's incident"). `service` (the daemon's key:
+`jira`, `bitbucket`, `github`, `anthropic`, `openai`), `name` (whose it is: `Atlassian`) and
+`incident`: its `id`, `name`, `status` (Statuspage's word: `investigating`, `identified`,
+`monitoring`), `started_at` (ms, or `null`), `excerpt` (`<name> · <status> since 09:57`) and
+`link`, its page. The notification centre makes a row of kind `incident` of the first and resolves
+it with the second. A page that does not answer changes nothing.
+
+### `tunnel.opened`, `tunnel.closed`
+
+A tunnel to a run's port of another machine opened, or ended (`docs/remote.md`, "Tunnels"). Said by
+both machines: the one that carries it (where the local port is) with `machine`, the one that
+serves it with `device`, the name of the member whose client asked.
+
+| Field | |
+|---|---|
+| `tunnel` | The tunnel's id. |
+| `run` | The run whose port it carries. |
+| `port` | That port, on the machine of the run. |
+| `machine` | The carrying machine's side: the machine of the run. |
+| `local_port` | The carrying machine's side: the port it listens on, on `127.0.0.1`. |
+| `device` | The serving machine's side: the member that opened it. |
+| `sign_in` | The carrying machine's side: the connection whose sign-in's redirect it carries, instead of a run's port (`run` is empty then). |
+| `reason` | `tunnel.closed` only: why (`run r1 ended`, `closed by the user`, `the link to server was lost`, `its client left`, `the sign-in of notes ended: signed in`). |
+| `signed_in` | `tunnel.closed` of a sign-in's tunnel only, on the carrying machine: whether the sign-in it carried signed in. |
 
 ### `workspace.created`
 
@@ -371,8 +656,8 @@ A step of the preparation started.
 ### `workspace.step_done`, `workspace.step_skipped`, `workspace.step_failed`
 
 The step ended: done, skipped (its repository is not in the workspace), or failed. The same fields
-as `workspace.step_started`, and, for a failure, `output`: its last lines, masked. A failure stops
-the preparation.
+as `workspace.step_started`, and `duration_ms`, how long the step took (a monotonic clock's), and,
+for a failure, `output`: its last lines, masked. A failure stops the preparation.
 
 ### `workspace.ready`
 
@@ -381,6 +666,8 @@ Every step is done or skipped.
 | Field | |
 |---|---|
 | `project`, `workspace` | |
+| `total_ms` | From the request that made the workspace to now, in milliseconds. |
+| `slowest` | The three parts of the making that took longest, longest first: `{"kind", "repository", "doing", "duration_ms"}`, with `position` for a step. `kind` is a step's, or `fetch` for a repository's fetch (`docs/workspaces.md`, "How long it took"). |
 
 ### `workspace.resumed`
 
@@ -421,6 +708,21 @@ in it, or `workspace.rename_branch`), and the record took it ([`workspaces.md`](
 | `branch` | The branch it is on now. |
 | `was` | The branch recorded before. |
 
+### `workspace.base_changed`
+
+The base of one repository of the workspace moved: its pull request was moved onto another
+branch on the forge by the workspace's own `forge edit`, or its base branch is gone from the
+forge and the workspace goes where it went, else into the project's base branch
+([`forges.md`](forges.md), "A workspace's base").
+
+| Field | |
+|---|---|
+| `project`, `workspace` | |
+| `repository` | The repository's path in the project. |
+| `base` | The base now. |
+| `was` | The base recorded before. |
+| `why` | One line, in words. |
+
 ### `workspace.removed`
 
 The workspace's worktrees, folder and record are gone. Its local branches whose work landed are
@@ -429,6 +731,7 @@ deleted after it, which the answer to `workspace.remove` says, not an event.
 | Field | |
 |---|---|
 | `project`, `workspace` | |
+| `teardown` | Each teardown step chosen, `{label, outcome, output?}`: `done`, `skipped` (the workspace has none of its repositories), or `failed` with the end of its output, the removal having gone on (`docs/projects.md`, "The teardown"). Absent when none ran. |
 
 ### The events of an item
 
@@ -489,6 +792,13 @@ A pull request's checks ended: none runs now, and one was running, or its head c
 The pull request was merged; the pull request, the issue or the work item (its status in the
 done category) was closed.
 
+| Field | |
+|---|---|
+| `actor` | Who did it, when a round read it (`docs/items.md`, "Who did it"): `{name, bot, you}`, `{"agent": "bench", …}` (one of Flottille's agents made it, as its record of what its tools wrote says; the rest is what the tracker said), or `{"unknown": true}`; absent when no one was asked (an item no subscription waits for, a live read). |
+
+`item.changed` carries the same `actor` inside each of its `changes` that someone makes (`state`,
+`status`, `assignees`).
+
 #### `items.forgotten`
 
 The items of a source went from the store: the project no longer declares it (a repository's
@@ -522,6 +832,7 @@ An agent was written, before its process starts.
 | `parent` | The agent that launched it, `null` for a root. |
 | `depth` | 0 for a root, its parent's plus one for a child. |
 | `title` | Its task's title, `null` for a root. |
+| `led_by` | The agent that leads it, as `agent.list` says it: `null` for a session no agent leads (a child, the user's own, one handed to the user). |
 
 #### `agent.moved`
 
@@ -557,7 +868,7 @@ A turn starts with this message.
 |---|---|
 | `agent` | |
 | `text` | The message. |
-| `images` | The names of the images that went with it, when some did (`agent.image` gives each back). An image that did not go is said in `text` instead. |
+| `images` | The names of the images that went with it, when some did (`agent.image` gives each back), in the order of their markers in `text` (`[Image N: <name>]`, `docs/protocol.md` `agent.send`): the agent read each one right after its marker. An image that did not go is said in `text` instead. A long pasted text is a marker too (`[Pasted text N: <name> · <bytes> bytes · read it at <path>]`): the file is in the agent's folder, and `agent.image` gives it back by the name the path ends in. |
 | `deliveries` | The ids of the deliveries the message is made of, in order: one per delivery of `text` (the id `agent.send` answered for a message of the user). An event written before it was kept has none. A delivery that only gives a new session the conversation again after a compaction (its brief, the summary, the latest messages, or the handoff) has an id ending in `-replay` (`brief-<agent>-<epoch>-replay`): it is part of the compaction, not something anyone said, and a reader that shows what was sent leaves its section of `text` out. |
 | `typed` | When a delivery of the message used commands (`docs/commands.md`): one entry per delivery of `text`, in order, `{"text", "commands"}` for one that used commands (what was typed, masked, and the names of the commands in the order of their first use), `null` for the others. Left out when none did; an event written before it was kept has none. |
 
@@ -690,7 +1001,7 @@ activity.
 | `agent` | |
 | `tool` | The tool's name, without the `mcp__flottille__` prefix. |
 | `call_key` | The call's key (`claudecode/toolUseId`), `null` when the call had none. |
-| `arguments` | The arguments, every text cut at 500 characters and masked. |
+| `arguments` | The arguments, every text masked, then cut at 500 characters: no part of a secret is left by the cut. |
 | `gate` | The gate's verdict on the call: `allow` (harmless, or allowed by the user), `judged` (to judge, allowed by the judge in Auto), `full` (to judge or base, allowed by Full mode), `deny` or `ask`; `null` for a call refused before it, because the agent has no such tool. |
 | `judgement` | The judge's verdict when one was asked, `{"by", "verdict", "reason"}` (`docs/protocol.md`, `approval.list`); else `null`. |
 | `outcome` | `ok`, `refused`, `failed`, or `held` for a call the gate held (`docs/tools.md`, "The gate"). |
@@ -698,9 +1009,9 @@ activity.
 | `duration_ms` | How long it took. |
 | `request` | For a call the user allowed, performed once they did: the request's number; else `null`. |
 | `link` | Only for a `forge` `run` that was done and whose answer gave the run's link: that link. |
-| `pictures` | Only when a connection's result carried images the agent was given: their names, in order, which `agent.image` gives back (`docs/extensions.md`, "Connections"). The bytes are in the agent's folder of images, never in the event. |
+| `pictures` | Only when a result carried images the agent was given (a connection's, an image file `fs_read` opened, an image page `web` read): their names, in order, which `agent.image` gives back (`docs/extensions.md`, "Connections"). The bytes are in the agent's folder of images, never in the event. |
 | `cut` | Only when the result was cut at the source (`docs/tools.md`, "Long results"): `{"result", "chars", "left_out"}`, the id the whole text is read by, its length and how many characters the agent was not shown. |
-| `setup` | Only on a `tickets` `log_time` that was refused for want of the project's vault entry (none named, one the project does not see, or one with no username): `time_logging`. The window says it in the conversation, with a button to the project's Settings, Tracker (`docs/tickets.md`, "Logging time"). |
+| `setup` | Only on a `tickets` `log_time`, `worklog_edit`, `worklog_delete` or `worklogs` that was refused for want of the project's tracker key (none set, or one with no account): `time_logging` (the value keeps its name though the key serves more than worklogs: the window calls it Jira API access). The window says it in the conversation, with a button to the project's Settings, Tracker (`docs/tickets.md`, "Logging time"). |
 
 #### `agent.link_shown`
 
@@ -718,6 +1029,25 @@ nothing to tell a row apart: the window makes the rows from the events in order.
 | `title` | The few words the agent gave, masked; `null` when it gave none. |
 | `host` | The URL's host; `null` for a file. |
 | `shown` | Only for a file: its path as the place shows it, relative to the place. |
+| `dev`, `ino` | Only for a file: the device and inode of the file the checks were made on, opened without following a link, which `agent.file` compares at each chunk (`null` when they could not be read: nothing is then served). |
+
+#### `agent.picture_shown`
+
+A picture the agent wrote in its message as `![alt](path)` (`docs/tools.md`, "A picture in the
+message"), checked once the message ended and said before the turn's end, one event per file (or
+per source refused; the sources past the 20th of a message share one). The
+window draws it at its place in the text, read with `agent.file`; nothing of the picture is in
+the event but where it is.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `src`, `alt` | The first source that leads to it and its alt text, as the message wrote them. |
+| `sources` | Every source of the message that leads to it, `src` first. |
+| `kind` | `file` when it is shown. |
+| `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`, when it is shown; `dev` and `ino` are read from the file opened for the checks. |
+| `size`, `width`, `height` | Its size in bytes and in pixels, when it is shown. |
+| `refused` | Why it is not shown (outside the place, a program, too large, no picture, an address); no `target` then. |
 
 #### `agent.tools_changed`
 
@@ -829,6 +1159,28 @@ it was performed for an allowed request.
 | `stop_reason` | `end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, `cancelled`, `interrupted` when its process died during the turn, or `failed` when the agent failed the prompt for a reason that leaves its session usable (`docs/agents.md`, "A failed turn"). |
 | `usage` | The turn's token counts when the agent gave them, else `null`. |
 
+#### `agent.requests_said`
+
+The requests of the session's tree that wait for the user were said to its leads in a wake, up to
+`upto` (`docs/tools.md`, "Following a session"): the next wake says only those that reached the
+user after that event, whatever ended the turns between. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last event that gave one of them to the user: a request made, its last forward to the user, a vault ask or its join. |
+
+#### `agent.questions_said`
+
+The questions the session asked its pilot with `ask` were said to its leads in a wake, up to
+`upto` (`docs/tools.md`, "Following a session"): the next wake says those that still wait and came
+after, whatever ended the turns between. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last `agent.asked` event the wake said: the questions past the wake's character budget, shown only as `[N more]`, count as said too, as requests do. |
+
 #### `agent.released`
 
 Its process was let go; the next message starts it again.
@@ -916,6 +1268,19 @@ refusal is none: the change stays pending.
 | `agent` | |
 | `reason` | A sentence naming what the agent offers. |
 
+#### `agent.options_replaced`
+
+At a session's start, the model or the effort it was stored on is not one the agent offers (#1076):
+it runs on the newest offered model of the same family, else on the provider's default, and its
+effort is let go (it leaves the agent's `chosen`). The session is not failed and its message is sent; the agent's `chosen` and
+`taken` follow (`agent.options_taken`), so that it is said once. Its conversation shows the
+sentence (`docs/agents.md`, "The options").
+
+| Field | |
+|---|---|
+| `agent` | |
+| `reason` | `the model fable is no longer offered by the agent: running claude-fable-5-2`, or `the agent does not offer the model fable: running opus, its default`. |
+
 #### `agent.resumed`
 
 The user resumed an ended root (`agent.resume`, `docs/protocol.md`): it is idle again, on its own
@@ -953,11 +1318,26 @@ closed by it.
 | `to` | `user`, `parent` or `pilot`. |
 | `pilot` | With `to` `pilot`: the pilot's id; `null` otherwise. |
 | `moved_from` | Present on a question to the pilot moved to the user: the pilot's id. |
+| `offline` | Present on a question that went to the user because the machine of the agent of another machine that started the session (its parent or its pilot) was not linked: that machine's name (`docs/remote.md`, "Where a question goes when the parent is off"). |
+
+#### `agent.pilot_told`
+
+A led session an agent of another machine leads told that pilot, once its machine linked again,
+what it asked the user while that machine was off and what the user answered
+(`session-meanwhile`, `docs/remote.md`, "Where a question goes when the parent is off"): the
+questions up to `upto` are not told again.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `pilot` | The pilot's id, on its machine. |
+| `upto` | The number of the last `agent.asked` event told. |
 
 #### `agent.titled`
 
 A session was named (`docs/tools.md`, "The session's title"): by its agent (`session_title`), or by
-the user (`agent.rename`), whose title then stays. The window's sidebar, header, quick switcher and
+the user (`agent.rename`), whose title then stays; a `session_title` its agent calls in a later
+turn the user started answers them and is `by` `user`. The window's sidebar, header, quick switcher and
 notifications follow it.
 
 | Field | |
@@ -965,6 +1345,34 @@ notifications follow it.
 | `agent` | The session's root. |
 | `title` | Masked. |
 | `by` | `agent` or `user`. |
+
+#### `agent.blocked`
+
+Whether the session is blocked by someone else changed (`docs/design.md` §10, "Blocked by
+others"): it came to rest with a subscription that waits on a person, or what it waited for came,
+or it took a turn. Derived from the items the daemon keeps, never asked of the forge.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `blocked` | What its line of the tree says now (`agent.tree`, `blocked`): `{"by", "why", "since"}`, or `null`. |
+
+#### `agent.updated`
+
+What the session is about changed (`docs/design.md` §10, "What a session is about"): it took
+another ticket in hand, opened a pull request, or what it held was closed or merged; also when
+only the title of its ticket or pull request changed, or the checks of its pull request. Told once
+per change, against what was last said; a session's first subject is one too. A burst of
+events of the items is one change: each session it concerns is told at most once for it. An
+ended session is told no more: it keeps the subject it had when it ended. It is told too, with
+`run` instead of `subject`, when a run its tree followed ended (`docs/forges.md`, "Following a
+run"): its root is the agent.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `subject` | As `agent.list` gives it (`docs/protocol.md`): `null` when it holds nothing and never did, and when the ticket linked to its workspace, all it had, is unlinked. |
+| `run` | Instead of `subject`: the run that ended, as `agent.list` gives it (`run`). |
 
 #### `agent.detached`
 
@@ -975,16 +1383,6 @@ The user detached a session from the agent that started it (`agent.detach`): `la
 |---|---|
 | `agent` | The session. |
 | `from` | The agent it was detached from. |
-
-#### `agent.handed`
-
-A led session's pilot ended: the session goes on, handed to the user (`led_by` is `null` from then
-on), and it is told so once by a `handed` delivery.
-
-| Field | |
-|---|---|
-| `agent` | The session. |
-| `from` | Its pilot, which ended. |
 
 #### `agent.answered`
 
@@ -1066,25 +1464,49 @@ its id.
 
 #### `run.ready`
 
-A run of a task that says when it is ready is: its probe passed. Once per run, never after it
-ended.
+A run of a task that says when it is ready is: its probe passed. Once as it starts, and again
+each time it is ready after it was down; never after it ended.
 
 | Field | |
 |---|---|
 | `agent`, `run` | |
 | `url` | Its address, `null` without one. |
+| `again` | `true` when it was down. |
+
+#### `run.down`
+
+A ready run is down, its process still running: a line held its task's `down` text, or two of
+its probes in a row failed (`docs/projects.md`, "Tasks"). Never after it ended.
+
+| Field | |
+|---|---|
+| `agent`, `run` | |
+| `url` | Its address, `null` without one. |
+| `why` | What said it: the line, or the probe's failure, masked. |
 
 #### `run.ended`
 
 | Field | |
 |---|---|
 | `agent`, `run` | |
-| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, or the call that started it stopped), `interrupted` (the daemon stopped, or the one that ran it is gone). |
+| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, the user's Stop on the turn that waited on it, its session ending, or its workspace removed), `interrupted` (the daemon stopped, or the one that ran it is gone). A call given up never stops its run. |
 | `exit_code` | Its exit code, `null` when it did not exit by itself or a signal ended it. |
-| `signal` | The signal that ended it, `null` otherwise. |
+| `signal` | The signal that ended it, `null` otherwise: one from outside Flottille, whose own stops are `stopped`. |
+| `stopped_by` | Who stopped it: `agent` (the agent that started it), `user` (also the user's Stop on the turn that waited on it), `restart` (a task that succeeded restarted it, `then.restart`), `session` (its session ended), `workspace` (an agent of its tree removed its workspace) or `daemon` (the daemon stopped); `null` for any other end. |
 
 A restart (`run.restart`) is a `run.ended` with state `stopped` for the first run, if it ran, then a
 `run.started` for the new one, of the same `agent`, `project` and `name`.
+
+#### `run.needs`
+
+A service the run's task needs (`docs/projects.md`, "Services") stopped while it runs, or runs
+again: the agent that started it is told of a stop once (`service-stopped`, `docs/tools.md`), and
+of its return once (`service-back`).
+
+| Field | |
+|---|---|
+| `agent`, `project`, `run` | |
+| `needs_stopped` | The services it needs that do not run now, in the order they stopped. |
 
 #### `run.agent_folders_unchecked`
 
@@ -1140,6 +1562,25 @@ are judged as a write is, never asked again for the pair.
 
 The user took it back (`leave.withdraw`): the writer's next message to that session asks again.
 
+### The events of an exception
+
+An exception a session holds (`docs/design.md` §7.3): a rule of the gate the user lifted for that
+session alone. Each has `agent`, the session's id, `rule` (`force-push`, `merge-blocked`,
+`forge-state`), `why`, the agent's reason, masked, `request`, the number of the request it was
+given in, `granted_at`, and `scope`, what it covers (`exception.list`). They are in the
+session's history. An exception also goes, with no
+event of its own, when the session ends: `agent.ended` (or `agent.failed`) says it.
+
+#### `exception.granted`
+
+The user allowed a call asked with `exception`: the rule no longer stops that session, and its
+next calls are classed without it. One the session held for that rule is replaced, with no
+`exception.withdrawn`: this event's `scope` is what it covers now.
+
+#### `exception.withdrawn`
+
+The user took it back (`exception.withdraw`): the rule stops the session again.
+
 ### The events of a service
 
 The services of the machine (`docs/projects.md`, "Services"). Their runs also emit the events of a
@@ -1164,6 +1605,12 @@ user allowed, or the daemon stopping) or `failed`, `why` the line that says why.
 
 `{"service", "change"}`: `added`, `edited` or `removed` in `services.toml` through Flottille, or
 `outside`: it answered before it was started, and Flottille started nothing.
+
+#### `service.needed`
+
+`{"run", "project", "name", "services", "running"}`: a run of the task `name`, which needs the
+`services` (those they need included), started (`running` true) or ended: what runs and needs
+them changed.
 
 ### The events of a subscription
 

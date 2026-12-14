@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 
 use flottille_core::ansi;
 use gpui_design_system::color::mix;
-use gpui_design_system::motion::{MODAL, Motion, PANEL};
+use gpui_design_system::motion::{MODAL, Motion, PANEL, SWAP_FROM};
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Menu, Modal, Palette, Skeleton, Toast, Type, awaiting, changing,
-    fade, fold_frame, hoverable, icon, palette, presence, section_label, space, tipped,
-    tipped_when_cut, toast, turning,
+    Button, Group, Icon, Item, Listing, Menu, Palette, Skeleton, Toast, Type, awaiting, changing,
+    fade, fold_frame, hoverable, icon, palette, presence, space, tipped, tipped_when_cut, toast,
+    turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -33,11 +33,12 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
-use crate::conversation::{CommandCard, Ending};
+use crate::conversation::{CommandCard, Ending, Stopper};
 use crate::services::ServicesPage;
 use crate::session::{SessionPage, THE_CONVERSATION, seconds};
 use crate::shell::now_ms;
-use crate::tasks::ProjectTasks;
+use crate::tasks::{ProjectTasks, TaskInfo};
+use crate::tunnels::TunnelLines;
 
 /// Where a list of commands and its panel are: a session's rail, a project page, which lists
 /// the tasks the user ran there, or the services page, which shows a service's run.
@@ -67,27 +68,6 @@ impl From<WeakEntity<ProjectTasks>> for Owner {
 }
 
 impl Owner {
-    /// Opens a run's address with the system's default handler.
-    fn open_link(&self, url: &str, cx: &mut App) {
-        match self {
-            Owner::Session(page) => {
-                if let Some(page) = page.upgrade() {
-                    page.read(cx).open_link(url);
-                }
-            }
-            Owner::Project(tasks) => {
-                if let Some(tasks) = tasks.upgrade() {
-                    tasks.read(cx).open_link(url, cx);
-                }
-            }
-            Owner::Services(page) => {
-                if let Some(page) = page.upgrade() {
-                    page.read(cx).open_link(url, cx);
-                }
-            }
-        }
-    }
-
     fn open(&self, run: &str, cx: &mut App) {
         match self {
             Owner::Session(page) => page.update(cx, |page, cx| page.open_command(run, cx)).ok(),
@@ -128,10 +108,12 @@ impl Owner {
         };
     }
 
-    /// The user runs a project's task from the list: a session's page runs it in its place.
-    fn run_task(&self, name: &str, cx: &mut App) {
+    /// The user runs a project's task from the list: a session's page runs it in its place, the
+    /// values of its parameters asked first.
+    fn run_task(&self, task: &TaskInfo, window: &mut Window, cx: &mut App) {
         if let Owner::Session(page) = self {
-            page.update(cx, |page, cx| page.run_task(name, cx)).ok();
+            page.update(cx, |page, cx| page.run_task(task, window, cx))
+                .ok();
         }
     }
 
@@ -175,7 +157,17 @@ pub struct CommandRow {
     pub url: Option<String>,
     /// A service's run: the daemon's, of no agent and no project; `name` is the service's.
     pub service: bool,
+    /// The services it needs that stopped while it runs.
+    pub needs_stopped: Vec<String>,
+    /// Who stopped it, for one stopped or interrupted (`agent`, `user`, `session`, `workspace`,
+    /// `daemon`).
+    pub stopped_by: Option<String>,
 }
+
+/// The lines of a running command's output its row keeps, as `run.list` gives them.
+pub const TAIL_LINES: usize = 20;
+/// What a line of them keeps, in characters.
+const LINE_CHARS: usize = 300;
 
 /// What the drawer follows: a command, or a step of a workspace's setup.
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +214,13 @@ impl CommandRow {
             ready: value["ready"].as_str().map(str::to_owned),
             url: value["url"].as_str().map(str::to_owned),
             service: value["project"] == "" && value["agent"] == "",
+            needs_stopped: value["needs_stopped"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect(),
+            stopped_by: value["stopped_by"].as_str().map(str::to_owned),
         }
     }
 
@@ -256,11 +255,30 @@ impl CommandRow {
             ready: None,
             url: None,
             service: false,
+            needs_stopped: Vec::new(),
+            stopped_by: None,
         }
     }
 
     pub fn running(&self) -> bool {
         self.state == "running"
+    }
+
+    /// Its last line and tail from the last lines of its output, as `run.list` gives them: whether
+    /// they moved.
+    pub fn follow(&mut self, output: &str) -> bool {
+        let lines: Vec<&str> = output.trim_end().lines().collect();
+        let from = lines.len().saturating_sub(TAIL_LINES);
+        let cut = |line: &str| line.chars().take(LINE_CHARS).collect::<String>();
+        let tail: Vec<String> = lines[from..].iter().map(|line| cut(line)).collect();
+        let last_line = lines
+            .iter()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map_or_else(String::new, |line| cut(line.trim_end()));
+        let moved = tail != self.tail || last_line != self.last_line;
+        (self.tail, self.last_line) = (tail, last_line);
+        moved
     }
 
     /// A run of one of the project's tasks, not of a one-off line (`run {"line": …}`): the daemon
@@ -269,11 +287,11 @@ impl CommandRow {
         self.name.is_some()
     }
 
-    /// `starting` or `ready` while it runs, for a task that says when it is ready.
+    /// `starting`, `ready` or `down` while it runs, for a task that says when it is ready.
     pub fn readiness(&self) -> Option<&str> {
         self.ready
             .as_deref()
-            .filter(|ready| self.running() && matches!(*ready, "starting" | "ready"))
+            .filter(|ready| self.running() && matches!(*ready, "starting" | "ready" | "down"))
     }
 
     /// Its address while it runs: a server's, which is shown in place of its last line.
@@ -286,7 +304,7 @@ impl CommandRow {
             ("running", ..) => Ending::Running,
             ("exited", Some(code), _) => Ending::Exited(code),
             ("exited", None, signal) => Ending::Killed(signal.unwrap_or_default()),
-            ("stopped", ..) => Ending::Stopped,
+            ("stopped", ..) => Ending::Stopped(Stopper::of(self.stopped_by.as_deref())),
             _ => Ending::Interrupted,
         }
     }
@@ -347,7 +365,7 @@ pub fn mark_of(ending: Ending, p: &Palette) -> (Icon, Hsla, String) {
         Ending::Running => (Icon::Running, p.run),
         Ending::Exited(0) => (Icon::Check, p.ok),
         Ending::Exited(_) | Ending::Killed(_) => (Icon::Close, p.fail),
-        Ending::Stopped => (Icon::Stopped, p.faint),
+        Ending::Stopped(_) => (Icon::Stopped, p.faint),
         Ending::Interrupted => (Icon::Interrupted, p.faint),
     };
     (mark, ink, ending.said())
@@ -451,7 +469,10 @@ pub fn card(
                 .text_color(color)
                 .aria_label(SharedString::from(said.clone()))
                 .child(icon(mark).size(px(12.)).text_color(color))
-                .child(SharedString::from(said))
+                // From running to how it ended, and who stopped it: the words cross-fade.
+                .child(changing(id("exit-said"), said, |said| {
+                    div().child(said).into_any_element()
+                }))
                 .test_support(),
         )
         .children(card.seconds.map(|seconds_taken| {
@@ -621,7 +642,15 @@ fn run_mark(
                 .text_color(p.run)
                 .into_any_element()
         });
-        return ready_mark(id, dot, readiness == "ready", Some(spinner), p, window, cx);
+        return ready_mark(
+            id,
+            dot,
+            Readied::of(readiness),
+            Some(spinner),
+            p,
+            window,
+            cx,
+        );
     }
     div()
         .id(id)
@@ -640,13 +669,35 @@ fn run_mark(
         .into_any_element()
 }
 
+/// Where a server that says when it is ready is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Readied {
+    Starting,
+    Ready,
+    /// It was ready and stopped answering, its process still running.
+    Down,
+}
+
+impl Readied {
+    /// From a run's `ready`: `starting`, `ready` or `down`.
+    pub fn of(readiness: &str) -> Readied {
+        match readiness {
+            "ready" => Readied::Ready,
+            "down" => Readied::Down,
+            _ => Readied::Starting,
+        }
+    }
+}
+
 /// The mark of a server that says when it is ready: its spinner while it starts, then a solid dot
-/// of the ok colour, the one fading into the other over `PANEL`. Its label says which; the dot is
-/// the element `dot` once it shows.
+/// of the ok colour, the one fading into the other over `PANEL`; a server that is down has the
+/// error dot of a run that failed, which grows and fades in over the ok one, and away when it is
+/// ready again. Its label says which; the dot is the element `dot` once it shows, the error dot
+/// `<dot>-down`.
 pub fn ready_mark(
     id: ElementId,
     dot: ElementId,
-    ready: bool,
+    readied: Readied,
     spinner: Option<AnyElement>,
     p: &Palette,
     window: &mut Window,
@@ -654,11 +705,22 @@ pub fn ready_mark(
 ) -> AnyElement {
     let t = fade(
         ElementId::NamedChild(Arc::new(id.clone()), "ready".into()),
-        ready,
+        readied != Readied::Starting,
         PANEL,
         window,
         cx,
     );
+    let down = fade(
+        ElementId::NamedChild(Arc::new(id.clone()), "down".into()),
+        readied == Readied::Down,
+        PANEL,
+        window,
+        cx,
+    );
+    let down_dot = match &dot {
+        ElementId::Name(name) => ElementId::Name(format!("{name}-down").into()),
+        other => ElementId::NamedChild(Arc::new(other.clone()), "down".into()),
+    };
     let layer = || {
         div()
             .absolute()
@@ -673,7 +735,11 @@ pub fn ready_mark(
         .flex_none()
         .w(px(16.))
         .h(px(18.))
-        .aria_label(if ready { "ready" } else { "starting" })
+        .aria_label(match readied {
+            Readied::Starting => "starting",
+            Readied::Ready => "ready",
+            Readied::Down => "down",
+        })
         .when(t < 1.0, |d| {
             d.children(spinner.map(|spinner| layer().opacity(1.0 - t).child(spinner)))
         })
@@ -689,8 +755,26 @@ pub fn ready_mark(
                 ),
             )
         })
+        // GPUI cannot scale an element: the error dot grows inside the box of the ok one.
+        .when(t > 0.0 && down > 0.0, |d| {
+            d.child(
+                layer().opacity(t * down).child(
+                    div()
+                        .id(down_dot)
+                        .size(px(8. * (SWAP_FROM + (1.0 - SWAP_FROM) * down)))
+                        .rounded_full()
+                        .bg(p.fail)
+                        .test_support(),
+                ),
+            )
+        })
         .test_support()
         .into_any_element()
+}
+
+/// What a run's row says of the services it needs that stopped: `needs auth, stopped`.
+fn needs_said(stopped: &[String]) -> String {
+    format!("needs {}, stopped", stopped.join(", "))
 }
 
 /// An address as a row shows it: its host and path, without its scheme.
@@ -765,6 +849,8 @@ pub struct CommandList {
     ended: Listing<CommandRow>,
     /// The `N ended` row is open.
     open_ended: bool,
+    /// The section is open under its heading, as the user left it: open at first (#1690).
+    pub(crate) open: bool,
     fold: EndedFold,
     /// How many ended runs the row last said, drawn while it folds away.
     ended_said: usize,
@@ -778,9 +864,11 @@ pub struct CommandList {
     /// Draws the time again each second, while a command runs.
     ticker: Option<Task<()>>,
     /// The project's tasks, which Run a task offers.
-    tasks: Vec<String>,
+    tasks: Vec<TaskInfo>,
     /// Run a task's button and the list it opens, made again when the tasks change.
     picker: Option<Entity<Menu>>,
+    /// The tunnels held to the runs, each said under its run.
+    tunnels: TunnelLines,
     renders: usize,
 }
 
@@ -793,6 +881,7 @@ impl CommandList {
             running: Listing::default(),
             ended: Listing::default(),
             open_ended: false,
+            open: true,
             fold: EndedFold::new(),
             ended_said: 0,
             names: HashMap::new(),
@@ -802,12 +891,13 @@ impl CommandList {
             ticker: None,
             tasks: Vec::new(),
             picker: None,
+            tunnels: TunnelLines::default(),
             renders: 0,
         }
     }
 
     /// The project's tasks, offered by Run a task: the section stays for them when nothing ran.
-    pub fn set_tasks(&mut self, tasks: Vec<String>, cx: &mut Context<Self>) {
+    pub fn set_tasks(&mut self, tasks: Vec<TaskInfo>, cx: &mut Context<Self>) {
         if self.tasks != tasks {
             self.picker = None;
             self.tasks = tasks;
@@ -827,15 +917,15 @@ impl CommandList {
             let menu = Menu::new("rail-run-task", "Run a task", cx)
                 .glyph(Icon::Play)
                 .width(px(220.));
-            tasks.into_iter().fold(menu, |menu, name| {
+            tasks.into_iter().fold(menu, |menu, task| {
                 let list = list.clone();
-                let task = name.clone();
+                let name = task.name.clone();
                 menu.entry(
                     ElementId::Name(format!("rail-run-task-{name}").into()),
                     name,
                     None,
-                    move |_, cx| {
-                        list.update(cx, |list, cx| list.page.run_task(&task, cx))
+                    move |window, cx| {
+                        list.update(cx, |list, cx| list.page.run_task(&task, window, cx))
                             .ok();
                     },
                 )
@@ -962,12 +1052,12 @@ impl CommandList {
         let address = row.address().map(str::to_owned);
         let link = match &row.url {
             Some(url) => {
-                let owner = self.page.clone();
+                let run = run.clone();
                 address_link(
                     id("link"),
                     url,
                     11.,
-                    move |url, cx| owner.open_link(url, cx),
+                    move |url, cx| crate::tunnels::open_address(Some(&run), url, cx),
                     window,
                     cx,
                 )
@@ -993,6 +1083,7 @@ impl CommandList {
                 cx,
             )
         };
+        let tunnels = self.tunnels.of_run(&row.run, p);
         let stop = (!ended).then(|| {
             let (page, run) = (self.page.clone(), run.clone());
             Button::icon(id("stop"), glyphs::STOP, "Stop").on_click(move |_, _, cx| {
@@ -1087,11 +1178,25 @@ impl CommandList {
                     // A server's address takes the place of its last line, which its output
                     // still shows; a run that wrote nothing has no line to show, not an empty one.
                     .child(presence(id("link-presence"), address.is_some(), link))
+                    // What it needs that stopped, while it runs: it goes on without it.
+                    .child(presence(
+                        id("needs-presence"),
+                        !ended && !row.needs_stopped.is_empty(),
+                        div()
+                            .id(id("needs"))
+                            .mono(11.)
+                            .text_color(p.wait)
+                            .aria_label(SharedString::from(needs_said(&row.needs_stopped)))
+                            .child(SharedString::from(needs_said(&row.needs_stopped)))
+                            .test_support(),
+                    ))
                     .child(presence(
                         id("last-presence"),
                         address.is_none() && !last.is_empty(),
                         line(id("last"), last, window, cx),
-                    )),
+                    ))
+                    // The tunnels held to it, one line each, unfolding as one opens.
+                    .children(tunnels),
             )
             .children(stop)
             .opacity(if ended { 0.75 } else { 1.0 });
@@ -1113,6 +1218,7 @@ impl Render for CommandList {
         let reduce = cx.reduce_motion();
         self.running.sync(running, at, reduce);
         self.ended.sync(ended, at, reduce);
+        self.tunnels.sync(cx);
         let ended_count = self.ended.len();
         if ended_count > 0 {
             self.ended_said = ended_count;
@@ -1190,18 +1296,10 @@ impl Render for CommandList {
                 }),
         );
         // Run a task comes and goes with the project's tasks.
-        let picker = Some(
-            presence(
-                "rail-run-task-shown",
-                !self.tasks.is_empty(),
-                // The presence frame is as wide as the row: the button goes to its end.
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_end()
-                    .child(self.run_picker(cx)),
-            )
-            .into_any_element(),
+        let picker = presence(
+            "rail-run-task-shown",
+            !self.tasks.is_empty(),
+            self.run_picker(cx),
         );
         // Switching the agent shown fades the other's runs in.
         let body = div()
@@ -1220,6 +1318,9 @@ impl Render for CommandList {
                     .test_support()
             }))
             .into_any_element();
+        let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
+            list.open = open
+        });
         let section = div()
             .id("rail-runs")
             .flex()
@@ -1229,20 +1330,25 @@ impl Render for CommandList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div()
-                    .id("rail-runs-title")
-                    .aria_label("Runs")
-                    .child(rail_label("Runs", picker, cx))
-                    .test_support(),
+                rail_section("rail-runs-heading", "Runs", self.open, toggle)
+                    .trailing(picker)
+                    .child(changing(
+                        "rail-runs-body",
+                        self.agent.clone().unwrap_or_default(),
+                        move |_| body,
+                    )),
             )
-            .child(changing(
-                "rail-runs-body",
-                self.agent.clone().unwrap_or_default(),
-                move |_| body,
-            ))
             .test_support();
-        // Before the first listing the section is a skeleton: a run's row, which folds away when
-        // the session ran nothing.
+        // Before the first listing the section is a skeleton: a run's row, its mark, its line and
+        // what it says under it, each bar of its text's size in a line of its height; it folds
+        // away when the session ran nothing.
+        let bar = |id: &'static str, width: f32, size: f32| {
+            div()
+                .h(px((size * 1.4).round()))
+                .flex()
+                .items_center()
+                .child(Skeleton::new(id).w(px(width)).h(px(size)))
+        };
         let waiting = div()
             .id("rail-runs-skeleton")
             .flex()
@@ -1252,17 +1358,29 @@ impl Render for CommandList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div().h(px(32.)).flex().items_center().child(
-                    Skeleton::new("rail-runs-skeleton-title")
-                        .w(px(40.))
-                        .h(px(10.)),
-                ),
+                div()
+                    .h(px(32.))
+                    .px(space::SM)
+                    .flex()
+                    .items_center()
+                    .child(bar("rail-runs-skeleton-title", 40., 11.)),
             )
             .child(
                 div()
-                    .px(space::SM)
-                    .py(space::XS)
-                    .child(Skeleton::new("rail-runs-skeleton-row").h(px(40.))),
+                    .id("rail-runs-skeleton-row")
+                    .p(space::SM)
+                    .flex()
+                    .items_start()
+                    .gap(space::SM)
+                    .child(bar("rail-runs-skeleton-mark", 14., 14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(bar("rail-runs-skeleton-line", 150., 12.5))
+                            .child(bar("rail-runs-skeleton-meta", 90., 11.)),
+                    )
+                    .test_support(),
             )
             .test_support();
         awaiting(
@@ -1274,15 +1392,36 @@ impl Render for CommandList {
     }
 }
 
-/// A rail section's title row: 32 px, its label in small capitals, and what goes on its right.
-pub fn rail_label(text: &str, right: Option<AnyElement>, cx: &App) -> impl IntoElement {
-    div()
-        .h(px(32.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(section_label(text, cx))
-        .children(right)
+/// A section of the rail under its heading, which folds it: 32 px, its chevron, its name in small
+/// capitals and its count at the same edge for every section, a control at its end
+/// ([`Group::trailing`]). `<id>` is the heading, `<id>-title` its name (#1690).
+pub fn rail_section(
+    id: &'static str,
+    title: &'static str,
+    open: bool,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> Group {
+    Group::new(id, title, 0)
+        .kept()
+        .header_height(px(32.))
+        .open(open)
+        .on_toggle(on_toggle)
+}
+
+/// What a click on a section's heading does: `set` keeps whether it is open on `entity`, which
+/// draws it again.
+pub fn rail_fold<T: 'static>(
+    entity: WeakEntity<T>,
+    set: fn(&mut T, bool),
+) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+    move |open, _, cx| {
+        entity
+            .update(cx, |this, cx| {
+                set(this, open);
+                cx.notify();
+            })
+            .ok();
+    }
 }
 
 /// The detail of one run, in the drawer that slides in from the right: what it runs, where, who
@@ -1730,6 +1869,7 @@ impl CommandPanel {
 impl Render for CommandPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::shown_once_drawn("panel", window, cx);
         let p = palette(cx);
         let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         if self.run.is_some() && !self.focused && !self.expanded {
@@ -1784,12 +1924,12 @@ impl Render for CommandPanel {
             row.url
                 .as_deref()
                 .map(|url| {
-                    let owner = owner.clone();
+                    let run = row.run.clone();
                     address_link(
                         ElementId::Name(id.to_owned().into()),
                         url,
                         size,
-                        move |url, cx| owner.open_link(url, cx),
+                        move |url, cx| crate::tunnels::open_address(Some(&run), url, cx),
                         window,
                         cx,
                     )
@@ -1975,10 +2115,11 @@ impl Render for CommandPanel {
             key: if running { "Started" } else { "Ended" },
             value: when,
         });
+        // Of another machine's page, the run is that machine's: "this PC" would be this one.
         facts.push(Fact {
             id: "machine",
             key: "Machine",
-            value: "this PC".to_owned(),
+            value: crate::machines::shown_machine(cx).unwrap_or_else(|| "this PC".to_owned()),
         });
         let command = Fact {
             id: "command",
@@ -2039,15 +2180,19 @@ impl Render for CommandPanel {
                 .is_some_and(|at_close| at.saturating_duration_since(at_close) < MODAL * 2);
         let modal = {
             let panel = cx.entity().downgrade();
-            let mut modal = Modal::new("run-modal", SharedString::from(row.line.clone()))
-                .sentence(sub)
-                .under_title(Some(modal_link))
-                .large()
-                .takes_focus()
-                .open(self.expanded)
-                .on_close(move |_, cx| {
-                    panel.update(cx, |panel, cx| panel.collapse(cx)).ok();
-                });
+            let mut modal = crate::dialogs::modal(
+                "run-modal",
+                SharedString::from(row.line.clone()),
+                self.expanded,
+                cx,
+            )
+            .sentence(sub)
+            .under_title(Some(modal_link))
+            .large()
+            .takes_focus()
+            .on_close(move |_, cx| {
+                panel.update(cx, |panel, cx| panel.collapse(cx)).ok();
+            });
             if showing {
                 let (restart, stop) = actions("run-modal");
                 let output = self.output_box(true, at, reduce, &p, copy("run-modal-copy"));
@@ -2132,7 +2277,26 @@ mod tests {
             ready: None,
             url: None,
             service: false,
+            needs_stopped: Vec::new(),
+            stopped_by: None,
         }
+    }
+
+    #[test]
+    fn a_stopped_command_says_who_stopped_it() {
+        for (by, said) in [
+            ("agent", "stopped by the agent"),
+            ("user", "stopped by you"),
+            ("session", "stopped when its session ended"),
+            ("workspace", "stopped when its workspace was removed"),
+        ] {
+            let row = CommandRow::of(&serde_json::json!({"run": "r1", "state": "stopped",
+                "stopped_by": by}));
+            assert_eq!(row.ending().said(), said, "{by}");
+        }
+        let row = CommandRow::of(&serde_json::json!({"run": "r1", "state": "interrupted",
+            "stopped_by": "daemon"}));
+        assert_eq!(row.ending().said(), "interrupted when Flottille stopped");
     }
 
     #[test]

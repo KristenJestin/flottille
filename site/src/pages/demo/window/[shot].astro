@@ -1,0 +1,41 @@
+---
+/**
+ * A preview of the window demo's still states, one page per example state (`src/demo/world.ts`,
+ * `shots`), at the captures' size, without the player: `/demo/window/session-lead/`. Not indexed.
+ * The comparison with the real captures (`public/shots/`) screenshots these pages.
+ */
+import '@/styles/global.css';
+import Window from '@/demo/window/Window.svelte';
+import { shotNames, shots, type ShotName } from '@/demo/world';
+
+export function getStaticPaths() {
+  return shotNames.map((shot) => ({ params: { shot } }));
+}
+
+const shot = Astro.params.shot as ShotName;
+const state = shots[shot];
+---
+
+<!doctype html>
+<html lang="en" class={state.theme === 'dark' ? 'dark' : undefined}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=1440" />
+    <meta name="robots" content="noindex" />
+    <title>{`Window demo · ${shot}`}</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body class="preview">
+    <main>
+      <h1 class="sr-only">{`Flottille's window: ${shot}`}</h1>
+      <Window state={state} />
+    </main>
+  </body>
+</html>
+
+<style>
+  .preview {
+    margin: 0;
+    background: var(--w-body);
+  }
+</style>

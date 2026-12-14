@@ -3,7 +3,7 @@
 //! throwaway repository whose `origin` says where its forge is. No test ever calls a forge or a
 //! tracker.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -280,6 +280,39 @@ fn the_next_round_asks_only_what_changed_since_the_cursor_and_emits_item_changed
 }
 
 #[test]
+fn nothing_reads_the_history_of_an_item_nobody_subscribes_to() {
+    // A change no one is told of needs no author: its history costs a call and is not read.
+    let user = user();
+    project(&user, "git@github.com:acme/api.git");
+    let script = |state: &str, updated: &str| {
+        json!({
+            "pulls": {"acme/api": {"feature-1": pull(1, "Add the login", state, updated)}},
+            "events": {"acme/api": {"1": [
+                {"event": "merged", "actor": {"login": "maya", "type": "User"},
+                 "created_at": NEW}
+            ]}}
+        })
+    };
+    user.gh_script(script("OPEN", OLD));
+    declare(&user, github(), Value::Null);
+    refresh(&user);
+    user.gh_script(script("MERGED", NEW));
+    refresh(&user);
+
+    let merged: Vec<Value> = item_events(&user)
+        .into_iter()
+        .filter(|e| e["name"] == "item.merged")
+        .collect();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged[0]["data"].get("actor"), None, "{merged:?}");
+    let asked: Vec<String> = calls(user.gh_received())
+        .into_iter()
+        .filter(|c| c.contains("/events"))
+        .collect();
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+#[test]
 fn checks_that_end_between_two_rounds_without_the_pull_moving_emit_item_checks() {
     let user = user();
     project(&user, "git@github.com:acme/api.git");
@@ -525,6 +558,41 @@ fn a_project_with_no_forge_nor_tracker_set_is_never_read() {
     assert_eq!(calls(user.bkt_received()), Vec::<String>::new());
     assert_eq!(calls(user.acli_received()), Vec::<String>::new());
     assert_eq!(list(&user, json!({})), Vec::<Value>::new());
+}
+
+#[test]
+fn a_source_that_could_not_be_checked_keeps_its_items_and_says_they_could_not_be_refreshed() {
+    let user = user();
+    project(&user, "git@github.com:acme/api.git");
+    user.gh_script(json!({"pulls": {"acme/api": {"feature-1": pull(1, "x", "OPEN", OLD)}}}));
+    declare(&user, github(), json!(null));
+    refresh(&user);
+    let before = list(&user, json!({}));
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    // The service is down: gh's own check fails, which says nothing of who is signed in.
+    user.gh_script(json!({
+        "status_fail": "error connecting to api.github.com",
+        "pulls": {"acme/api": {"feature-1": pull(1, "x", "OPEN", OLD)}}
+    }));
+    advance(&user, 5 * 60_000 + 1000);
+    refresh(&user);
+
+    assert_eq!(list(&user, json!({})), before, "what was known stays");
+    let sources = user.call("items.list", json!({"project": "app"})).unwrap()["sources"].clone();
+    let github = sources
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["source"] == "github")
+        .unwrap();
+    let problem = github["problem"].as_str().unwrap();
+    assert!(problem.contains("could not be refreshed"), "{sources}");
+    assert!(
+        problem.contains("error connecting to api.github.com"),
+        "{sources}"
+    );
+    assert!(!problem.contains("not signed in"), "{sources}");
 }
 
 #[test]

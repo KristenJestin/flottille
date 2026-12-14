@@ -78,9 +78,16 @@ The daemon records what each turn used, one row per turn and model, in the store
 `turn_usage`: the agent (its id, its title), its session (the root's id), its project and
 workspace by name, the kind of agent (`provider`), its role, the model, the start and the end of
 the turn (milliseconds), its stop reason, the tokens (`input`, `output`, `cache_read`,
-`cache_write`, `reasoning`) and the cost in USD. A count the agent did not give is `NULL`, never
-0. The rows are history: they hold no reference to the agents or the workspaces, and stay when
-those go. Nothing reads them yet.
+`cache_write`, `reasoning`), the cost in USD and `tuning`, the optimisations on during the turn
+(`docs/usage.md`), the effort the agent ran with (empty when it had none), what the turn was for
+(`purpose`) and, for a review's agent, the review's pilot (`docs/usage.md`, "What a turn was for"),
+and what filled the agent's context at the end of the turn (`filled_instructions`,
+`filled_files`, `filled_tools`, `filled_replies`, `filled_compaction`, in estimated tokens;
+`docs/usage.md`, "Where the tokens go"), `NULL` in a row of the judge or the compactor.
+The Auto judge's and the compactor's one turn is recorded too, from the same answer, in the session
+it worked for. A count the agent did not give is `NULL`, never 0. The rows are history: they
+hold no reference to the agents or the workspaces, and stay when those go. The statistics read
+them (`usage.stats`, `docs/usage.md`).
 
 It comes with the end of the turn, the answer to `session/prompt`, in one of two shapes:
 
@@ -115,7 +122,9 @@ What each bridge gives:
   per model that grew, each with its own cost; the turn's `usage` is not split, as `modelUsage`
   is already per model. A total that went down was reset (`/clear`): its whole value is the
   turn's. A session the bridge kept no totals of, and a result without `modelUsage`, give one
-  entry from `usage`, without cost, its model named when the session used only one.
+  entry from `usage`, without cost, its model named when the session used only one, else the model
+  the main loop's last message was answered by (`message.model`): the id an alias resolved to,
+  never the alias.
 - **Codex**: what `thread/tokenUsage/updated`'s `total` grew by over the turn (`last` is the last
   request alone, not the turn), with the turn's model: `inputTokens` without the
   `cachedInputTokens` it counts, which are `cachedReadTokens`; `reasoningOutputTokens` as

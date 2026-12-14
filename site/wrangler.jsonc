@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The static build of the site, served by Workers static assets: no Worker
+  // code. Redirects and rewrites are in public/_redirects, headers in
+  // public/_headers.
+  "name": "flottille-site",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    // An unknown address gets the nearest 404.html: /fr/… the French one.
+    "not_found_handling": "404-page",
+  },
+  // Only the custom domain serves production; branch previews stay on
+  // workers.dev, behind Access.
+  "workers_dev": false,
+  "preview_urls": true,
+  "previews": {},
+  "observability": { "enabled": true },
+  // `wrangler dev` (bun run preview) sends nothing to Cloudflare.
+  "send_metrics": false,
+}

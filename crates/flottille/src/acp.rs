@@ -26,6 +26,7 @@ use agent_client_protocol::schema::v1::{
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, ErrorCode, Lines};
 use flottille_core::agent::{Agent, Choices, Used};
 use flottille_core::provider;
+use flottille_core::secrets::Secrets;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -48,6 +49,28 @@ fn prompt_text(text: String) -> Result<String, String> {
                 .into(),
         )
     }
+}
+
+/// The blocks of a prompt: its text cut at each image's place, the image after the text before
+/// it. ACP's blocks are a list, so the agent reads each picture where the user put it.
+fn interleaved(
+    text: &str,
+    images: impl Iterator<Item = (usize, ImageContent)>,
+) -> Vec<ContentBlock> {
+    let mut blocks = Vec::new();
+    let mut from = 0;
+    for (place, image) in images {
+        let place = place.clamp(from, text.len());
+        if place > from {
+            blocks.push(ContentBlock::Text(TextContent::new(&text[from..place])));
+        }
+        blocks.push(ContentBlock::Image(image));
+        from = place;
+    }
+    if from < text.len() || blocks.is_empty() {
+        blocks.push(ContentBlock::Text(TextContent::new(&text[from..])));
+    }
+    blocks
 }
 
 /// A text kept in an event is cut here.
@@ -108,6 +131,8 @@ pub trait Events: Send + Sync + 'static {
         options: &Value,
         refused: Vec<String>,
     );
+    /// The effort the session was stored on was refused as it opened: it goes from its choice.
+    fn effort_dropped(&self);
     /// The next prompt, taken from what was delivered, when there is one.
     fn pump(&self) -> Option<Prompt>;
     /// The user asked to reload the agent's tools since this process was given them.
@@ -116,6 +141,9 @@ pub trait Events: Send + Sync + 'static {
     fn image(&self, name: &str) -> Option<(&'static str, String)>;
     /// `typed`: the prompt's `Prompt::typed`.
     fn turn_started(&self, text: &str, images: &[String], typed: &Value, deliveries: &[String]);
+    /// The message being said ends: the checks of the pictures of the turn's messages still
+    /// running, which end before the turn's end is told.
+    fn settle(&self) -> Vec<tokio::task::JoinHandle<()>>;
     /// The end of a turn, with what it used, one entry per model. A turn ended `failed` gives
     /// its deliveries back.
     fn turn_ended(&self, stop_reason: &str, usage: Value, used: Vec<Used>);
@@ -127,7 +155,7 @@ pub trait Events: Send + Sync + 'static {
 /// What a turn used, from the prompt's answer (`docs/reference/acp.md`, "What a turn used"):
 /// Flottille's bridges say it per model in `_meta.flottille.usage`, another agent may give ACP's
 /// `usage`, and an agent that says nothing gives one entry without counts.
-fn used(answer: &Value) -> Vec<Used> {
+pub fn used(answer: &Value) -> Vec<Used> {
     let of = |usage: &Value| Used {
         model: usage["model"].as_str().map(str::to_owned),
         input: usage["inputTokens"].as_u64(),
@@ -352,9 +380,19 @@ async fn drive(
                         .meta(meta),
                 )
                 .block_task()
-                .await
-                .map_err(|e| format!("the agent could not open a session: {e}"))?;
-            let answer = serde_json::to_value(&answer).unwrap_or_default();
+                .await;
+            let answer = match answer {
+                Ok(answer) => serde_json::to_value(&answer).unwrap_or_default(),
+                // A login refused at the first open is said as a turn's is, not failed with the
+                // provider's words: the session was never made, the user signs in and writes.
+                Err(e) => {
+                    let code = e.data.as_ref().and_then(|data| data["code"].as_str());
+                    return match crate::turn_failures::recognise(provider.name, code, &e.message) {
+                        Some(said) => Ok(Exit::TurnFailed(said)),
+                        None => Err(format!("the agent could not open a session: {e}")),
+                    };
+                }
+            };
             let id = answer["sessionId"]
                 .as_str()
                 .ok_or("the agent opened a session without an id")?
@@ -384,8 +422,25 @@ async fn drive(
     // its name, unless a change waiting names it.
     let waiting = events.pending().unwrap_or_default();
     let mut set_any = false;
+    // A model or an effort the agent does not offer is a setting to fix, never a reason to end
+    // the session: it runs on what replaces it, said in its conversation.
+    let mut model_replaced = false;
+    let mut effort_refused = false;
+    let mut why_replaced = Vec::new();
     for (category, word, value) in chosen {
-        let own = match (category, value) {
+        // The model the session was stored on, and why another runs instead.
+        let mut instead = None;
+        let value = match (category, value) {
+            ("model", Some(asked)) if replaced.is_none() => match runs_instead(&options, asked) {
+                Some((runs, why)) => {
+                    instead = Some((asked, why));
+                    Some(runs)
+                }
+                None => Some(asked.clone()),
+            },
+            _ => value.clone(),
+        };
+        let own = match (category, &value) {
             (_, Some(_)) => None,
             ("model", None) if new && waiting.model.is_none() => own_choice(&options, category),
             // Not only a new session: a process that opens on the agent's own choice again (a
@@ -406,8 +461,35 @@ async fn drive(
                 _ => {}
             }
         }
-        options = match set_option(&cx, &native_id, &options, category, word, value).await {
-            Ok((set, None)) => set,
+        let mut set = set_option(&cx, &native_id, &options, category, word, value).await;
+        // The newest of its family refused too: the default runs, said once.
+        if let (Err(Unset::Refused(_)), Some((asked, _))) = (&set, &instead)
+            && let Some((default, why)) = default_instead(&options, asked)
+            && default != *value
+        {
+            instead = Some((asked, why));
+            set = set_option(&cx, &native_id, &options, category, word, &default).await;
+        }
+        options = match set {
+            Ok((set, None)) => {
+                if let Some((_, why)) = instead {
+                    why_replaced.push(why);
+                    model_replaced = true;
+                }
+                set
+            }
+            // The session goes on with what the agent has; the stored choice follows it.
+            Ok((set, Some(reason))) if category != "mode" => {
+                why_replaced.push(reason);
+                model_replaced |= category == "model";
+                set
+            }
+            Err(Unset::Refused(reason)) if category != "mode" => {
+                why_replaced.push(reason);
+                model_replaced |= category == "model";
+                effort_refused |= category == "thought_level";
+                options
+            }
             Ok((_, Some(reason))) | Err(Unset::Refused(reason) | Unset::Broken(reason)) => {
                 return Err(reason);
             }
@@ -417,6 +499,22 @@ async fn drive(
         // The effort a session keeps once a model is set may be the previous model's: no effort
         // is learned from it.
         events.offered(&options, false, false);
+    }
+    if !why_replaced.is_empty() {
+        // The effort refused goes from the stored choice: said once, not at every start.
+        if effort_refused {
+            events.effort_dropped();
+        }
+        let taken = taken_of(&options);
+        let changed = Choices {
+            model: taken.model.clone().filter(|_| model_replaced),
+            effort: None,
+            mode: None,
+        };
+        events.options_set(Choices::default(), changed, taken, &options, Vec::new());
+        for why in why_replaced {
+            events.conversation("agent.options_replaced", json!({"reason": why}), false);
+        }
     }
     // A change the user made since the process last ran waits for it, and is not a failure.
     if replaced.is_none()
@@ -470,6 +568,7 @@ async fn drive(
             let mut text = prompt_text(prompt.text)?;
             // What cannot go to the agent is said in the text, which the event keeps: the
             // user's words are never lost, and the window shows why a picture is not there.
+            // Each image goes where its marker is in the text (`places`).
             let mut sent = Vec::new();
             let mut notes = Vec::new();
             if !takes_images && !prompt.images.is_empty() {
@@ -479,9 +578,9 @@ async fn drive(
                     if count == 1 { "" } else { "s" }
                 ));
             } else {
-                for name in prompt.images {
+                for (name, place) in prompt.images.into_iter().zip(prompt.places) {
                     match events.image(&name) {
-                        Some((mime, data)) => sent.push((name, mime, data)),
+                        Some((mime, data)) => sent.push((name, place, mime, data)),
                         None => notes.push(format!("[image {name} is missing]")),
                     }
                 }
@@ -493,10 +592,10 @@ async fn drive(
             let names: Vec<String> = sent.iter().map(|(name, ..)| name.clone()).collect();
             events.turn_started(&text, &names, &prompt.typed, &prompt.deliveries);
             turns.running = true;
-            let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
-            blocks.extend(
+            let blocks = interleaved(
+                &text,
                 sent.into_iter()
-                    .map(|(_, mime, data)| ContentBlock::Image(ImageContent::new(data, mime))),
+                    .map(|(_, place, mime, data)| (place, ImageContent::new(data, mime))),
             );
             let request = PromptRequest::new(native_id.clone(), blocks);
             turn = Some(Box::pin(cx.send_request(request).block_task()));
@@ -517,6 +616,9 @@ async fn drive(
                             ) {
                                 Some(said) => {
                                     turns.running = false;
+                                    for check in events.settle() {
+                                        let _ = check.await;
+                                    }
                                     events.turn_ended("failed", Value::Null, Vec::new());
                                     Ok(Exit::TurnFailed(said))
                                 }
@@ -526,6 +628,10 @@ async fn drive(
                     }
                 };
                 turns.running = false;
+                // What its messages showed is said before its end.
+                for check in events.settle() {
+                    let _ = check.await;
+                }
                 let answer = serde_json::to_value(&answer).unwrap_or_default();
                 let stop = answer["stopReason"].as_str().unwrap_or("end_turn");
                 events.turn_ended(
@@ -619,6 +725,35 @@ fn own_choice(options: &Value, category: &str) -> Option<String> {
             .or_else(|| provider::middle_effort(&offered).map(String::as_str)),
     };
     found.map(str::to_owned)
+}
+
+/// What runs instead of the model a session was stored on when the agent does not offer it as it
+/// is: the newest offered of its family (`provider::resolved_model`), else the agent's default;
+/// with why, as the conversation says it. `None` when it is offered, or nothing can replace it.
+fn runs_instead(options: &Value, asked: &str) -> Option<(String, String)> {
+    let option = find_option(options, "model")?;
+    let offered = providers::values(&option);
+    let ids = || offered.iter().map(String::as_str);
+    if provider::listed_model(ids(), asked).is_some() {
+        return None;
+    }
+    if let Some(newest) = provider::resolved_model(ids(), asked) {
+        let why = format!("the model {asked} is no longer offered by the agent: running {newest}");
+        return Some((newest.to_owned(), why));
+    }
+    default_instead(options, asked)
+}
+
+/// The agent's default model, run instead of `asked`; with why, as the conversation says it.
+fn default_instead(options: &Value, asked: &str) -> Option<(String, String)> {
+    let option = find_option(options, "model")?;
+    let offered = providers::values(&option);
+    let default = provider::default_model(
+        offered.iter().map(String::as_str),
+        providers::alias_of(&option),
+    )?;
+    let why = format!("the agent does not offer the model {asked}: running {default}, its default");
+    Some((default.to_owned(), why))
 }
 
 /// Why an option was not set: the agent refused the value, or could not answer (its process or
@@ -811,7 +946,8 @@ fn event_of(update: &Value) -> Option<(&'static str, Map<String, Value>)> {
         if content["type"] != "text" {
             return None;
         }
-        Some(json!({"text": cut(content["text"].as_str()?)}))
+        // Whole: what records it masks it before it cuts it (`cut`).
+        Some(json!({"text": content["text"].as_str()?}))
     };
     let (name, data) = match update["sessionUpdate"].as_str()? {
         "user_message_chunk" => ("agent.user_message", text()?),
@@ -911,10 +1047,15 @@ fn without_picture_bytes(value: &mut Value) {
     }
 }
 
-/// A text cut at the limit, saying how much was left out.
-fn cut(text: &str) -> String {
+/// A piece of a text cut at the limit, saying how much was left out; one that is cut is masked
+/// whole first, as a cut inside a secret would leave a part no mask knows.
+pub(crate) fn cut(text: &str, secrets: &Secrets) -> String {
     if text.len() <= TEXT_LIMIT {
         return text.to_owned();
+    }
+    let text = secrets.mask(text);
+    if text.len() <= TEXT_LIMIT {
+        return text;
     }
     let mut end = TEXT_LIMIT;
     while !text.is_char_boundary(end) {
@@ -1012,8 +1153,9 @@ mod tests {
     #[test]
     fn a_long_text_is_cut_and_says_how_much() {
         let text = "é".repeat(TEXT_LIMIT);
-        let kept = cut(&text);
+        let secrets = Secrets::new(&Default::default(), &[]);
+        let kept = cut(&text, &secrets);
         assert!(kept.ends_with(&format!("‹+{} chars›", TEXT_LIMIT / 2)));
-        assert_eq!(cut("short"), "short");
+        assert_eq!(cut("short", &secrets), "short");
     }
 }

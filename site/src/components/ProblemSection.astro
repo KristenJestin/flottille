@@ -1,0 +1,36 @@
+---
+import CellGrid from './ui/CellGrid.astro';
+import Label from './ui/Label.astro';
+import SectionHeader from './ui/SectionHeader.astro';
+import Section from './ui/Section.astro';
+import { content, type Locale } from '@/data/content';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = content[locale].problem;
+const sides = [
+  { ...copy.before, tone: 'faint', mark: 'border border-faint' },
+  { ...copy.after, tone: 'foreground', mark: 'bg-ok' },
+] as const;
+---
+
+<Section id="why">
+  <SectionHeader eyebrow={copy.eyebrow} title={copy.title} lead={copy.lead} align="center" />
+
+  <CellGrid class="mx-auto mt-14 max-w-4xl md:grid-cols-2">
+    {
+      sides.map((side) => (
+        <article class="bg-surface p-7" data-reveal>
+          <Label as="div" tone={side.tone} class="flex items-center gap-2">
+            <span class:list={['size-2 rounded-full', side.mark]} aria-hidden="true" />
+            {side.title}
+          </Label>
+          <p class="mt-3 text-body leading-relaxed text-muted-foreground">{side.body}</p>
+        </article>
+      ))
+    }
+  </CellGrid>
+</Section>

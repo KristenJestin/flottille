@@ -1,268 +1,269 @@
-//! The card of a request for a vault entry (`docs/vault.md`, "Asking the user for an entry"): an
-//! agent met an entry a feature of Flottille names and that is missing, and asked the user for it.
-//! Flottille prefilled the entry's name, what it is for and its project; the user types the
-//! secret in a masked field (and the username when the entry takes one), then Set or Dismiss. The
-//! secret goes to the daemon (`vault.ask_set`) and leaves the field at once; the card folds away
-//! once the daemon says the request was answered. When another project uses the name, the card
-//! says so on its name line and Set waits for another name: a request never takes an entry from
-//! another project.
+//! A request for a vault entry (`docs/vault.md`, "Asking the user for an entry"): an agent needs
+//! an entry the vault lacks and asked the user to add it. It waits on the user, so its card is in
+//! the rail's "Waiting for you" (`waiting.rs`), the one place that says the user is needed; the
+//! conversation only records it, in one quiet line (`line`) that says it was asked and, later, how
+//! it ended.
+//!
+//! The card says what was prefilled (by the agent, or by the feature that names the entry), the
+//! host the secret will go to on its own line (the daemon's reading of the URL, a login's, never
+//! the window's), the project and the agent's reason. It holds no field: "New entry" opens
+//! Settings, Vault's own form of a new entry, prefilled, where the user changes what they want and
+//! types the secret; Dismiss closes the request. It folds away once the daemon says the request
+//! was answered.
+//!
+//! An agent's proposed edit of an entry that exists is the same request and the same card
+//! (`docs/vault.md`, "Proposing an edit of an entry"): each field changed on a line of its own,
+//! before → after, then Dismiss, Edit (the entry's own form, prefilled with the proposal) and
+//! Accept (the daemon applies it as the user's Save would, the secret kept).
 
-use gpui_design_system::{Button, Card, Field, Toast, palette, presence, space, toast};
-use gpui_kit::base::input::{Input, InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_design_system::{Button, Palette, Type as _, presence, space};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, div, px,
 };
 
-use crate::actions::{Command, VaultAnswer};
-use crate::commands::{boxed, line_field, perform_later};
-use crate::conversation::VaultAsk;
+use crate::conversation::{VaultAsk, VaultChange};
+use crate::session::RequestKey;
 use crate::shell::Shell;
+use crate::vault::{EVERY_PROJECT, VaultEntry};
 
-/// What the card says of the secret, under its field.
-pub const SECRET_HINT: &str =
-    "Kept by your keyring; the agent never sees it, only that you set it.";
-
-/// The fields and the buttons of a request's card, in their own view: the caret blinks without
-/// drawing the row.
-pub struct VaultAskBox {
-    at: usize,
-    ask: VaultAsk,
-    session: String,
-    shell: WeakEntity<Shell>,
-    secret: Entity<InputState>,
-    username: Entity<InputState>,
-    name: Entity<InputState>,
-    sending: bool,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl VaultAskBox {
-    pub fn new(
-        at: usize,
-        ask: VaultAsk,
-        session: String,
-        shell: WeakEntity<Shell>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let secret = cx.new(|cx| {
-            let mut field = InputState::new(window, cx).masked(true);
-            gpui_design_system::follow_theme(&mut field, cx);
-            field
-        });
-        let username = line_field("me@example.com", window, cx);
-        let name = line_field("another-name", window, cx);
-        let asked = ask.name.clone();
-        name.update(cx, |field, cx| field.set_value(asked, window, cx));
-        let mut subscriptions = Vec::new();
-        for field in [&secret, &username, &name] {
-            subscriptions.push(cx.subscribe_in(
-                field,
-                window,
-                |this: &mut Self, _, event, window, cx| match event {
-                    InputEvent::Change => cx.notify(),
-                    InputEvent::PressEnter { .. } => this.set(window, cx),
-                    _ => {}
-                },
-            ));
-        }
-        VaultAskBox {
-            at,
-            ask,
-            session,
-            shell,
-            secret,
-            username,
-            name,
-            sending: false,
-            _subscriptions: subscriptions,
-        }
-    }
-
-    pub fn secret(&self) -> &Entity<InputState> {
-        &self.secret
-    }
-
-    pub fn username(&self) -> &Entity<InputState> {
-        &self.username
-    }
-
-    pub fn name(&self) -> &Entity<InputState> {
-        &self.name
-    }
-
-    /// The other name the user typed, when the one asked is used by another project; none when
-    /// the name is free, or when it is still the one asked.
-    fn other_name(&self, cx: &gpui_kit::App) -> Option<String> {
-        let typed = self.name.read(cx).value().trim().to_owned();
-        (self.ask.taken.is_some() && typed != self.ask.name).then_some(typed)
-    }
-
-    fn ready(&self, cx: &gpui_kit::App) -> bool {
-        !self.sending
-            && (self.ask.taken.is_none() || self.other_name(cx).is_some_and(|n| !n.is_empty()))
-            && !self.secret.read(cx).value().is_empty()
-            && (!self.ask.takes_username || !self.username.read(cx).value().trim().is_empty())
-    }
-
-    /// Sends the secret typed, which leaves the field at once.
-    pub fn set(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready(cx) {
-            return;
-        }
-        // The secret as typed: spaces may be part of it.
-        let secret = self.secret.read(cx).value().to_string();
-        let username = self.username.read(cx).value().trim().to_owned();
-        self.secret
-            .update(cx, |field, cx| field.set_value("", window, cx));
-        let name = self.other_name(cx);
-        self.answer(
-            VaultAnswer::Set {
-                secret,
-                username,
-                name,
-            },
-            cx,
-        );
-    }
-
-    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if !self.sending {
-            self.answer(VaultAnswer::Dismiss, cx);
-        }
-    }
-
-    fn answer(&mut self, answer: VaultAnswer, cx: &mut Context<Self>) {
-        self.sending = true;
-        let command = Command::VaultAnswer {
-            session: self.session.clone(),
-            ask: self.ask.seq,
-            answer,
-        };
-        perform_later(&self.shell, command, cx);
-        cx.notify();
-    }
-
-    /// What the daemon answered: a refusal is said in a toast and the card stays to try again;
-    /// taken, the card folds away when the request's answer comes.
-    pub fn answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        self.sending = false;
-        if let Some(why) = refused {
-            toast(
-                Toast::failure("The vault entry was not set").detail(why),
-                cx,
-            );
-        }
-        cx.notify();
+/// The entry the form opens with: what the request prefilled, the user's to change.
+fn prefilled(ask: &VaultAsk) -> VaultEntry {
+    VaultEntry {
+        name: ask.name.clone(),
+        description: ask.description.clone(),
+        url: ask.url.clone(),
+        more_urls: ask.more_urls.clone(),
+        username: ask.username.clone(),
+        project: (!ask.every).then(|| ask.project.clone()),
+        bound: ask.bound.clone(),
+        // The form is told by `connection`, which `add_asked` hands it.
+        every_project_only: false,
+        shared_from: None,
+        group: ask.group.clone(),
     }
 }
 
-impl Render for VaultAskBox {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let id = |part: &str| ElementId::Name(format!("row-{}-{part}", self.at).into());
-        let ready = self.ready(cx);
-        let username = Field::new(
-            id("vault-ask-username-field"),
-            "Username",
-            boxed(id("vault-ask-username"), Input::new(&self.username), cx),
-        )
-        .hint("The account that goes with the secret.");
-        let name = Field::new(
-            id("vault-ask-new-name-field"),
-            "Name",
-            boxed(id("vault-ask-new-name"), Input::new(&self.name), cx),
-        )
-        .hint(SharedString::from(format!(
-            "The project's setting still names `{}`: change it to the new name.",
-            self.ask.name
-        )));
-        let secret = Field::new(
-            id("vault-ask-secret-field"),
-            "Secret",
-            boxed(id("vault-ask-secret"), Input::new(&self.secret), cx),
-        )
-        .hint(SECRET_HINT);
-        let buttons = div()
-            .flex()
-            .justify_end()
-            .gap(space::SM)
-            .child(
-                Button::quiet(id("vault-ask-dismiss"), "Dismiss")
-                    .disabled(self.sending)
-                    .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
-            )
-            .child(
-                Button::primary(id("vault-ask-set"), "Set")
-                    .disabled(!ready)
-                    .on_click(cx.listener(|this, _, window, cx| this.set(window, cx))),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .when_some(self.ask.taken.is_some().then_some(name), |d, n| d.child(n))
-            .when_some(self.ask.takes_username.then_some(username), |d, u| {
-                d.child(u)
-            })
-            .child(secret)
-            .child(buttons)
-    }
-}
-
-/// The card of the request: what Flottille prefilled, the agent's reason, and the fields; it
-/// folds away once the request is answered.
-pub fn card(
-    at: usize,
-    me: &str,
-    when: SharedString,
-    ask: &VaultAsk,
-    fields: Entity<VaultAskBox>,
-    cx: &gpui_kit::App,
-) -> AnyElement {
-    let p = palette(cx);
-    let id = |part: &str| ElementId::Name(format!("row-{at}-{part}").into());
-    let line = |part: &str, label: &str, value: &str| {
-        let said = format!("{label}: {value}");
-        div()
-            .id(id(part))
-            .flex()
-            .gap(space::SM)
-            .text_size(px(13.))
-            .aria_label(SharedString::from(said))
-            .child(
-                div()
-                    .text_color(p.mute)
-                    .child(SharedString::from(label.to_owned())),
-            )
-            .child(div().min_w_0().child(SharedString::from(value.to_owned())))
-            .test_support()
-    };
-    let card = Card::new()
-        .title(SharedString::from(format!("{me} asks for a vault entry")))
-        .meta(when)
+/// The conversation's record of a request: one quiet line, with no button, that fades in. While
+/// the request waits it says so, the card being in the rail; once answered, how it ended.
+pub fn line(at: usize, ask: &VaultAsk, p: Palette) -> AnyElement {
+    let said = SharedString::from(ask.said());
+    let id = |part: &str| ElementId::Name(format!("row-{at}-vault-ask-{part}").into());
+    // Cut at the card's edge when the entry's name is long: the whole line is its label.
+    let line = div()
+        .id(id("line"))
+        .flex()
+        .mono(12.)
+        .text_color(p.faint)
+        .aria_label(said.clone())
         .child(
             div()
-                .px(space::LG)
-                .pt(space::MD)
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .child(line(
-                    "vault-ask-name",
-                    "Entry",
-                    ask.taken.as_deref().unwrap_or(&ask.name),
-                ))
-                .child(line("vault-ask-what", "For", &ask.description))
-                .child(line("vault-ask-project", "Project", &ask.project))
-                .child(line("vault-ask-why", "Why", &ask.why)),
+                .id(id("line-text"))
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(said)
+                .test_support(),
         )
-        .child(div().px(space::LG).py(space::MD).child(fields));
+        .test_support();
     div()
-        .id(id("vault-ask"))
-        .child(presence(id("vault-ask-open"), ask.open, card))
-        .test_support()
+        .id(id("record"))
+        .child(presence(id("line-shown"), true, line))
         .into_any_element()
+}
+
+/// How a line of the card is named: `vault-ask-<key>-<part>`: its number for the page's machine.
+pub fn part(key: &RequestKey, part: &str) -> ElementId {
+    ElementId::Name(format!("vault-ask-{key}-{part}").into())
+}
+
+/// A labelled line of the card, its visible words said as its label. The label stands beside
+/// its value, or above it when the value is a sentence the card's narrow width would wrap into
+/// a tall column, which pushes the buttons out of the rail's sight.
+fn labelled(
+    key: &RequestKey,
+    name: &str,
+    label: &str,
+    value: &str,
+    stacked: bool,
+    p: Palette,
+) -> AnyElement {
+    let said = format!("{label}: {value}");
+    let line = div()
+        .id(part(key, name))
+        .flex()
+        .text_size(px(12.))
+        .aria_label(SharedString::from(said));
+    match stacked {
+        true => line.flex_col().gap(space::XS),
+        false => line.gap(space::SM),
+    }
+    .child(
+        div()
+            .flex_none()
+            .text_color(p.mute)
+            .child(SharedString::from(label.to_owned())),
+    )
+    .child(div().min_w_0().child(SharedString::from(value.to_owned())))
+    .test_support()
+    .into_any_element()
+}
+
+/// Whose entry it will be, as the form saves it: an entry a connection's server is given is every
+/// project's, and the card says why; a login's keeps the project asked.
+fn project_said(ask: &VaultAsk) -> String {
+    match (&ask.connection, ask.every) {
+        (Some(connection), _) => format!("For the connection {connection} (every project)"),
+        (None, true) => EVERY_PROJECT.to_owned(),
+        (None, false) => ask.project.clone(),
+    }
+}
+
+/// A field changed, as its line says it: its label and before → after, an empty side said so.
+fn change_said(change: &VaultChange) -> (&'static str, String) {
+    let label = match change.field.as_str() {
+        "url" => "URL",
+        "username" => "Username",
+        "description" => "What it is for",
+        "project" => "Project",
+        _ => "For",
+    };
+    let side = |side: &Option<String>| match (change.field.as_str(), side.as_deref()) {
+        ("project", None) => EVERY_PROJECT.to_owned(),
+        (_, None) => "(empty)".to_owned(),
+        ("for", Some(bound)) => {
+            flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.to_owned())
+        }
+        (_, Some(value)) => value.to_owned(),
+    };
+    (
+        label,
+        format!("{} → {}", side(&change.before), side(&change.after)),
+    )
+}
+
+/// The lines the compact card shows: the entry, where its secret goes, the project, the reason.
+/// A proposed edit shows each field changed, before → after, instead of the project.
+pub fn lines(key: &RequestKey, ask: &VaultAsk, p: Palette) -> Vec<AnyElement> {
+    let mut lines = vec![labelled(key, "name", "Entry", &ask.name, false, p)];
+    for change in &ask.edit {
+        let (label, said) = change_said(change);
+        // An address or a sentence is too long to stand beside its label.
+        let stacked = matches!(change.field.as_str(), "url" | "description");
+        let name = format!("change-{}", change.field);
+        lines.push(labelled(key, &name, label, &said, stacked, p));
+    }
+    if let Some(host) = ask.host.as_deref() {
+        lines.push(labelled(key, "host", "Goes to", host, false, p));
+    }
+    if ask.proposes() {
+        lines.push(labelled(key, "why", "Why", &ask.why, false, p));
+        return lines;
+    }
+    lines.push(labelled(
+        key,
+        "project",
+        "Project",
+        &project_said(ask),
+        false,
+        p,
+    ));
+    lines.push(labelled(key, "why", "Why", &ask.why, false, p));
+    lines
+}
+
+/// What "Details" unfolds: what the entry is for, the use it is bound to, who asked.
+pub fn details(key: &RequestKey, ask: &VaultAsk, source: String, p: Palette) -> Vec<AnyElement> {
+    let used = Some(flottille_core::vault::uses_said(&ask.bound)).filter(|used| !used.is_empty());
+    let mut lines = Vec::new();
+    if let Some(what) = ask.description.as_deref() {
+        lines.push(labelled(key, "what", "What it is for", what, true, p));
+    }
+    if let Some(used) = used {
+        lines.push(labelled(key, "for", "For", &used, false, p));
+    }
+    lines.push(
+        div()
+            .id(part(key, "source"))
+            .mono(11.)
+            .text_color(p.faint)
+            .aria_label(SharedString::from(source.clone()))
+            .child(SharedString::from(source))
+            .test_support()
+            .into_any_element(),
+    );
+    lines
+}
+
+/// Dismiss and New entry, or for a proposed edit Dismiss, Edit and Accept: the card's buttons,
+/// in the place and kind the other cards have theirs. New entry and Edit open the vault's form
+/// over the page; Dismiss and Accept are sent once, every button disabled while one runs. Each
+/// goes to the ask's own `machine` (`None`: this one), whose vault keeps the secret
+/// (`docs/vault.md`), as a request of the page's own machine does ("Machines are one").
+pub fn buttons(
+    key: &RequestKey,
+    machine: Option<String>,
+    ask: &VaultAsk,
+    shell: WeakEntity<Shell>,
+    cx: &gpui_kit::App,
+) -> Vec<Button> {
+    let number = ask.seq;
+    let entry = prefilled(ask);
+    let (why, host, connection) = (ask.why.clone(), ask.host.clone(), ask.connection.clone());
+    let answering = shell
+        .upgrade()
+        .is_some_and(|shell| shell.read(cx).is_answering_on(&machine, number));
+    let dismiss = Button::quiet(part(key, "dismiss"), "Dismiss")
+        .disabled(answering)
+        .on_click({
+            let (shell, machine) = (shell.clone(), machine.clone());
+            move |_, window, cx| {
+                let machine = machine.clone();
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.dismiss_vault_ask_on(machine, number, window, cx)
+                    })
+                    .ok();
+            }
+        });
+    if ask.proposes() {
+        let edit = Button::secondary(part(key, "edit"), "Edit")
+            .disabled(answering)
+            .on_click({
+                let (shell, machine) = (shell.clone(), machine.clone());
+                move |_, window, cx| {
+                    let (entry, why, host) = (entry.clone(), why.clone(), host.clone());
+                    let machine = machine.clone();
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell
+                                .edit_proposed_vault_entry_on(machine, entry, why, host, window, cx)
+                        })
+                        .ok();
+                }
+            });
+        let name = ask.name.clone();
+        let accept = Button::primary(part(key, "accept"), "Accept")
+            .disabled(answering)
+            .on_click(move |_, window, cx| {
+                let (machine, name) = (machine.clone(), name.clone());
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.accept_vault_ask_on(machine, number, name, window, cx)
+                    })
+                    .ok();
+            });
+        return vec![dismiss, edit, accept];
+    }
+    let add = Button::primary(part(key, "add"), "New entry").on_click(move |_, window, cx| {
+        let (entry, why, host) = (entry.clone(), why.clone(), host.clone());
+        let (machine, connection) = (machine.clone(), connection.clone());
+        shell
+            .update(cx, |shell, cx| {
+                shell.add_asked_vault_entry_on(machine, entry, why, host, connection, window, cx)
+            })
+            .ok();
+    });
+    vec![dismiss, add]
 }

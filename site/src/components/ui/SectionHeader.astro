@@ -1,0 +1,26 @@
+---
+/** The head of a section: its eyebrow, its title, and an optional lead. */
+import Label from './Label.astro';
+
+interface Props {
+  eyebrow: string;
+  title: string;
+  lead?: string;
+  align?: 'left' | 'center';
+  class?: string;
+}
+
+const { eyebrow, title, lead, align = 'left', class: className } = Astro.props;
+---
+
+<div
+  class:list={['flex max-w-2xl flex-col gap-4', align === 'center' && 'mx-auto items-center text-center', className]}
+  data-reveal
+>
+  <Label kind="eyebrow">{eyebrow}</Label>
+  <h2 class="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
+    {title}
+  </h2>
+  {lead && <p class="text-lead leading-relaxed text-pretty text-muted-foreground">{lead}</p>}
+  <slot />
+</div>

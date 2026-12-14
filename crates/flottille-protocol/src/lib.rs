@@ -1,19 +1,23 @@
 //! The socket protocol: one JSON object per line (`docs/protocol.md`). Serde only, so that a
 //! client speaks it without the store or the daemon.
 
+pub mod address;
 mod catalogue;
+pub mod models;
+pub mod prompt;
+pub mod words;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use catalogue::{Class, METHODS, class};
+pub use catalogue::{Class, LAUNCHES, METHODS, class, launches};
 
 /// The protocol's version, `protocol` in `daemon.status`. Raised by any change of a method, an
 /// answer or an event that an older client would misread (`docs/remote.md`, "The version"); one
 /// it reads right, such as a new method, leaves it.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// A client's request. The id is the client's, opaque to the daemon, and comes back on the answer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +46,9 @@ pub struct Message {
 pub struct ErrorBody {
     pub code: String,
     pub message: String,
+    /// What the sentence says, as data a client draws, for the codes that carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 /// The codes of an error answer (`docs/protocol.md`, "Answer").
@@ -81,6 +88,11 @@ pub struct WatchParams {
     /// its connection is open (`docs/items.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// A workspace to watch for its forge, `[project, name]`, as `workspace.forge {watch: true}`
+    /// does for the connection: the subscription carries it, so that it lasts as long as the
+    /// subscription does, on another machine too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<[String; 2]>,
 }
 
 /// The parameters of `project.detect` and `project.add`.
@@ -151,6 +163,20 @@ pub struct MessageChecks {
     pub checks: Vec<String>,
 }
 
+/// The parameters of `project.set_commit_checks`: every commit check of one repository of the
+/// project, by its hook, in order; none removes them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitChecks {
+    pub name: String,
+    /// Its path in the project, `.` for the project's folder.
+    pub repository: String,
+    #[serde(default)]
+    pub pre_commit: Vec<String>,
+    #[serde(default)]
+    pub commit_msg: Vec<String>,
+}
+
 /// The parameters of `project.set_conventions`: the project's branch format and pull request
 /// template, each kept when left out and removed when empty.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -197,12 +223,24 @@ pub struct WorkspaceTicket {
     pub ticket: Option<String>,
 }
 
-/// The parameters of `workspace.show`, `workspace.prepare` and `workspace.remove`.
+/// The parameters of `workspace.show` and `workspace.prepare`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceName {
     pub project: String,
     pub name: String,
+}
+
+/// The parameters of `workspace.remove`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceRemove {
+    pub project: String,
+    pub name: String,
+    /// The labels of the teardown steps to run; the steps checked by default when left out, none
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<String>>,
 }
 
 /// The parameters of `workspace.rename_branch`.
@@ -269,6 +307,12 @@ pub struct AgentRun {
     /// Pasted or dropped images, sent with the first message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageUpload>,
+    /// Large pasted texts, sent as files with the first message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<TextUpload>,
+    /// The upload whose files are its pictures and texts, sent in chunks before it (`agent.upload`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<String>,
 }
 
 /// The parameters of `agent.send`.
@@ -280,6 +324,12 @@ pub struct AgentSend {
     /// Pasted or dropped images, sent with the message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageUpload>,
+    /// Large pasted texts, written as files the message names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<TextUpload>,
+    /// The upload whose files are its pictures and texts, sent in chunks before it (`agent.upload`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<String>,
     /// When the agent's cache expired: compact it first (true) or send to its session as it is
     /// (false), whatever the setting; the setting decides when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,12 +344,64 @@ pub struct ImageUpload {
     pub data: String,
 }
 
+/// A large pasted text sent with a message: its name and its text. The daemon masks it and writes
+/// it in the agent's folder, and the message says where.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextUpload {
+    pub name: String,
+    pub text: String,
+}
+
+/// The parameters of `agent.upload`: one chunk of a picture or a pasted text of a message to come,
+/// which names the upload (`docs/remote.md`, "Pictures sent to another machine").
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUpload {
+    /// The sender's name of the upload: 1 to 64 letters, digits, `_` or `-`.
+    pub upload: String,
+    /// The picture's number among the message's pictures, or the text's among its texts, from 1.
+    pub file: u32,
+    pub kind: UploadKind,
+    /// A picture's type, as `agent.send` takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    /// The whole file's size, in bytes.
+    pub size: u64,
+    /// Where this chunk starts in the file: where the chunks before it ended.
+    pub offset: u64,
+    /// The chunk's bytes, in base64.
+    pub data: String,
+}
+
+/// What a file of an upload is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UploadKind {
+    Image,
+    Text,
+}
+
 /// The parameters of `agent.image`: an image of the agent's folder, by the name an event gave.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentImage {
     pub agent: String,
     pub name: String,
+}
+
+/// The parameters of `agent.file`: a chunk of a picture or a video the agent showed
+/// (`web` `show_link`), named by the event that showed it, never by a path.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentFile {
+    pub agent: String,
+    /// The number of the `agent.link_shown` or `agent.picture_shown` event.
+    pub shown: u64,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<u64>,
 }
 
 /// The parameters of `agent.trees`: a page of root agents with their trees, newest first.
@@ -346,11 +448,22 @@ impl Message {
     }
 
     pub fn error(id: Option<String>, code: &str, message: impl Into<String>) -> Message {
+        Message::error_with(id, code, message, None)
+    }
+
+    /// [`Message::error`], with what its sentence says as data.
+    pub fn error_with(
+        id: Option<String>,
+        code: &str,
+        message: impl Into<String>,
+        data: Option<Value>,
+    ) -> Message {
         Message {
             id,
             error: Some(ErrorBody {
                 code: code.into(),
                 message: message.into(),
+                data,
             }),
             ..Message::default()
         }

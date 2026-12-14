@@ -35,7 +35,8 @@ const INTERNAL: i64 = -32603;
 /// ACP's "resource not found": the session asked for is gone, and only then does the daemon give
 /// the agent a new one (`docs/agents.md`, "A death").
 const GONE: i64 = -32002;
-/// What `codex` answers a `thread/resume` of a thread it has no rollout of.
+/// What `codex` answers a `thread/resume` of a thread it has no rollout of (seen on a real run of
+/// 0.166.0, #875: error -32600, `no rollout found for thread id <uuid>`).
 const NO_ROLLOUT: &str = "no rollout found";
 
 /// The items of a bare turn: the prompt, the replies and thoughts, the calls of Flottille's
@@ -695,8 +696,13 @@ impl Bridge {
                     .to_owned();
                 let info = &error["codexErrorInfo"];
                 // Signed out: the agent cannot go on until the user signs in again.
-                // Tagged: the daemon reads the code, never the text.
-                if info == "unauthorized" {
+                // Tagged: the daemon reads the code, never the text. With no login at all,
+                // Codex 0.166.0 ends the turn with the 401 its request got, as the connection's
+                // failure (`httpConnectionFailed`), not as `unauthorized`.
+                let refused = info
+                    .as_object()
+                    .is_some_and(|kinds| kinds.values().any(|kind| kind["httpStatusCode"] == 401));
+                if info == "unauthorized" || refused {
                     return self
                         .send(
                             json!({"jsonrpc": "2.0", "id": turn.id, "error": {"code": INTERNAL,
@@ -806,14 +812,10 @@ impl Bridge {
             Waiting::Account(opening) => {
                 let account = &result["account"];
                 if account.is_null() && result["requiresOpenaiAuth"] == true {
+                    // Tagged as a turn's login gone is: the daemon reads the code, never the text.
+                    let why = format!("Codex is not signed in: {}", codex::PROVIDER.sign_in);
                     return self
-                        .refuse_open(
-                            opening.id,
-                            (
-                                INTERNAL,
-                                format!("Codex is not signed in: {}", codex::PROVIDER.sign_in),
-                            ),
-                        )
+                        .refuse_open_with(opening.id, (INTERNAL, why), Some("unauthorized"))
                         .await;
                 }
                 if let Some(why) = codex::refused_account(account) {
@@ -899,12 +901,22 @@ impl Bridge {
 
     /// The session does not open: `codex` goes, and the bridge waits for the next.
     async fn refuse_open(&mut self, id: Value, why: Failure) {
+        self.refuse_open_with(id, why, None).await;
+    }
+
+    /// `refuse_open`, the error carrying the provider's `code` when it has one.
+    async fn refuse_open_with(&mut self, id: Value, (code, message): Failure, tag: Option<&str>) {
         self.from_codex = None;
         self.waiting.clear();
         if let Some(mut codex) = self.codex.take() {
             let _ = codex.child.kill().await;
         }
-        self.fail(id, why).await;
+        let mut error = json!({"code": code, "message": message});
+        if let Some(tag) = tag {
+            error["data"] = json!({"code": tag});
+        }
+        self.send(json!({"jsonrpc": "2.0", "id": id, "error": error}))
+            .await;
     }
 }
 
@@ -935,10 +947,8 @@ pub fn list_models(
         server.write(json!({"method": "initialized"}))?;
         let read = server.request(2, "account/read", json!({}))?;
         if read["account"].is_null() && read["requiresOpenaiAuth"] == true {
-            return Err(format!(
-                "Codex is not signed in: {}",
-                codex::PROVIDER.sign_in
-            ));
+            // What a session's refused login says, not the bridge's own words.
+            return Err(crate::turn_failures::CODEX_LOGIN.to_owned());
         }
         if let Some(why) = codex::refused_account(&read["account"]) {
             return Err(why);

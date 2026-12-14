@@ -9,12 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use flottille_core::approval::BETWEEN_TURNS;
-use flottille_core::declared::ProjectTracker;
 use flottille_core::paths::Paths;
 use flottille_core::project::{Project, valid_name};
 use flottille_core::secrets::{self, VAULT_SHORTEST};
 use flottille_core::store::{Store, now_ms};
-use flottille_core::vault::{self as uses, Entry, use_said, use_stops};
+use flottille_core::vault::{self as uses, Entry, use_said, use_stops, uses_said};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -32,6 +31,58 @@ const CHOICE: &str = "keyring.toml";
 /// The attribute every item of Flottille's has in the keyring, and the one naming its entry.
 const APPLICATION: (&str, &str) = ("application", "flottille");
 const ENTRY: &str = "flottille-entry";
+/// The attribute naming the feature of a feature's key (`docs/vault.md`, "Feature keys").
+const FEATURE: &str = "flottille-feature";
+
+/// One item of Flottille's in the keyring: an entry of the vault, or the key of a feature.
+#[derive(Clone, Copy)]
+pub(crate) enum Item<'a> {
+    Entry(&'a str),
+    Feature(&'a str),
+}
+
+impl Item<'_> {
+    fn attributes(&self) -> [(&str, &str); 2] {
+        match self {
+            Item::Entry(name) => [APPLICATION, (ENTRY, name)],
+            Item::Feature(feature) => [APPLICATION, (FEATURE, feature)],
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Item::Entry(name) => format!("Flottille: {name}"),
+            Item::Feature(feature) => format!("Flottille: key of {feature}"),
+        }
+    }
+
+    /// Its key in the memory keyring: a feature is `<kind>:<…>`, and an entry's name never holds
+    /// a `:`, so neither is taken for the other.
+    fn kept(&self) -> &str {
+        match self {
+            Item::Entry(name) => name,
+            Item::Feature(feature) => feature,
+        }
+    }
+}
+
+/// The writes in progress, one lock per entry name: a Save, a removal and a share each check
+/// what the vault holds, await the keyring, then write the store, and two of them on one name
+/// would interleave (a share that saw no entry overwriting the one the user just saved).
+static WRITES: std::sync::LazyLock<Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Waits until no other write of the entry `name` is in progress; it is this one's until the
+/// guard is dropped.
+pub(crate) async fn writing(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = {
+        let mut writes = WRITES.lock().unwrap();
+        // A lock no write holds nor waits for is forgotten: the map keeps the names in use only.
+        writes.retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+        writes.entry(name.to_owned()).or_default().clone()
+    };
+    lock.lock_owned().await
+}
 
 /// Where the secrets are.
 pub enum Keyring {
@@ -101,8 +152,16 @@ impl Keyring {
     }
 
     async fn store(&self, name: &str, secret: &str) -> Result<(), String> {
+        self.store_item(Item::Entry(name), secret).await
+    }
+
+    pub(crate) async fn store_item(&self, item: Item<'_>, secret: &str) -> Result<(), String> {
+        let name = item.kept();
         match self {
             Keyring::Memory { kept, file } => {
+                // An await, as the system's keyring's call over D-Bus is: two writes that
+                // overlap there overlap here too.
+                tokio::task::yield_now().await;
                 if refuses_a_store(file) {
                     return Err("the keyring refused to store it".to_owned());
                 }
@@ -112,30 +171,47 @@ impl Keyring {
             Keyring::Os => {
                 let keyring = os().await?;
                 keyring
-                    .create_item(
-                        &format!("Flottille: {name}"),
-                        &[APPLICATION, (ENTRY, name)],
-                        secret,
-                        true,
-                    )
+                    .create_item(&item.label(), &item.attributes(), secret, true)
                     .await
                     .map_err(said)
             }
         }
     }
 
+    /// Asks the keyring to unlock: the system's shows its own prompt and this waits for the
+    /// user's answer. Only for a write the user makes from the window, who is there to answer;
+    /// every other write is answered `LOCKED` at once.
+    async fn unlock(&self) -> Result<(), String> {
+        match self {
+            Keyring::Memory { file, .. } => {
+                fake_unlock(file);
+                Ok(())
+            }
+            Keyring::Os => os().await?.unlock().await.map_err(said),
+        }
+    }
+
     /// The secret of `name`, or `LOCKED` at once: a locked item is never read, which would ask
     /// the user to unlock it and wait.
     async fn read(&self, name: &str) -> Result<Option<String>, String> {
+        self.read_item(Item::Entry(name)).await
+    }
+
+    pub(crate) async fn read_item(&self, item: Item<'_>) -> Result<Option<String>, String> {
+        let name = item.kept();
         match self {
-            Keyring::Memory { kept, file } => Ok(Self::memory(kept, file)?
-                .get(name)
-                .cloned()
-                .or_else(|| held_before(file, name))),
+            Keyring::Memory { kept, file } => {
+                // An await, as the system's keyring's search over D-Bus is.
+                tokio::task::yield_now().await;
+                Ok(Self::memory(kept, file)?
+                    .get(name)
+                    .cloned()
+                    .or_else(|| held_before(file, name)))
+            }
             Keyring::Os => {
                 let keyring = os().await?;
                 let items = keyring
-                    .search_items(&[APPLICATION, (ENTRY, name)])
+                    .search_items(&item.attributes())
                     .await
                     .map_err(said)?;
                 let Some(item) = items.first() else {
@@ -153,18 +229,58 @@ impl Keyring {
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
+        self.delete_item(Item::Entry(name)).await
+    }
+
+    pub(crate) async fn delete_item(&self, item: Item<'_>) -> Result<(), String> {
         match self {
             Keyring::Memory { kept, file } => {
-                Self::memory(kept, file)?.remove(name);
+                Self::memory(kept, file)?.remove(item.kept());
                 Ok(())
             }
-            Keyring::Os => os()
-                .await?
-                .delete(&[APPLICATION, (ENTRY, name)])
-                .await
-                .map_err(said),
+            Keyring::Os => os().await?.delete(&item.attributes()).await.map_err(said),
         }
     }
+
+    /// Makes the item `from` the item `to`, its secret as it is: on the system's keyring only its
+    /// label and attributes are rewritten, the secret never read. `false` when there is no `from`.
+    pub(crate) async fn move_item(&self, from: Item<'_>, to: Item<'_>) -> Result<bool, String> {
+        match self {
+            Keyring::Memory { kept, file } => {
+                tokio::task::yield_now().await;
+                let mut map = Self::memory(kept, file)?;
+                let Some(secret) = map
+                    .remove(from.kept())
+                    .or_else(|| held_before(file, from.kept()))
+                else {
+                    return Ok(false);
+                };
+                map.insert(to.kept().to_owned(), secret);
+                Ok(true)
+            }
+            Keyring::Os => {
+                let keyring = os().await?;
+                let items = keyring
+                    .search_items(&from.attributes())
+                    .await
+                    .map_err(said)?;
+                let Some(item) = items.first() else {
+                    return Ok(false);
+                };
+                item.set_attributes(&to.attributes()).await.map_err(said)?;
+                item.set_label(&to.label()).await.map_err(said)?;
+                Ok(true)
+            }
+        }
+    }
+}
+
+/// Whether the configuration chooses the memory keyring, and this build is a test's: then a
+/// client that keeps a key of its own has no keyring (the daemon's memory is not its), and keeps
+/// it in a file as on a machine without one (`flottille remote pair`).
+pub fn memory_chosen(paths: &Paths) -> bool {
+    cfg!(debug_assertions)
+        && setting(&paths.config.join(CHOICE), "backend").as_deref() == Some("memory")
 }
 
 /// For a test of a keyring that fails to store: `fail_stores = 2` in the memory keyring's file
@@ -183,6 +299,27 @@ fn refuses_a_store(file: &Path) -> bool {
         let _ = std::fs::write(file, document.to_string());
     }
     true
+}
+
+/// For a test of the keyring's prompt: each unlock asked is counted in the memory keyring's file
+/// (`unlocks_asked`), and `unlock = "accepted"` there plays the user who unlocks it (`locked` is
+/// then cleared); left out, the user dismisses the prompt and it stays locked.
+fn fake_unlock(file: &Path) {
+    let Ok(mut document) = std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .parse::<toml_edit::DocumentMut>()
+    else {
+        return;
+    };
+    let asked = document
+        .get("unlocks_asked")
+        .and_then(|asked| asked.as_integer())
+        .unwrap_or(0);
+    document["unlocks_asked"] = toml_edit::value(asked + 1);
+    if document.get("unlock").and_then(|said| said.as_str()) == Some("accepted") {
+        document.remove("locked");
+    }
+    let _ = std::fs::write(file, document.to_string());
 }
 
 /// A key of the keyring's file, as text.
@@ -211,8 +348,26 @@ async fn os() -> Result<oo7::Keyring, String> {
     oo7::Keyring::new().await.map_err(said)
 }
 
+/// What a machine with no keyring says: the vault keeps no secret anywhere else.
+pub const NO_KEYRING: &str = "this machine has no keyring: no Secret Service runs in its \
+                              session (a headless server), and a vault entry is kept in a \
+                              keyring alone, never in a file";
+
 /// A keyring's error, which names what failed and never a secret.
 fn said(error: oo7::Error) -> String {
+    if crate::remote_command::no_service(&error) {
+        return NO_KEYRING.to_owned();
+    }
+    // A locked collection, or its prompt dismissed: Flottille's words, which say what to do.
+    if matches!(
+        error,
+        oo7::Error::DBus(
+            oo7::dbus::Error::Service(oo7::dbus::ServiceError::IsLocked(_))
+                | oo7::dbus::Error::Dismissed
+        ) | oo7::Error::File(oo7::file::Error::Locked)
+    ) {
+        return LOCKED.to_owned();
+    }
     format!("the keyring: {error}")
 }
 
@@ -226,25 +381,51 @@ struct List {
 #[serde(deny_unknown_fields)]
 struct Set {
     name: String,
-    secret: String,
+    /// Left out, an entry that exists keeps the secret the keyring holds: it is never read to do
+    /// so, only the metadata is rewritten.
+    secret: Option<String>,
     description: Option<String>,
-    url: Option<String>,
+    /// Its address, or the list of them; left out or empty, none.
+    url: Option<Uses>,
     username: Option<String>,
     project: Option<String>,
-    /// The one use it is bound to, when it is made from a feature; left out, an entry keeps the
-    /// one it has.
+    /// A use, when it is made from a feature: an entry bound to others refuses it; or the list of
+    /// its uses, the user's own, which replaces them all (empty, it is unbound). Left out, an
+    /// entry keeps the ones it has.
     #[serde(rename = "for")]
-    bound: Option<String>,
+    bound: Option<Uses>,
+    /// The user's group it is listed under; left out or empty, none.
+    group: Option<String>,
+    /// The user is in front of the save (the window's): a locked keyring is asked to unlock,
+    /// with its own prompt, and the secret written again once. Left out, a locked keyring is
+    /// answered `LOCKED` at once: no write that no one watches waits for a human.
+    #[serde(default)]
+    unlock: bool,
 }
 
+/// What `for` says of an entry's uses, or `url` of its addresses: one text, or the list.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AskSet {
-    ask: u64,
-    secret: String,
-    username: Option<String>,
-    /// Another name than the one asked, for an entry whose name another project uses.
-    name: Option<String>,
+#[serde(untagged)]
+enum Uses {
+    One(String),
+    All(Vec<String>),
+}
+
+impl Uses {
+    /// The texts it says, trimmed, each once, none empty.
+    fn listed(self) -> Vec<String> {
+        let all = match self {
+            Uses::One(one) => vec![one],
+            Uses::All(all) => all,
+        };
+        let mut listed: Vec<String> = Vec::new();
+        for text in all.iter().map(|text| text.trim()).filter(|t| !t.is_empty()) {
+            if !listed.iter().any(|kept| kept == text) {
+                listed.push(text.to_owned());
+            }
+        }
+        listed
+    }
 }
 
 #[derive(Deserialize)]
@@ -252,6 +433,30 @@ struct AskSet {
 struct AskDismiss {
     ask: u64,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareWith {
+    name: String,
+    /// The user's machine it goes to.
+    machine: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FromFile {
+    project: String,
+    /// The file, by its path in the project.
+    path: String,
+    /// Left out, the name a launch that needs the file asks for (`travelled::entry_for`).
+    name: Option<String>,
+    /// Whether it takes the file again into the entry made of it before.
+    #[serde(default)]
+    replace: bool,
+}
+
+/// What a client that does not sign is answered for `vault.share`.
+pub const NOT_SIGNED: &str = "sharing a vault entry is signed by the user's device: ask it with `flottille vault share`, or from the window's Settings, Vault";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -275,36 +480,78 @@ pub async fn call(
             Ok(json!({"entries": entries
                 .iter()
                 .filter(|entry| project.as_deref().is_none_or(|project| entry.seen_by(project)))
-                .map(Entry::to_json)
+                .map(|entry| {
+                    // The window offers no project Save would refuse (`bound_checked`).
+                    let mut json = entry.to_json();
+                    json["every_project_only"] = json!(entry.bound.iter().any(
+                        |bound| crate::extensions::bound_given_to_server(&daemon, bound, &entry.name)
+                            .unwrap_or(true)
+                    ));
+                    json
+                })
                 .collect::<Vec<_>>()}))
         }
         "vault.set" => {
             // Whatever goes wrong is said without the secret the call carried.
             let given = params["secret"].as_str().unwrap_or_default().to_owned();
-            set(&daemon, params).await.map_err(|failure| Failure {
+            set(&daemon, params, None).await.map_err(|failure| Failure {
                 message: masked_of(&failure.message, &given),
                 ..failure
             })
+        }
+        "vault.share" => {
+            let ShareWith { name, machine } = serde_json::from_value(params)?;
+            share(&daemon, &name, &machine).await
+        }
+        "vault.from_file" => {
+            let FromFile {
+                project,
+                path,
+                name,
+                replace,
+            } = serde_json::from_value(params)?;
+            from_file(&daemon, &project, &path, name, replace).await
         }
         "vault.asks" => {
             let open = daemon.read(asks)?.open;
             Ok(json!({"asks": open.iter().map(Ask::to_json).collect::<Vec<_>>()}))
         }
-        "vault.ask_set" => {
-            let given = params["secret"].as_str().unwrap_or_default().to_owned();
-            ask_set(&daemon, params).await.map_err(|failure| Failure {
-                message: masked_of(&failure.message, &given),
-                ..failure
-            })
-        }
         "vault.ask_dismiss" => {
             let AskDismiss { ask } = serde_json::from_value(params)?;
             let request = open_ask(&daemon, ask)?;
-            answered(&daemon, &request, "dismissed", &request.name);
+            answered(&daemon, &request, Answer::Dismissed);
             Ok(json!({"dismissed": request.to_json()}))
+        }
+        "vault.ask_accept" => {
+            let AskDismiss { ask } = serde_json::from_value(params)?;
+            let request = open_ask(&daemon, ask)?;
+            let Some(edit) = request.edit.as_ref().and_then(Value::as_object) else {
+                return Err(Failure::refused(format!(
+                    "the request #{ask} asks for a new entry: it is answered by saving that \
+                     entry, from its form"
+                )));
+            };
+            // The entry as it is now, each field the agent proposed changed: the user's own Save
+            // of it, its checks included, its secret kept. An entry removed meanwhile has no
+            // secret to keep, and Save refuses to make it anew.
+            let mut params = json!({"name": request.name});
+            if let Some(entry) = daemon
+                .read(|store| store.vault_entries())?
+                .into_iter()
+                .find(|entry| entry.name == request.name)
+            {
+                params = json!({"name": entry.name, "description": entry.description,
+                    "url": entry.urls, "username": entry.username, "project": entry.project,
+                    "for": entry.bound, "group": entry.group});
+            }
+            for (field, change) in edit {
+                params[field.as_str()] = change["after"].clone();
+            }
+            set(&daemon, params, Some(ask)).await
         }
         "vault.remove" => {
             let Remove { name, confirmed } = serde_json::from_value(params)?;
+            let _writing = writing(&name).await;
             let entries = daemon.read(|store| store.vault_entries())?;
             let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
                 return Err(Failure::new(
@@ -312,9 +559,7 @@ pub async fn call(
                     format!("the vault has no entry {name}"),
                 ));
             };
-            if let Some(bound) = &entry.bound
-                && !confirmed
-            {
+            for bound in entry.bound.iter().filter(|_| !confirmed) {
                 let said = use_said(bound).unwrap_or_else(|| bound.clone());
                 let stops = use_stops(bound).unwrap_or_else(|| "that it stops working".into());
                 match named_by(&daemon, bound, &name) {
@@ -339,7 +584,12 @@ pub async fn call(
             // The secret first: a keyring that refuses (locked) leaves the entry whole, to be
             // removed again once it is unlocked.
             daemon.vault.delete(&name).await.map_err(unavailable)?;
-            let Some(removed) = daemon.write(|store| store.remove_vault_entry(&name))? else {
+            // An accepted connection's write checks the entries it names are there, then writes:
+            // the entry goes before or after, never between (`requests::write`).
+            let removed = crate::extensions::between_writes(|| {
+                daemon.write(|store| store.remove_vault_entry(&name))
+            })?;
+            let Some(removed) = removed else {
                 return Err(Failure::new(
                     "not-found",
                     format!("the vault has no entry {name}"),
@@ -355,8 +605,14 @@ pub async fn call(
     }
 }
 
-async fn set(daemon: &std::sync::Arc<Daemon>, params: Value) -> Result<Value, Failure> {
-    if !params["secret"].is_string() {
+/// Save of an entry: the user's form, `flottille vault set` and `edit`, or the Accept of the
+/// agent's proposal `accepting`, which is answered as accepted.
+async fn set(
+    daemon: &std::sync::Arc<Daemon>,
+    params: Value,
+    accepting: Option<u64>,
+) -> Result<Value, Failure> {
+    if !params["secret"].is_string() && !params["secret"].is_null() {
         return Err(Failure::new("invalid-params", "the secret is a text"));
     }
     let asked: Set = serde_json::from_value(params)?;
@@ -367,81 +623,619 @@ async fn set(daemon: &std::sync::Arc<Daemon>, params: Value) -> Result<Value, Fa
             asked.name
         )));
     }
-    if asked.secret.chars().count() < VAULT_SHORTEST {
+    if let Some(secret) = &asked.secret
+        && secret.chars().count() < VAULT_SHORTEST
+    {
         return Err(Failure::refused(format!(
             "a secret is {VAULT_SHORTEST} characters at least: a shorter one could not be masked \
              without masking ordinary words"
         )));
     }
-    if let Some(project) = &asked.project {
-        crate::projects::load_project(daemon, project)?;
-    }
     let given = |text: Option<String>| {
         text.map(|text| text.trim().to_owned())
             .filter(|t| !t.is_empty())
     };
+    // Trimmed first: an empty project is every project's, which no project has to load.
     let project = given(asked.project);
-    let had = daemon
+    let _writing = writing(&asked.name).await;
+    // Accept read the entry before this lock: a save in between answered the proposal, and what
+    // Accept read is not the entry any more. It writes nothing over that save.
+    if let Some(number) = accepting {
+        open_ask(daemon, number).map_err(|_| {
+            Failure::refused(format!(
+                "the request #{number} was answered meanwhile (the entry was saved): nothing \
+                 is changed"
+            ))
+        })?;
+    }
+    let existing = daemon
         .read(|store| store.vault_entries())?
         .into_iter()
-        .find(|entry| entry.name == asked.name)
-        .and_then(|entry| entry.bound);
-    let bound = match (given(asked.bound), had) {
-        (Some(new), Some(own)) if new != own => {
-            return Err(Failure::refused(format!(
-                "the vault entry {} is bound to {}: remove it first, or choose another name",
-                asked.name,
-                use_said(&own).unwrap_or(own.clone())
-            )));
-        }
-        (Some(new), _) => Some(new),
-        (None, had) => had,
+        .find(|entry| entry.name == asked.name);
+    if asked.secret.is_none() && existing.is_none() {
+        return Err(Failure::refused(format!(
+            "a new entry needs its secret: the vault has no entry {}",
+            asked.name
+        )));
+    }
+    // Which username was masked with the secret: an edit without a secret that changes it must
+    // mask the new Basic form too.
+    let username_was = existing.as_ref().and_then(|entry| entry.username.clone());
+    // A copy of another machine's entry stays one while its secret is: a new secret makes it this
+    // machine's own.
+    let shared_from = existing
+        .as_ref()
+        .filter(|_| asked.secret.is_none())
+        .and_then(|entry| entry.shared_from.clone());
+    let had = existing.map(|entry| entry.bound).unwrap_or_default();
+    let bound = match asked.bound {
+        None => had,
+        Some(Uses::One(new)) => match given(Some(new)) {
+            None => had,
+            Some(new) if had.is_empty() => vec![new],
+            Some(new) if had.contains(&new) => had,
+            Some(_) => {
+                return Err(Failure::refused(format!(
+                    "the vault entry {} is bound to {}: change its uses from its form, or choose \
+                     another name",
+                    asked.name,
+                    uses_said(&had)
+                )));
+            }
+        },
+        Some(all) => all.listed(),
     };
-    // A worklog's entry is its project's alone: no other project's agent learns it exists.
-    let project = match &bound {
-        Some(bound) => bound_checked(daemon, bound, project.as_deref())?,
-        None => project,
-    };
+    let urls = asked.url.map(Uses::listed).unwrap_or_default();
+    let project = checked(daemon, &asked.name, project, &bound, &urls)?;
+    let username = given(asked.username);
+    let open = daemon
+        .read(asks)
+        .map(|state| state.open)
+        .unwrap_or_default();
+    // The feature that asked for it reads it with its username: an entry without is of no use.
+    if username.is_none()
+        && open
+            .iter()
+            .any(|r| r.name == asked.name && r.takes_username)
+    {
+        return Err(Failure::refused(format!(
+            "the vault entry {} needs its username: the feature that asked for it signs in with \
+             it",
+            asked.name
+        )));
+    }
     let entry = Entry {
         name: asked.name,
         description: given(asked.description),
-        url: given(asked.url),
-        username: given(asked.username),
+        urls,
+        username,
         project,
         updated_at: now_ms(),
         bound,
+        shared_from,
+        group: given(asked.group),
     };
-    // Masked before it is kept anywhere, so that nothing written after can hold it.
-    secrets::add_vault_value(&asked.secret);
-    daemon
-        .vault
-        .store(&entry.name, &asked.secret)
-        .await
+    if let Some(secret) = &asked.secret {
+        // Masked before it is kept anywhere, so that nothing written after can hold it.
+        mask_lines(secret, entry.file_use());
+        secrets::add_vault_login(entry.username.as_deref(), secret);
+        match daemon.vault.store(&entry.name, secret).await {
+            Err(why) if why == LOCKED && asked.unlock => {
+                daemon.vault.unlock().await.map_err(unavailable)?;
+                daemon.vault.store(&entry.name, secret).await
+            }
+            stored => stored,
+        }
         .map_err(unavailable)?;
+    } else if entry.username.is_some() && entry.username != username_was {
+        // The daemon reads the secret itself, to mask the new login: it goes nowhere else, and a
+        // keyring that cannot be read (locked) leaves the edit as it is: the login is masked when
+        // a tool uses the entry (`given`). A cleared username leaves no login form to mask.
+        match daemon.vault.read(&entry.name).await {
+            Ok(Some(secret)) => secrets::add_vault_login(entry.username.as_deref(), &secret),
+            Ok(None) => {}
+            Err(why) => eprintln!("flottille daemon: vault entry {}: {why}", entry.name),
+        }
+    }
     daemon.write(|store| store.put_vault_entry(&entry))?;
     retool(daemon);
-    // However it was set, from its request's card or from Settings, what asked for it is told.
-    if let Ok(state) = daemon.read(asks) {
-        for request in state.open.iter().filter(|r| entry.name == r.name) {
-            if entry.seen_by(&request.project) {
-                answered(daemon, request, "set", &entry.name);
-            }
-        }
+    // However it was set, from the form its request opened or another way, what asked is told:
+    // the agents whose project sees it.
+    for request in open.iter().filter(|r| entry.name == r.name) {
+        let answer = match accepting == Some(request.number) {
+            true => Answer::Accepted(&entry),
+            false => Answer::Set(&entry),
+        };
+        answered(daemon, request, answer);
     }
     Ok(entry.to_json())
 }
 
+/// The vault entry made from the file `path` of the project `project`, which its setup copies
+/// (`docs/remote.md`, "What travels"): the user's act, from a launch on another machine that
+/// lacks the file, so that it is shared with that machine through the vault, never as a file. The
+/// daemon reads the file only now: inside the project's folder, reached through no link, a text
+/// of `LARGEST_COPIED` bytes at most; its text is masked, line by line too, before it is kept,
+/// and nothing that is said of it holds a word of it. The entry is bound to the file
+/// (`uses::file_use`), the only entry a launch lays it from; an entry of that name is replaced
+/// only when it is that file's and `replace` says so, never another entry.
+async fn from_file(
+    daemon: &std::sync::Arc<Daemon>,
+    project: &str,
+    path: &str,
+    name: Option<String>,
+    replace: bool,
+) -> Result<Value, Failure> {
+    let found = crate::projects::load_project(daemon, project)?;
+    if !crate::travelled::fit_path(path) {
+        return Err(Failure::refused(format!(
+            "{:?} is not a path inside the project {project}",
+            path.chars().take(64).collect::<String>()
+        )));
+    }
+    let root = std::fs::canonicalize(&found.folder)
+        .map_err(|error| Failure::refused(format!("{}: {error}", found.folder.display())))?;
+    let file = root.join(path);
+    let cannot = |why: &str| Failure::refused(format!("{path} of {project} {why}"));
+    // Opened once, never through a link: what is checked is the file that is read, whatever is
+    // planted at the path between the two.
+    let mut opened = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&file)
+            .map_err(|error| match error.raw_os_error() {
+                _ if error.kind() == std::io::ErrorKind::NotFound => cannot("is not there"),
+                Some(libc::ELOOP) => {
+                    cannot("is not a file: a link or a folder is not made an entry")
+                }
+                _ => cannot("cannot be read"),
+            })?
+    };
+    let metadata = opened.metadata().map_err(|_| cannot("cannot be read"))?;
+    if !metadata.is_file() {
+        return Err(cannot(
+            "is not a file: a link or a folder is not made an entry",
+        ));
+    }
+    if std::fs::canonicalize(&file).map_or(true, |real| !real.starts_with(&root)) {
+        return Err(cannot("leads out of the project"));
+    }
+    if metadata.len() > crate::travelled::LARGEST_COPIED {
+        return Err(cannot(&format!(
+            "is more than {} KiB: a vault entry holds less",
+            crate::travelled::LARGEST_COPIED / 1024
+        )));
+    }
+    let mut text = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut opened, crate::travelled::LARGEST_COPIED + 1),
+        &mut text,
+    )
+    .map_err(|_| cannot("cannot be read"))?;
+    if text.len() as u64 > crate::travelled::LARGEST_COPIED {
+        return Err(cannot("grew while it was read"));
+    }
+    let text = zeroize::Zeroizing::new(String::from_utf8(text).map_err(|_| cannot("is not text"))?);
+    let bound = uses::file_use(project, path);
+    mask_lines(&text, Some(&bound));
+    let name = name.unwrap_or_else(|| crate::travelled::entry_for(project, path));
+    let existing = daemon
+        .read(|store| store.vault_entries())?
+        .into_iter()
+        .find(|entry| entry.name == name);
+    match existing.map(|entry| entry.bound) {
+        None => {}
+        Some(own) if own == [bound.clone()] => {
+            if !replace {
+                return Err(Failure::refused(format!(
+                    "the vault entry {name} holds {path} of {project} already: replace it to \
+                     take the file again"
+                )));
+            }
+        }
+        Some(own) => {
+            let what = match own.is_empty() {
+                true => "holds another secret".to_owned(),
+                false => format!("is for {}", uses_said(&own)),
+            };
+            return Err(Failure::refused(format!(
+                "the vault entry {name} {what}: {path} of {project} is not made that entry; \
+                 remove it first, or give another name"
+            )));
+        }
+    }
+    let made = set(
+        daemon,
+        json!({"name": name, "secret": *text, "for": bound,
+            "description": format!("The file {path} of the project {project}, which its setup copies")}),
+        None,
+    )
+    .await
+    .map_err(|failure| Failure {
+        message: masked_of(&failure.message, &text),
+        ..failure
+    })?;
+    eprintln!("flottille daemon: the vault entry {name} was made from {path} of {project}");
+    Ok(made)
+}
+
+/// Whether `entry` is the one a launch from the machine `from` lays its file from: named `name`,
+/// made of that very file (bound to `bound`, `uses::file_use`) and shared from `from`. Any other
+/// entry of this machine's, whatever its name, is never written into a file.
+pub(crate) fn lays_file(entry: &Entry, name: &str, bound: &str, from: &str) -> bool {
+    entry.name == name
+        && entry.bound.iter().any(|own| own == bound)
+        && entry.shared_from.as_deref() == Some(from)
+}
+
+/// The secret of the entry `name`, for the file a launch's setup copies (`travelled::lay`): only
+/// the entry `lays_file` takes; none when this machine lacks it or its keyring cannot give it now.
+pub(crate) async fn of_file(
+    daemon: &Daemon,
+    name: &str,
+    bound: &str,
+    from: &str,
+) -> Option<zeroize::Zeroizing<String>> {
+    let entries = daemon.read(|store| store.vault_entries()).ok()?;
+    entries
+        .iter()
+        .find(|entry| lays_file(entry, name, bound, from))?;
+    let secret = daemon.vault.read(name).await.ok().flatten()?;
+    Some(zeroize::Zeroizing::new(secret))
+}
+
+/// Masks each line of a secret of several lines, or of any secret bound to a file (`file:`), and
+/// each line's value, from now on: a file's (`vault.from_file`), of which an agent may come
+/// across one line alone. A value is what follows
+/// a line's first `=` or `:` (`KEY=v`, `key: v`, `"key": "v",`), its quotes and final comma left
+/// out, and the password of an address's `user:password@`. A comment and a part too short to be
+/// told from an ordinary word are left.
+pub(crate) fn mask_lines(secret: &str, bound: Option<&str>) {
+    // A file of one line, with no final newline, is as much a file as any: an agent may read it
+    // from an offset.
+    if !secret.contains('\n') && !bound.is_some_and(|bound| bound.starts_with("file:")) {
+        return;
+    }
+    for line in secret.lines().map(str::trim) {
+        if line.starts_with('#') {
+            continue;
+        }
+        let value = line.find(['=', ':']).map_or(line, |at| {
+            line[at + 1..]
+                .trim()
+                .trim_end_matches(',')
+                .trim_end()
+                .trim_matches(['"', '\''])
+        });
+        for part in [line, value].into_iter().chain(password_in(line)) {
+            if part.chars().count() >= VAULT_SHORTEST {
+                secrets::add_vault_value(part);
+            }
+        }
+    }
+}
+
+/// The password of the first address of `line` that has one (`scheme://user:password@host`).
+fn password_in(line: &str) -> Option<&str> {
+    let after = &line[line.find("://")? + 3..];
+    let authority = &after[..after.find(['/', '"', '\'', ' ']).unwrap_or(after.len())];
+    let userinfo = &authority[..authority.rfind('@')?];
+    Some(&userinfo[userinfo.find(':')? + 1..])
+}
+
+/// The entry `name` sent to the user's machine `machine` (`docs/remote.md`, "Vault entries"): only
+/// as the request the user's device signed, which goes with it for that machine to check; its
+/// secret read from the keyring here and sent with its metadata, in nothing else.
+async fn share(daemon: &Daemon, name: &str, machine: &str) -> Result<Value, Failure> {
+    let asked = crate::daemon::asked()
+        .filter(|asked| {
+            serde_json::from_str::<Value>(&asked.signed)
+                .is_ok_and(|request| request["signed"]["method"] == "vault.share")
+        })
+        .ok_or_else(|| Failure::refused(NOT_SIGNED))?;
+    let (metadata, secret) = copy_of(daemon, name).await?;
+    let message = flottille_link::Share {
+        request: serde_json::from_str(&asked.signed)?,
+        entry: metadata,
+        secret: flottille_link::Secret(secret.clone()),
+    };
+    crate::link::share(daemon, machine, message)
+        .await
+        .map_err(|why| Failure::refused(masked_of(&why, &secret)))?;
+    eprintln!(
+        "flottille daemon: the vault entry {name} was shared with {machine}, asked by {}",
+        asked.device
+    );
+    Ok(json!({"name": name, "machine": machine}))
+}
+
+/// The entry `name` as it goes to another machine: its metadata, less where this machine's copy
+/// came from (the receiver's to say), and its secret.
+pub(crate) async fn copy_of(
+    daemon: &Daemon,
+    name: &str,
+) -> Result<(Value, zeroize::Zeroizing<String>), Failure> {
+    // Its metadata and its secret of one moment: a Save of it in progress ends first.
+    let _writing = writing(name).await;
+    let Some(entry) = daemon
+        .read(|store| store.vault_entries())?
+        .into_iter()
+        .find(|entry| entry.name == name)
+    else {
+        return Err(Failure::new(
+            "not-found",
+            format!("the vault has no entry {name}"),
+        ));
+    };
+    let secret = daemon
+        .vault
+        .read(name)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| {
+            Failure::refused(format!(
+                "the keyring holds no secret for the vault entry {name}: set it again"
+            ))
+        })?;
+    let secret = zeroize::Zeroizing::new(secret);
+    let mut metadata = entry.to_json();
+    // Where it came from is the receiver's to say: the sender's own name for it.
+    if let Some(object) = metadata.as_object_mut() {
+        object.remove("shared_from");
+    }
+    Ok((metadata, secret))
+}
+
+/// The entry `entry` another machine of the user's, `from`, shared with this one, its user's
+/// request checked already (`link::Remote::shared`): its metadata checked here as Save checks it
+/// (`checked`), never taken on the sender's word; its secret into this machine's keyring, its
+/// metadata into the store, marked as shared from `from`. It replaces a copy `from` shared
+/// before, never an entry of this machine's own nor another machine's copy. What is refused is
+/// said in a sentence that holds no secret, and leaves nothing behind.
+pub async fn receive(
+    daemon: &std::sync::Arc<Daemon>,
+    entry: &Value,
+    secret: &str,
+    from: &str,
+) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Shared {
+        name: String,
+        description: Option<String>,
+        url: Option<String>,
+        /// All its addresses; a machine of an older version says its one in `url` alone.
+        urls: Option<Vec<String>>,
+        username: Option<String>,
+        project: Option<String>,
+        #[serde(rename = "for")]
+        bound: Option<String>,
+        /// All its uses; a machine of an older version says its one use in `for` alone.
+        uses: Option<Vec<String>>,
+        /// The user's group; a machine of an older version says none.
+        group: Option<String>,
+    }
+    let shared: Shared = serde_json::from_value(entry.clone())
+        .map_err(|_| "refused: this is not a vault entry's metadata".to_owned())?;
+    let name = shared.name;
+    if !valid_name(&name) {
+        return Err("refused: this is not a vault entry's name".to_owned());
+    }
+    if secret.chars().count() < VAULT_SHORTEST {
+        return Err(format!(
+            "refused: a secret is {VAULT_SHORTEST} characters at least"
+        ));
+    }
+    let _writing = writing(&name).await;
+    let existing = daemon
+        .read(|store| store.vault_entries())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|entry| entry.name == name);
+    match existing.as_ref().map(|entry| entry.shared_from.as_deref()) {
+        Some(None) => {
+            return Err(format!(
+                "this machine has its own vault entry {name}: remove or rename it here first"
+            ));
+        }
+        Some(Some(other)) if other != from => {
+            return Err(format!(
+                "the vault entry {name} here was shared from {other}: remove it here first"
+            ));
+        }
+        _ => {}
+    }
+    let bound = shared
+        .uses
+        .unwrap_or_else(|| shared.bound.into_iter().collect());
+    // What this machine lacks is said as such: the project the entry is for must be here.
+    if let Some(project) = &shared.project
+        && crate::projects::load_project(daemon, project).is_err()
+    {
+        return Err(format!(
+            "the vault entry {name} is the project {project}'s, which is not on this machine: \
+             add the project here first"
+        ));
+    }
+    let urls = shared
+        .urls
+        .unwrap_or_else(|| shared.url.into_iter().collect());
+    let project =
+        checked(daemon, &name, shared.project, &bound, &urls).map_err(|failure| failure.message)?;
+    let entry = Entry {
+        name: name.clone(),
+        description: shared.description,
+        urls,
+        username: shared.username,
+        project,
+        updated_at: now_ms(),
+        bound,
+        shared_from: Some(from.to_owned()),
+        group: shared
+            .group
+            .map(|group| group.trim().to_owned())
+            .filter(|group| !group.is_empty()),
+    };
+    // The copy it replaces, to put back if the store refuses the new one.
+    let before = match &existing {
+        Some(_) => daemon
+            .vault
+            .read(&name)
+            .await
+            .map_err(|why| masked_of(&why, secret))?
+            .map(zeroize::Zeroizing::new),
+        None => None,
+    };
+    // Masked before it is kept anywhere, so that nothing written after can hold it.
+    mask_lines(secret, entry.file_use());
+    secrets::add_vault_login(entry.username.as_deref(), secret);
+    daemon
+        .vault
+        .store(&name, secret)
+        .await
+        .map_err(|why| masked_of(&why, secret))?;
+    if let Err(error) = daemon.write(|store| store.put_vault_entry(&entry)) {
+        // No secret is left in the keyring that no entry of the store names.
+        let undone = match &before {
+            Some(before) => daemon.vault.store(&name, before).await,
+            None => daemon.vault.delete(&name).await,
+        };
+        if let Err(why) = undone {
+            eprintln!(
+                "flottille daemon: the vault entry {name} shared from {from}: {}",
+                masked_of(&why, secret)
+            );
+        }
+        return Err(masked_of(&error.to_string(), secret));
+    }
+    retool(daemon);
+    eprintln!("flottille daemon: the vault entry {name} was shared from {from}");
+    // An agent that asked for it is told, as when the user sets it here.
+    let open = daemon
+        .read(asks)
+        .map(|state| state.open)
+        .unwrap_or_default();
+    for request in open.iter().filter(|r| entry.name == r.name) {
+        answered(daemon, request, Answer::Set(&entry));
+    }
+    Ok(())
+}
+
+/// Removes the copy of the entry `name` that `from` shared, if it is still that copy: a share
+/// that kept it and then failed leaves nothing behind (`extensions::receive_connection`).
+pub(crate) async fn forget_copy(daemon: &Daemon, name: &str, from: &str) {
+    let _writing = writing(name).await;
+    let is_copy = daemon
+        .read(|store| store.vault_entries())
+        .is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry.name == name && entry.shared_from.as_deref() == Some(from))
+        });
+    if !is_copy {
+        return;
+    }
+    // The secret first, as a removal does: a keyring that refuses leaves the entry whole.
+    if let Err(why) = daemon.vault.delete(name).await {
+        eprintln!("flottille daemon: the vault entry {name} shared from {from} stays: {why}");
+        return;
+    }
+    let removed =
+        crate::extensions::between_writes(|| daemon.write(|store| store.remove_vault_entry(name)));
+    if let Err(error) = removed {
+        eprintln!("flottille daemon: the vault entry {name} shared from {from} stays: {error}");
+    }
+    retool(daemon);
+}
+
+/// The user's Share of the entry `name` from an agent's connection request: every project's from
+/// now on, the rest of it as it was.
+pub async fn shared(daemon: &Daemon, name: &str) -> Result<Value, Failure> {
+    rewritten(daemon, name, |entry| {
+        entry.project = None;
+        Ok(())
+    })
+    .await
+}
+
+/// The user's Bind of the entry `name` from an agent's connection request: `origin`, the address
+/// the request's connection sends it to, read by the daemon, becomes one of its URLs; the rest of
+/// it, its other URLs included, as it was.
+pub async fn bound_to(daemon: &Daemon, name: &str, origin: &str) -> Result<Value, Failure> {
+    rewritten(daemon, name, |entry| {
+        if !entry.urls.iter().any(|url| url == origin) {
+            entry.urls.push(origin.to_owned());
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The entry `name`'s metadata changed by `change` and written, its secret untouched; after a
+/// Save of the same entry in progress, never between its read and its write (which would undo
+/// this change).
+async fn rewritten(
+    daemon: &Daemon,
+    name: &str,
+    change: impl FnOnce(&mut Entry) -> Result<(), Failure>,
+) -> Result<Value, Failure> {
+    let _writing = writing(name).await;
+    let mut entry = daemon
+        .read(|store| store.vault_entries())?
+        .into_iter()
+        .find(|entry| entry.name == name)
+        .ok_or_else(|| Failure::new("not-found", format!("the vault has no entry {name}")))?;
+    change(&mut entry)?;
+    entry.updated_at = now_ms();
+    daemon.write(|store| store.put_vault_entry(&entry))?;
+    retool(daemon);
+    Ok(entry.to_json())
+}
+
+/// The project of the entry `name` whose metadata is `project`, `bound` and `url`, as Save and a
+/// share from another machine check it: the project is one of this machine's, and each use is
+/// one it fits (`bound_checked`).
+fn checked(
+    daemon: &Daemon,
+    name: &str,
+    project: Option<String>,
+    bound: &[String],
+    urls: &[String],
+) -> Result<Option<String>, Failure> {
+    let mut project = project;
+    // Kept one a line: a line break would make two of one.
+    if let Some(url) = urls.iter().find(|url| url.contains(['\n', '\r'])) {
+        return Err(Failure::refused(no_web_address(url.trim())));
+    }
+    if let Some(project) = &project {
+        crate::projects::load_project(daemon, project)?;
+    }
+    for bound in bound {
+        project = bound_checked(daemon, name, bound, project.as_deref(), urls)?;
+    }
+    Ok(project)
+}
+
 /// The project an entry bound to `bound` has, if Flottille knows the use and it fits the entry's
-/// `project`: a project's worklog reads only an entry that project sees, so the entry is the
-/// project's; a connection reads only an entry of every project.
+/// `project` (a feature's own use is refused: its key is set in its settings); a connection's entry is any project's when its login reads it for the calling
+/// agent's project, every project's when its server is given it at its start (that server serves
+/// every project's agents), and its `url` is no plain `http` to another machine (its login would
+/// type the password there in clear).
 fn bound_checked(
     daemon: &Daemon,
+    name: &str,
     bound: &str,
     project: Option<&str>,
+    urls: &[String],
 ) -> Result<Option<String>, Failure> {
-    let Some(said) = use_said(bound) else {
+    if let Some(why) = uses::feature_use_refused(bound) {
+        return Err(Failure::refused(why));
+    }
+    let Some(said) = use_said(bound).filter(|_| !bound.contains('\n')) else {
         return Err(Failure::refused(format!(
-            "an entry is bound to worklog:<project> or connection:<name>: {bound} is neither"
+            "an entry is bound to connection:<name> or file:<project>/<path>: {bound} is none \
+             of them"
         )));
     };
     if !crate::extensions::bound_possible(bound) {
@@ -450,26 +1244,34 @@ fn bound_checked(
              letters, digits and _"
         )));
     }
-    if let Some(("worklog", of)) = bound.split_once(':')
-        && let Err(failure) = crate::projects::load_project(daemon, of)
-    {
-        return Err(Failure::refused(match failure.code {
-            "not-found" => format!("no project is named {of}"),
-            _ => format!(
-                "the file of the project {of} cannot be read: {}",
-                failure.message
-            ),
-        }));
+    for url in urls.iter().filter(|_| bound.starts_with("connection:")) {
+        if let Some(host) = in_clear(url) {
+            return Err(Failure::refused(format!(
+                "an entry for {said} cannot be on plain http to {host}, another machine: its \
+                 password would travel in clear. Give its https address"
+            )));
+        }
+        // Login reads the URL through `site()`: one it cannot read would be skipped there, long
+        // after it was saved.
+        if crate::extensions::site_of(url).is_none() {
+            return Err(Failure::refused(no_web_address(url)));
+        }
     }
     match (bound.split_once(':'), project) {
-        (Some(("worklog", of)), Some(own)) if of != own => Err(Failure::refused(format!(
-            "an entry the project {own} alone sees cannot be bound to {said}"
-        ))),
-        (Some(("worklog", of)), _) => Ok(Some(of.to_owned())),
-        (Some(("connection", _)), Some(own)) => Err(Failure::refused(format!(
-            "an entry bound to {said} is every project's: a connection is given to all, and \
-             the project {own} cannot be its only one"
-        ))),
+        (Some(("connection", _)), Some(own)) => {
+            match crate::extensions::bound_given_to_server(daemon, bound, name) {
+                Ok(false) => Ok(Some(own.to_owned())),
+                Ok(true) => Err(Failure::refused(format!(
+                    "the server of {said} is given the entry {name} when it starts, and serves \
+                     every project's agents: the entry is every project's, not the project \
+                     {own}'s alone"
+                ))),
+                Err(why) => Err(Failure::refused(format!(
+                    "whether the server of {said} is given the entry {name} cannot be told, so \
+                     it cannot be the project {own}'s alone: {why}"
+                ))),
+            }
+        }
         _ => Ok(project.map(str::to_owned)),
     }
 }
@@ -477,80 +1279,17 @@ fn bound_checked(
 /// Whether the feature the use `bound` stands for names the entry `name` now; why it cannot be
 /// told when the files that declare it cannot be read.
 fn named_by(daemon: &Daemon, bound: &str, name: &str) -> Result<bool, String> {
-    match bound.split_once(':') {
-        // A project that is gone names nothing; one whose file cannot be read cannot say.
-        Some(("worklog", project)) => match crate::projects::load_project(daemon, project) {
-            Ok(project) => Ok(matches!(&project.tracker, Some(ProjectTracker::Jira {
-                worklog_token: Some(token), ..
-            }) if token == name)),
-            Err(failure) if failure.code == "not-found" => Ok(false),
-            Err(failure) => Err(failure.message),
-        },
-        _ => crate::extensions::bound_names(daemon, bound, name),
-    }
+    crate::extensions::bound_names(daemon, bound, name)
 }
 
-/// Why the entry `name` cannot be set for `project` from a request: an entry of that name exists
-/// and is not the project's, or is bound to another use than its worklog. A request never changes
-/// an existing entry's project nor its use, so the user chooses another name.
-fn taken(entries: &[Entry], project: &str, name: &str) -> Option<String> {
-    let entry = entries.iter().find(|entry| entry.name == name)?;
-    if let Some(own) = &entry.bound
-        && *own != uses::worklog(project)
-    {
-        return Some(format!(
-            "`{name}` is bound to {}: choose another name",
-            use_said(own).unwrap_or(own.clone())
-        ));
-    }
-    match entry.project.as_deref() {
-        Some(own) if own == project => None,
-        Some(other) => Some(format!(
-            "`{name}` is used by the project {other}: choose another name"
-        )),
-        None => Some(format!(
-            "`{name}` is used by every project: choose another name"
-        )),
-    }
+/// Why `url` is no address a secret may go to: the words of the ask's refusal and of Save's.
+fn no_web_address(url: &str) -> String {
+    format!("{url} is no web address a secret may go to: https, or http on this machine")
 }
 
-/// `vault.ask_set`: the entry of an open request set with the secret the user typed, and what
-/// Flottille prefilled; the same checks as `vault.set`, and never an entry of another project.
-async fn ask_set(daemon: &std::sync::Arc<Daemon>, params: Value) -> Result<Value, Failure> {
-    let AskSet {
-        ask,
-        secret,
-        username,
-        name,
-    } = serde_json::from_value(params)?;
-    let request = open_ask(daemon, ask)?;
-    let name = name
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| request.name.clone());
-    let entries = daemon.read(|store| store.vault_entries())?;
-    if let Some(why) = taken(&entries, &request.project, &name) {
-        return Err(Failure::refused(why));
-    }
-    if request.takes_username && username.as_deref().is_none_or(|u| u.trim().is_empty()) {
-        return Err(Failure::refused(format!(
-            "the entry {} needs a username: {}",
-            request.name, request.description
-        )));
-    }
-    // The only need a request is for is a project's worklog: the entry is made for it.
-    let set = set(
-        daemon,
-        json!({"name": name, "secret": secret, "description": request.description,
-            "username": username, "project": request.project,
-            "for": uses::worklog(&request.project)}),
-    )
-    .await?;
-    // Under the name asked, `set` answered the request; under another, nothing named it.
-    if name != request.name {
-        answered(daemon, &request, "set", &name);
-    }
-    Ok(set)
+/// The host of `url` when it is plain `http` to another machine.
+fn in_clear(url: &str) -> Option<String> {
+    crate::extensions::in_clear(url)
 }
 
 fn unavailable(why: String) -> Failure {
@@ -579,125 +1318,115 @@ fn retool(daemon: &Daemon) {
     }
 }
 
-/// Whether the agents of `project` have the `vault` tool: the project sees an entry, or a feature
-/// of Flottille names one it may ask the user for.
+/// Whether the agents of `project` have the `vault` tool: the project sees an entry (an agent
+/// that has a connection has it too, `agents::tools_of`).
 pub fn listed_to(daemon: &Daemon, project: &Project) -> bool {
     daemon
         .read(|store| store.vault_entries())
         .is_ok_and(|entries| entries.iter().any(|entry| entry.seen_by(&project.name)))
-        || !needs(daemon, project).is_empty()
 }
 
-/// An entry a feature of Flottille names for a project and the vault does not give it: the only
-/// kind an agent may ask the user for, described by the daemon, never by the agent.
-pub struct Need {
-    pub name: String,
-    pub description: String,
-    /// The entry is of no use without its username (Jira's API takes the account's e-mail).
-    pub takes_username: bool,
-}
-
-/// The entries the features of `project` name and its agents cannot use: the tracker's
-/// `worklog_token` naming no entry the project sees.
-pub fn needs(daemon: &Daemon, project: &Project) -> Vec<Need> {
-    let entries = daemon
-        .read(|store| store.vault_entries())
-        .unwrap_or_default();
-    let mut needs = Vec::new();
-    if let Some(ProjectTracker::Jira {
-        site,
-        worklog_token: Some(name),
-        ..
-    }) = &project.tracker
-        && !entries
-            .iter()
-            .any(|entry| &entry.name == name && entry.seen_by(&project.name))
-    {
-        needs.push(Need {
-            name: name.clone(),
-            description: format!(
-                "The Jira API token tickets log_time logs time on {site} with; its username is \
-                 the Jira account's e-mail"
-            ),
-            takes_username: true,
-        });
-    }
-    needs
-}
-
-/// What a refusal for the missing entry `name` adds: the agent may ask the user for it, unless
-/// the user dismissed it and nothing changed since.
-pub fn offer(daemon: &Daemon, project: &Project, name: &str) -> String {
-    let dismissed = daemon
-        .read(asks)
-        .is_ok_and(|state| state.dismissed(&project.name, name));
-    if dismissed || !needs(daemon, project).iter().any(|need| need.name == name) {
-        return String::new();
-    }
-    format!(
-        "; or ask the user for it, who types only the secret: vault {{action: \"ask\", name: \
-         \"{name}\", why: \"<what you need it for>\"}}, answered at once, the user's answer \
-         coming later as a delivery"
-    )
-}
-
-/// A request for an entry, open until the user sets it or dismisses it: its number is the
-/// number of its `vault.asked` event.
+/// A request for an entry, open until the user saves it or dismisses the card: its number is the
+/// number of its `vault.asked` event. What it holds prefills Settings, Vault's form of a new
+/// entry; the user may change all of it.
 struct Ask {
     number: u64,
     at: u64,
     agent: String,
+    /// The project of the agent that asked: where its card shows.
     project: String,
     name: String,
     why: String,
-    description: String,
+    description: Option<String>,
+    urls: Vec<String>,
+    /// The host the secret goes to, as a connection's login reads its first URL.
+    host: Option<String>,
+    username: Option<String>,
+    /// The use it is for, if any.
+    bound: Option<String>,
+    /// The entry is every project's, not the asking project's alone.
+    every: bool,
+    /// The connection it is for, declared or asked for.
+    connection: Option<String>,
     takes_username: bool,
-    /// Why the name cannot be set for the project, when another project uses it.
-    taken: Option<String>,
-    /// The agents whose ask joined it while it was open.
-    joined: Vec<String>,
+    /// The agents whose ask joined it while it was open, with their projects.
+    joined: Vec<(String, String)>,
+    /// An agent's proposed edit of an entry that exists, instead of a new one: each field changed
+    /// to its `before` and `after` (`docs/vault.md`, "Proposing an edit of an entry").
+    edit: Option<Value>,
+    /// The group the agent proposed for the new entry.
+    group: Option<String>,
 }
 
 impl Ask {
     fn to_json(&self) -> Value {
         json!({"ask": self.number, "at": self.at, "agent": self.agent, "project": self.project,
             "name": self.name, "why": self.why, "description": self.description,
-            "takes_username": self.takes_username, "taken": self.taken, "joined": self.joined})
+            "url": self.urls.first(), "urls": self.urls, "host": self.host, "username": self.username, "for": self.bound,
+            "every": self.every, "connection": self.connection,
+            "takes_username": self.takes_username, "edit": self.edit, "group": self.group,
+            "joined": self.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()})
     }
 }
 
-/// The requests as their events say: those still open, and the entries dismissed since nothing
-/// changed of them.
+/// The requests still open, as their events say.
 struct Asks {
     open: Vec<Ask>,
-    /// `(project, entry)`, until the project's settings or the entry change.
-    dismissed: Vec<(String, String)>,
 }
 
-impl Asks {
-    fn dismissed(&self, project: &str, name: &str) -> bool {
-        self.dismissed
-            .iter()
-            .any(|(p, n)| p == project && n == name)
+/// The agents whose ask for a vault entry waits for the user (`vault.asks`): each session of
+/// theirs needs the user, as the window says it.
+pub(crate) fn asking(store: &Store) -> flottille_core::Result<Vec<String>> {
+    Ok(asks(store)?.open.into_iter().map(|ask| ask.agent).collect())
+}
+
+/// A vault ask still open, as one agent asked or joined it.
+pub(crate) struct OpenAsk {
+    pub agent: String,
+    /// The ask's number.
+    pub number: u64,
+    /// The event of that agent's ask or join.
+    pub seq: u64,
+    /// When that event was written.
+    pub at: u64,
+    pub name: String,
+    pub why: String,
+}
+
+/// The asks still open, once per agent that asked or joined one, oldest first.
+pub(crate) fn open_asks(store: &Store) -> flottille_core::Result<Vec<OpenAsk>> {
+    let open = asks(store)?.open;
+    let mut asked = Vec::new();
+    for event in store.events_named(&["vault.asked", "vault.ask_joined"], 0)? {
+        let data = &event.data;
+        let number = match event.name.as_str() {
+            "vault.asked" => event.seq,
+            _ => data["ask"].as_u64().unwrap_or_default(),
+        };
+        // Only the asks still open: an ask answered, and a join to it, wait for no one.
+        if open.iter().any(|ask| ask.number == number) {
+            let text = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
+            asked.push(OpenAsk {
+                agent: text("agent"),
+                number,
+                seq: event.seq,
+                at: event.at,
+                name: text("name"),
+                why: text("why"),
+            });
+        }
     }
+    Ok(asked)
 }
 
 fn asks(store: &Store) -> flottille_core::Result<Asks> {
     let events = store.events_named(
-        &[
-            "vault.asked",
-            "vault.ask_joined",
-            "vault.ask_answered",
-            "vault.changed",
-            "project.changed",
-        ],
+        &["vault.asked", "vault.ask_joined", "vault.ask_answered"],
         0,
     )?;
-    let mut state = Asks {
-        open: Vec::new(),
-        dismissed: Vec::new(),
-    };
+    let mut state = Asks { open: Vec::new() };
     let text = |data: &Value, key: &str| data[key].as_str().unwrap_or_default().to_owned();
+    let given = |data: &Value, key: &str| data[key].as_str().map(str::to_owned);
     for event in events {
         let data = &event.data;
         match event.name.as_str() {
@@ -708,28 +1437,31 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
                 project: text(data, "project"),
                 name: text(data, "name"),
                 why: text(data, "why"),
-                description: text(data, "description"),
+                description: given(data, "description"),
+                urls: match data["urls"].as_array() {
+                    Some(urls) => urls
+                        .iter()
+                        .filter_map(|url| url.as_str().map(str::to_owned))
+                        .collect(),
+                    None => given(data, "url").into_iter().collect(),
+                },
+                host: given(data, "host"),
+                username: given(data, "username"),
+                bound: given(data, "for"),
+                every: data["every"] == true,
+                connection: given(data, "connection"),
                 takes_username: data["takes_username"] == true,
-                taken: data["taken"].as_str().map(str::to_owned),
                 joined: Vec::new(),
+                edit: data.get("edit").filter(|edit| edit.is_object()).cloned(),
+                group: given(data, "group"),
             }),
             "vault.ask_joined" => {
                 if let Some(ask) = state.open.iter_mut().find(|a| data["ask"] == a.number) {
-                    ask.joined.push(text(data, "agent"));
+                    ask.joined
+                        .push((text(data, "agent"), text(data, "project")));
                 }
             }
-            "vault.ask_answered" => {
-                state.open.retain(|ask| data["ask"] != ask.number);
-                if data["outcome"] == "dismissed" {
-                    state
-                        .dismissed
-                        .push((text(data, "project"), text(data, "name")));
-                }
-            }
-            "vault.changed" => state.dismissed.retain(|(_, name)| data["name"] != *name),
-            _ => state
-                .dismissed
-                .retain(|(project, _)| data["name"] != *project),
+            _ => state.open.retain(|ask| data["ask"] != ask.number),
         }
     }
     Ok(state)
@@ -749,12 +1481,27 @@ fn open_ask(daemon: &Daemon, number: u64) -> Result<Ask, Failure> {
         })
 }
 
+/// How the user answered a request.
+enum Answer<'a> {
+    /// The entry was saved, from the request's form or any other way.
+    Set(&'a Entry),
+    /// The proposed edit was applied as it was, from the card's Accept.
+    Accepted(&'a Entry),
+    Dismissed,
+}
+
 /// The request is answered: its card folds away, and each agent that asked is told what the user
-/// did, never the secret.
-/// `entry` is the entry the user set, under the name asked or another.
-fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, outcome: &str, entry: &str) {
+/// did, never the secret; of an entry set, only the agents whose project sees it.
+fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, answer: Answer) {
+    let (outcome, set) = match answer {
+        Answer::Set(entry) => ("set", Some(entry)),
+        Answer::Accepted(entry) => ("accepted", Some(entry)),
+        Answer::Dismissed => ("dismissed", None),
+    };
+    // The sessions that joined the ask are named, for a window that follows one of them.
     let data = json!({"agent": request.agent, "ask": request.number, "project": request.project,
-        "name": request.name, "entry": entry, "outcome": outcome});
+        "name": request.name, "outcome": outcome,
+        "joined": request.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()});
     let written = daemon.write(|store| {
         let event = store.append_agent_event(&request.agent, "vault.ask_answered", data, false)?;
         Ok(((), event))
@@ -766,23 +1513,55 @@ fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, outcome: &str, entry
         );
         return;
     }
-    let body = match outcome {
-        "set" if entry != request.name => format!(
-            "the user set the vault entry `{entry}` instead of `{}`, whose name was taken: the \
-             project's setting still names `{}` until it is changed to `{entry}`; tell the user",
-            request.name, request.name
+    let name = &request.name;
+    let body = match (outcome, request.edit.is_some()) {
+        ("set", false) => {
+            format!(
+                "the user set the vault entry `{name}`: give its name to the tool that needs it"
+            )
+        }
+        (_, false) => format!("the user dismissed the request for the vault entry `{name}`"),
+        ("accepted", true) => format!(
+            "the user accepted your proposed edit of the vault entry `{name}`: vault list says \
+             what it holds now"
         ),
-        "set" => format!(
-            "the user set the vault entry `{}`: give its name to the tool that needs it",
-            request.name
+        ("set", true) => format!(
+            "the user saved the vault entry `{name}` from its form after your proposed edit, \
+             changed or not: vault list says what it holds now"
         ),
-        _ => format!(
-            "the user dismissed the request for the vault entry `{}`: it is not asked again \
-             until the setting that names it changes",
-            request.name
+        (_, true) => format!(
+            "the user dismissed your proposed edit of the vault entry `{name}`: nothing of it \
+             changed"
         ),
     };
-    for agent in std::iter::once(&request.agent).chain(&request.joined) {
+    let asked = std::iter::once((&request.agent, &request.project)).chain(
+        request
+            .joined
+            .iter()
+            .map(|(agent, project)| (agent, project)),
+    );
+    // A session and an agent below it that both joined the ask: their leads are told once.
+    let mut told = std::collections::HashSet::new();
+    for (agent, project) in asked {
+        // An entry the agent's project does not see is not said to it, nor to its lead: the lead
+        // is told only that the request is answered.
+        let seen = set.is_none_or(|entry| entry.seen_by(project));
+        if told.insert(crate::tree::root_of(daemon, agent)) {
+            crate::subscriptions::request_answered(
+                daemon,
+                agent,
+                "vault",
+                request.number,
+                &format!("a vault entry asked: {name}"),
+                &match seen {
+                    true => format!("{outcome} it"),
+                    false => "answered it".to_owned(),
+                },
+            );
+        }
+        if !seen {
+            continue;
+        }
         deliveries::deliver(
             daemon,
             agent,
@@ -797,6 +1576,9 @@ fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, outcome: &str, entry
 /// Masks the value of every entry from the daemon's start: they are read from the keyring once,
 /// off the requests' way (the keyring may ask the user to unlock it).
 pub async fn load(daemon: &Daemon) {
+    // Before the values are read: an entry the upgrade moves is read as the key it became.
+    crate::feature_keys::upgrade(daemon).await;
+    crate::feature_keys::load(daemon).await;
     let Ok(entries) = daemon.read(|store| store.vault_entries()) else {
         return;
     };
@@ -807,7 +1589,8 @@ pub async fn load(daemon: &Daemon) {
                 for inner in crate::extensions::secrets_in(&secret) {
                     secrets::add_vault_value(&inner);
                 }
-                secrets::add_vault_value(&secret);
+                mask_lines(&secret, entry.file_use());
+                secrets::add_vault_login(entry.username.as_deref(), &secret);
             }
             Ok(None) => {}
             Err(why) => eprintln!("flottille daemon: vault entry {}: {why}", entry.name),
@@ -833,6 +1616,15 @@ pub async fn secret(
         .read(|store| store.vault_entries())
         .map_err(|error| error.to_string())?;
     given(&entries, &daemon.vault, project, bound, name).await
+}
+
+/// Whether the keyring holds a secret for the entry `name`: read and dropped at once, so that a
+/// feature refuses an entry it could not use before it starts anything.
+pub async fn holds_secret(daemon: &Daemon, name: &str) -> Result<bool, String> {
+    tokio::time::timeout(SECRET_WAIT, daemon.vault.read(name))
+        .await
+        .map_err(|_| format!("the keyring did not answer in time: {LOCKED}"))?
+        .map(|secret| secret.is_some_and(|secret| !secret.is_empty()))
 }
 
 /// The secret of the entry `name`, which must be every project's (no `project` on it), for the
@@ -878,10 +1670,14 @@ async fn given(
         return Err(format!("the vault has no entry {name} for this project"));
     };
     entry.usable_for(bound)?;
-    tokio::time::timeout(SECRET_WAIT, keyring.read(name))
+    let secret = tokio::time::timeout(SECRET_WAIT, keyring.read(name))
         .await
         .map_err(|_| format!("the keyring did not answer in time: {LOCKED}"))??
-        .ok_or_else(|| format!("the keyring no longer holds the secret of {name}"))
+        .ok_or_else(|| format!("the keyring no longer holds the secret of {name}"))?;
+    // Masked at the moment of use: a login the edit could not mask (a locked keyring, an edit at
+    // the same time as another) is masked before the tool writes anything.
+    secrets::add_vault_login(entry.username.as_deref(), &secret);
+    Ok(secret)
 }
 
 #[derive(Deserialize)]
@@ -890,6 +1686,17 @@ struct Asked {
     action: String,
     name: Option<String>,
     why: Option<String>,
+    /// An address, or several.
+    url: Option<Uses>,
+    username: Option<String>,
+    #[serde(rename = "for")]
+    bound: Option<String>,
+    project: Option<String>,
+    connection: Option<String>,
+    /// propose: what the entry is for, as agents read it.
+    description: Option<String>,
+    /// list: only the entries of this group; ask: the group the new entry is listed under.
+    group: Option<String>,
 }
 
 /// `vault`: what the agent's project sees of the vault, metadata only. No action gives a secret.
@@ -898,81 +1705,243 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         Ok(asked) => asked,
         Err(refused) => return refused,
     };
-    if asked.action == "ask" {
-        return ask(daemon, grant, asked);
+    match asked.action.as_str() {
+        "ask" => return ask(daemon, grant, asked),
+        "propose" => return propose(daemon, grant, asked),
+        "list" => {}
+        _ => {
+            return Outcome::Refused(
+                "refused: vault lists the entries, asks the user to add one, or proposes an edit \
+                 of one; a secret is never shown: give an entry's name to the tool that needs it"
+                    .into(),
+            );
+        }
     }
-    if asked.action != "list" {
-        return Outcome::Refused(
-            "refused: vault lists the entries, or asks the user for one a refusal said is \
-             missing; a secret is never shown: give an entry's name to the tool that needs it"
-                .into(),
-        );
-    }
-    let entries = match daemon.read(|store| store.vault_entries()) {
+    let mut entries = match daemon.read(|store| store.vault_entries()) {
         Ok(entries) => entries,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
+    flottille_core::vault::listed_order(&mut entries);
+    let group = asked
+        .group
+        .map(|group| group.trim().to_owned())
+        .filter(|group| !group.is_empty());
     // A line a field: a URL and a username in one word would read as a URL's password, masked.
     let mut text = String::new();
-    for entry in entries
-        .iter()
-        .filter(|entry| entry.seen_by(&grant.place.project))
-    {
+    for entry in entries.iter().filter(|entry| {
+        entry.seen_by(&grant.place.project)
+            && group.as_ref().is_none_or(|group| {
+                entry
+                    .group
+                    .as_ref()
+                    .is_some_and(|its| its.to_lowercase() == group.to_lowercase())
+            })
+    }) {
         text.push_str(&format!("- {}", entry.name));
         if let Some(description) = &entry.description {
             text.push_str(&format!(": {description}"));
         }
-        for (label, value) in [("url", &entry.url), ("username", &entry.username)] {
-            if let Some(value) = value {
-                text.push_str(&format!("\n  {label}: {value}"));
-            }
+        let group = entry.group.iter().map(|group| ("group", group));
+        let urls = entry.urls.iter().map(|url| ("url", url));
+        let username = entry.username.iter().map(|name| ("username", name));
+        for (label, value) in group.chain(urls).chain(username) {
+            text.push_str(&format!("\n  {label}: {value}"));
         }
         text.push('\n');
     }
     if text.is_empty() {
-        return Outcome::Done("The vault holds no entry for this project.".into());
+        return Outcome::Done(match group {
+            Some(group) => {
+                format!("The vault holds no entry of the group {group} for this project.")
+            }
+            None => "The vault holds no entry for this project.".into(),
+        });
     }
     Outcome::Done(format!(
         "The vault's entries (give a name to the tool that needs its secret):\n{text}"
     ))
 }
 
-/// `vault {action: "ask"}`: the user is asked for an entry a feature of Flottille names and that
-/// is missing, answered at once; a second ask while one is open joins it.
+/// `vault {action: "ask"}`: the user is offered Settings, Vault's form of a new entry, prefilled
+/// with what the agent gave (or, for an entry a feature names, with what the feature says),
+/// answered at once; a second ask for a name while one is open joins it.
 fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
-    let (Some(name), Some(why)) = (
-        asked.name.filter(|n| !n.trim().is_empty()),
-        asked.why.filter(|w| !w.trim().is_empty()),
-    ) else {
+    let given = |text: Option<String>| {
+        text.map(|text| text.trim().to_owned())
+            .filter(|t| !t.is_empty())
+    };
+    let (Some(name), Some(why)) = (given(asked.name), given(asked.why)) else {
         return Outcome::Refused(
-            "refused: ask needs name, the entry a refusal said is missing, and why, what you \
-             need it for"
-                .into(),
+            "refused: ask needs name, the new entry's, and why, what you need it for".into(),
         );
     };
+    if asked.description.is_some() {
+        return Outcome::Refused(
+            "refused: ask takes no description: what the entry is for is the user's to write"
+                .into(),
+        );
+    }
+    if !valid_name(&name) {
+        return Outcome::Refused(format!(
+            "refused: an entry's name is letters, digits, . _ and -, starting with a letter or a \
+             digit, 64 at most: {name} is not"
+        ));
+    }
     let project = match crate::projects::load_project(daemon, &grant.place.project) {
         Ok(project) => project,
         Err(failure) => return Outcome::Failed(failure.message),
     };
-    let Some(need) = needs(daemon, &project)
-        .into_iter()
-        .find(|need| need.name == name)
-    else {
-        return Outcome::Refused(format!(
-            "refused: nothing of Flottille's needs a vault entry {name} for this project: ask \
-             names only an entry a refusal said is missing"
-        ));
+    let entries = match daemon.read(|store| store.vault_entries()) {
+        Ok(entries) => entries,
+        Err(error) => return Outcome::Failed(error.to_string()),
     };
-    let why = crate::mcp::masked(why.trim(), &grant.place);
+    // An entry is never replaced from an ask; another project's is not described to this one.
+    // A use or a URL asked for one this project sees is an edit of it, held for the user as a
+    // proposal is: it widens what reads the secret, or where it may be sent. A URL is one more.
+    if let Some(entry) = entries.iter().find(|entry| entry.name == name) {
+        if entry.seen_by(&project.name) && (asked.bound.is_some() || asked.url.is_some()) {
+            let url = asked.url.map(|url| {
+                let mut urls = entry.urls.clone();
+                urls.extend(url.listed());
+                Uses::All(urls)
+            });
+            // The group the ask proposed is a new entry's: an entry that exists keeps its own.
+            let proposed = Asked {
+                action: "propose".to_owned(),
+                name: Some(name),
+                why: Some(why),
+                url,
+                group: None,
+                ..asked
+            };
+            return propose(daemon, grant, proposed);
+        }
+        return Outcome::Refused(if entry.seen_by(&project.name) {
+            format!(
+                "refused: the vault already has the entry {name}: use it (vault list says what \
+                 it is for), propose an edit of it, or ask for another name"
+            )
+        } else {
+            format!("refused: the name {name} is taken in the vault: ask under another name")
+        });
+    }
+    let bound = match given(asked.bound).as_deref() {
+        None => None,
+        Some("worklog") => {
+            let why = uses::feature_use_refused(&uses::worklog(&project.name)).unwrap_or_default();
+            return Outcome::Refused(format!("refused: {why}"));
+        }
+        Some(bound)
+            if bound.starts_with("connection:") && crate::extensions::bound_possible(bound) =>
+        {
+            let connection = &bound["connection:".len()..];
+            match crate::extensions::bound_exists(daemon, bound) {
+                Ok(true) => Some(bound.to_owned()),
+                Ok(false) => {
+                    return Outcome::Refused(format!(
+                        "refused: there is no connection {connection}: for names one the user \
+                         declared"
+                    ));
+                }
+                Err(why) => return Outcome::Failed(why),
+            }
+        }
+        Some(bound) => {
+            return Outcome::Refused(format!("refused: for is connection:<name>, not {bound}"));
+        }
+    };
+    // The connection whose server is given the entry: named, or the one this agent's own request
+    // waiting for the user names it in. Its entry is every project's, at its address unless the
+    // agent gave one. A login's entry (`for`) is not one: its project is left as asked here.
+    let connection = match given(asked.connection) {
+        Some(connection) => {
+            match crate::extensions::asked_for(daemon, &grant.agent, &connection, &name) {
+                Ok(Some(origin)) => Some((connection, origin)),
+                Ok(None) => {
+                    return Outcome::Refused(format!(
+                        "refused: there is no connection {connection}, declared or asked for: \
+                         connection names one the user declared, or one your request asks to add"
+                    ));
+                }
+                Err(why) => return Outcome::Refused(format!("refused: {why}")),
+            }
+        }
+        // A use asked for a connection whose server is given the entry is that connection's;
+        // any other (a login's) keeps the project asked.
+        None => crate::extensions::wanting(daemon, &grant.agent, &name).or_else(|| {
+            let connection = bound.as_deref()?.strip_prefix("connection:")?;
+            match crate::extensions::asked_for(daemon, &grant.agent, connection, &name) {
+                Ok(Some(origin)) => Some((connection.to_owned(), origin)),
+                Ok(None) | Err(_) => None,
+            }
+        }),
+    };
+    let project_asked = given(asked.project);
+    if connection.is_some() && project_asked.as_deref() == Some("this") {
+        return Outcome::Refused(
+            "refused: a connection's entry is every project's, since a connection is given to \
+             every project: leave project out"
+                .into(),
+        );
+    }
+    // A connection's server is given to every project: its entry is every project's.
+    let every = match (project_asked.as_deref(), &bound) {
+        (Some("every"), _) => true,
+        (None | Some("this"), _) => connection.is_some(),
+        (Some(other), _) => {
+            return Outcome::Refused(format!("refused: project is this or every, not {other}"));
+        }
+    };
+    let masked = |text: String| crate::mcp::masked(&text, &grant.place);
+    let why = masked(why);
+    let mut urls: Vec<String> = asked
+        .url
+        .map(Uses::listed)
+        .unwrap_or_default()
+        .into_iter()
+        .map(masked)
+        .collect();
+    if urls.is_empty()
+        && let Some(origin) = connection.as_ref().and_then(|(_, origin)| origin.clone())
+    {
+        urls.push(origin);
+    }
+    let username = given(asked.username).map(masked);
+    let group = given(asked.group).map(masked);
+    let connection = connection.map(|(connection, _)| connection);
+    // Where the secret goes, as a connection's login reads each URL: the card says the first's
+    // host, never its own reading of the text.
+    let mut hosts = Vec::new();
+    for url in &urls {
+        match (in_clear(url), crate::extensions::site_of(url)) {
+            (Some(host), _) => {
+                return Outcome::Refused(format!(
+                    "refused: {url} is plain http to {host}, another machine: a secret would \
+                     travel in clear; ask with its https address"
+                ));
+            }
+            (None, None) => {
+                return Outcome::Refused(format!("refused: {}", no_web_address(url)));
+            }
+            (None, Some(host)) => hosts.push(host),
+        }
+    }
+    let host = hosts.into_iter().next();
+    let for_connection = match &connection {
+        Some(connection) => format!(", every project's, for the connection {connection}"),
+        None => String::new(),
+    };
     let written = daemon.write(|store| {
         let state = asks(store)?;
-        if state.dismissed(&project.name, &name) {
-            return Ok((Err(()), None));
+        let open = state.open.iter().find(|ask| ask.name == name);
+        // Another project's request is not joined, nor described: its entry would not be this
+        // project's.
+        // Nor is a proposed edit of an entry removed meanwhile: it is no request for a new one.
+        if open.is_some_and(|open| {
+            open.edit.is_some() || (!open.every && open.project != project.name)
+        }) {
+            return Ok((None, None));
         }
-        let open = state
-            .open
-            .iter()
-            .find(|ask| ask.project == project.name && ask.name == name);
         let (event, joined) = match open {
             Some(open) => (
                 store.append_agent_event(
@@ -989,31 +1958,210 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                     &grant.agent,
                     "vault.asked",
                     json!({"agent": grant.agent, "project": project.name, "name": name,
-                        "why": why, "description": need.description,
-                        "takes_username": need.takes_username,
-                        "taken": taken(&store.vault_entries()?, &project.name, &name)}),
+                        "why": why, "description": null, "url": urls.first(),
+                        "urls": urls, "host": host,
+                        "username": username, "for": bound, "every": every,
+                        "connection": connection, "takes_username": false, "group": group}),
                     false,
                 )?,
                 false,
             ),
         };
-        Ok((Ok(joined), Some(event)))
+        Ok((Some(joined), Some(event)))
     });
     match written {
         Err(error) => Outcome::Failed(error.to_string()),
-        Ok(Err(())) => Outcome::Refused(format!(
-            "refused: the user dismissed the request for the vault entry {name}: it is not asked \
-             again until they change the setting that names it or set it themselves"
+        Ok(None) => Outcome::Refused(format!(
+            "refused: the name {name} is taken: ask under another name"
         )),
-        Ok(Ok(true)) => Outcome::Done(format!(
+        Ok(Some(true)) => Outcome::Done(format!(
             "The user is already asked for the vault entry {name}: yours joins that request. \
              Nothing waits: continue with what does not need it; a delivery says when the user \
              sets it or dismisses it."
         )),
-        Ok(Ok(false)) => Outcome::Done(format!(
-            "The user is asked for the vault entry {name}. Nothing waits: continue with what \
-             does not need it; a delivery says when the user sets it or dismisses it. You never \
-             see the secret: once set, give its name to the tool that needs it."
+        Ok(Some(false)) => Outcome::Done(format!(
+            "The user is offered the vault's form of a new entry {name}{for_connection}, \
+             prefilled with what you gave. Nothing waits: continue with what does not need it; a delivery says when \
+             the user sets it or dismisses it. You never see the secret: once set, give its name \
+             to the tool that needs it."
+        )),
+    }
+}
+
+/// The fields of an entry a proposal may change, in the order the card says them.
+const PROPOSED: [&str; 5] = ["url", "username", "description", "project", "for"];
+
+/// `vault {action: "propose"}`: an edit of an entry the agent's project sees, its metadata only,
+/// held for the user in every mode, Full included, and answered at once. The card says each field
+/// changed as before → after; Accept is the user's own Save of it (`vault.ask_accept`), Edit opens
+/// the entry's form with it, Dismiss changes nothing. A text left empty clears its field.
+fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
+    let trimmed = |text: Option<String>| text.map(|text| text.trim().to_owned());
+    let (Some(name), Some(why)) = (
+        trimmed(asked.name).filter(|t| !t.is_empty()),
+        trimmed(asked.why).filter(|t| !t.is_empty()),
+    ) else {
+        return Outcome::Refused(
+            "refused: propose needs name, the entry's, and why, what is wrong with it".into(),
+        );
+    };
+    if asked.connection.is_some() || asked.group.is_some() {
+        return Outcome::Refused(
+            "refused: propose changes url, username, description, project and for; connection \
+             and group are for asking a new entry"
+                .into(),
+        );
+    }
+    let project = match crate::projects::load_project(daemon, &grant.place.project) {
+        Ok(project) => project,
+        Err(failure) => return Outcome::Failed(failure.message),
+    };
+    let entries = match daemon.read(|store| store.vault_entries()) {
+        Ok(entries) => entries,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    // Another project's entry is not described to this one: it is no entry for it.
+    let Some(entry) = entries
+        .into_iter()
+        .find(|entry| entry.name == name && entry.seen_by(&project.name))
+    else {
+        return Outcome::Refused(format!(
+            "refused: the vault has no entry {name}: vault list says the entries; to add one, \
+             ask for it"
+        ));
+    };
+    let masked = |text: String| crate::mcp::masked(&text, &grant.place);
+    // A text given is the field's new value, an empty one clears it.
+    let text =
+        |given: Option<String>| trimmed(given).map(|t| Some(masked(t)).filter(|t| !t.is_empty()));
+    let mut after = entry.clone();
+    // One text is the URL now, a list all of them: an empty one clears them.
+    if let Some(url) = asked.url {
+        after.urls = url.listed().into_iter().map(masked).collect();
+    }
+    if let Some(username) = text(asked.username) {
+        after.username = username;
+    }
+    if let Some(description) = text(asked.description) {
+        after.description = description;
+    }
+    match trimmed(asked.project).as_deref() {
+        None => {}
+        Some("this") => after.project = Some(project.name.clone()),
+        Some("every") => after.project = None,
+        Some(other) => {
+            return Outcome::Refused(format!("refused: project is this or every, not {other}"));
+        }
+    }
+    // A use proposed is one more: the entry keeps the ones it has.
+    let mut add = |bound: String| {
+        if !after.bound.contains(&bound) {
+            after.bound.push(bound);
+        }
+    };
+    match trimmed(asked.bound).as_deref() {
+        None => {}
+        Some("worklog") => {
+            let why = uses::feature_use_refused(&uses::worklog(&project.name)).unwrap_or_default();
+            return Outcome::Refused(format!("refused: {why}"));
+        }
+        Some(bound)
+            if bound.starts_with("connection:") && crate::extensions::bound_possible(bound) =>
+        {
+            match crate::extensions::bound_exists(daemon, bound) {
+                Ok(true) => add(bound.to_owned()),
+                Ok(false) => {
+                    return Outcome::Refused(format!(
+                        "refused: there is no connection {}: for names one the user declared",
+                        &bound["connection:".len()..]
+                    ));
+                }
+                Err(why) => return Outcome::Failed(why),
+            }
+        }
+        Some(bound) => {
+            return Outcome::Refused(format!("refused: for is connection:<name>, not {bound}"));
+        }
+    }
+    let fields = |of: &Entry| {
+        [
+            // One address on each side reads as before: a text.
+            match (entry.urls.len().max(after.urls.len()), of.urls.first()) {
+                (0 | 1, first) => json!(first),
+                _ => json!(of.urls),
+            },
+            json!(of.username),
+            json!(of.description),
+            json!(of.project),
+            // One use at most on each side reads as before: a text.
+            match (entry.bound.len().max(after.bound.len()), of.bound.first()) {
+                (0 | 1, first) => json!(first),
+                _ => json!(of.bound),
+            },
+        ]
+    };
+    let mut edit = serde_json::Map::new();
+    for ((field, before), now) in PROPOSED.iter().zip(fields(&entry)).zip(fields(&after)) {
+        if before != now {
+            edit.insert((*field).to_owned(), json!({"before": before, "after": now}));
+        }
+    }
+    if edit.is_empty() {
+        return Outcome::Refused(format!(
+            "refused: the proposal changes nothing of the vault entry {name}: give the fields to \
+             change (url, username, description, project, for)"
+        ));
+    }
+    // A new address is read as an ask reads it: the card says the host the secret would go to,
+    // and never one in clear. The user's Save checks it again at Accept.
+    // Each new one; the card says the host of the first.
+    let mut host = None;
+    let new = after.urls.iter().filter(|url| !entry.urls.contains(url));
+    for url in new.filter(|_| edit.contains_key("url")) {
+        match (in_clear(url), crate::extensions::site_of(url)) {
+            (Some(host), _) => {
+                return Outcome::Refused(format!(
+                    "refused: {url} is plain http to {host}, another machine: a secret would \
+                     travel in clear; propose its https address"
+                ));
+            }
+            (None, None) => {
+                return Outcome::Refused(format!("refused: {}", no_web_address(url)));
+            }
+            (None, Some(found)) => {
+                host.get_or_insert(found);
+            }
+        }
+    }
+    let why = masked(why);
+    let written = daemon.write(|store| {
+        // One request a name: a second proposal would hide what the first one said.
+        if asks(store)?.open.iter().any(|open| open.name == name) {
+            return Ok((false, None));
+        }
+        let event = store.append_agent_event(
+            &grant.agent,
+            "vault.asked",
+            json!({"agent": grant.agent, "project": project.name, "name": name, "why": why,
+                "description": after.description, "url": after.urls.first(),
+                "urls": after.urls, "host": host,
+                "username": after.username, "for": after.bound.first(),
+                "every": after.project.is_none(),
+                "connection": null, "takes_username": false, "edit": edit}),
+            false,
+        )?;
+        Ok((true, Some(event)))
+    });
+    match written {
+        Err(error) => Outcome::Failed(error.to_string()),
+        Ok(false) => Outcome::Refused(format!(
+            "refused: a proposal for the vault entry {name} already waits for the user: a \
+             delivery says how they answer it; propose again after"
+        )),
+        Ok(true) => Outcome::Done(format!(
+            "Your proposed edit of the vault entry {name} is held for the user, who accepts, edits \
+             or dismisses it; nothing changes before. Nothing waits: continue with what does not \
+             need it; a delivery says how they answered. A proposal never touches the secret."
         )),
     }
 }
@@ -1026,11 +2174,13 @@ mod tests {
         Entry {
             name: name.into(),
             description: None,
-            url: None,
+            urls: Vec::new(),
             username: None,
             project: project.map(str::to_owned),
             updated_at: 0,
-            bound: None,
+            bound: Vec::new(),
+            shared_from: None,
+            group: None,
         }
     }
 
@@ -1042,25 +2192,6 @@ mod tests {
             )])),
             file: file.to_owned(),
         }
-    }
-
-    #[test]
-    fn a_name_is_taken_by_every_entry_that_is_not_the_asking_projects() {
-        let entries = [
-            entry("mine", Some("app")),
-            entry("theirs", Some("other")),
-            entry("shared", None),
-        ];
-        assert_eq!(taken(&entries, "app", "mine"), None);
-        assert_eq!(taken(&entries, "app", "free"), None);
-        assert_eq!(
-            taken(&entries, "app", "theirs").as_deref(),
-            Some("`theirs` is used by the project other: choose another name")
-        );
-        assert_eq!(
-            taken(&entries, "app", "shared").as_deref(),
-            Some("`shared` is used by every project: choose another name")
-        );
     }
 
     #[test]
@@ -1111,6 +2242,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_entry_bound_to_a_worklog_and_a_connection_is_read_by_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let keyring = memory(&dir.path().join("keyring.toml"));
+        let mut deploy = entry("deploy", Some("app"));
+        deploy.bound = vec![uses::worklog("app"), uses::connection("jira_api")];
+        let entries = [deploy];
+
+        for bound in ["worklog:app", "connection:jira_api"] {
+            assert_eq!(
+                given(&entries, &keyring, "app", bound, "deploy")
+                    .await
+                    .unwrap(),
+                "dep10y-key",
+                "{bound}"
+            );
+        }
+        // Any other use is refused, naming both, never the value.
+        let refused = given(&entries, &keyring, "app", "connection:wiki", "deploy")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            "the vault entry deploy is bound to the worklog of the project app and the \
+             connection jira_api and serves no other use"
+        );
+    }
+
+    #[tokio::test]
     async fn a_locked_keyring_is_answered_at_once_never_waited_for() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("keyring.toml");
@@ -1124,5 +2283,729 @@ mod tests {
             .unwrap_err();
         assert!(asked.elapsed() < SECRET_WAIT, "answered at once");
         assert_eq!(refused, LOCKED);
+    }
+
+    #[test]
+    fn a_save_to_a_locked_keyring_says_the_locked_sentence_not_the_dbus_error() {
+        use oo7::dbus::{Error, ServiceError};
+        let refused = oo7::Error::DBus(Error::Service(ServiceError::IsLocked(
+            "Cannot create an item in a locked collection".into(),
+        )));
+        assert_eq!(said(refused), LOCKED);
+        // The user who dismisses the keyring's prompt leaves it locked: the same sentence.
+        assert_eq!(said(oo7::Error::DBus(Error::Dismissed)), LOCKED);
+    }
+
+    /// A daemon on temporary folders whose keyring is its memory.
+    fn a_daemon(dir: &Path) -> std::sync::Arc<Daemon> {
+        let paths = Paths {
+            runtime: dir.join("runtime"),
+            state: dir.join("state"),
+            config: dir.join("config"),
+            data: dir.join("data"),
+        };
+        std::fs::create_dir_all(&paths.config).unwrap();
+        std::fs::write(paths.config.join(CHOICE), "backend = \"memory\"\n").unwrap();
+        let store = flottille_core::store::Store::open_in_memory().unwrap();
+        let projects = crate::projects::Projects::open(&paths).unwrap();
+        std::sync::Arc::new(Daemon::new(&paths, store, projects, 0, None))
+    }
+
+    /// The value of a call that succeeded; a failure says its message.
+    fn ok<T>(result: Result<T, Failure>) -> T {
+        result.unwrap_or_else(|failure| panic!("{}", failure.message))
+    }
+
+    async fn listed(daemon: &std::sync::Arc<Daemon>) -> Vec<Entry> {
+        daemon.read(|store| store.vault_entries()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn bind_adds_the_origin_and_keeps_the_entry_s_other_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value",
+                "url": ["https://dev.example.com/", "https://staging.example.com/"]}),
+        )
+        .await);
+        ok(bound_to(&daemon, "sso", "https://notes.example.com").await);
+        assert_eq!(
+            listed(&daemon).await[0].urls,
+            [
+                "https://dev.example.com/",
+                "https://staging.example.com/",
+                "https://notes.example.com"
+            ]
+        );
+        // One it has already is not added twice.
+        ok(bound_to(&daemon, "sso", "https://staging.example.com/").await);
+        assert_eq!(listed(&daemon).await[0].urls.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn editing_an_entry_without_a_secret_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "jira", "secret": "k3pt-s3cret-value", "description": "Logs time",
+                "url": "https://tracker.example.com"}),
+        )
+        .await);
+
+        // The keyring refuses every store from here on: an edit that stored the secret again
+        // would fail, so the edits below prove that nothing is stored.
+        std::fs::write(
+            dir.path().join("config/keyring.toml"),
+            "backend = \"memory\"\nfail_stores = 1000\n",
+        )
+        .unwrap();
+        // The secret is absent, or null: the metadata is rewritten, the keyring item stays.
+        for absent in [json!({}), json!({"secret": null})] {
+            let mut params = json!({"name": "jira", "description": "Logs time on Jira",
+                "url": "https://tracker.example.org"});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(absent.as_object().unwrap().clone());
+            ok(call(daemon.clone(), "vault.set", params).await);
+            let entries = listed(&daemon).await;
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].description.as_deref(), Some("Logs time on Jira"));
+            assert_eq!(
+                entries[0].urls.first().map(String::as_str),
+                Some("https://tracker.example.org")
+            );
+            assert_eq!(
+                secret(&daemon, "any", "worklog:any", "jira").await.unwrap(),
+                "k3pt-s3cret-value"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn accepting_a_proposal_keeps_the_secret_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "example-dev-login", "secret": "r3alm-l0gin-passw0rd",
+                "url": "https://id.example.invalid/realms/dev/"}),
+        )
+        .await);
+        // An agent's proposal, as the tool writes it.
+        let proposed = daemon
+            .write(|store| {
+                store.create_agent(
+                    &crate::daemon::tests::an_agent("a1"),
+                    ("agent.created", json!({})),
+                )?;
+                let event = store.append_agent_event(
+                    "a1",
+                    "vault.asked",
+                    json!({"agent": "a1", "project": "app", "name": "example-dev-login",
+                        "why": "the root shows no form", "every": true,
+                        "url": "https://id.example.invalid/realms/dev/account",
+                        "edit": {"url": {"before": "https://id.example.invalid/realms/dev/",
+                            "after": "https://id.example.invalid/realms/dev/account"}}}),
+                    false,
+                )?;
+                Ok((event.seq, event))
+            })
+            .unwrap();
+        // The keyring refuses every store: an Accept that wrote the secret again would fail.
+        std::fs::write(
+            dir.path().join("config/keyring.toml"),
+            "backend = \"memory\"\nfail_stores = 1000\n",
+        )
+        .unwrap();
+        ok(call(daemon.clone(), "vault.ask_accept", json!({"ask": proposed})).await);
+        assert_eq!(
+            listed(&daemon).await[0].urls.first().map(String::as_str),
+            Some("https://id.example.invalid/realms/dev/account")
+        );
+        // The same item, the same secret.
+        assert_eq!(
+            secret(&daemon, "any", "worklog:any", "example-dev-login")
+                .await
+                .unwrap(),
+            "r3alm-l0gin-passw0rd"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_accept_read_before_the_user_s_save_writes_nothing_over_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "example-dev-login", "secret": "r3alm-l0gin-passw0rd",
+                "url": "https://id.example.invalid/realms/dev/"}),
+        )
+        .await);
+        let proposed = daemon
+            .write(|store| {
+                store.create_agent(
+                    &crate::daemon::tests::an_agent("a1"),
+                    ("agent.created", json!({})),
+                )?;
+                let event = store.append_agent_event(
+                    "a1",
+                    "vault.asked",
+                    json!({"agent": "a1", "project": "app", "name": "example-dev-login",
+                        "why": "the root shows no form", "every": true,
+                        "url": "https://id.example.invalid/realms/dev/account",
+                        "edit": {"url": {"before": "https://id.example.invalid/realms/dev/",
+                            "after": "https://id.example.invalid/realms/dev/account"}}}),
+                    false,
+                )?;
+                Ok((event.seq, event))
+            })
+            .unwrap();
+        // What Accept read of the entry before the user saved it, the proposal applied.
+        let read_before = json!({"name": "example-dev-login",
+            "url": "https://id.example.invalid/realms/dev/account"});
+        // The user saves the entry first (from the card's Edit): that answers the proposal.
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "example-dev-login", "url": "https://id.example.invalid/realms/dev/login"}),
+        )
+        .await);
+        let accepted = set(&daemon, read_before, Some(proposed)).await;
+        assert!(
+            accepted.is_err(),
+            "the accept was written over the user's save"
+        );
+        assert_eq!(
+            listed(&daemon).await[0].urls.first().map(String::as_str),
+            Some("https://id.example.invalid/realms/dev/login")
+        );
+    }
+
+    #[tokio::test]
+    async fn editing_an_entry_with_a_secret_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        for (secret_of, url) in [
+            ("f1rst-s3cret-value", "https://a.example.com"),
+            ("n3xt-s3cret-value", "https://b.example.com"),
+        ] {
+            call(
+                daemon.clone(),
+                "vault.set",
+                json!({"name": "jira", "secret": secret_of, "url": url}),
+            )
+            .await
+            .map_err(|failure| failure.message)
+            .unwrap();
+        }
+        assert_eq!(
+            listed(&daemon).await[0].urls.first().map(String::as_str),
+            Some("https://b.example.com")
+        );
+        assert_eq!(
+            secret(&daemon, "any", "worklog:any", "jira").await.unwrap(),
+            "n3xt-s3cret-value"
+        );
+    }
+
+    #[tokio::test]
+    async fn editing_only_the_username_masks_the_new_basic_form() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        let secret_of = "gr4ce-only-s3cret-value";
+        let form_of = |user: &str| {
+            base64::engine::general_purpose::STANDARD.encode(format!("{user}:{secret_of}"))
+        };
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "jira", "secret": secret_of, "username": "ada"}),
+        )
+        .await);
+        let written = |form: &str| {
+            flottille_core::secrets::mask(
+                // Not in an `Authorization` header, which is masked whatever it holds: the
+                // form alone is what the vault's own masks have to catch.
+                &format!("the tool sent {form} and went on"),
+                &Default::default(),
+            )
+        };
+        assert!(!written(&form_of("ada")).contains(&form_of("ada")));
+        assert!(
+            written(&form_of("grace")).contains(&form_of("grace")),
+            "the form of a username nobody set yet is not masked"
+        );
+
+        // No secret is typed: the daemon reads the one it keeps, to mask the new login.
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "jira", "username": "grace"}),
+        )
+        .await);
+        assert!(!written(&form_of("grace")).contains(&form_of("grace")));
+    }
+
+    #[tokio::test]
+    async fn a_username_edit_while_the_keyring_is_locked_is_masked_at_use() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        let keyring_file = dir.path().join("config/keyring.toml");
+        let secret_of = "l0cked-edit-s3cret-value";
+        let form_of = |user: &str| {
+            base64::engine::general_purpose::STANDARD.encode(format!("{user}:{secret_of}"))
+        };
+        let written = |form: &str| {
+            flottille_core::secrets::mask(
+                // Not in an `Authorization` header, which is masked whatever it holds.
+                &format!("the tool sent {form} and went on"),
+                &Default::default(),
+            )
+        };
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "jira", "secret": secret_of, "username": "ada"}),
+        )
+        .await);
+
+        // The keyring is locked during the edit: it is saved, but the secret cannot be read to
+        // mask the new login.
+        std::fs::write(&keyring_file, "backend = \"memory\"\nlocked = true\n").unwrap();
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "jira", "username": "grace"}),
+        )
+        .await);
+        assert_eq!(listed(&daemon).await[0].username.as_deref(), Some("grace"));
+        assert!(
+            written(&form_of("grace")).contains(&form_of("grace")),
+            "nothing could mask the new form yet"
+        );
+
+        // Unlocked, a tool uses the entry: the secret is read, and the form is masked from then.
+        std::fs::write(&keyring_file, "backend = \"memory\"\n").unwrap();
+        assert_eq!(
+            secret(&daemon, "any", "worklog:any", "jira").await.unwrap(),
+            secret_of
+        );
+        assert!(!written(&form_of("grace")).contains(&form_of("grace")));
+    }
+
+    #[tokio::test]
+    async fn clearing_the_username_reads_no_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        let secret_of = "n3ver-read-s3cret-value";
+        // The secret is in the keyring from before the daemon started, so that nothing has
+        // masked it: only a read of it would.
+        std::fs::write(
+            dir.path().join("config/keyring.toml"),
+            format!("backend = \"memory\"\n[kept]\njira = \"{secret_of}\"\n"),
+        )
+        .unwrap();
+        daemon
+            .write(|store| {
+                store.put_vault_entry(&Entry {
+                    username: Some("ada".into()),
+                    ..entry("jira", None)
+                })
+            })
+            .unwrap();
+        let written =
+            || flottille_core::secrets::mask(&format!("it said {secret_of}"), &Default::default());
+        assert!(written().contains(secret_of), "nothing masks it yet");
+
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "jira", "username": ""}),
+        )
+        .await);
+        assert_eq!(listed(&daemon).await[0].username, None);
+        assert!(
+            written().contains(secret_of),
+            "the secret was read though no login form was left to mask"
+        );
+    }
+
+    /// A secret another machine shares, invented.
+    const SHARED: &str = "sh4red-t0ken-9Qx2";
+
+    #[tokio::test]
+    async fn a_share_does_not_replace_this_machine_s_own_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "tracker", "secret": "own-t0ken-Zr81", "url": "https://own.example.com"}),
+        )
+        .await);
+
+        let refused = receive(
+            &daemon,
+            &json!({"name": "tracker", "url": "https://theirs.example.com"}),
+            SHARED,
+            "pc",
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            refused.contains(
+                "this machine has its own vault entry tracker: remove or rename it here first"
+            ),
+            "{refused}"
+        );
+        let entries = listed(&daemon).await;
+        assert_eq!(
+            entries[0].urls.first().map(String::as_str),
+            Some("https://own.example.com")
+        );
+        assert_eq!(entries[0].shared_from, None);
+        assert_eq!(
+            daemon.vault.read("tracker").await.unwrap().as_deref(),
+            Some("own-t0ken-Zr81")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_share_replaces_a_copy_from_the_same_machine_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        receive(&daemon, &json!({"name": "tracker"}), SHARED, "pc")
+            .await
+            .unwrap();
+
+        // Shared again from pc: the copy is replaced.
+        receive(
+            &daemon,
+            &json!({"name": "tracker", "description": "Again"}),
+            "s3cond-t0ken-Lm4P",
+            "pc",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            listed(&daemon).await[0].description.as_deref(),
+            Some("Again")
+        );
+        // From laptop: pc's copy is not laptop's to replace.
+        let refused = receive(&daemon, &json!({"name": "tracker"}), SHARED, "laptop")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains("the vault entry tracker here was shared from pc"),
+            "{refused}"
+        );
+        assert_eq!(listed(&daemon).await[0].shared_from.as_deref(), Some("pc"));
+        assert_eq!(
+            daemon.vault.read("tracker").await.unwrap().as_deref(),
+            Some("s3cond-t0ken-Lm4P")
+        );
+    }
+
+    /// What this machine refuses of the metadata another machine sent: what Save would refuse.
+    #[tokio::test]
+    async fn a_share_s_metadata_is_checked_as_save_checks_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        let cases = [
+            (
+                json!({"name": "wiki", "url": "http://wiki.example.com/", "for": "connection:wiki"}),
+                "cannot be on plain http to wiki.example.com",
+            ),
+            (
+                json!({"name": "jira", "for": "worklog:gone"}),
+                "the tracker's key of the project gone is set in the project's Settings",
+            ),
+            (
+                json!({"name": "notes", "project": "gone"}),
+                "the vault entry notes is the project gone's, which is not on this machine: add \
+                 the project here first",
+            ),
+            (
+                json!({"name": "odd", "for": "bogus"}),
+                "bogus is none of them",
+            ),
+        ];
+        for (entry, said) in cases {
+            let refused = receive(&daemon, &entry, SHARED, "pc").await.unwrap_err();
+            assert!(refused.contains(said), "{entry}: {refused}");
+            let name = entry["name"].as_str().unwrap();
+            assert_eq!(daemon.vault.read(name).await.unwrap(), None, "{name}");
+        }
+        assert!(listed(&daemon).await.is_empty(), "nothing was kept");
+    }
+
+    #[tokio::test]
+    async fn a_share_the_store_refuses_leaves_no_secret_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("store.db");
+        let paths = Paths {
+            runtime: dir.path().join("runtime"),
+            state: dir.path().join("state"),
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        std::fs::create_dir_all(&paths.config).unwrap();
+        std::fs::write(paths.config.join(CHOICE), "backend = \"memory\"\n").unwrap();
+        let store = flottille_core::store::Store::open(&file).unwrap();
+        let projects = crate::projects::Projects::open(&paths).unwrap();
+        let daemon = std::sync::Arc::new(Daemon::new(&paths, store, projects, 0, None));
+        // A disk that refuses the write, played by the store's own refusal.
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON vault_entries \
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+            )
+            .unwrap();
+
+        let refused = receive(&daemon, &json!({"name": "tracker"}), SHARED, "pc")
+            .await
+            .unwrap_err();
+
+        assert!(refused.contains("the disk is full"), "{refused}");
+        assert_eq!(daemon.vault.read("tracker").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_share_at_the_moment_of_a_save_keeps_the_user_s_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        let mut set = std::pin::pin!(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "tracker", "secret": "own-t0ken-Zr81", "url": "https://own.example.com"}),
+        ));
+        let theirs = json!({"name": "tracker", "url": "https://theirs.example.com"});
+        let mut share = std::pin::pin!(receive(&daemon, &theirs, SHARED, "pc",));
+        // The user's Save waits on the keyring when the share comes, which waits on it too.
+        assert!(futures::poll!(set.as_mut()).is_pending());
+        assert!(futures::poll!(share.as_mut()).is_pending());
+        ok(set.await);
+        let shared = share.await;
+
+        assert!(
+            shared.is_err_and(|refused| refused.contains("this machine has its own vault entry")),
+            "the share is refused"
+        );
+        let entries = listed(&daemon).await;
+        assert_eq!(
+            entries[0].urls.first().map(String::as_str),
+            Some("https://own.example.com")
+        );
+        assert_eq!(entries[0].shared_from, None);
+        assert_eq!(
+            daemon.vault.read("tracker").await.unwrap().as_deref(),
+            Some("own-t0ken-Zr81")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bind_at_the_moment_of_a_save_keeps_the_user_s_bind() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "tracker", "secret": "own-t0ken-Zr81"}),
+        )
+        .await);
+        // The user saves a new secret while they bind the entry from a connection's request.
+        let mut set = std::pin::pin!(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "tracker", "secret": "new-t0ken-Qd52"}),
+        ));
+        assert!(futures::poll!(set.as_mut()).is_pending());
+        let mut bound = std::pin::pin!(bound_to(&daemon, "tracker", "https://notes.example.com"));
+        assert!(futures::poll!(bound.as_mut()).is_pending());
+        ok(set.await);
+        ok(bound.await);
+
+        let entries = listed(&daemon).await;
+        assert_eq!(
+            entries[0].urls.first().map(String::as_str),
+            Some("https://notes.example.com"),
+            "the Save did not undo the bind"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_share_sent_at_the_moment_of_a_save_is_one_entry_s_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "tracker", "secret": "old-t0ken-Zr81", "url": "https://old.example.com"}),
+        )
+        .await);
+        let mut set = std::pin::pin!(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "tracker", "secret": "new-t0ken-Qd52", "url": "https://new.example.com"}),
+        ));
+        let mut copy = std::pin::pin!(copy_of(&daemon, "tracker"));
+        assert!(futures::poll!(set.as_mut()).is_pending());
+        assert!(futures::poll!(copy.as_mut()).is_pending());
+        ok(set.await);
+        let (metadata, secret) = ok(copy.await);
+
+        let pair = (metadata["url"].as_str().unwrap(), secret.as_str());
+        assert!(
+            pair == ("https://new.example.com", "new-t0ken-Qd52")
+                || pair == ("https://old.example.com", "old-t0ken-Zr81"),
+            "the metadata and the secret of one entry: {}",
+            pair.0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_share_answers_the_ask_waiting_for_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        daemon
+            .write(|store| {
+                store.create_agent(
+                    &crate::daemon::tests::an_agent("a1"),
+                    ("agent.created", json!({})),
+                )?;
+                let event = store.append_event(
+                    "vault.asked",
+                    json!({"agent": "a1", "project": "app", "name": "tracker",
+                        "why": "read the tracker"}),
+                )?;
+                Ok(((), event))
+            })
+            .unwrap();
+        assert_eq!(daemon.read(asks).unwrap().open.len(), 1);
+
+        receive(&daemon, &json!({"name": "tracker"}), SHARED, "pc")
+            .await
+            .unwrap();
+
+        assert!(
+            daemon.read(asks).unwrap().open.is_empty(),
+            "the ask is answered"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_entry_still_needs_its_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        let refused = call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "jira", "url": "https://a.example.com"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.message.contains("secret"), "{}", refused.message);
+        assert!(listed(&daemon).await.is_empty(), "nothing was kept");
+    }
+
+    #[test]
+    fn a_file_s_lines_are_masked_whatever_their_format() {
+        mask_lines(
+            "token: plainyamlvalue\n  \"json_key\": \"plainjsonvalue\",\n\
+             url = https://alice:plainurlpassword@example.test/x\n\
+             DATABASE_URL=postgres://bob:plainpgpassword@db.example.test/ledger\n",
+            None,
+        );
+        let env = std::collections::BTreeMap::new();
+        for value in [
+            "plainyamlvalue",
+            "plainjsonvalue",
+            "plainurlpassword",
+            "plainpgpassword",
+        ] {
+            let said = secrets::mask(&format!("it is {value} now"), &env);
+            assert_eq!(said, "it is [masked] now", "{value}");
+        }
+    }
+
+    #[test]
+    fn a_one_line_file_s_value_is_masked_alone_without_a_final_newline() {
+        mask_lines("API_TOKEN=oneline-Value-41", Some("file:app/.env"));
+        let env = std::collections::BTreeMap::new();
+        let said = secrets::mask("it is oneline-Value-41 now", &env);
+        assert_eq!(said, "it is [masked] now");
+    }
+
+    #[tokio::test]
+    async fn a_new_secret_set_for_a_file_s_entry_is_masked_line_by_line_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "app-.env", "secret": "API_TOKEN=setfile-Value-52",
+                "for": "file:app/.env"}),
+        )
+        .await);
+        let env = std::collections::BTreeMap::new();
+        let said = secrets::mask("it is setfile-Value-52 now", &env);
+        assert_eq!(said, "it is [masked] now");
+    }
+
+    #[tokio::test]
+    async fn a_file_is_laid_only_from_its_own_entry_shared_by_the_launch_s_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        // The machine's own entry, of no use: never a file, whatever its name.
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "github-token", "secret": "own-t0ken-Zr81"}),
+        )
+        .await);
+        // The file's entry, shared from another machine than the launch's.
+        receive(
+            &daemon,
+            &json!({"name": "app-.env", "for": "file:app/.env"}),
+            SHARED,
+            "laptop",
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            of_file(&daemon, "github-token", "file:github/token", "pc")
+                .await
+                .is_none()
+        );
+        assert!(
+            of_file(&daemon, "app-.env", "file:app/.env", "pc")
+                .await
+                .is_none()
+        );
+        assert!(
+            of_file(&daemon, "app-.env", "file:app/other", "laptop")
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            of_file(&daemon, "app-.env", "file:app/.env", "laptop")
+                .await
+                .as_deref()
+                .map(String::as_str),
+            Some(SHARED)
+        );
     }
 }
