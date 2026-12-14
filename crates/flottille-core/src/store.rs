@@ -1677,7 +1677,8 @@ impl Store {
                     step.position,
                     step.repository,
                     serde_json::to_string(&step.action)?,
-                    StepState::Pending.as_str(),
+                    // Pending, or skipped when the creation left the step out.
+                    step.state.as_str(),
                 ],
             )?;
         }

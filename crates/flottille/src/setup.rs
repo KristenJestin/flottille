@@ -115,6 +115,16 @@ impl Part {
             false => {
                 let step: SetupStep = serde_json::from_value(step.clone()).map_err(refused)?;
                 check_step(&key, &step, &known, &project.tasks).map_err(Failure::refused)?;
+                if let Some(label) = &step.label
+                    && project.setup.iter().enumerate().any(|(index, other)| {
+                        Some(index + 1) != replacing && other.label.as_ref() == Some(label)
+                    })
+                {
+                    return Err(Failure::refused(format!(
+                        "{key}.label: another step is labelled \"{label}\": a creation names a \
+                         step by its label"
+                    )));
+                }
                 Ok(table_of(&step))
             }
             true => {
@@ -264,10 +274,13 @@ pub fn teardown_json(number: usize, step: &TeardownStep) -> Value {
     shown
 }
 
-/// A step as the protocol shows it: its number, then its keys as the file has them.
+/// A step as the protocol shows it: its number, then its keys as the file has them, `checked`
+/// always said, and `name`, what a creation names it by.
 pub fn to_json(number: usize, step: &SetupStep) -> Value {
     let mut shown = serde_json::to_value(step).expect("a step is JSON");
     shown["number"] = number.into();
+    shown["checked"] = step.checked.into();
+    shown["name"] = step.name().into();
     shown
 }
 
@@ -312,6 +325,12 @@ fn teardown_table_of(step: &TeardownStep) -> toml_edit::Table {
 /// The keys of a checked step, in the order the user would write them.
 fn table_of(step: &SetupStep) -> toml_edit::Table {
     let mut table = toml_edit::Table::new();
+    if let Some(label) = &step.label {
+        table.insert("label", toml_edit::value(label));
+    }
+    if !step.checked {
+        table.insert("checked", toml_edit::value(false));
+    }
     match step.kind() {
         StepKind::Copy(globs) => {
             table.insert(
