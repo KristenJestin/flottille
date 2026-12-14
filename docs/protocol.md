@@ -3045,8 +3045,9 @@ card in the conversation shows folded, a running command's as well as one that e
 
 `{"project"?, "tree"?, "ended"?, "user"?}`. `{"commands": [...]}`: the commands running, oldest
 first. With `project`, the project's, the user's included; with `tree`, an agent's id, those of the
-agents of its root's tree and the tasks the user ran in the root's place (its workspace, or the
-project folder); without either, every one. With `user` (and `project`, required), only
+agents of its root's tree, the tree `agent.tree` shows (the sessions an agent of it leads are of
+it, #1887), and the tasks the user ran in the root's place (its workspace, or the project folder);
+without either, every one. With `user` (and `project`, required), only
 the tasks the user ran in the project, as its page lists them. With `ended`, the commands that ended and were not dismissed come after them,
 the last 30 to have ended at most, and none for a tree whose root ended or failed: they go with
 their session, and the daemon forgets them when the session is over for good (`docs/tools.md`)

@@ -2129,7 +2129,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   a child shows its conversation read-only;
 - the runs of the agents (`docs/tools.md`, "Tasks and runs"): the rail's **Runs** section lists
   the **task** runs of the agent shown (the root by default, the child once the user opens it from
-  the Agents list; a run belongs to the agent that started it), and the tasks the user ran in the
+  the Agents list; a run belongs to the agent that started it), then those of the agents under it,
+  its children and the sessions it leads at any depth, each row naming whose it is (the child's or
+  the led session's title, #1887), and the tasks the user ran in the
   session's place, whichever agent is shown (it is not called "Commands", which
   are the project's `/name` instructions), running first, each with its line, who started it (the
   agent, and the task), how long, its last output line and Stop, then the last five that ended,
@@ -2357,6 +2359,8 @@ The plan is cut into GitHub milestones; each ends on something the user can use.
 Flottille's own features beyond its core (the Auto judge, the compaction, the agent's own handoff
 included, built in today (§7.1, §5.8), later specs, review and a handbook) are proposed to become extensions, declared and turned on by the user: a proposal,
 nothing built, in [`extensions.md`](extensions.md).
+The memory of the work (what was done in a project, when and why), part of the core and not an
+extension, is proposed in [`memory.md`](memory.md).
 
 ## 14. Defaults taken, to confirm
 
