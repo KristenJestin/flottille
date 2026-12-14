@@ -1405,8 +1405,8 @@ fn the_weekly_trend_shows_each_week_s_cost_per_merged_task_cache_share_failure_s
     let stats = stats_over(&user, 22);
 
     let all = stats["weeks"].as_array().unwrap();
-    // Every week of the period is there, the oldest first, each named by its Monday.
-    assert!(all.len() >= 4, "{stats}");
+    // Every week from the first that had a turn, the oldest first, each named by its Monday.
+    assert_eq!(all.len(), 3, "{stats}");
     assert!(
         all.windows(2)
             .all(|two| two[0]["week"].as_str() < two[1]["week"].as_str()),
@@ -1633,4 +1633,38 @@ fn the_costliest_tasks_list_their_causes_and_open_their_session() {
     assert_eq!(costliest[2]["workspace"], "t10", "{stats}");
     assert_eq!(costliest[2]["outcome"], "unknown", "{stats}");
     assert_eq!(costliest[9]["workspace"], "t03", "{stats}");
+}
+
+/// A period from the start of time lists the weeks from the first with a turn or a refused call,
+/// not the thousands of empty ones before; an empty week between two is kept.
+#[test]
+fn a_period_from_the_start_lists_the_weeks_from_the_first_turn() {
+    let user = User::new();
+    let (now, week) = (now(), 7 * DAY);
+    write(
+        &user,
+        &[
+            Row {
+                at: Some(now - 3 * week - HOUR),
+                ..spent("app", Some("a"), "s1", "s1", 100)
+            },
+            Row {
+                at: Some(now - HOUR),
+                ..spent("app", Some("a"), "s1", "s1", 100)
+            },
+        ],
+    );
+
+    let stats = user
+        .call(
+            "usage.stats",
+            json!({"since": 0, "until": now + HOUR, "by": "day"}),
+        )
+        .unwrap();
+
+    let weeks = stats["weeks"].as_array().unwrap();
+    assert_eq!(weeks.len(), 4, "{stats}");
+    assert_eq!(worked_weeks(&stats).len(), 2, "{stats}");
+    // The week after a week with no turn has nothing to change from.
+    assert_eq!(weeks[3]["change"], Value::Null, "{stats}");
 }

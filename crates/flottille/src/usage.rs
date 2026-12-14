@@ -345,8 +345,8 @@ fn filled(rows: &[&TurnUsage]) -> Value {
         .into()
 }
 
-/// The weekly trend (`docs/usage.md`, "The weekly trend"): each week of the period, the oldest
-/// first, named by its Monday, with the cost per merged task, the share of the finished tasks that
+/// The weekly trend (`docs/usage.md`, "The weekly trend"): each week of the period from the first
+/// with a turn or a refused call, the oldest first, named by its Monday, with the cost per merged task, the share of the finished tasks that
 /// failed, the cache reads' share of the cost and the calls refused; the sets of optimisations
 /// on, marked when they are not those of the last week with turns before; and the change from
 /// the week before when it had turns: the cost as a ratio, the shares as differences, the
@@ -358,19 +358,6 @@ fn weeks(
     read: &Read,
 ) -> Vec<Value> {
     let mut weeks: BTreeMap<jiff::civil::Date, (Vec<&TurnUsage>, u64)> = BTreeMap::new();
-    if let (Some(first), Some(last)) = (
-        monday(since, &read.zone),
-        monday(until.saturating_sub(1).max(since), &read.zone),
-    ) {
-        let mut week = first;
-        while week <= last {
-            weeks.insert(week, Default::default());
-            let Ok(next) = week.checked_add(jiff::Span::new().days(7)) else {
-                break;
-            };
-            week = next;
-        }
-    }
     for row in rows {
         if let Some(week) = monday(row.started_at, &read.zone) {
             weeks.entry(week).or_default().0.push(row);
@@ -379,6 +366,21 @@ fn weeks(
     for call in unserved.iter().filter(|call| call.outcome == "refused") {
         if let Some(week) = monday(call.at, &read.zone) {
             weeks.entry(week).or_default().1 += 1;
+        }
+    }
+    // From the first week with a turn or a refused call (a period from the start of time holds
+    // thousands of empty weeks before it) to the period's last, the weeks between included.
+    if let (Some(first), Some(last)) = (
+        weeks.keys().next().copied(),
+        monday(until.saturating_sub(1).max(since), &read.zone),
+    ) {
+        let mut week = first;
+        while week <= last {
+            weeks.entry(week).or_default();
+            let Ok(next) = week.checked_add(jiff::Span::new().days(7)) else {
+                break;
+            };
+            week = next;
         }
     }
     let mut said: Vec<Value> = Vec::new();

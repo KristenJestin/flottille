@@ -154,7 +154,9 @@ daemon already knows of it: no provider says it, and nothing new is asked of one
   it is sent then adds its text (the user's messages, the deliveries, a brief given again).
 - **Files read**: the text of each result of `fs_read`, as the agent was given it.
 - **Tool and command outputs**: the text of each result of its other tools, `run`'s output
-  included, refusals and failures too.
+  included, refusals and failures too. A call held for the user's answer counts the text it is
+  answered at once (the placeholder that says it is held); its result, delivered later, comes
+  in a prompt and counts among the instructions, as the reports of the agents it launched do.
 - **Reasoning and replies**: the output tokens of each of its turns, as the provider counted
   them, added once the turn ended: thinking a provider leaves out of the next request is counted
   as if it stayed.
@@ -175,7 +177,8 @@ recorded**.
 
 ## The weekly trend
 
-Each week of the period, its Monday in the machine's time zone: the cost per merged task of its
+Each week of the period from the first that had a turn or a refused call (the weeks between
+included), its Monday in the machine's time zone: the cost per merged task of its
 turns (a task with turns in two weeks is counted in each, with the cost it spent there), the cache
 reads' share of its cost, the share of its finished tasks that failed, and the calls refused,
 each with its change from the week before when that week had turns. A week whose turns ran with

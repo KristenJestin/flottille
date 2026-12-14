@@ -3786,9 +3786,9 @@ last of them and its `session`, the root of its tree, which a client opens. Noth
 them: they are read from the period's events. `filled` is `weighted` by what filled the agents'
 context (`docs/usage.md`, "Where the tokens go"): `instructions`, `files`, `tools`, `replies`,
 `compaction`, and `unknown` for the turns recorded before it was; their sum is `weighted`. `weeks`
-is the weekly trend (`docs/usage.md`, "The weekly trend"): every week of the period, the oldest
-first, `week` its Monday in the machine's time zone, a week with no turn included (its
-`weighted` 0). Each has its `weighted` tokens, its `merged` and `failed` tasks and
+is the weekly trend (`docs/usage.md`, "The weekly trend"): every week of the period from the
+first that had a turn or a refused call, the oldest first, `week` its Monday in the machine's
+time zone, a week with no turn between them included (its `weighted` 0). Each has its `weighted` tokens, its `merged` and `failed` tasks and
 `cost_per_merged_task` as `tasks` counts them, `failed_share`, the part of its finished tasks
 that failed (`null` with none finished), `cache_read_share`, `refused`, its calls refused,
 `tunings`, the sets of optimisations its turns ran with (sorted, `""` for none on), and
