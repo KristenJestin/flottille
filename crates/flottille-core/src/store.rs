@@ -1313,7 +1313,14 @@ const MIGRATIONS: &[&str] = &[
     -- be told when it is ready, which a run started again keeps.
     ALTER TABLE runs ADD COLUMN after_stop INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE runs ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;
-",    "
+",
+    "
+    -- The Claude account an agent's tree runs on, by its name, and the one each turn ran on
+    -- (`docs/agents.md`, \"Accounts\"): NULL for an agent and a turn of before.
+    ALTER TABLE agents ADD COLUMN account TEXT;
+    ALTER TABLE turn_usage ADD COLUMN account TEXT;
+",
+    "
     -- The memory of the work (`docs/memory.md`, #1899): its types, data each saying when to use
     -- it; its entries, each of a project or global (`project` NULL), dated, tied to their sources
     -- and linked to each other; the texts an update replaced; the words of each, for a search.
@@ -1432,12 +1439,6 @@ const MIGRATIONS: &[&str] = &[
         seq         INTEGER NOT NULL,
         filled_upto INTEGER NOT NULL
     ) STRICT;
-",
-    "
-    -- The Claude account an agent's tree runs on, by its name, and the one each turn ran on
-    -- (`docs/agents.md`, \"Accounts\"): NULL for an agent and a turn of before.
-    ALTER TABLE agents ADD COLUMN account TEXT;
-    ALTER TABLE turn_usage ADD COLUMN account TEXT;
 ",
 ];
 
