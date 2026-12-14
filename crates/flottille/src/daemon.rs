@@ -1000,6 +1000,10 @@ async fn serve(
         daemon.clone(),
         daemon.stopping.subscribe(),
     ));
+    tokio::spawn(crate::memory::run(
+        daemon.clone(),
+        daemon.stopping.subscribe(),
+    ));
     tokio::spawn(crate::blocked::run(
         daemon.clone(),
         daemon.stopping.subscribe(),
@@ -1549,6 +1553,13 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
         ),
         method if method.starts_with("window.") => (
             match crate::drafts::call(daemon, method, request.params) {
+                Ok(result) => Message::result(id, result),
+                Err(failure) => failure.answer(Some(id)),
+            },
+            None,
+        ),
+        method if method.starts_with("memory.") => (
+            match crate::memory::call(daemon, method, request.params) {
                 Ok(result) => Message::result(id, result),
                 Err(failure) => failure.answer(Some(id)),
             },
