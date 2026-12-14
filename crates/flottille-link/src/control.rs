@@ -105,6 +105,7 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 use crate::members::Signature;
+use crate::memory::{Forgotten, Remembered};
 use crate::serial::{from_hex_text, invisible, shown, to_hex};
 use crate::shared::Sealed;
 use crate::{
@@ -602,6 +603,16 @@ pub enum Ask {
     /// change inside having left the members or become a viewer: a member's machine, which alone
     /// can open it, tells the hub to drop it. Asked only of a hub whose welcome said `unshare`.
     Unshare { name: String, at: u64 },
+    /// A global entry of the user's memory, or a global type, sealed by this machine
+    /// (`docs/memory.md`, "Machines and the hub"): the hub keeps the latest copy of each id. Asked
+    /// only of a hub whose welcome said `memory`.
+    Remember { sealed: Remembered },
+    /// A global entry, or type, removed: the hub drops its copy and keeps the tombstone. Asked only
+    /// of a hub whose welcome said `memory`.
+    Forget { removed: Forgotten },
+    /// This session takes the user's global memory: what the hub kept after its mark `since` (0
+    /// for all of it), then each change. Asked only of a hub whose welcome said `memory`.
+    Memory { since: u64 },
 }
 
 /// What a runner tells the user's phones through the hub: a kind and ids, never a title, an
@@ -717,6 +728,10 @@ pub enum ToDevice {
         /// says nothing, and would close a session that asks it.
         #[serde(default)]
         unshare: bool,
+        /// The hub keeps the user's global memory (`Ask::Remember`); a hub of before #1905 says
+        /// nothing, and would close a session that asks it.
+        #[serde(default)]
+        memory: bool,
     },
     /// The device is not one of the members; `reset` when the list it pinned is not the hub's
     /// any more, the hub having been set up again. At the end of the handshake, `proof` is the
@@ -752,6 +767,16 @@ pub enum ToDevice {
     Notice { from: PublicKey, notice: Notice },
     /// The values of all machines the hub keeps, whole, to a session that asked for them.
     Shared(Vec<Sealed>),
+    /// A page of what changed in the user's global memory, to a session that asked for it: the
+    /// copies and the tombstones the hub kept after its mark `since`, up to its mark `until`, which
+    /// the machine asks from next time. A `since` lower than the machine asked from is the hub
+    /// starting again from there (`0`: it was reset, and holds only what it was given since).
+    Memory {
+        since: u64,
+        until: u64,
+        entries: Vec<Remembered>,
+        removed: Vec<Forgotten>,
+    },
     /// Nothing to say: the session is alive.
     Keepalive {},
 }
@@ -926,6 +951,13 @@ pub enum Pushed {
     Facts(Vec<Facts>),
     /// The values of all machines, as the hub keeps them.
     Shared(Vec<Sealed>),
+    /// A page of what changed in the user's global memory (`ToDevice::Memory`).
+    Memory {
+        since: u64,
+        until: u64,
+        entries: Vec<Remembered>,
+        removed: Vec<Forgotten>,
+    },
     /// What the runner whose machine's key is `from` tells this phone.
     Notice {
         from: PublicKey,
@@ -1239,6 +1271,8 @@ pub struct Session {
     names: Option<Arc<[String]>>,
     /// Whether the hub said it drops a copy a machine says is void.
     unshare: bool,
+    /// Whether the hub said it keeps the user's global memory.
+    memory: bool,
 }
 
 impl fmt::Debug for Session {
@@ -1261,6 +1295,7 @@ pub struct Asker {
     shared: bool,
     names: Option<Arc<[String]>>,
     unshare: bool,
+    memory: bool,
 }
 
 impl Asker {
@@ -1289,6 +1324,12 @@ impl Asker {
         self.unshare
     }
 
+    /// Whether the hub said it keeps the user's global memory (`Ask::Remember`, `Ask::Forget`,
+    /// `Ask::Memory`).
+    pub fn takes_memory(&self) -> bool {
+        self.memory
+    }
+
     /// Asks the hub, and waits for its answer. `Ask::Notify` is never sent to a hub that did not
     /// say it takes it: such a hub would close the session.
     pub async fn ask(&self, ask: Ask) -> Result<(), ControlError> {
@@ -1303,6 +1344,16 @@ impl Asker {
             return Err(ControlError::Refused {
                 hub: self.authority.clone(),
                 reason: "it drops no copy, being of before it: update it".to_owned(),
+            });
+        }
+        if matches!(
+            ask,
+            Ask::Remember { .. } | Ask::Forget { .. } | Ask::Memory { .. }
+        ) && !self.memory
+        {
+            return Err(ControlError::Refused {
+                hub: self.authority.clone(),
+                reason: "it keeps no global memory, being of before it: update it".to_owned(),
             });
         }
         if matches!(ask, Ask::Notify { .. }) && !self.notices {
@@ -1487,17 +1538,20 @@ impl Session {
         let mut takes_shared = false;
         let mut kept_names = None;
         let mut takes_unshare = false;
+        let mut takes_memory = false;
         let refused = match welcome {
             ToDevice::Welcome {
                 notices,
                 shared,
                 names,
                 unshare,
+                memory,
             } => {
                 takes_notices = notices;
                 takes_shared = shared;
                 kept_names = names.map(Arc::from);
                 takes_unshare = unshare;
+                takes_memory = memory;
                 tokio::spawn(drive(
                     reader,
                     writer,
@@ -1553,6 +1607,7 @@ impl Session {
             shared: takes_shared,
             names: kept_names,
             unshare: takes_unshare,
+            memory: takes_memory,
         })
     }
 
@@ -1586,6 +1641,7 @@ impl Session {
             shared: self.shared,
             names: self.names.clone(),
             unshare: self.unshare,
+            memory: self.memory,
         }
     }
 
@@ -1797,6 +1853,9 @@ async fn drive(
                     }
                     Some(Ok(ToDevice::Facts(facts))) => { let _ = pushing.send(Pushed::Facts(facts)); }
                     Some(Ok(ToDevice::Shared(shared))) => { let _ = pushing.send(Pushed::Shared(shared)); }
+                    Some(Ok(ToDevice::Memory { since, until, entries, removed })) => {
+                        let _ = pushing.send(Pushed::Memory { since, until, entries, removed });
+                    }
                     Some(Ok(ToDevice::List(list))) => { let _ = pushing.send(Pushed::List(list)); }
                     Some(Ok(ToDevice::Addresses(_))) => {}
                     Some(Ok(ToDevice::Presence(presence))) => { let _ = pushing.send(Pushed::Presence(presence)); }
@@ -1899,6 +1958,8 @@ impl Arriving {
         silence: Duration,
         names: Option<&[&str]>,
     ) -> std::io::Result<HubSession> {
+        // A hub of before #1525, which said no names, knows no memory either.
+        let memory = names.is_some();
         write_line(
             &mut self.writer,
             &ToDevice::Welcome {
@@ -1906,6 +1967,7 @@ impl Arriving {
                 shared: true,
                 names: names.map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
                 unshare: true,
+                memory,
             },
         )
         .await?;
@@ -2187,6 +2249,7 @@ mod tests {
                 shared: true,
                 names: None,
                 unshare,
+                memory: true,
             };
             (asker, sent)
         };
@@ -2213,6 +2276,46 @@ mod tests {
         let asked = tokio::spawn(async move { new.ask(unshare()).await });
         let (ask, answer) = sent.recv().await.unwrap();
         assert!(matches!(ask, Ask::Unshare { at: 7, .. }));
+        answer.send(Ok(())).unwrap();
+        assert!(asked.await.unwrap().is_ok());
+    }
+
+    /// A hub whose welcome did not say `memory` would close the session on an ask it does not
+    /// know: it is never sent one, and the asker hears why.
+    #[tokio::test]
+    async fn a_hub_of_before_the_memory_is_never_asked_to_keep_an_entry() {
+        let asker = |memory| {
+            let (asks, sent) = mpsc::unbounded_channel();
+            let asker = Asker {
+                authority: "hub.example.net:443".to_owned(),
+                asks,
+                ended: Arc::new(Mutex::new(None)),
+                notices: true,
+                shared: true,
+                names: None,
+                unshare: true,
+                memory,
+            };
+            (asker, sent)
+        };
+
+        let (old, mut sent) = asker(false);
+        let wait = Duration::from_secs(5);
+        match tokio::time::timeout(wait, old.ask(Ask::Memory { since: 0 }))
+            .await
+            .unwrap()
+        {
+            Err(ControlError::Refused { reason, .. }) => {
+                assert!(reason.contains("keeps no global memory"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(sent.try_recv().is_err());
+
+        let (new, mut sent) = asker(true);
+        let asked = tokio::spawn(async move { new.ask(Ask::Memory { since: 3 }).await });
+        let (ask, answer) = sent.recv().await.unwrap();
+        assert!(matches!(ask, Ask::Memory { since: 3 }));
         answer.send(Ok(())).unwrap();
         assert!(asked.await.unwrap().is_ok());
     }

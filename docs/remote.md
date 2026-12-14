@@ -2423,6 +2423,36 @@ folds with its gap, a mark fades in and out and fades to its other word (the kit
 unfolds sideways and fades in and out, so that the tag slides, and fades on hover, the edge fades over `PANEL`, and All
 machines' page enters staggered as another machine's does.
 
+## The user's global memory
+
+The hub keeps the user's global memory (`docs/memory.md`, "Machines and the hub") as it keeps the
+values of all machines, without reading it, in a file of its own, `memory.json` (600), beside
+`hub.json`:
+
+- **A sealed copy by id** (`crates/flottille-link/src/memory.rs`, `Remembered`): a global entry
+  (`G-` and 8 capitals or digits) or a type of the global scope (`type.<name>`), sealed by the
+  machine that wrote it for every machine of the list as a value is, under a domain of its own so
+  that neither passes for the other, and signed with its machine key. The hub takes it from a
+  member's runner or controller machine, its signature checked, 8 KiB at most a copy, 1,000 copies
+  at most, dated no later than its clock plus a request's five minutes (`{"ask": {"kind":
+  "remember", "sealed": …}}`). Any other id is refused: the hub has nothing that could hold a
+  project's entry. **The latest copy of an id wins**, by its time; of the same time, a copy sealed
+  for every machine of the kept one and one more (a machine paired since) wins, one that leaves a
+  machine out never does, and for the same machines the larger signature, so that every machine
+  and the hub keep the same.
+- **A removal is a tombstone** (`Forgotten`: the id and its time, signed the same way, `{"ask":
+  {"kind": "forget", "removed": …}}`), kept a year: a copy of that id of the same time or older is
+  refused, saying so, so that a machine that was off does not bring a removed entry back; a later
+  change is kept, and clears it.
+- **The list from a time.** The hub marks each copy and tombstone it keeps with its own time, each
+  mark later than the one before. A session asks from the last mark it was given (`{"ask":
+  {"kind": "memory", "since": n}}`, `0` for everything) and is sent what was kept after it, in
+  pages of 256 (`{"memory": {"since", "until", "entries", "removed"}}`), once even when nothing
+  changed, then each change. A mark the hub never gave (it was reset) is answered from `0`: the
+  machine gives again what it holds.
+- **A hub of before** says nothing of it in its welcome (`memory`), and is asked nothing. What it
+  sees: ids, times, which machines a copy is sealed for, sizes; never a word of an entry.
+
 ## The repository
 
 One monorepo. The crates and folders this milestone adds:

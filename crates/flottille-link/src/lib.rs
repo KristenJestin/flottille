@@ -12,6 +12,7 @@ mod ghosts;
 mod hello;
 mod link;
 mod members;
+mod memory;
 mod offers;
 mod pairing;
 mod request;
@@ -49,6 +50,10 @@ pub use link::{
 pub use members::{
     Action, Change, ChangeHash, Colour, Icon, ListError, MANAGING_HEADROOM, MOST_CHANGES, Member,
     MemberList, Members, Role, Signature, check_name,
+};
+pub use memory::{
+    ENTRY_LIMIT, Forgotten, MEMORY_PAGE, MOST_ENTRIES, REMOVAL_KEPT_FOR, Remembered,
+    check_memory_id,
 };
 pub use offers::{Capabilities, MOST_AGENTS, MOST_PROJECTS, Offered};
 pub use pairing::{PairCode, PairCodeError, PairSecret, Proposed};
