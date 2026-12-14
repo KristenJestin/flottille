@@ -5112,10 +5112,10 @@ mod tests {
         // 118. The limits are not raised, and no tool is trimmed. The teardown of a workspace's
         // removal (#1841) brought it to 60,116; `workspace` is listed short since, which made
         // 58,770 (2026-12-13). A task's parameters (#1842) gave `run` its `params` and `tasks` its
-        // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13). The setup
-        // steps chosen at a creation (#1844) gave `workspace` and `agent_launch` their `steps`,
-        // the words in their guides: 58,405 (2026-12-14), 1,595 left. A task's
+        // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13). A task's
         // `then` (#1843) took 131, its sentence in the guide: 58,354, 1,646 left (2026-12-14).
+        // The setup steps chosen at a creation (#1844) gave `workspace` and `agent_launch` their
+        // `steps`, the words in their guides: 58,405 (2026-12-14), 1,595 left.
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
