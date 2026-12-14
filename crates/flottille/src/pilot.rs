@@ -125,7 +125,7 @@ const TOOLS: [Definition; 11] = [
                 "branch": {"type": "string", "description": "<branch prefix>/<name> when left out."},
                 "bases": {"type": "object", "additionalProperties": {"type": "string"}, "description": "The base branch of a repository it takes, by path, in place of the repository's rule."},
                 "offline": {"type": "boolean", "description": "Fetch nothing: start from the tracking refs as they are."},
-                "steps": {"type": "array", "items": {"type": "string"}, "description": "The labels of the setup steps to run; those checked by default when left out, none when empty."}
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "The names of the setup steps to run (a label, or a step's kind and target); those checked by default when left out, none when empty."}
             }, "required": ["project", "name"], "additionalProperties": false})
         },
     },

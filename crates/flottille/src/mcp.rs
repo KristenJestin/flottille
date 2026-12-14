@@ -645,7 +645,7 @@ const SERVED: [Definition; 35] = [
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "create: the branch it starts from in place of the base rule, on the remote: one for every repository, or {path: branch}. Its pull requests target it."},
                 "repository": {"type": "string", "description": "rename_branch: by path; every repository of the workspace when left out."},
                 "ticket": {"type": ["string", "null"], "description": "#123 or ABC-123."},
-                "steps": {"type": "array", "items": {"type": "string"}, "description": "create: the labels of the setup steps to run; remove: of the teardown steps. Those checked by default when left out, none when empty."},
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "create: the names of the setup steps to run (setup list says them); remove: the labels of the teardown steps. Those checked by default when left out, none when empty."},
                 "machine": {"type": "string", "description": "remove: the machine of a session or child you started on another machine, whose workspace there it removes, judged there; left out, this machine."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -799,7 +799,7 @@ const SERVED: [Definition; 35] = [
                 "repositories": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: its repositories, by path; the project's when left out."},
                 "branch": {"type": "string", "description": "With new_workspace: its branch, as workspace create takes it. Name it when the repository has a naming convention (its AGENTS.md, CONTRIBUTING, the branches it has, the project's branch format), with the ticket's key when there is one (feat/ABC-8-pickup-dashboard); the card shows it, and it is the branch made. Left out, <branch prefix>/<name>. An existing branch is resumed."},
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "With new_workspace: the branch it starts from in place of the base rule: one for every repository, or by path ({\"api\": \"develop\"})."},
-                "steps": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: the labels of the setup steps it runs; those checked by default when left out, none when empty."}
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: the names of the setup steps it runs (setup list says them); those checked by default when left out, none when empty."}
             }, "required": ["kind", "title", "brief"], "additionalProperties": false})
         },
     },
@@ -1180,7 +1180,7 @@ const ROUTINE_WHOLE: &str = "This project's routines: work the daemon starts by 
 /// The whole description of `workspace`, its guide (`docs/tools.md`, "Guides read on demand").
 const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them. A root's writes, \
     judged: create makes one (worktrees, then setup, judged as a run of each step; steps, the \
-    labels of the setup steps to run, those checked by default when left out, none when empty, \
+    names of the setup steps to run (setup list says them), those checked by default when left out, none when empty, \
     shown on its card, which the user's answer may choose again; to resume a branch, name it; name new ones by the repository's naming convention; one outside the \
     project's branch format is refused), prepare resumes a failed setup, link_ticket links a \
     ticket (null unlinks), rename_branch {branch, repository?} renames the workspace's branch in \
