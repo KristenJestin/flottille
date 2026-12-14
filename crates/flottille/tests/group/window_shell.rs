@@ -103,6 +103,8 @@ mod window_remote_model;
 mod window_remote_tree;
 #[path = "../window_repositories.rs"]
 mod window_repositories;
+#[path = "../window_restart_after_stop.rs"]
+mod window_restart_after_stop;
 #[path = "../window_row_menus.rs"]
 mod window_row_menus;
 #[path = "../window_runners.rs"]

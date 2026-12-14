@@ -168,12 +168,14 @@ fn next(prev: Option<&Kept>, version: &str, updated: Option<&Updated>) -> Kept {
 }
 
 /// The daemon's start: what ran before is remembered, and this build is the one that runs.
-pub fn record(paths: &Paths) {
+/// Whether another version ran before it: the daemon that stopped was updated.
+pub fn record(paths: &Paths) -> bool {
     let prev = read(paths);
     let kept = next(prev.as_ref(), update::VERSION, updated(paths).as_ref());
     if prev.as_ref() != Some(&kept) {
         write(paths, &kept);
     }
+    prev.is_some_and(|prev| prev.version != update::VERSION)
 }
 
 /// What the daemon knows beside what is on disk.
