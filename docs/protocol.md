@@ -2333,14 +2333,14 @@ refuse, `invalid-config` when the project's file cannot be used.
 #### `task.add`
 
 `{"project", "name", "line", "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?, "then"?}`: the task. `refused` when the project has one of that
+"ask_before_running"?, "restart_after_stop"?, "ready"?, "down"?, "url"?, "needs"?, "params"?, "then"?}`: the task. `refused` when the project has one of that
 name, `needs` names a service `services.toml` does not hold, or `then.restart` names a task that
 is not a served task of the project (`{"restart": ["api:dev"]}`, `docs/projects.md`, "Tasks").
 
 #### `task.edit`
 
 `{"project", "name", "line"?, "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?, "then"?}`: what is given replaces what the task had
+"ask_before_running"?, "restart_after_stop"?, "ready"?, "down"?, "url"?, "needs"?, "params"?, "then"?}`: what is given replaces what the task had
 (`params` the whole list, `[]` removing them; `then` `null` or `""` removing it; `serve: false` is
 `refused` while another task restarts it)
 (`repository: null` puts it back at the top; `ready`, `down` or `url` `null` or `""` removes it, and removing `ready` removes `down`). Answers
@@ -3039,8 +3039,9 @@ card in the conversation shows folded, a running command's as well as one that e
 
 `{"project"?, "tree"?, "ended"?, "user"?}`. `{"commands": [...]}`: the commands running, oldest
 first. With `project`, the project's, the user's included; with `tree`, an agent's id, those of the
-agents of its root's tree and the tasks the user ran in the root's place (its workspace, or the
-project folder); without either, every one. With `user` (and `project`, required), only
+agents of its root's tree, the tree `agent.tree` shows (the sessions an agent of it leads are of
+it, #1887), and the tasks the user ran in the root's place (its workspace, or the project folder);
+without either, every one. With `user` (and `project`, required), only
 the tasks the user ran in the project, as its page lists them. With `ended`, the commands that ended and were not dismissed come after them,
 the last 30 to have ended at most, and none for a tree whose root ended or failed: they go with
 their session, and the daemon forgets them when the session is over for good (`docs/tools.md`)

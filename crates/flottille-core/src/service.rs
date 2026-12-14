@@ -66,6 +66,7 @@ impl Service {
             check: false,
             read_only: false,
             ask_before_running: self.ask_before_running,
+            restart_after_stop: false,
             ready: self.ready.clone(),
             url: self.url.clone(),
             needs: self.needs.clone().into(),

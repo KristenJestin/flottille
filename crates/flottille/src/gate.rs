@@ -1221,6 +1221,15 @@ fn later(call: &Call) -> Vec<String> {
                         .into(),
                 );
             }
+            // A run started again after Flottille restarts is not judged again, whoever started
+            // it: that it runs on unasked is the user's word.
+            if args["restart_after_stop"] == true {
+                why.push(
+                    "it says Flottille starts its runs again after it restarts, whoever started \
+                     them, without judging them again: the user's word"
+                        .into(),
+                );
+            }
             for (flag, said) in [("check", "is a check"), ("read_only", "changes nothing")] {
                 if args[flag] == true {
                     why.push(format!(
@@ -5417,6 +5426,7 @@ mod tests {
                 check: false,
                 read_only: false,
                 ask_before_running: false,
+                restart_after_stop: false,
                 added_by: None,
                 then: None,
                 params: Box::default(),
@@ -6583,6 +6593,30 @@ mod tests {
             copy,
             Some(&fixture.never)
         )));
+    }
+
+    #[test]
+    fn a_task_s_restart_after_stop_set_by_an_agent_is_the_user_s_word() {
+        let fixture = Fixture::workspace().command("build", "cargo build", |_| {});
+        for args in [
+            json!({"action": "add", "name": "api", "line": "cargo build",
+                "restart_after_stop": true}),
+            json!({"action": "edit", "name": "build", "restart_after_stop": true}),
+        ] {
+            let verdict = fixture.judge("tasks", args.clone(), Some(&fixture.never));
+            assert!(base_class(&verdict), "{args}: {verdict:?}");
+            assert!(
+                reasons(&verdict).contains("starts its runs again"),
+                "{verdict:?}"
+            );
+        }
+        // Turning it off starts nobody's run.
+        let verdict = fixture.judge(
+            "tasks",
+            json!({"action": "edit", "name": "build", "restart_after_stop": false}),
+            Some(&fixture.never),
+        );
+        assert!(!base_class(&verdict), "{verdict:?}");
     }
 
     #[test]

@@ -65,6 +65,7 @@ struct TasksCall {
     check: Option<bool>,
     read_only: Option<bool>,
     ask_before_running: Option<bool>,
+    restart_after_stop: Option<bool>,
     /// Left out: unchanged; `null`: removed.
     #[serde(default, deserialize_with = "present")]
     ready: Option<Option<Box<Ready>>>,
@@ -275,6 +276,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                     check: false,
                     read_only: false,
                     ask_before_running: false,
+                    restart_after_stop: false,
                     added_by: None,
                     then: None,
                     params: Box::default(),
@@ -308,6 +310,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                         check: false,
                         read_only: false,
                         ask_before_running: false,
+                        restart_after_stop: false,
                         added_by: None,
                         then: None,
                         params: Box::default(),
@@ -1028,6 +1031,10 @@ fn task_said(task: &Task) -> String {
         (task.check, "a check"),
         (task.read_only, "changes nothing"),
         (task.ask_before_running, "judged each time it runs"),
+        (
+            task.restart_after_stop,
+            "started again after Flottille restarts",
+        ),
     ] {
         if set {
             notes.push(note.to_owned());
@@ -1112,6 +1119,7 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                 check: false,
                 read_only: false,
                 ask_before_running: false,
+                restart_after_stop: false,
                 added_by: None,
                 then: None,
                 params: Box::default(),
@@ -1185,6 +1193,7 @@ fn edited(task: &Task, call: &TasksCall) -> Task {
         (&mut task.check, call.check),
         (&mut task.read_only, call.read_only),
         (&mut task.ask_before_running, call.ask_before_running),
+        (&mut task.restart_after_stop, call.restart_after_stop),
     ] {
         if let Some(value) = value {
             *field = value;
@@ -1900,6 +1909,7 @@ async fn performed(
                         ("check", call.check),
                         ("read_only", call.read_only),
                         ("ask_before_running", call.ask_before_running),
+                        ("restart_after_stop", call.restart_after_stop),
                     ] {
                         if let Some(value) = value {
                             params[key] = value.into();
