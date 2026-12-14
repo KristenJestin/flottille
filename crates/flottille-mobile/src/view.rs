@@ -35,6 +35,12 @@ pub struct ViewState {
     /// one group. Projects by name, so that groups never move; sessions newest first, as the
     /// window's sidebar lists them, so that a row never moves when its session reports.
     pub projects: Vec<ProjectView>,
+    /// Every project of every machine, as the New session sheet lists them (#1768): the most
+    /// recent first (its latest session's last exchange), those with no session yet after, by
+    /// name. A machine's projects are those it listed when it linked, kept while it is offline.
+    pub listed: Vec<ListedProjectView>,
+    /// The workspaces whose events came since the core started (#1768).
+    pub workspaces: Vec<WorkspaceView>,
     pub conversation: Option<ConversationView>,
     pub requests: Vec<RequestView>,
     pub asks: Vec<AskView>,
@@ -85,6 +91,44 @@ pub struct MemberView {
     pub you: bool,
     /// Who added it: `the hub`, or a member's name; empty for the root.
     pub added_by: String,
+}
+
+/// A workspace whose events the phone saw: what the New session sheet knows of one it made, or
+/// one prepared again, before the next `workspace.list`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct WorkspaceView {
+    pub machine: String,
+    pub project: String,
+    pub name: String,
+    /// `preparing`, `ready` or `failed`.
+    pub state: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspaceState {
+    Preparing,
+    Ready,
+    Failed,
+}
+
+impl WorkspaceState {
+    fn word(self) -> &'static str {
+        match self {
+            WorkspaceState::Preparing => "preparing",
+            WorkspaceState::Ready => "ready",
+            WorkspaceState::Failed => "failed",
+        }
+    }
+}
+
+/// A project of a machine, where a new session can start.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ListedProjectView {
+    pub machine: String,
+    pub name: String,
+    /// The last exchange of its latest session on that machine, in milliseconds since the Unix
+    /// epoch; 0 while it has none.
+    pub last: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -336,6 +380,11 @@ pub(crate) struct View {
     members: Vec<MemberView>,
     /// The sessions by machine and agent.
     sessions: BTreeMap<(String, String), Session>,
+    /// The projects of each machine by name, each as `project.list` gave it (null for one an
+    /// event added), as `project.list` and its events say.
+    listed: BTreeMap<String, BTreeMap<String, Value>>,
+    /// The workspaces whose events came, by machine, project and name: whether each is ready.
+    workspaces: BTreeMap<(String, String, String), WorkspaceState>,
     /// The children by machine and agent: their parent and their title, to name a child's
     /// request by its session.
     children: HashMap<(String, String), (String, String)>,
@@ -536,6 +585,8 @@ impl View {
     pub(crate) fn forget(&mut self, machine: &str) {
         self.machines.retain(|view| view.name != machine);
         self.sessions.retain(|(of, _), _| of != machine);
+        self.listed.remove(machine);
+        self.workspaces.retain(|(of, _, _), _| of != machine);
         self.children.retain(|(of, _), _| of != machine);
         self.parents.retain(|(of, _), _| of != machine);
         self.requests.retain(|(of, _), _| of != machine);
@@ -819,6 +870,34 @@ impl View {
             self.parents.insert(key.clone(), parent.to_owned());
         }
         match name {
+            "project.added" => {
+                if let Some(project) = data["name"].as_str() {
+                    self.listed
+                        .entry(machine.to_owned())
+                        .or_default()
+                        .entry(project.to_owned())
+                        .or_insert(Value::Null);
+                }
+            }
+            "project.removed" => {
+                if let (Some(names), Some(project)) =
+                    (self.listed.get_mut(machine), data["name"].as_str())
+                {
+                    names.remove(project);
+                }
+            }
+            "workspace.created" | "workspace.resumed" => {
+                self.workspace(machine, data, WorkspaceState::Preparing);
+            }
+            "workspace.ready" => self.workspace(machine, data, WorkspaceState::Ready),
+            "workspace.step_failed" => self.workspace(machine, data, WorkspaceState::Failed),
+            "workspace.removed" => {
+                self.workspaces.remove(&(
+                    machine.to_owned(),
+                    text(&data["project"]),
+                    text(&data["workspace"]),
+                ));
+            }
             "agent.created" if !is_session(data) => self.child(machine, &agent, data),
             "agent.created" => {
                 self.sessions.insert(
@@ -1275,7 +1354,106 @@ impl View {
             notices: self.notices.clone(),
             dismissed: self.dismissed.clone(),
             said: self.said.clone(),
+            listed: self.listed_projects(),
+            workspaces: self
+                .workspaces
+                .iter()
+                .map(|((machine, project, name), state)| WorkspaceView {
+                    machine: machine.clone(),
+                    project: project.clone(),
+                    name: name.clone(),
+                    state: state.word().to_owned(),
+                })
+                .collect(),
         }
+    }
+
+    /// Every project of every machine, the most recent first.
+    fn listed_projects(&self) -> Vec<ListedProjectView> {
+        let mut listed: Vec<ListedProjectView> = self
+            .listed
+            .iter()
+            .flat_map(|(machine, names)| {
+                names.keys().map(move |name| ListedProjectView {
+                    machine: machine.clone(),
+                    name: name.clone(),
+                    last: self
+                        .sessions
+                        .iter()
+                        .filter(|((of, _), session)| of == machine && session.project == *name)
+                        .map(|(_, session)| session.last.max(session.created))
+                        .max()
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        listed.sort_by(|a, b| {
+            b.last
+                .cmp(&a.last)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.machine.cmp(&b.machine))
+        });
+        listed
+    }
+
+    /// The projects `machine` lists (`project.list`), in place of those it listed before.
+    pub(crate) fn projects(&mut self, machine: &str, list: &Value) {
+        let projects = list["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|project| Some((project["name"].as_str()?.to_owned(), project.clone())))
+            .collect();
+        self.listed.insert(machine.to_owned(), projects);
+    }
+
+    /// The project `project` of `machine` as `project.list` gave it; null when an event added it
+    /// or none is known.
+    pub(crate) fn listed_project(&self, machine: &str, project: &str) -> Value {
+        self.listed
+            .get(machine)
+            .and_then(|projects| projects.get(project))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A workspace of `machine` is now in `state`, as its event says.
+    fn workspace(&mut self, machine: &str, data: &Value, state: WorkspaceState) {
+        let key = (
+            machine.to_owned(),
+            text(&data["project"]),
+            text(&data["workspace"]),
+        );
+        if !key.1.is_empty() && !key.2.is_empty() {
+            self.workspaces.insert(key, state);
+        }
+    }
+
+    /// A workspace the phone made on `machine`: preparing, until its events say more.
+    pub(crate) fn workspace_made(&mut self, machine: &str, project: &str, name: &str) {
+        self.workspaces
+            .entry((machine.to_owned(), project.to_owned(), name.to_owned()))
+            .or_insert(WorkspaceState::Preparing);
+    }
+
+    /// A session the phone started on `machine`: under its project at once, until its machine's
+    /// event says more (one that came first is kept).
+    pub(crate) fn started(&mut self, machine: &str, agent: &str, project: &str, title: &str) {
+        let now = now_millis();
+        self.sessions
+            .entry((machine.to_owned(), agent.to_owned()))
+            .or_insert_with(|| Session {
+                project: project.to_owned(),
+                title: title.to_owned(),
+                state: "starting".to_owned(),
+                last: now,
+                created: now,
+                led_by: None,
+                launched_from: None,
+                subject: None,
+                renamed: false,
+                blocked: None,
+            });
     }
 }
 
