@@ -1648,7 +1648,7 @@ pull requests, tickets, requests and answers, dated, with no agent and no token.
 
 The entries, newest first (best matched first with `--words`), each on a line: its id, its date
 in local time, its type and its title, then `(stale)` when a commit of its base changed one of its
-files since, or `(its commit is gone)`. With `--project`, the project's entries and the global
+files since, or `(its commit is gone or not fetched yet)`. With `--project`, the project's entries and the global
 ones (`--global` alone: the global ones only); without, the global ones. `--since` and `--until`
 take a day (`2026-11-01`, in UTC) or an instant (`2026-11-12T13:00Z`); `--all` adds the replaced
 entries. A page holds 50 entries (`--limit`, 200 at most); the next page's cursor is said under
