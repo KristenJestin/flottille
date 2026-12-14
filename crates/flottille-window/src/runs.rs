@@ -501,16 +501,34 @@ pub struct Arranged<'a> {
 
 /// Sorts the task runs of the section: the running ones, then the last ones to have finished.
 pub fn arrange(rows: &[CommandRow]) -> Arranged<'_> {
-    arrange_of(rows, None)
+    arrange_of(rows, None, &HashMap::new())
 }
 
-/// [`arrange`] for the runs `agent` started and the user's, or for every one when none is given.
-/// A one-off line is left out: its card in the conversation is where it is seen.
-pub fn arrange_of<'a>(rows: &'a [CommandRow], agent: Option<&str>) -> Arranged<'a> {
-    let mine = |row: &&CommandRow| {
-        row.is_task() && (row.agent.is_empty() || agent.is_none_or(|agent| row.agent == agent))
+/// [`arrange`] for the runs `agent` started, the user's, and those of the agents under it
+/// (#1887), which `parents` says (each agent's parent, a led session's its pilot), its own and
+/// the user's first; for every one when no agent is given. A one-off line is left out: its card
+/// in the conversation is where it is seen.
+pub fn arrange_of<'a>(
+    rows: &'a [CommandRow],
+    agent: Option<&str>,
+    parents: &HashMap<String, String>,
+) -> Arranged<'a> {
+    let own = |row: &CommandRow| row.agent.is_empty() || agent.is_none_or(|a| row.agent == a);
+    let under = |row: &CommandRow| {
+        let Some(agent) = agent else { return true };
+        let mut at = row.agent.as_str();
+        // Bounded by the tree's size: a loop in what the tree said ends it.
+        for _ in 0..=parents.len() {
+            match parents.get(at) {
+                Some(parent) if parent == agent => return true,
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
     };
-    let running = rows
+    let mine = |row: &&CommandRow| row.is_task() && (own(row) || under(row));
+    let mut running: Vec<&CommandRow> = rows
         .iter()
         .filter(mine)
         .filter(|row| row.running())
@@ -523,6 +541,9 @@ pub fn arrange_of<'a>(rows: &'a [CommandRow], agent: Option<&str>) -> Arranged<'
     let ended_at = |row: &CommandRow| row.ended_at.unwrap_or(row.started_at);
     ended.sort_by_key(|row| std::cmp::Reverse((ended_at(row), row.started_at)));
     ended.truncate(KEPT_ENDED);
+    // The session's own runs stay first; the sort is stable, so each part keeps its order.
+    running.sort_by_key(|row| !own(row));
+    ended.sort_by_key(|row| !own(row));
     Arranged {
         running,
         kept: ended,
@@ -856,6 +877,9 @@ pub struct CommandList {
     ended_said: usize,
     /// How the tree names each agent.
     names: HashMap<String, String>,
+    /// Each agent's parent in the tree, a led session's its pilot: the runs under the agent
+    /// shown are listed too.
+    parents: HashMap<String, String>,
     /// The spinner of each running command.
     spinners: HashMap<String, Entity<StateIcon>>,
     error: Option<SharedString>,
@@ -885,6 +909,7 @@ impl CommandList {
             fold: EndedFold::new(),
             ended_said: 0,
             names: HashMap::new(),
+            parents: HashMap::new(),
             spinners: HashMap::new(),
             error: None,
             known: false,
@@ -946,9 +971,10 @@ impl CommandList {
         &self.rows
     }
 
-    /// The runs listed, as the section sorts them now: the task runs of the agent shown.
+    /// The runs listed, as the section sorts them now: the task runs of the agent shown and of
+    /// the agents under it.
     pub fn arranged(&self) -> Arranged<'_> {
-        arrange_of(&self.rows, self.agent.as_deref())
+        arrange_of(&self.rows, self.agent.as_deref(), &self.parents)
     }
 
     /// The agent whose runs are listed changed: the other's runs fade in, and what ended is
@@ -1018,6 +1044,14 @@ impl CommandList {
     pub fn set_names(&mut self, names: HashMap<String, String>, cx: &mut Context<Self>) {
         if self.names != names {
             self.names = names;
+            cx.notify();
+        }
+    }
+
+    /// Each agent's parent in the tree, a led session's its pilot.
+    pub fn set_parents(&mut self, parents: HashMap<String, String>, cx: &mut Context<Self>) {
+        if self.parents != parents {
+            self.parents = parents;
             cx.notify();
         }
     }
@@ -2345,13 +2379,16 @@ mod tests {
         ];
         rows.append(&mut lines);
 
-        let all = arrange_of(&rows, None);
+        let all = arrange_of(&rows, None, &HashMap::new());
         assert_eq!(runs(&all.running), ["mine", "theirs"]);
         assert_eq!(runs(&all.kept), ["done"]);
-        let mine = arrange_of(&rows, Some("a"));
+        let mine = arrange_of(&rows, Some("a"), &HashMap::new());
         assert_eq!(runs(&mine.running), ["mine"]);
         assert_eq!(runs(&mine.kept), ["done"]);
-        assert_eq!(runs(&arrange_of(&rows, Some("c")).running), [] as [&str; 0]);
+        assert_eq!(
+            runs(&arrange_of(&rows, Some("c"), &HashMap::new()).running),
+            [] as [&str; 0]
+        );
     }
 
     #[test]
@@ -2363,10 +2400,42 @@ mod tests {
         rows[1].agent = String::new();
 
         assert_eq!(
-            runs(&arrange_of(&rows, Some("a")).running),
+            runs(&arrange_of(&rows, Some("a"), &HashMap::new()).running),
             ["mine", "user"]
         );
-        assert_eq!(runs(&arrange_of(&rows, Some("c")).running), ["user"]);
+        assert_eq!(
+            runs(&arrange_of(&rows, Some("c"), &HashMap::new()).running),
+            ["user"]
+        );
+    }
+
+    #[test]
+    fn the_runs_of_the_agents_under_the_one_shown_are_listed_after_its_own() {
+        // a leads the session b, which launched the child c; d is another tree's.
+        let mut rows = tasks(vec![
+            row("child", "running", 1, None),
+            row("led", "running", 2, None),
+            row("own", "running", 3, None),
+            row("other", "running", 4, None),
+            row("led-ended", "exited", 5, Some(9)),
+            row("own-ended", "exited", 6, Some(7)),
+        ]);
+        for (at, agent) in [(0, "c"), (1, "b"), (3, "d"), (4, "b")] {
+            rows[at].agent = agent.into();
+        }
+        let parents: HashMap<String, String> = [("b", "a"), ("c", "b")]
+            .into_iter()
+            .map(|(child, parent)| (child.to_owned(), parent.to_owned()))
+            .collect();
+
+        let pilot = arrange_of(&rows, Some("a"), &parents);
+        assert_eq!(runs(&pilot.running), ["own", "child", "led"]);
+        assert_eq!(runs(&pilot.kept), ["own-ended", "led-ended"]);
+        let led = arrange_of(&rows, Some("b"), &parents);
+        assert_eq!(runs(&led.running), ["led", "child"]);
+        assert_eq!(runs(&led.kept), ["led-ended"]);
+        let child = arrange_of(&rows, Some("c"), &parents);
+        assert_eq!(runs(&child.running), ["child"]);
     }
 
     fn runs(rows: &[&CommandRow]) -> Vec<String> {
