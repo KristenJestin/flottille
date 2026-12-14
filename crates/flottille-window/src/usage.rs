@@ -15,7 +15,9 @@
 //! turning and their count fading (`Disclosure`); a number or a meter whose
 //! reading changed fades back in (`changing`), the meters growing in as they are drawn; the line
 //! about projects with no forge and the line of a period with no refused call unfold and fold away
-//! (`presence_of`); the buttons, the select
+//! (`presence_of`); the trend's chart draws in (the kit's `Chart`) and folds away with its last
+//! curve when the period has none (`presence_of`); a week's "tuning changed" tag unfolds
+//! (`ListRow::tag`); the buttons, the select
 //! and a session's or a reason's row are the kit's (their hover and press fade).
 
 use std::collections::{HashMap, HashSet};
@@ -194,6 +196,8 @@ pub struct UsageSection {
     reasons: HashMap<String, Listing<Reason>>,
     /// The weeks of the trend that had turns, the newest first.
     trend: Listing<Trend>,
+    /// The curve of the cost per merged task drawn last: it stays while it folds away.
+    curve: Option<ChartData>,
     /// The weighted tokens by what filled the context, the largest first.
     filled: Listing<f64>,
     /// The costliest tasks, the costliest first.
@@ -214,6 +218,7 @@ impl UsageSection {
             open_weeks: HashSet::new(),
             reasons: HashMap::new(),
             trend: Listing::default(),
+            curve: None,
             filled: Listing::default(),
             costly: Listing::default(),
         }
@@ -901,14 +906,16 @@ impl UsageSection {
             list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
         }
         let empty = self.trend.is_empty();
+        // The curve drawn last stays while it folds away, when the period has no curve to draw.
         let curve = (costs.len() > 1).then(|| {
             let (labels, values): (Vec<String>, Vec<f64>) = costs.into_iter().unzip();
-            Chart::line(
-                "usage-weeks-chart",
-                ChartData::new(labels, [Series::new("Cost per merged task", values)])
-                    .unit("weighted tokens"),
-            )
+            ChartData::new(labels, [Series::new("Cost per merged task", values)])
+                .unit("weighted tokens")
         });
+        if let Some(curve) = &curve {
+            self.curve = Some(curve.clone());
+        }
+        let drawn_curve = self.curve.clone();
         Section::new("usage-weeks", "Weekly trend")
             .count(count.to_string())
             .sentence(
@@ -925,11 +932,21 @@ impl UsageSection {
                     .flex()
                     .flex_col()
                     .gap(space::MD)
-                    .child(presence(
-                        "usage-weeks-chart-presence",
-                        curve.is_some(),
-                        div().children(curve),
-                    ))
+                    .child(
+                        presence_of(
+                            "usage-weeks-chart-presence",
+                            curve.map(|curve| SharedString::from(curve.text())),
+                            move |_| {
+                                div()
+                                    .children(
+                                        drawn_curve
+                                            .map(|curve| Chart::line("usage-weeks-chart", curve)),
+                                    )
+                                    .into_any_element()
+                            },
+                        )
+                        .gap(space::MD),
+                    )
                     .child(presence_of(
                         "usage-weeks-empty-presence",
                         empty.then(|| SharedString::from("No agent worked in this period.")),

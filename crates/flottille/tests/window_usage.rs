@@ -1059,3 +1059,50 @@ fn the_costliest_tasks_list_their_causes_and_open_their_session(cx: &mut TestApp
         Some(Selection::Session("s2".to_owned()))
     );
 }
+
+#[gpui_kit::test]
+fn the_trend_s_chart_folds_away_with_its_last_curve_when_the_period_has_none(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    // A merged task each week for two weeks before the last seven days, and today.
+    turn(&user, Some("login"), "fable", 500, 0);
+    for weeks in [2, 3] {
+        let (_, at) = week_ago(weeks);
+        turn_at(&user, "s1", "login", at, 1000, 0, "", "session", NOTHING);
+    }
+    let (shell, cx) = on_usage(&user, cx);
+    assert!(present(cx, "usage-weeks-chart-plot"));
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .find("usage-weeks-chart-presence")
+                .bounds()
+                .size
+                .height
+        })
+    };
+    let whole = height(cx);
+
+    // Seven days hold one week with a cost: no curve.
+    cx.update(|window, cx| window.click("usage-period-7", cx));
+    until(&shell, cx, "the seven days are read", |cx| {
+        label(cx, "usage-summary-cost-value").as_deref() == Some("500")
+    });
+    cx.executor().advance_clock(PANEL / 3);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+
+    // Mid-fold, the last curve is still drawn, in a block folding away.
+    assert!(
+        present(cx, "usage-weeks-chart-plot"),
+        "the chart left at once"
+    );
+    let folding = height(cx);
+    assert!(
+        folding < whole && folding > px(0.),
+        "the chart does not fold: {whole:?}, {folding:?}"
+    );
+    settle(cx);
+    assert!(!present(cx, "usage-weeks-chart-plot"), "the chart stayed");
+}
