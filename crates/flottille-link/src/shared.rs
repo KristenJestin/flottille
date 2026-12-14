@@ -150,7 +150,7 @@ fn random<const N: usize>() -> Result<[u8; N], KeyError> {
     Ok(bytes)
 }
 
-fn prefix(length: usize) -> Option<[u8; 4]> {
+pub(crate) fn prefix(length: usize) -> Option<[u8; 4]> {
     u32::try_from(length).ok().map(u32::to_be_bytes)
 }
 
@@ -221,32 +221,14 @@ impl Sealed {
         to: &[PublicKey],
         machine: &MachineKey,
     ) -> Result<Sealed, KeyError> {
-        let aad = associated(name, at);
-        let mut value_key = random::<32>()?;
-        let data = encrypt(&value_key, &aad, plain);
-        let mut secret = random::<32>()?;
-        let ephemeral = MontgomeryPoint::mul_base_clamped(secret).to_bytes();
-        let mut boxes = Vec::new();
-        for key in to {
-            let agreed = key.0.to_montgomery().mul_clamped(secret);
-            let Some(mut wrapping) = box_key(agreed, &ephemeral, key) else {
-                continue;
-            };
-            boxes.push(SealedKey {
-                to: *key,
-                key: Bytes(encrypt(&wrapping, &aad, &value_key)),
-            });
-            wrapping.zeroize();
-        }
-        secret.zeroize();
-        value_key.zeroize();
+        let (ephemeral, boxes, data) = seal_for(&associated(name, at), plain, to)?;
         let mut sealed = Sealed {
             name: name.to_owned(),
             at,
             from: machine.public(),
-            ephemeral: Bytes(ephemeral.to_vec()),
+            ephemeral,
             boxes,
-            data: Bytes(data),
+            data,
             sig: Signature([0; 64]),
         };
         let bytes = sealed
@@ -358,21 +340,66 @@ impl Sealed {
     /// The value, opened with this machine's key: none when it is not sealed for it, or was
     /// changed on the way.
     pub fn open(&self, machine: &MachineKey) -> Option<Vec<u8>> {
-        let own = machine.public();
-        let sealed = self.boxes.iter().find(|sealed| sealed.to == own)?;
-        let ephemeral: [u8; 32] = self.ephemeral.0.as_slice().try_into().ok()?;
-        let mut scalar = machine.0.to_scalar_bytes();
-        let agreed = MontgomeryPoint(ephemeral).mul_clamped(scalar);
-        scalar.zeroize();
-        let mut wrapping = box_key(agreed, &ephemeral, &own)?;
-        let aad = associated(&self.name, self.at);
-        let value_key = decrypt(&wrapping, &aad, &sealed.key.0);
-        wrapping.zeroize();
-        let mut value_key: [u8; 32] = value_key?.as_slice().try_into().ok()?;
-        let plain = decrypt(&value_key, &aad, &self.data.0);
-        value_key.zeroize();
-        plain
+        open_for(
+            &associated(&self.name, self.at),
+            &self.ephemeral,
+            &self.boxes,
+            &self.data,
+            machine,
+        )
     }
+}
+
+/// `plain` encrypted under a random key bound to `aad`, and that key encrypted for each machine of
+/// `to`: the key made for this seal alone, the boxes, the encrypted bytes.
+pub(crate) fn seal_for(
+    aad: &[u8],
+    plain: &[u8],
+    to: &[PublicKey],
+) -> Result<(Bytes, Vec<SealedKey>, Bytes), KeyError> {
+    let mut value_key = random::<32>()?;
+    let data = encrypt(&value_key, aad, plain);
+    let mut secret = random::<32>()?;
+    let ephemeral = MontgomeryPoint::mul_base_clamped(secret).to_bytes();
+    let mut boxes = Vec::new();
+    for key in to {
+        let agreed = key.0.to_montgomery().mul_clamped(secret);
+        let Some(mut wrapping) = box_key(agreed, &ephemeral, key) else {
+            continue;
+        };
+        boxes.push(SealedKey {
+            to: *key,
+            key: Bytes(encrypt(&wrapping, aad, &value_key)),
+        });
+        wrapping.zeroize();
+    }
+    secret.zeroize();
+    value_key.zeroize();
+    Ok((Bytes(ephemeral.to_vec()), boxes, Bytes(data)))
+}
+
+/// What [`seal_for`] sealed, opened with this machine's key: none when it is not sealed for it,
+/// or was changed on the way.
+pub(crate) fn open_for(
+    aad: &[u8],
+    ephemeral: &Bytes,
+    boxes: &[SealedKey],
+    data: &Bytes,
+    machine: &MachineKey,
+) -> Option<Vec<u8>> {
+    let own = machine.public();
+    let sealed = boxes.iter().find(|sealed| sealed.to == own)?;
+    let ephemeral: [u8; 32] = ephemeral.0.as_slice().try_into().ok()?;
+    let mut scalar = machine.0.to_scalar_bytes();
+    let agreed = MontgomeryPoint(ephemeral).mul_clamped(scalar);
+    scalar.zeroize();
+    let mut wrapping = box_key(agreed, &ephemeral, &own)?;
+    let value_key = decrypt(&wrapping, aad, &sealed.key.0);
+    wrapping.zeroize();
+    let mut value_key: [u8; 32] = value_key?.as_slice().try_into().ok()?;
+    let plain = decrypt(&value_key, aad, &data.0);
+    value_key.zeroize();
+    plain
 }
 
 /// The user's change of a value of all machines, as a machine checks it once opened: the request
