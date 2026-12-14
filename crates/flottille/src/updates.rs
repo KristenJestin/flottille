@@ -184,7 +184,7 @@ fn binary() -> Option<PathBuf> {
 /// The newer build installed at the daemon's path while it ran, which a restart applies: none
 /// while the binary is the one it runs from.
 fn installed() -> Option<String> {
-    update::replaced()?;
+    crate::program::replaced()?;
     INSTALLED.get_or_init(update::installed_over).clone()
 }
 

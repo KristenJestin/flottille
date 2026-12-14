@@ -684,19 +684,10 @@ pub fn binary() -> Result<PathBuf> {
     Ok(crate::client::program_to_start(std::env::current_exe()?).canonicalize()?)
 }
 
-/// The file now at this process's path, when it was replaced since this process started from it
-/// (`flottille update`, a restart that applied a build, `install.sh`): Linux then names the
-/// running one `<path> (deleted)`.
-pub fn replaced() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let at_path = crate::client::program_to_start(exe.clone());
-    (at_path != exe).then_some(at_path)
-}
-
 /// The version of the build installed at this process's path over it, when it is newer than this
 /// one: what a restart applies, with nothing staged.
 pub fn installed_over() -> Option<String> {
-    let installed = installed_version(&replaced()?)?;
+    let installed = installed_version(&crate::program::replaced()?)?;
     let this = Version::parse(VERSION).ok()?;
     (installed != this && !is_older(&installed, &this)).then(|| installed.to_string())
 }

@@ -129,7 +129,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     // A start whose program was read from the file an update has since replaced (a client
     // started it while a restart applied the build) would serve the old version from a file
     // that is gone: it starts again from the file at its path, which is the new one (#1782).
-    if let Some(installed) = crate::update::replaced() {
+    if let Some(installed) = crate::program::replaced() {
         drop(_lock);
         return Err(start_again(paths, &installed));
     }
