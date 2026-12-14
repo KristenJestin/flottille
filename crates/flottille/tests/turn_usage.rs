@@ -521,3 +521,40 @@ fn a_turn_records_what_filled_its_agent_s_context() {
     assert_eq!((later_files, later_tools), (files, tools), "{filled:?}");
     assert_eq!(later_replies, 30, "{filled:?}");
 }
+
+/// #1770: the CLI's own compaction (`agent.compacted`, as the Claude adapter reports one) says no
+/// size: the context starts again from what the agent was given, the file it read before gone.
+#[test]
+fn a_cli_s_own_compaction_starts_the_context_again() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "read", "do": [{"mcp": {"tool": "fs_read", "arguments": {"path": "notes.md"}}}]},
+        {"when": "squash", "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": "notes.md"}}},
+            {"compaction": true}]}
+    ]}));
+    project(&user);
+    std::fs::write(
+        user.path("work/app/notes.md"),
+        "A line of the notes, forty characters.\n".repeat(100),
+    )
+    .unwrap();
+
+    let id = run(&user, "read the notes");
+    send(&user, &id, "squash it");
+
+    let filled = filled(&user);
+    assert_eq!(filled.len(), 2, "{filled:?}");
+    assert!(filled[0][1].unwrap() > 900, "{filled:?}");
+    let [instructions, files, tools, replies, compaction] = filled[1].map(Option::unwrap);
+    assert_eq!(
+        (files, tools, replies, compaction),
+        (0, 0, 0, 0),
+        "{filled:?}"
+    );
+    // What it was given, without the first prompt.
+    assert!(
+        instructions > 1000 && instructions < filled[0][0].unwrap(),
+        "{filled:?}"
+    );
+}

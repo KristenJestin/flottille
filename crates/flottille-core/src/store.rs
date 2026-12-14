@@ -5707,17 +5707,27 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// What filled `agent`'s context at the end of its last turn, as its last row recorded it:
-    /// `None` when it has none, or one recorded before.
+    /// What fills `agent`'s context after its last turn: what its last row recorded at the turn's
+    /// end, and the turn's own output, of all its models, among its replies. `None` when it has
+    /// none, or one recorded before.
     pub fn last_turn_filled(&self, agent: &str) -> Result<Option<Filled>> {
         Ok(self
             .connection
             .query_row(
-                "SELECT filled_instructions, filled_files, filled_tools, filled_replies, \
-                 filled_compaction FROM turn_usage \
-                 WHERE agent = ?1 AND filled_instructions IS NOT NULL ORDER BY id DESC LIMIT 1",
+                "SELECT u.filled_instructions, u.filled_files, u.filled_tools, u.filled_replies, \
+                 u.filled_compaction, (SELECT coalesce(sum(t.output), 0) FROM turn_usage t \
+                 WHERE t.agent = u.agent AND t.started_at = u.started_at \
+                 AND t.filled_instructions IS NOT NULL) FROM turn_usage u \
+                 WHERE u.agent = ?1 AND u.filled_instructions IS NOT NULL \
+                 ORDER BY u.id DESC LIMIT 1",
                 [agent],
-                |row| filled(row, 0),
+                |row| {
+                    let output: u64 = row.get(5)?;
+                    Ok(filled(row, 0)?.map(|filled| Filled {
+                        replies: filled.replies + output,
+                        ..filled
+                    }))
+                },
             )
             .optional()?
             .flatten())

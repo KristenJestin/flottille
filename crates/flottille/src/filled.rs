@@ -170,5 +170,67 @@ mod tests {
         );
         let next = turn_ended(&daemon, &agent, 0);
         assert_eq!(next.replies, 3);
+
+        // The CLI's own compaction says no size: the context starts again from what the agent
+        // was given and what comes after.
+        served(&daemon, "a1", "fs_read", &"f".repeat(400));
+        started_again(&daemon, "a1", 0);
+        prompted(&daemon, "a1", &"p".repeat(8));
+        let own = turn_ended(&daemon, &agent, 0);
+        assert_eq!(
+            own,
+            Filled {
+                instructions: 100 + listed + 2,
+                ..Filled::default()
+            }
+        );
+    }
+
+    /// After a restart, the context is read from the agent's last row, with that turn's own
+    /// output, of every model, among the replies.
+    #[test]
+    fn a_restarted_daemon_reads_the_context_of_the_last_turn_with_its_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let agent = crate::daemon::tests::an_agent("a1");
+        let held = Filled {
+            instructions: 10,
+            files: 20,
+            tools: 30,
+            replies: 40,
+            compaction: 0,
+        };
+        let row = |model: &str, output: u64| flottille_core::agent::TurnUsage {
+            agent: "a1".into(),
+            session: "a1".into(),
+            project: "app".into(),
+            started_at: 5,
+            ended_at: 6,
+            used: flottille_core::agent::Used {
+                model: Some(model.into()),
+                output: Some(output),
+                ..Default::default()
+            },
+            filled: Some(held),
+            ..Default::default()
+        };
+        daemon
+            .write(|store| {
+                store.record_turn_usage(&[row("big", 7), row("small", 2)])?;
+                Ok(((), None))
+            })
+            .unwrap();
+
+        prompted(&daemon, "a1", &"p".repeat(4));
+        let filled = turn_ended(&daemon, &agent, 0);
+
+        assert_eq!(
+            filled,
+            Filled {
+                instructions: 11,
+                replies: 49,
+                ..held
+            }
+        );
     }
 }
