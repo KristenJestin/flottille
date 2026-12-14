@@ -683,7 +683,6 @@ fn a_login_after_its_vault_folder_was_made_again_reaches_its_plugin() {
     // connection and made again by a connection of the same name: the daemon that ran is never
     // the one the next login reaches, as its socket was in that folder, so the plugin it runs
     // sees the folder that holds the login's token.
-    use std::os::unix::fs::MetadataExt;
     let user = user();
     browser(&user, &agent_browser("0.43.0"), json!({}));
     let (_, mcp) = signed_up(&user);
@@ -691,7 +690,11 @@ fn a_login_after_its_vault_folder_was_made_again_reaches_its_plugin() {
         "conn_browser",
         json!({"action": "login", "arguments": {"entry": "shop-test"}}),
     ));
-    let before = std::fs::metadata(vault_folder(&user)).unwrap().ino();
+    // A mark of the first folder's own, which a folder made again at its path does not hold: its
+    // inode number would not tell them apart, as the filesystem may give the freed one to the next
+    // folder made (#1875).
+    let mark = vault_folder(&user).join("made-before");
+    std::fs::write(&mark, "").unwrap();
     assert!(
         browser_running(&user).is_some(),
         "the browser outlives the login"
@@ -707,9 +710,8 @@ fn a_login_after_its_vault_folder_was_made_again_reaches_its_plugin() {
     ));
 
     assert!(said.contains("shop-test"), "{said}");
-    assert_ne!(
-        std::fs::metadata(vault_folder(&user)).unwrap().ino(),
-        before,
+    assert!(
+        vault_folder(&user).is_dir() && !mark.exists(),
         "the vault folder was not made again"
     );
     assert_eq!(
