@@ -15,14 +15,17 @@
 //! turning and their count fading (`Disclosure`); a number or a meter whose
 //! reading changed fades back in (`changing`), the meters growing in as they are drawn; the line
 //! about projects with no forge and the line of a period with no refused call unfold and fold away
-//! (`presence_of`); the buttons, the select
+//! (`presence_of`); the trend's chart draws in (the kit's `Chart`) and folds away with its last
+//! curve when the period has none (`presence_of`); a week's "tuning changed" tag unfolds
+//! (`ListRow::tag`); the buttons, the select
 //! and a session's or a reason's row are the kit's (their hover and press fade).
 
 use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::{
-    Button, Disclosure, Field, ListCard, ListRow, Listing, Progress, Section, Segmented, Select,
-    SelectOption, Skeleton, awaiting, changing, enter, palette, presence, presence_of, space,
+    Button, Chart, ChartData, Disclosure, Field, ListCard, ListRow, Listing, Progress, Section,
+    Segmented, Select, SelectOption, Series, Skeleton, awaiting, changing, enter, palette,
+    presence, presence_of, space,
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
@@ -88,6 +91,55 @@ struct Part {
     others: Option<u64>,
 }
 
+/// A week of the trend, as the daemon said it (`weeks`).
+#[derive(Clone, Debug, PartialEq)]
+struct Trend {
+    cost: Option<f64>,
+    cache: Option<f64>,
+    failed: Option<f64>,
+    refused: u64,
+    tuning_changed: bool,
+    /// The change from the week before, when it had turns.
+    change: Option<Change>,
+}
+
+/// A week's change from the week before: the cost as a ratio, the shares as differences.
+#[derive(Clone, Debug, PartialEq)]
+struct Change {
+    cost: Option<f64>,
+    cache: Option<f64>,
+    failed: Option<f64>,
+    refused: Option<i64>,
+}
+
+/// The parts of the weighted tokens by what filled the context, as the daemon keys them
+/// (`filled`), with their names, in the order a tie is drawn in.
+pub const FILLED: [(&str, &str); 6] = [
+    ("instructions", "Instructions"),
+    ("files", "Files read"),
+    ("tools", "Tool and command outputs"),
+    ("replies", "Reasoning and replies"),
+    ("compaction", "Compactions"),
+    (UNKNOWN, "Not recorded"),
+];
+
+/// One of the costliest tasks, as the daemon said it (`costliest`).
+#[derive(Clone, Debug, PartialEq)]
+struct Costly {
+    project: String,
+    workspace: String,
+    weighted: f64,
+    outcome: String,
+    turns: u64,
+    refused: u64,
+    compactions: u64,
+    tool_output_share: Option<f64>,
+    /// What filled its context, as the line under it says it.
+    filled: String,
+    /// The session that cost it the most, which its row opens.
+    session: Option<String>,
+}
+
 /// A week of tool calls refused and failed, as the daemon counted them.
 #[derive(Clone, Debug, PartialEq)]
 struct Week {
@@ -142,6 +194,14 @@ pub struct UsageSection {
     open_weeks: HashSet<String>,
     /// The reasons of each week, as they are drawn.
     reasons: HashMap<String, Listing<Reason>>,
+    /// The weeks of the trend that had turns, the newest first.
+    trend: Listing<Trend>,
+    /// The curve of the cost per merged task drawn last: it stays while it folds away.
+    curve: Option<ChartData>,
+    /// The weighted tokens by what filled the context, the largest first.
+    filled: Listing<f64>,
+    /// The costliest tasks, the costliest first.
+    costly: Listing<Costly>,
 }
 
 impl UsageSection {
@@ -157,6 +217,10 @@ impl UsageSection {
             weeks: Listing::default(),
             open_weeks: HashSet::new(),
             reasons: HashMap::new(),
+            trend: Listing::default(),
+            curve: None,
+            filled: Listing::default(),
+            costly: Listing::default(),
         }
     }
 
@@ -765,6 +829,292 @@ impl UsageSection {
         .into_any_element()
     }
 
+    /// The weekly trend (#1770): each week of the period with turns, the newest first, its cost
+    /// per merged task with the curve of it, its cache share, its failure share and its refused
+    /// calls, each with its change from the week before; a week whose tuning changed is marked.
+    fn trend(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let said: Vec<&Value> = self
+            .stats()
+            .and_then(|stats| stats["weeks"].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|week| {
+                week["weighted"]
+                    .as_f64()
+                    .is_some_and(|weighted| weighted > 0.0)
+            })
+            .collect();
+        // The curve, the oldest first, of the weeks that have a cost per merged task.
+        let costs: Vec<(String, f64)> = said
+            .iter()
+            .filter_map(|week| {
+                Some((
+                    week["week"].as_str()?.to_owned(),
+                    week["cost_per_merged_task"].as_f64()?,
+                ))
+            })
+            .collect();
+        let mut weeks: Vec<(String, Trend)> = said
+            .iter()
+            .map(|week| {
+                let change = &week["change"];
+                (
+                    week["week"].as_str().unwrap_or_default().to_owned(),
+                    Trend {
+                        cost: week["cost_per_merged_task"].as_f64(),
+                        cache: week["cache_read_share"].as_f64(),
+                        failed: week["failed_share"].as_f64(),
+                        refused: week["refused"].as_u64().unwrap_or_default(),
+                        tuning_changed: week["tuning_changed"] == true,
+                        change: change.is_object().then(|| Change {
+                            cost: change["cost_per_merged_task"].as_f64(),
+                            cache: change["cache_read_share"].as_f64(),
+                            failed: change["failed_share"].as_f64(),
+                            refused: change["refused"].as_i64(),
+                        }),
+                    },
+                )
+            })
+            .collect();
+        weeks.reverse();
+        let count = weeks.len();
+        self.trend.sync(weeks, now, reduce);
+        let drawn: Vec<_> = self
+            .trend
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let mut list = ListCard::new("usage-weeks-list");
+        for (week, placement, trend) in drawn {
+            let id = format!("usage-weeks-{week}");
+            let cost = match trend.cost {
+                Some(cost) => tokens(cost),
+                None => "No task merged".to_owned(),
+            };
+            let mut row = ListRow::new(
+                ElementId::Name(id.clone().into()),
+                format!("Week of {week}"),
+            )
+            .line(trend_line(&trend))
+            .trailing(amount(&format!("{id}-value"), cost, p.text));
+            if trend.tuning_changed {
+                row = row.tag("tuning changed");
+            }
+            list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
+        }
+        let empty = self.trend.is_empty();
+        // The curve drawn last stays while it folds away, when the period has no curve to draw.
+        let curve = (costs.len() > 1).then(|| {
+            let (labels, values): (Vec<String>, Vec<f64>) = costs.into_iter().unzip();
+            ChartData::new(labels, [Series::new("Cost per merged task", values)])
+                .unit("weighted tokens")
+        });
+        if let Some(curve) = &curve {
+            self.curve = Some(curve.clone());
+        }
+        let drawn_curve = self.curve.clone();
+        Section::new("usage-weeks", "Weekly trend")
+            .count(count.to_string())
+            .sentence(
+                "Each week of the period, the newest first: its cost per merged task, the part of \
+                 the cost that was cache reads, the part of finished tasks that failed and the \
+                 calls refused, each with its change from the week before. A week whose tuning \
+                 changed is marked.",
+            )
+            .child(awaiting(
+                "usage-weeks-awaiting",
+                self.read.is_none(),
+                Skeleton::new("usage-weeks-skeleton").h(px(160.)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::MD)
+                    .child(
+                        presence_of(
+                            "usage-weeks-chart-presence",
+                            curve.map(|curve| SharedString::from(curve.text())),
+                            move |_| {
+                                div()
+                                    .children(
+                                        drawn_curve
+                                            .map(|curve| Chart::line("usage-weeks-chart", curve)),
+                                    )
+                                    .into_any_element()
+                            },
+                        )
+                        .gap(space::MD),
+                    )
+                    .child(presence_of(
+                        "usage-weeks-empty-presence",
+                        empty.then(|| SharedString::from("No agent worked in this period.")),
+                        move |line| muted("usage-weeks-empty", line, p.mute),
+                    ))
+                    .child(presence("usage-weeks-list-presence", !empty, list)),
+            ))
+            .into_any_element()
+    }
+
+    /// Where the tokens go (#1770): the weighted tokens of the period by what filled the agents'
+    /// context, the largest first, the turns recorded before last.
+    fn where_tokens_go(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let total = self
+            .stats()
+            .and_then(|stats| stats["total"]["weighted"].as_f64())
+            .unwrap_or_default();
+        let parts = self
+            .stats()
+            .map(|stats| filled_parts(&stats["filled"]))
+            .unwrap_or_default();
+        let count = parts.len();
+        self.filled.sync(parts, now, reduce);
+        let drawn: Vec<_> = self
+            .filled
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, *row.value))
+            .collect();
+        let mut list = ListCard::new("usage-filled-list");
+        for (key, placement, weighted) in drawn {
+            let id = format!("usage-filled-{key}");
+            let share = if total > 0.0 { weighted / total } else { 0.0 };
+            let line = match key.as_str() {
+                UNKNOWN => format!(
+                    "{:.0}% of the total, from before Flottille recorded what filled a context",
+                    share * 100.0
+                ),
+                _ => format!("{:.0}% of the total", share * 100.0),
+            };
+            let row = ListRow::new(ElementId::Name(id.clone().into()), filled_name(&key))
+                .line(line)
+                .trailing(amount(&format!("{id}-value"), tokens(weighted), p.text))
+                .below(div().pt(space::SM).child(meter(&id, share)));
+            list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
+        }
+        let empty = self.filled.is_empty();
+        Section::new("usage-filled", "Where the tokens go")
+            .count(count.to_string())
+            .sentence(
+                "Weighted tokens by what filled the agents' context: what they were told (their \
+                 instructions, their tools and the prompts), the files they read, the outputs \
+                 of their tools and commands, their own reasoning and replies, and compactions. \
+                 Estimated from what each turn's context held, 4 characters a token.",
+            )
+            .child(awaiting(
+                "usage-filled-awaiting",
+                self.read.is_none(),
+                Skeleton::new("usage-filled-skeleton").h(px(120.)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(presence_of(
+                        "usage-filled-empty-presence",
+                        empty.then(|| SharedString::from("No agent worked in this period.")),
+                        move |line| muted("usage-filled-empty", line, p.mute),
+                    ))
+                    .child(presence("usage-filled-list-presence", !empty, list)),
+            ))
+            .into_any_element()
+    }
+
+    /// The costliest tasks of the period (#1770), the costliest first, each with what explains
+    /// its cost and where its tokens went, opening the session that cost it the most.
+    fn costliest(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let tasks: Vec<(String, Costly)> = self
+            .stats()
+            .and_then(|stats| stats["costliest"].as_array())
+            .into_iter()
+            .flatten()
+            .map(|task| {
+                let costly = Costly {
+                    project: task["project"].as_str().unwrap_or_default().to_owned(),
+                    workspace: task["workspace"].as_str().unwrap_or_default().to_owned(),
+                    weighted: task["weighted"].as_f64().unwrap_or_default(),
+                    outcome: task["outcome"].as_str().unwrap_or_default().to_owned(),
+                    turns: task["turns"].as_u64().unwrap_or_default(),
+                    refused: task["refused"].as_u64().unwrap_or_default(),
+                    compactions: task["compactions"].as_u64().unwrap_or_default(),
+                    tool_output_share: task["tool_output_share"].as_f64(),
+                    filled: filled_line(&task["filled"]),
+                    session: task["session"].as_str().map(str::to_owned),
+                };
+                (format!("{}-{}", costly.project, costly.workspace), costly)
+            })
+            .collect();
+        let count = tasks.len();
+        self.costly.sync(tasks, now, reduce);
+        let drawn: Vec<_> = self
+            .costly
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let mut list = ListCard::new("usage-tasks-list");
+        for (key, placement, task) in drawn {
+            let id = format!("usage-tasks-{key}");
+            let mut row = ListRow::new(ElementId::Name(id.clone().into()), task.workspace.clone())
+                .line(task_line(&task))
+                .trailing(amount(
+                    &format!("{id}-value"),
+                    tokens(task.weighted),
+                    p.text,
+                ))
+                .below(div().pt(space::XS).child(muted(
+                    &format!("{id}-filled"),
+                    task.filled.into(),
+                    p.mute,
+                )));
+            // The row opens the session that cost the task the most, on the machine whose usage
+            // this is.
+            if let Some(session) = task.session {
+                let (shell, machine) = (
+                    (*self.shell).clone(),
+                    self.shell.machine().map(str::to_owned),
+                );
+                row = row.on_click(move |_, window, cx| {
+                    let (machine, session) = (machine.clone(), session.clone());
+                    shell
+                        .update(cx, |shell, cx| match machine {
+                            Some(machine) => shell.open_elsewhere(machine, session, window, cx),
+                            None => shell.open_here(session, window, cx),
+                        })
+                        .ok();
+                });
+            }
+            list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
+        }
+        let empty = self.costly.is_empty();
+        Section::new("usage-tasks", "Costliest tasks")
+            .count(count.to_string())
+            .sentence(
+                "The ten tasks that cost the most in the period, with what explains it: their \
+                 turns, the calls refused, the compactions, the part of their tokens that tool \
+                 outputs and files filled, and how they ended. Each opens the session that cost \
+                 it the most.",
+            )
+            .child(awaiting(
+                "usage-tasks-awaiting",
+                self.read.is_none(),
+                Skeleton::new("usage-tasks-skeleton").h(px(120.)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(presence_of(
+                        "usage-tasks-empty-presence",
+                        empty.then(|| SharedString::from("No task was worked on in this period.")),
+                        move |line| muted("usage-tasks-empty", line, p.mute),
+                    ))
+                    .child(presence("usage-tasks-list-presence", !empty, list)),
+            ))
+            .into_any_element()
+    }
+
     fn period(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let segmented = Segmented::new("usage-period", "Period", PERIODS, self.period).on_choose(
@@ -808,6 +1158,175 @@ impl UsageSection {
             )
             .into_any_element()
     }
+}
+
+/// A number at the end of a row, fading back in when it changes.
+fn amount(id: &str, text: String, ink: gpui_kit::Hsla) -> AnyElement {
+    let id = id.to_owned();
+    changing(
+        ElementId::Name(format!("{id}-change").into()),
+        text,
+        move |text| {
+            div()
+                .id(ElementId::Name(id.into()))
+                .aria_label(text.clone())
+                .flex_none()
+                .whitespace_nowrap()
+                .text_size(px(13.))
+                .text_color(ink)
+                .child(text)
+                .test_support()
+                .into_any_element()
+        },
+    )
+    .into_any_element()
+}
+
+/// A share as a meter, growing in as it is drawn and again when it changes.
+fn meter(id: &str, share: f64) -> AnyElement {
+    let id = id.to_owned();
+    changing(
+        ElementId::Name(format!("{id}-meter-change").into()),
+        format!("{share:.4}"),
+        move |reading| {
+            Progress::new(
+                ElementId::Name(format!("{id}-meter-{reading}").into()),
+                share as f32,
+            )
+            .into_any_element()
+        },
+    )
+    .into_any_element()
+}
+
+/// A line of muted text.
+fn muted(id: &str, line: SharedString, ink: gpui_kit::Hsla) -> AnyElement {
+    div()
+        .id(ElementId::Name(id.to_owned().into()))
+        .aria_label(line.clone())
+        .text_size(px(12.5))
+        .text_color(ink)
+        .child(line)
+        .test_support()
+        .into_any_element()
+}
+
+/// A part of what filled the context as the tab names it.
+fn filled_name(key: &str) -> &'static str {
+    FILLED
+        .iter()
+        .find(|(said, _)| *said == key)
+        .map_or("Not said", |(_, name)| name)
+}
+
+/// The parts of what filled the context the daemon said, those that cost something, the largest
+/// first, the turns recorded before last.
+fn filled_parts(filled: &Value) -> Vec<(String, f64)> {
+    let mut parts: Vec<(String, f64)> = FILLED
+        .iter()
+        .map(|(key, _)| ((*key).to_owned(), filled[*key].as_f64().unwrap_or_default()))
+        .filter(|(_, weighted)| *weighted > 0.0)
+        .collect();
+    parts.sort_by(|a, b| {
+        (a.0 == UNKNOWN)
+            .cmp(&(b.0 == UNKNOWN))
+            .then(b.1.total_cmp(&a.1))
+    });
+    parts
+}
+
+/// What filled a task's context, in a line: each part with its share of the task's cost.
+fn filled_line(filled: &Value) -> String {
+    let parts = filled_parts(filled);
+    let total: f64 = parts.iter().map(|(_, weighted)| weighted).sum();
+    if total <= 0.0 {
+        return "No tokens".to_owned();
+    }
+    parts
+        .iter()
+        .map(|(key, weighted)| format!("{} {:.0}%", filled_name(key), weighted / total * 100.0))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A ratio's change, signed, in percent (`+12%`, `−50%`).
+fn signed_percent(change: f64) -> String {
+    signed(change * 100.0, "%")
+}
+
+/// A number rounded with its sign: a minus sign below zero, a plus above, none at zero.
+fn signed(value: f64, unit: &str) -> String {
+    let rounded = value.round();
+    match rounded {
+        r if r > 0.0 => format!("+{r:.0}{unit}"),
+        r if r < 0.0 => format!("\u{2212}{:.0}{unit}", -r),
+        _ => format!("0{unit}"),
+    }
+}
+
+/// What a week of the trend says beside its cost: the change of the cost, the cache share, the
+/// failure share and the refused calls, each with its change from the week before.
+fn trend_line(trend: &Trend) -> String {
+    let change = trend.change.as_ref();
+    let points = |difference: Option<f64>| {
+        difference.map_or(String::new(), |difference| {
+            format!(" ({})", signed(difference * 100.0, " pts"))
+        })
+    };
+    let mut parts = Vec::new();
+    if let Some(cost) = change.and_then(|change| change.cost) {
+        parts.push(format!("Cost {}", signed_percent(cost)));
+    }
+    if let Some(cache) = trend.cache {
+        parts.push(format!(
+            "Cache reads {:.0}% of the cost{}",
+            cache * 100.0,
+            points(change.and_then(|change| change.cache))
+        ));
+    }
+    parts.push(match trend.failed {
+        Some(failed) => format!(
+            "{:.0}% of tasks failed{}",
+            failed * 100.0,
+            points(change.and_then(|change| change.failed))
+        ),
+        None => "No task finished".to_owned(),
+    });
+    let refused = match trend.refused {
+        1 => "1 refused call".to_owned(),
+        n => format!("{n} refused calls"),
+    };
+    parts.push(match change.and_then(|change| change.refused) {
+        Some(more) => format!("{refused} ({})", signed(more as f64, "")),
+        None => refused,
+    });
+    parts.join(" · ")
+}
+
+/// What explains a costly task's cost: its project, how it ended, its turns, its refused calls,
+/// its compactions and the part of it tool outputs filled.
+fn task_line(task: &Costly) -> String {
+    let counted = |count: u64, one: &str, many: &str| match count {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let outcome = match task.outcome.as_str() {
+        "merged" => "Merged",
+        "failed" => "Failed",
+        "in_progress" => "In progress",
+        _ => "No known outcome",
+    };
+    let mut parts = vec![
+        task.project.clone(),
+        outcome.to_owned(),
+        counted(task.turns, "turn", "turns"),
+        counted(task.refused, "refused call", "refused calls"),
+        counted(task.compactions, "compaction", "compactions"),
+    ];
+    if let Some(share) = task.tool_output_share {
+        parts.push(format!("{:.0}% tool outputs", share * 100.0));
+    }
+    parts.join(" · ")
 }
 
 /// A purpose as the tab names it: the daemon's word (`docs/usage.md`), capitalised.
@@ -884,7 +1403,13 @@ fn share_line(hit: Option<f64>, share: Option<f64>) -> String {
 impl Render for UsageSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let mut blocks = vec![self.period(cx), self.summary(cx)];
+        let mut blocks = vec![
+            self.period(cx),
+            self.summary(cx),
+            self.trend(cx),
+            self.where_tokens_go(cx),
+            self.costliest(cx),
+        ];
         for at in 0..SPLITS.len() {
             blocks.push(self.split(at, cx));
         }

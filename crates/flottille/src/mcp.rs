@@ -1332,6 +1332,18 @@ fn definition(name: &str) -> Option<&'static Definition> {
         .or_else(|| crate::extensions::definition(name))
 }
 
+/// The characters of the list of `tools` an agent is given, as a client lists it: a part of
+/// what fills its context (`crate::filled`).
+pub fn listed_chars(tools: &[String]) -> usize {
+    tools
+        .iter()
+        .filter_map(|name| definition(name))
+        .map(|definition| {
+            serde_json::to_string(&tool_of(definition, true)).map_or(0, |listed| listed.len())
+        })
+        .sum()
+}
+
 /// The tool as a client lists it. `always_load` loads it upfront in Claude Code instead of
 /// through tool search: for the agents Flottille runs, which have nothing else.
 pub fn tool_of(definition: &Definition, always_load: bool) -> Tool {
@@ -4058,6 +4070,12 @@ fn record(
     cut: Option<&crate::results::Cut>,
 ) {
     let duration = started.elapsed().as_millis() as u64;
+    let (Outcome::Done(text)
+    | Outcome::Refused(text)
+    | Outcome::Invalid(text)
+    | Outcome::Failed(text)
+    | Outcome::Held(text)) = outcome;
+    crate::filled::served(daemon, &grant.agent, tool, text);
     // What the call took in hand, before `recorded` goes into the event.
     let took = (tool, recorded.clone(), matches!(outcome, Outcome::Done(_)));
     let mut data = json!({"agent": grant.agent, "tool": tool, "call_key": key,

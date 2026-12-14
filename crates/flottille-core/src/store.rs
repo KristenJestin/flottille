@@ -21,6 +21,7 @@ use crate::notification::{self, New as NewNotification, Notification};
 use crate::protocol::Event;
 use crate::run::{Readiness, Run, RunState};
 use crate::subscription::Subscription;
+use crate::usage::Filled;
 use crate::workspace::{Action, Failure, Step, StepState, Workspace};
 use crate::{Error, Result};
 
@@ -33,6 +34,25 @@ pub struct UnservedCall {
     pub tool: Option<String>,
     /// The agent's report of the call that holds what it was told (`agent.tool_call`).
     pub answer: Option<Value>,
+}
+
+/// What filled a turn's context, from the five columns of `turn_usage` from `at` on: `None` when
+/// they are NULL, a row recorded before or of the judge or the compactor.
+fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
+    let Some(instructions) = row.get::<_, Option<u64>>(at)? else {
+        return Ok(None);
+    };
+    let part = |n: usize| {
+        row.get::<_, Option<u64>>(at + n)
+            .map(Option::unwrap_or_default)
+    };
+    Ok(Some(Filled {
+        instructions,
+        files: part(1)?,
+        tools: part(2)?,
+        replies: part(3)?,
+        compaction: part(4)?,
+    }))
 }
 
 /// The code of one repository that travelled for a launch (`travels`).
@@ -1274,6 +1294,17 @@ const MIGRATIONS: &[&str] = &[
     -- The values a run of a task was given for its parameters (#1842), as a JSON object: a
     -- restart gives them again. NULL for a run with none.
     ALTER TABLE runs ADD COLUMN params TEXT;
+",
+    "
+    -- What filled the agent's context at the end of each turn (`docs/usage.md`, \"Where the
+    -- tokens go\"), in estimated tokens. NULL in a row of the judge or the compactor, and in a
+    -- row recorded before: not recorded. A turn reads the agent's last one by its index.
+    ALTER TABLE turn_usage ADD COLUMN filled_instructions INTEGER;
+    ALTER TABLE turn_usage ADD COLUMN filled_files INTEGER;
+    ALTER TABLE turn_usage ADD COLUMN filled_tools INTEGER;
+    ALTER TABLE turn_usage ADD COLUMN filled_replies INTEGER;
+    ALTER TABLE turn_usage ADD COLUMN filled_compaction INTEGER;
+    CREATE INDEX turn_usage_by_agent ON turn_usage (agent, id);
 ",
 ];
 
@@ -5618,9 +5649,11 @@ impl Store {
             let mut statement = transaction.prepare_cached(
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
-                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review) \
+                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review, \
+                 filled_instructions, filled_files, filled_tools, filled_replies, \
+                 filled_compaction) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-                 ?18, ?19, ?20, ?21)",
+                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -5645,7 +5678,12 @@ impl Store {
                     row.tuning,
                     row.effort,
                     row.purpose,
-                    row.review
+                    row.review,
+                    row.filled.map(|filled| filled.instructions),
+                    row.filled.map(|filled| filled.files),
+                    row.filled.map(|filled| filled.tools),
+                    row.filled.map(|filled| filled.replies),
+                    row.filled.map(|filled| filled.compaction)
                 ])?;
             }
         }
@@ -5667,6 +5705,32 @@ impl Store {
         )?;
         let rows = statement.query_map([provider], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What fills `agent`'s context after its last turn: what its last row recorded at the turn's
+    /// end, and the turn's own output, of all its models, among its replies. `None` when it has
+    /// none, or one recorded before.
+    pub fn last_turn_filled(&self, agent: &str) -> Result<Option<Filled>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT u.filled_instructions, u.filled_files, u.filled_tools, u.filled_replies, \
+                 u.filled_compaction, (SELECT coalesce(sum(t.output), 0) FROM turn_usage t \
+                 WHERE t.agent = u.agent AND t.started_at = u.started_at \
+                 AND t.filled_instructions IS NOT NULL) FROM turn_usage u \
+                 WHERE u.agent = ?1 AND u.filled_instructions IS NOT NULL \
+                 ORDER BY u.id DESC LIMIT 1",
+                [agent],
+                |row| {
+                    let output: u64 = row.get(5)?;
+                    Ok(filled(row, 0)?.map(|filled| Filled {
+                        replies: filled.replies + output,
+                        ..filled
+                    }))
+                },
+            )
+            .optional()?
+            .flatten())
     }
 
     /// The rows of the turns that started in `[since, until)`, of `project` or of every project,
@@ -5747,7 +5811,8 @@ impl Store {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
              ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
-             tuning, effort, purpose, review FROM turn_usage WHERE {filter} ORDER BY id"
+             tuning, effort, purpose, review, filled_instructions, filled_files, filled_tools, \
+             filled_replies, filled_compaction FROM turn_usage WHERE {filter} ORDER BY id"
         ))?;
         let rows = statement.query_map(values, |row| {
             Ok(TurnUsage {
@@ -5774,6 +5839,7 @@ impl Store {
                 effort: row.get(18)?,
                 purpose: row.get(19)?,
                 review: row.get(20)?,
+                filled: filled(row, 21)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -11693,6 +11759,13 @@ mod tests {
             effort: Some("xhigh".into()),
             purpose: Some("review".into()),
             review: Some("p1".into()),
+            filled: Some(Filled {
+                instructions: 1,
+                files: 2,
+                tools: 3,
+                replies: 4,
+                compaction: 5,
+            }),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -11760,6 +11833,7 @@ mod tests {
             effort: Some(String::new()),
             purpose: Some(purpose.into()),
             review: None,
+            filled: None,
         };
         store
             .record_turn_usage(&[
