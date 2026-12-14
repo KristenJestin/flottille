@@ -946,7 +946,7 @@ that long, in place of the project's `run_time_limit` (30 minutes unless the fil
 
 | Key | |
 |---|---|
-| `label = "<text>"` | What the creation's dialog calls it, and what a creation names it by; no other step's. Left out, the step is named by its kind and its target: `copy .env`, `link node_modules`, `root entries`, `run pnpm install`, `task db-own`. |
+| `label = "<text>"` | What the creation's dialog calls it, and what a creation names it by; no other step's name. Left out, the step is named by its kind and its target, and its repository when it names one: `copy .env`, `link node_modules`, `root entries`, `run pnpm install in api`, `task db-own`; a second step of the same name is numbered (`run make (2)`), so that each name chooses one step. |
 | `checked = true \| false` | Its box when the dialog opens, and whether it runs when a creation names no steps; `true` when left out. |
 
 ```toml

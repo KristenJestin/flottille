@@ -2470,8 +2470,9 @@ where they stand: a step keeps the comments above it, and moves with them. Each 
 `{"project", "steps": [...]}`, the whole setup after it. `not-found` for a project or a number it
 does not have, `refused` for a step the file would refuse, `invalid-config` when the file's setup
 is not `[[setup]]` tables. A setup step may hold `label` and `checked` (`docs/projects.md`, "The
-setup"); a label is one no other step has. Each listed step says `checked` and its `name`, its
-label or, without one, its kind and target (`copy .env`), what a creation names it by.
+setup"); a label is no other step's name. Each listed step says `checked` and its `name`, its
+label or, without one, its kind, target and repository (`copy .env`, `run make in api`, a second
+alike numbered), what a creation names it by.
 
 Each method but `setup.list` takes `"teardown": true` to change the teardown instead, the
 `[[teardown]]` steps run when a workspace is removed (`docs/projects.md`, "The teardown"): a step

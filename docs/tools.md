@@ -1387,8 +1387,10 @@ are listed for the judge and the card, and the call stays to judge. The request 
 steps (`Its setup then runs, without the gate, the steps checked:`, then one line per step of the
 setup, `Setup step, checked: “copy .env.example”: copy .env.example in the workspace folder`),
 and the judge reads the steps chosen in a block of their own, as data (`1. copy .env.example in
-the workspace folder`). A step left out runs nothing and is not judged; the user's answer, which
-may check it, is the user's own word. `agent_launch` with
+the workspace folder`). A step left out runs nothing and is not judged. A step the user's answer
+checks is judged when the answer is carried out: a line refused outright still refuses the
+creation, nothing made, and only what it would ask the user, who just checked it, is not asked
+again. `agent_launch` with
 `new_workspace` makes its workspace the same way, so it is judged the same, with the same
 reasons.
 
