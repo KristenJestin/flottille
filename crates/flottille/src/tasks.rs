@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use flottille_core::params::{ParamKind, TaskParam};
-use flottille_core::project::{Down, Project, Ready, Task, TaskUrl};
+use flottille_core::project::{Down, Project, Ready, Task, TaskUrl, Then};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
@@ -74,6 +74,9 @@ struct Add {
     needs: Vec<String>,
     #[serde(default)]
     params: Vec<TaskParam>,
+    /// What a run of it does once it exits with 0; `null` or `""`: nothing.
+    #[serde(default, deserialize_with = "present_or_empty")]
+    then: Option<Option<Box<Then>>>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +105,9 @@ struct Edit {
     needs: Option<Vec<String>>,
     /// Its parameters, all of them; left out: unchanged.
     params: Option<Vec<TaskParam>>,
+    /// Left out: unchanged; `null` or `""`: removed.
+    #[serde(default, deserialize_with = "present_or_empty")]
+    then: Option<Option<Box<Then>>>,
 }
 
 /// A field given, `null` and `""` being none.
@@ -163,6 +169,9 @@ impl Edit {
         if let Some(params) = &self.params {
             edited.params = params.clone().into();
         }
+        if let Some(then) = &self.then {
+            edited.then = then.clone().filter(|then| !then.restart.is_empty());
+        }
         edited
     }
 }
@@ -195,6 +204,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                 read_only: asked.read_only,
                 ask_before_running: asked.ask_before_running,
                 added_by: None,
+                then: asked.then.flatten().filter(|then| !then.restart.is_empty()),
                 down: asked.down.flatten(),
                 needs: asked.needs.into(),
                 params: asked.params.into(),
@@ -266,6 +276,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                         at + 1
                     )));
                 }
+                if let Some((other, _)) = restarting(project, &name) {
+                    return Err(Failure::refused(format!(
+                        "the task {other} restarts {name}: change it first"
+                    )));
+                }
                 let tasks = document
                     .get_mut("tasks")
                     .and_then(toml_edit::Item::as_table_like_mut)
@@ -301,6 +316,14 @@ pub async fn run(daemon: &Arc<Daemon>, params: Value) -> Answer {
     .await
     .map_err(|why| Failure::refused(why.strip_prefix("refused: ").unwrap_or(&why)))?;
     Ok(json!({"project": project.name, "name": asked.name, "run": run}))
+}
+
+/// The first task that restarts the task `name` (`then.restart`).
+pub(crate) fn restarting<'a>(project: &'a Project, name: &str) -> Option<(&'a String, &'a Task)> {
+    project
+        .tasks
+        .iter()
+        .find(|(_, task)| task.restarts().iter().any(|named| named == name))
 }
 
 fn find<'a>(project: &'a Project, name: &str) -> Result<&'a Task, Failure> {
@@ -422,6 +445,20 @@ fn write(
         let params: toml_edit::Array = task.params.iter().map(param_table).collect();
         entry.insert("params", toml_edit::value(params));
     }
+    // `then = { restart = ["api:dev"] }`, as the user writes it.
+    match task.then.as_deref() {
+        Some(then) => {
+            let mut table = toml_edit::InlineTable::new();
+            table.insert(
+                "restart",
+                then.restart.iter().collect::<toml_edit::Array>().into(),
+            );
+            entry.insert("then", toml_edit::value(table));
+        }
+        None => {
+            entry.remove("then");
+        }
+    }
     Ok(())
 }
 
@@ -476,5 +513,6 @@ pub fn to_json(name: &str, task: &Task) -> Value {
         "url": task.url,
         "needs": task.needs,
         "params": task.params,
+        "then": task.then,
     })
 }

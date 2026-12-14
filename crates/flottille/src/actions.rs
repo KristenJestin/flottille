@@ -13,8 +13,8 @@ use flottille_core::commands::{self, Command};
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
 use flottille_core::params::TaskParam;
 use flottille_core::project::{
-    Down, OnFailure, Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, TeardownStep,
-    check_skill, check_task,
+    Down, OnFailure, Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, TeardownStep, Then,
+    check_restarts, check_skill, check_task,
 };
 use flottille_core::protocol;
 use flottille_core::workspace::{Action, State, Step, StepState, Workspace};
@@ -77,6 +77,9 @@ struct TasksCall {
     needs: Option<Vec<String>>,
     /// Its parameters, all of them; left out: unchanged.
     params: Option<Vec<TaskParam>>,
+    /// Left out: unchanged; `null`: removed.
+    #[serde(default, deserialize_with = "present")]
+    then: Option<Option<Box<Then>>>,
 }
 
 #[derive(Deserialize)]
@@ -273,6 +276,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                     read_only: false,
                     ask_before_running: false,
                     added_by: None,
+                    then: None,
                     params: Box::default(),
                     down: None,
                     needs: Box::default(),
@@ -305,6 +309,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                         read_only: false,
                         ask_before_running: false,
                         added_by: None,
+                        then: None,
                         params: Box::default(),
                         down: None,
                         needs: Box::default(),
@@ -1038,6 +1043,12 @@ fn task_said(task: &Task) -> String {
     if !task.needs.is_empty() {
         notes.push(format!("needs the services {}", task.needs.join(", ")));
     }
+    if !task.restarts().is_empty() {
+        notes.push(format!(
+            "once it exits with 0, restarts {} where it ran",
+            task.restarts().join(", ")
+        ));
+    }
     let said = match notes.is_empty() {
         true => format!("`{}`", task.line),
         false => format!("`{}` ({})", task.line, notes.join(", ")),
@@ -1068,6 +1079,13 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
         for line in std::iter::once(task.line.as_str()).chain(task.other_lines()) {
             flottille_core::command::split_line(line).map_err(Outcome::Refused)?;
         }
+        // What it restarts, and what restarts it, as the file will hold them.
+        let mut tasks = project.tasks.clone();
+        tasks.insert(name.to_owned(), task.clone());
+        for (other, entry) in &tasks {
+            check_restarts(entry, &tasks)
+                .map_err(|error| Outcome::Refused(format!("refused: tasks.{other}{error}")))?;
+        }
         Ok::<(), Outcome>(())
     };
     if action == "add" {
@@ -1093,6 +1111,7 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                then: None,
                 params: Box::default(),
                 down: None,
                 needs: Box::default(),
@@ -1125,6 +1144,11 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                     at + 1
                 )));
             }
+            if let Some((other, _)) = crate::tasks::restarting(project, name) {
+                return Err(Outcome::Refused(format!(
+                    "refused: the task {other} restarts {name}: change it first"
+                )));
+            }
             Ok(vec![format!("Remove the task {name}: {}", task_said(task))])
         }
         _ => {
@@ -1133,7 +1157,7 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
             if changed == *task {
                 return Err(Outcome::Refused(format!(
                     "refused: this edit changes nothing of the task {name}: give line, \
-                     repository, a flag, ready or url"
+                     repository, a flag, ready, url or then"
                 )));
             }
             // What it was is part of what the user allows: edited meanwhile, nothing is done.
@@ -1182,6 +1206,9 @@ fn edited(task: &Task, call: &TasksCall) -> Task {
     }
     if let Some(params) = &call.params {
         task.params = params.clone().into();
+    }
+    if let Some(then) = &call.then {
+        task.then = then.clone().filter(|then| !then.restart.is_empty());
     }
     task
 }
@@ -1890,6 +1917,9 @@ async fn performed(
                     }
                     if let Some(given) = &call.params {
                         params["params"] = json!(given);
+                    }
+                    if let Some(then) = &call.then {
+                        params["then"] = json!(then);
                     }
                     answer(&format!("task.{action}"), params)?;
                     let written = projects::load_project(daemon, &name)
