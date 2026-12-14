@@ -26,16 +26,29 @@ serve = true
 restart_after_stop = true
 ready = { line = "listening" }
 params = [{ name = "mode", kind = "choice", values = ["fast", "slow"], flag = "--mode", optional = true }]
+
+[tasks.once]
+line = "tools/once"
+restart_after_stop = true
 "#;
 
 /// A project `app`, one repository holding the fake server, with the tasks of `TASKS`.
 fn project(user: &User) -> PathBuf {
     let folder = user.path("work/app");
     user.git_init(&folder);
-    let path = folder.join("tools/api");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "#!/bin/sh\necho \"listening $*\"\nexec sleep 300\n").unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (name, script) in [
+        (
+            "tools/api",
+            "#!/bin/sh\necho \"listening $*\"\nexec sleep 300\n",
+        ),
+        ("tools/once", "#!/bin/sh\necho done\n"),
+    ] {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
     user.git(&folder, &["add", "."]);
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     let remote = user.path("remotes/app.git");
@@ -334,6 +347,10 @@ fn a_daemon_that_crashed_does_the_same_for_the_runs_its_cleanup_interrupts() {
 
     let told_plain = prompted(&user, &[&format!("run {plain}:")]);
     assert!(
+        told_plain.contains("api:dev was stopped when Flottille stopped unexpectedly, at "),
+        "{told_plain}"
+    );
+    assert!(
         told_plain.contains(r#"Start it again: run {"task": "api:dev"}"#),
         "{told_plain}"
     );
@@ -375,6 +392,13 @@ fn the_delivery_says_the_update_that_stopped_it() {
 fn restart_after_stop_is_written_by_the_task_methods_and_held_when_an_agent_sets_it() {
     let user = User::with_fake_agent();
     project(&user);
+    let keys = |user: &User| {
+        std::fs::read_to_string(user.project_file("app"))
+            .unwrap()
+            .matches("restart_after_stop")
+            .count()
+    };
+    let before = keys(&user);
 
     let added = user
         .call(
@@ -384,8 +408,7 @@ fn restart_after_stop_is_written_by_the_task_methods_and_held_when_an_agent_sets
         )
         .unwrap();
     assert_eq!(added["restart_after_stop"], true, "{added}");
-    let file = std::fs::read_to_string(user.project_file("app")).unwrap();
-    assert!(file.contains("restart_after_stop = true"), "{file}");
+    assert_eq!(keys(&user), before + 1, "written");
     let edited = user
         .call(
             "task.edit",
@@ -393,8 +416,7 @@ fn restart_after_stop_is_written_by_the_task_methods_and_held_when_an_agent_sets
         )
         .unwrap();
     assert_eq!(edited["restart_after_stop"], false, "{edited}");
-    let file = std::fs::read_to_string(user.project_file("app")).unwrap();
-    assert_eq!(file.matches("restart_after_stop").count(), 1, "{file}");
+    assert_eq!(keys(&user), before, "a false key is not written");
 
     let (_, mcp) = session(&user);
     let before = std::fs::read_to_string(user.project_file("app")).unwrap();
@@ -413,4 +435,192 @@ fn restart_after_stop_is_written_by_the_task_methods_and_held_when_an_agent_sets
         before,
         "nothing written before the user allows it"
     );
+}
+
+/// The folder of the workspace `w`.
+fn workspace_folder(user: &User) -> PathBuf {
+    PathBuf::from(
+        user.call("workspace.show", json!({"project": "app", "name": "w"}))
+            .unwrap()["folder"]
+            .as_str()
+            .unwrap(),
+    )
+}
+
+/// What the daemons wrote to their log.
+fn daemon_log(user: &User) -> String {
+    std::fs::read_to_string(user.path("state/flottille/daemon.log")).unwrap_or_default()
+}
+
+/// The body of the first `command-ended` delivery to `agent` holding `part`, as the store keeps
+/// it.
+fn delivered(user: &User, agent: &str, part: &str) -> Option<String> {
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    let mut statement = db
+        .prepare("SELECT body FROM deliveries WHERE agent = ?1 AND kind = 'command-ended'")
+        .unwrap();
+    let bodies: Vec<String> = statement
+        .query_map([agent], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    bodies.into_iter().find(|body| body.contains(part))
+}
+
+/// Ends the agent in the store, as if it had ended while no daemon ran.
+fn end_agent(user: &User, agent: &str) {
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.execute(
+        "UPDATE agents SET state = 'ended', ended_at = updated_at WHERE id = ?1",
+        [agent],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_run_whose_place_is_gone_is_told_and_not_started() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (agent, mcp) = session(&user);
+    let run = run_id(&done(mcp.call("run", json!({"task": "web:dev"}))));
+    let folder = workspace_folder(&user);
+
+    stop_daemon(&user);
+    std::fs::remove_dir_all(&folder).unwrap();
+    user.status();
+
+    // Its agent works in that folder too, and cannot take a turn there: what it is handed waits.
+    let mut delivery = String::new();
+    eventually("the delivery to its agent", || {
+        delivery = delivered(&user, &agent, &format!("run {run}:")).unwrap_or_default();
+        !delivery.is_empty()
+    });
+    assert!(
+        delivery.contains("It could not start again: its folder"),
+        "{delivery}"
+    );
+    assert!(delivery.contains("is gone"), "{delivery}");
+    assert!(going(&user, "web:dev").is_empty());
+}
+
+#[test]
+fn a_task_changed_so_its_values_no_longer_fit_is_told_why_and_not_started() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (_, mcp) = session(&user);
+    let run = run_id(&done(mcp.call(
+        "run",
+        json!({"task": "web:dev", "params": {"mode": "slow"}}),
+    )));
+
+    stop_daemon(&user);
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let (before, web) = text.split_once("[tasks.\"web:dev\"]").unwrap();
+    let web = web.replace("\"slow\"", "\"quick\"");
+    std::fs::write(&file, format!("{before}[tasks.\"web:dev\"]{web}")).unwrap();
+    user.status();
+
+    let delivery = prompted(
+        &user,
+        &["[flottille:command-ended]", &format!("run {run}:")],
+    );
+    assert!(
+        delivery.contains("It could not start again: "),
+        "{delivery}"
+    );
+    assert!(delivery.contains("mode"), "{delivery}");
+    assert!(going(&user, "web:dev").is_empty());
+}
+
+#[test]
+fn a_run_that_ended_before_the_stop_is_neither_told_nor_started() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (_, mcp) = session(&user);
+    let answer = done(mcp.call("run", json!({"task": "once"})));
+    assert!(answer.contains("exited with code 0"), "{answer}");
+    let run = run_id(&answer);
+
+    stop_daemon(&user);
+    user.status();
+
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(told(&user, "was stopped when Flottille stopped"), 0);
+    assert!(
+        !prompts(&user)
+            .iter()
+            .any(|p| p.contains(&format!("run {run}:")))
+    );
+    let ran: Vec<Value> = runs(&user)
+        .into_iter()
+        .filter(|r| r["name"] == "once")
+        .collect();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran[0]["state"], "exited");
+}
+
+#[test]
+fn a_run_of_an_ended_agent_starts_again_in_its_own_place_as_the_user_s() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (agent, mcp) = session(&user);
+    let first = run_id(&done(mcp.call("run", json!({"task": "web:dev"}))));
+    let folder = run_of(&user, &first)["folder"].clone();
+
+    stop_daemon(&user);
+    end_agent(&user, &agent);
+    user.status();
+
+    eventually("web:dev started again", || {
+        !going(&user, "web:dev").is_empty()
+    });
+    let again = &going(&user, "web:dev")[0];
+    assert_ne!(again["run"], first.as_str());
+    assert_eq!(again["agent"], Value::Null, "the user's now: {again}");
+    assert_eq!(again["workspace"], "w", "{again}");
+    assert_eq!(again["folder"], folder, "{again}");
+}
+
+#[test]
+fn an_ended_agent_s_run_whose_place_is_gone_is_left_and_logged() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (agent, mcp) = session(&user);
+    let run = run_id(&done(mcp.call("run", json!({"task": "web:dev"}))));
+    let folder = workspace_folder(&user);
+
+    stop_daemon(&user);
+    end_agent(&user, &agent);
+    std::fs::remove_dir_all(&folder).unwrap();
+    user.status();
+
+    eventually("the log says why", || {
+        daemon_log(&user).contains(&format!("run {run} was not started again: its folder"))
+    });
+    // Never in the project's main folder instead.
+    assert!(going(&user, "web:dev").is_empty(), "{:?}", runs(&user));
+}
+
+#[test]
+fn a_service_s_run_is_left_to_its_service() {
+    let user = User::with_fake_agent();
+    let folder = project(&user);
+    std::fs::write(
+        user.path("config/flottille/services.toml"),
+        format!(
+            "[services.db]\nfolder = \"{}\"\nline = \"{}\"\n",
+            folder.display(),
+            folder.join("tools/api").display()
+        ),
+    )
+    .unwrap();
+    user.call("service.start", json!({"name": "db"})).unwrap();
+
+    stop_daemon(&user);
+    user.status();
+
+    std::thread::sleep(Duration::from_millis(1500));
+    let log = daemon_log(&user);
+    assert!(!log.contains("was not started again"), "{log}");
 }

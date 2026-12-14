@@ -799,9 +799,12 @@ it first ran). The agent whose run it was is told at once, `command-ended`, urge
 api:dev was stopped when Flottille stopped (updated to 0.5.0), at 14:02. It was started again as
 run <new id>…`. A run of a task without the key is not started again, and its agent is told how to
 start it: `… (stopped), at 14:02. Start it again: run {"task": "api:dev", "params": {"mode":
-"slow"}}`. A run that cannot start (its place gone, its task removed or changed so that its values
-no longer fit) is told the same way, with why. An agent that ended or failed is told nothing, and a
-run of the user's tells nobody. An agent's `tasks` write that sets it is the user's word, held for
+"slow"}}`. After a crash it says `was stopped when Flottille stopped unexpectedly`. A run that
+cannot start (its place gone, its task removed or changed so that its values no longer fit) is told
+the same way, with why. An agent that ended or failed is told nothing: its run of such a task starts
+again in its own place as the user's, and is left, the daemon's log saying why, when that place is
+gone, never started in the project's folder instead. A run of the user's tells nobody, and a
+service's run is its service's business ("Services"). An agent's `tasks` write that sets it is the user's word, held for
 the user (a run started again is never judged again). The Tasks tab's form switches it: "Start
 again after Flottille restarts".
 

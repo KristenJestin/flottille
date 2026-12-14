@@ -837,7 +837,8 @@ pending requests.
   marker (a tmux window's children, say) are then taken for the run's. A daemon that stops
   stops its runs, interrupted. At its next start, once, each run a stop or this cleanup
   interrupted is told to the agent that started it (not one that ended or failed), a
-  `command-ended` delivery, urgent, with why and when it stopped and how to start it again, and a
+  `command-ended` delivery, urgent, with why (an update, a stop, or unexpectedly after a crash)
+  and when it stopped and how to start it again, and a
   run of a task that asks (`restart_after_stop`) is started again first, for the same owner, as
   `run.restart` does, the delivery naming the new run (`docs/projects.md`, "Tasks"). A run of the
   user's tells nobody. When a run's own process ends, what it left in its group is killed with it. The

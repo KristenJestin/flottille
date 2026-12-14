@@ -2440,10 +2440,15 @@ async fn restart(
         .map(|agent| crate::mcp::grant_of(daemon, agent))
     {
         Some(Ok(grant)) => grant.place,
-        Some(Err(why)) if alive.is_some() => return Err(why),
+        // Nobody asked for it at the daemon's start: an ended agent's place that is gone never
+        // becomes the project's main folder.
+        Some(Err(why)) if alive.is_some() || matches!(asked, Again::Start) => return Err(why),
         // A task the user ran from a session's rail runs again in its workspace.
         _ => user_place(daemon, &project, old.workspace.as_deref())?,
     };
+    if matches!(asked, Again::Start) && !old.folder.is_dir() {
+        return Err(format!("its folder {} is gone", old.folder.display()));
+    }
     let notice = old.agent.as_ref().filter(|_| alive.is_none()).map(|agent| {
         format!("agent {agent} has ended: the command now runs as yours, with no agent to tell")
     });
@@ -3904,8 +3909,11 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
         }
     };
     let why = match updated {
-        true => format!("updated to {}", crate::update::VERSION),
-        false => "stopped".to_owned(),
+        true => format!(
+            "when Flottille stopped (updated to {})",
+            crate::update::VERSION
+        ),
+        false => "when Flottille stopped (stopped)".to_owned(),
     };
     for run in runs {
         // Dealt with before anything starts: a daemon that dies meanwhile never starts it twice.
@@ -3916,6 +3924,10 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
         });
         if let Err(error) = cleared {
             eprintln!("flottille daemon: run {}: {error}", run.id);
+            continue;
+        }
+        // A service's run is of no project: its service says what it does after a stop.
+        if run.project.is_empty() {
             continue;
         }
         let again = match &run.name {
@@ -3959,8 +3971,17 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
             Some(Err(why)) => format!("It could not start again: {why}. Nothing runs it now."),
             None => format!("Start it again: run {}.", run_again(&daemon, &run)),
         };
+        // A daemon that stopped says who stopped its runs; the cleanup after a crash does not.
+        let stopped_by = daemon
+            .read(|store| store.run_stopped_by(&run.id))
+            .ok()
+            .flatten();
+        let when = match stopped_by.as_deref() {
+            Some("daemon") => why.as_str(),
+            _ => "when Flottille stopped unexpectedly",
+        };
         let body = format!(
-            "run {}: {what} was stopped when Flottille stopped ({why}), at {}. {then}",
+            "run {}: {what} was stopped {when}, at {}. {then}",
             run.id,
             time_said(run.ended_at.unwrap_or(run.started_at)),
         );
