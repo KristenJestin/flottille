@@ -1039,6 +1039,20 @@ fn a_part_that_wrote_and_read_nothing_is_too_short_to_cache_only_where_writes_ar
 /// refused with `answer` as its agent was told it: the daemon's `agent.tool_served`, then the
 /// agent's own report of the call with that answer (`docs/events.md`, `agent.tool_call`).
 fn refused(user: &User, id: &str, parent: Option<&str>, tool: &str, key: &str, answer: &str) {
+    served_call(user, id, parent, tool, Some(key), "refused");
+    report(user, id, key, answer);
+}
+
+/// The daemon's `agent.tool_served` of a call of `tool` by the agent `id`, an hour ago, keyed by
+/// `key` when its agent gave one (Claude does), that ended `outcome`.
+fn served_call(
+    user: &User,
+    id: &str,
+    parent: Option<&str>,
+    tool: &str,
+    key: Option<&str>,
+    outcome: &str,
+) {
     user.call("daemon.status", json!({})).unwrap();
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(10)).unwrap();
@@ -1051,31 +1065,41 @@ fn refused(user: &User, id: &str, parent: Option<&str>, tool: &str, key: &str, a
             rusqlite::params![id, at, parent],
         )
         .unwrap();
-    let events = [
-        (
-            "agent.tool_served",
-            json!({"agent": id, "tool": tool, "call_key": key, "outcome": "refused"}),
-        ),
-        (
-            "agent.tool_call",
-            json!({"agent": id, "id": key, "update": true, "status": "failed",
-                "content": [{"type": "content", "content": {"type": "text", "text": answer}}]}),
-        ),
-    ];
-    for (name, data) in events {
-        store
-            .execute(
-                "INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)",
-                rusqlite::params![at, name, data.to_string()],
-            )
-            .unwrap();
-        store
-            .execute(
-                "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, ?2)",
-                rusqlite::params![id, name],
-            )
-            .unwrap();
-    }
+    agent_event(
+        &store,
+        id,
+        "agent.tool_served",
+        json!({"agent": id, "tool": tool, "call_key": key, "outcome": outcome}),
+    );
+}
+
+/// The agent `id`'s report of its call `key`, which says the `answer` it was told.
+fn report(user: &User, id: &str, key: &str, answer: &str) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    agent_event(
+        &store,
+        id,
+        "agent.tool_call",
+        json!({"agent": id, "id": key, "update": true, "status": "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": answer}}]}),
+    );
+}
+
+/// An event of the agent `id`, an hour ago, as the daemon appends one.
+fn agent_event(store: &rusqlite::Connection, id: &str, name: &str, data: Value) {
+    store
+        .execute(
+            "INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)",
+            rusqlite::params![now() - HOUR, name, data.to_string()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, ?2)",
+            rusqlite::params![id, name],
+        )
+        .unwrap();
 }
 
 /// The reasons of the period's only week.
@@ -1201,5 +1225,73 @@ fn the_reasons_hold_no_secret() {
     assert_eq!(
         reasons[0]["reason"], "refused: curl -H 'Authorization: token [masked]' is not allowed.",
         "{said}"
+    );
+}
+
+#[test]
+fn a_failed_call_is_listed_by_what_its_agent_was_told() {
+    let user = User::new();
+    served_call(&user, "s1", None, "run", Some("k0"), "failed");
+    report(
+        &user,
+        "s1",
+        "k0",
+        "the call failed: cargo exited with status 101. error[E0308]: mismatched types",
+    );
+
+    let reasons = reasons(&user);
+
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert_eq!(
+        reasons[0]["reason"],
+        "the call failed: cargo exited with status 101."
+    );
+    assert_eq!(reasons[0]["count"], 1);
+}
+
+#[test]
+fn a_call_whose_answer_was_not_reported_has_no_reason_recorded() {
+    let user = User::new();
+    // An agent that gives no call key (any but Claude), and one whose report never came.
+    served_call(&user, "s1", None, "run", None, "refused");
+    served_call(&user, "s1", None, "run", Some("k1"), "refused");
+
+    let reasons = reasons(&user);
+
+    assert_eq!(
+        reasons,
+        [json!({"tool": "run", "reason": null, "count": 2, "session": "s1", "agent": "s1"})]
+    );
+}
+
+#[test]
+fn a_report_of_another_call_or_past_the_next_fifty_is_not_the_reason() {
+    let user = User::new();
+    // `k0`'s report never came, another call's did.
+    served_call(&user, "s1", None, "run", Some("k0"), "refused");
+    report(&user, "s1", "other", "refused: not this one.");
+    // `k1`'s came after fifty reports of other calls: too late to be looked for.
+    served_call(&user, "s1", None, "run", Some("k1"), "refused");
+    for n in 0..50 {
+        report(&user, "s1", &format!("o{n}"), "done.");
+    }
+    report(&user, "s1", "k1", "refused: too late to be read.");
+    // `k2`'s is the fiftieth report after it: still read.
+    served_call(&user, "s1", None, "run", Some("k2"), "refused");
+    for n in 0..49 {
+        report(&user, "s1", &format!("p{n}"), "done.");
+    }
+    report(&user, "s1", "k2", "refused: read in time.");
+
+    let reasons = reasons(&user);
+
+    let said: Vec<(Value, u64)> = reasons
+        .iter()
+        .map(|reason| (reason["reason"].clone(), reason["count"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        [(Value::Null, 2), (json!("refused: read in time."), 1)],
+        "{reasons:?}"
     );
 }
