@@ -1,0 +1,932 @@
+//! The memory of the work (`docs/memory.md`): what Flottille records itself from the events of
+//! the core, with no agent and no token, the switches that turn it off globally or in a project,
+//! and the methods that read it (`memory.list`, `memory.show`, `memory.settings`, `memory.set`).
+//!
+//! The recorder follows the stored events from a cursor, as the notification centre does: one
+//! that lags or a daemon that stops misses nothing, and its first start fills the last 30 days in
+//! from what the store already holds.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use flottille_core::agent::Agent;
+use flottille_core::memory::{BODY_MAX, Filter, Recorded, Source, cut, title_of};
+use flottille_core::paths::Paths;
+use flottille_core::protocol::Event;
+use flottille_core::store::{Store, now_ms};
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, watch};
+
+use crate::daemon::Daemon;
+use crate::projects::Failure;
+
+/// How far back the first start fills the memory in.
+const FILLED_DAYS: u64 = 30;
+const DAY: u64 = 24 * 3_600_000;
+/// What a report gives of itself to its session's entry.
+const REPORT_CHARS: usize = 600;
+
+/// The events the memory is made of, and the changes of its switches.
+const EVENTS: &[&str] = &[
+    "agent.created",
+    "agent.titled",
+    "agent.reported",
+    "agent.ended",
+    "agent.failed",
+    "item.opened",
+    "item.merged",
+    "item.closed",
+    "item.changed",
+    "approval.decided",
+    "agent.answered",
+    SETTINGS_CHANGED,
+];
+
+const SETTINGS_CHANGED: &str = "memory.settings_changed";
+
+/// Held while the recorder records and while a switch changes: a switch and the events around it
+/// are read in their order.
+static KEEPING: Mutex<()> = Mutex::new(());
+
+fn file(paths: &Paths) -> PathBuf {
+    paths.config.join("memory.toml")
+}
+
+/// What `memory.toml` says.
+struct Settings {
+    on: bool,
+}
+
+/// Whether the memory is on on this machine: `memory.toml`, on when there is none. A file that
+/// cannot be read leaves it on.
+pub fn is_on(paths: &Paths) -> bool {
+    settings(paths).map_or(true, |settings| settings.on)
+}
+
+fn settings(paths: &Paths) -> Result<Settings, String> {
+    let text = match std::fs::read_to_string(file(paths)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Settings { on: true });
+        }
+        Err(error) => return Err(format!("memory.toml: {error}")),
+    };
+    let document: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|error: toml_edit::TomlError| format!("memory.toml: {}", error.message()))?;
+    if let Some((key, _)) = document.iter().find(|(key, _)| *key != "on") {
+        return Err(format!("memory.toml: unknown key `{key}`"));
+    }
+    match document.get("on") {
+        None => Ok(Settings { on: true }),
+        Some(on) => on
+            .as_bool()
+            .map(|on| Settings { on })
+            .ok_or_else(|| "memory.toml: on: must be true or false".to_owned()),
+    }
+}
+
+/// Whether the memory is on in `project`, as its file says; `None` for a project there is none
+/// of.
+fn project_on(daemon: &Daemon, project: &str) -> Option<bool> {
+    crate::projects::load_project(daemon, project)
+        .ok()
+        .map(|project| project.memory.on)
+}
+
+/// Follows the events until the daemon stops, and records what the memory is made of.
+pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
+    let Some(mut live) = daemon.live() else {
+        return;
+    };
+    let kept = daemon.clone();
+    let _ = crate::timings::spawn_blocking(move || keep(&kept)).await;
+    loop {
+        let wakes = tokio::select! {
+            received = live.recv() => match received {
+                Ok(event) => EVENTS.contains(&event.name.as_str()),
+                // Events were missed: the store has them.
+                Err(broadcast::error::RecvError::Lagged(_)) => true,
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => return,
+        };
+        if wakes {
+            let kept = daemon.clone();
+            let _ = crate::timings::spawn_blocking(move || keep(&kept)).await;
+        }
+    }
+}
+
+/// The switches as they were at each event of a batch: those of now, taken back to the first
+/// change the batch holds of each.
+struct Switches {
+    global: bool,
+    projects: HashMap<String, bool>,
+}
+
+impl Switches {
+    fn at_start(daemon: &Daemon, events: &[Event]) -> Switches {
+        let mut switches = Switches {
+            global: is_on(&daemon.paths),
+            projects: HashMap::new(),
+        };
+        let mut global_seen = false;
+        for event in events.iter().filter(|event| event.name == SETTINGS_CHANGED) {
+            let Some(was) = event.data["was"].as_bool() else {
+                continue;
+            };
+            match event.data["project"].as_str() {
+                None if !global_seen => {
+                    switches.global = was;
+                    global_seen = true;
+                }
+                Some(project) if !switches.projects.contains_key(project) => {
+                    switches.projects.insert(project.to_owned(), was);
+                }
+                _ => {}
+            }
+        }
+        switches
+    }
+
+    fn follow(&mut self, event: &Event) {
+        let Some(on) = event.data["on"].as_bool() else {
+            return;
+        };
+        match event.data["project"].as_str() {
+            None => self.global = on,
+            Some(project) => {
+                self.projects.insert(project.to_owned(), on);
+            }
+        }
+    }
+
+    fn on_in(&mut self, daemon: &Daemon, project: &str) -> bool {
+        if !self.global {
+            return false;
+        }
+        if let Some(on) = self.projects.get(project) {
+            return *on;
+        }
+        // A project there is none of any more records nothing.
+        let on = project_on(daemon, project).unwrap_or(false);
+        self.projects.insert(project.to_owned(), on);
+        on
+    }
+}
+
+/// Records what the events since the last it saw are made of. At its first start, with no
+/// cursor, the last 30 days of the store, each entry marked as filled in. Called when an event
+/// that matters comes: one at a time.
+pub fn keep(daemon: &Arc<Daemon>) {
+    let _keeping = KEEPING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Ok((cursor, upto)) = daemon.read(|store| Ok((store.memory_cursor()?, store.last_seq()?)))
+    else {
+        return;
+    };
+    let (after, filling) = match cursor {
+        Some((seq, _)) => (seq, false),
+        None => (0, true),
+    };
+    let events = match filling {
+        true => {
+            let since = now_ms().saturating_sub(FILLED_DAYS * DAY);
+            daemon.read(|store| store.events_named_since(EVENTS, since))
+        }
+        false => daemon.read(|store| store.events_named(EVENTS, after)),
+    };
+    let Ok(events) = events else {
+        return;
+    };
+    let events: Vec<Event> = events.into_iter().filter(|e| e.seq <= upto).collect();
+    let mut switches = Switches::at_start(daemon, &events);
+    // An entry the store failed to write stops the recorder at its event: the next keep tries
+    // again.
+    let mut done = upto;
+    for event in &events {
+        if event.name == SETTINGS_CHANGED {
+            switches.follow(event);
+            continue;
+        }
+        let recorded = daemon.read(|store| Ok(recorded_of(daemon, store, event)));
+        let Ok(recorded) = recorded else {
+            done = event.seq - 1;
+            break;
+        };
+        for mut recorded in recorded {
+            if !switches.on_in(daemon, &recorded.project) {
+                continue;
+            }
+            recorded.filled = filling;
+            if let Err(error) = daemon
+                .write(|store| Ok(((), store.record_memory(&recorded)?.map(|(_, event)| event))))
+            {
+                eprintln!(
+                    "flottille daemon: the memory of event {}: {error}",
+                    event.seq
+                );
+                done = event.seq - 1;
+                break;
+            }
+        }
+        if done < upto {
+            break;
+        }
+    }
+    let _ = daemon.read(|store| store.set_memory_cursor(done.max(after), upto));
+}
+
+/// What `event` makes of the memory: nothing for most, one entry, or several (one ask answered
+/// by a message answers each question waiting).
+fn recorded_of(daemon: &Daemon, store: &Store, event: &Event) -> Vec<Recorded> {
+    let recorded = match event.name.as_str() {
+        "agent.created" | "agent.titled" | "agent.reported" | "agent.ended" | "agent.failed" => {
+            session(store, event).into_iter().collect()
+        }
+        "item.opened" | "item.merged" | "item.closed" | "item.changed" => {
+            item(store, event).into_iter().collect()
+        }
+        "approval.decided" => request(store, event).into_iter().collect(),
+        "agent.answered" => answers(store, event),
+        _ => Vec::new(),
+    };
+    let _ = daemon;
+    recorded
+}
+
+/// Masked of the daemon's secrets and every token shaped like one: every text is, before it is
+/// stored.
+fn masked(text: &str) -> String {
+    crate::forge::masked(text)
+}
+
+/// The session's own name: its title, or the first line of its first message.
+fn name_of(agent: &Agent) -> String {
+    let named = agent
+        .title
+        .clone()
+        .or_else(|| {
+            agent
+                .brief
+                .as_deref()
+                .and_then(|brief| brief.lines().find(|line| !line.trim().is_empty()))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| format!("Session {}", agent.id));
+    title_of(&masked(&named))
+}
+
+/// The labels of a session's lines.
+const SESSION_LINES: &[&str] = &["Started: ", "Reported: ", "Ended: ", "Failed: "];
+
+/// The day of `at`, in UTC.
+fn day(at: u64) -> String {
+    Timestamp::from_millisecond(at as i64)
+        .map(|at| at.strftime("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default()
+}
+
+/// A root session's entry, as the event leaves it: one entry per session, its lines replaced as
+/// it goes. A child records nothing: its parent read its report.
+fn session(store: &Store, event: &Event) -> Option<Recorded> {
+    let id = event.data["agent"].as_str()?;
+    let agent = store.agent(id).ok()??;
+    if agent.parent.is_some() || agent.depth > 0 {
+        return None;
+    }
+    let key = format!("session:{id}");
+    let known = store.recorded_memory(&agent.project, &key).ok()?;
+    let mut lines: Vec<(String, String)> = known
+        .as_ref()
+        .map(|entry| {
+            entry
+                .body
+                .lines()
+                .filter_map(|line| {
+                    SESSION_LINES
+                        .iter()
+                        .find(|label| line.starts_with(**label))
+                        .map(|label| ((*label).to_owned(), line[label.len()..].to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    fn set(lines: &mut Vec<(String, String)>, label: &str, text: String) {
+        match lines.iter_mut().find(|(known, _)| known == label) {
+            Some(line) => line.1 = text,
+            None => lines.push((label.to_owned(), text)),
+        }
+    }
+    let mut sources = vec![Source::new("session", id)];
+    match event.name.as_str() {
+        "agent.created" => {
+            let place = match &agent.workspace {
+                Some(workspace) => {
+                    let found = store.workspace(&agent.project, workspace).ok().flatten();
+                    if let Some(ticket) = found.as_ref().and_then(|w| w.ticket.clone()) {
+                        sources.push(Source::new("ticket", ticket));
+                    }
+                    match found {
+                        Some(found) => {
+                            format!("in workspace {workspace} (branch {})", found.branch)
+                        }
+                        None => format!("in workspace {workspace}"),
+                    }
+                }
+                None => "in the project folder".to_owned(),
+            };
+            set(
+                &mut lines,
+                "Started: ",
+                format!("{} {place}", day(event.at)),
+            );
+        }
+        "agent.reported" => {
+            let text = event.data["text"].as_str().unwrap_or_default();
+            let text = cut(&masked(text), REPORT_CHARS).replace('\n', " ");
+            set(&mut lines, "Reported: ", text);
+        }
+        "agent.ended" | "agent.failed" => {
+            let label = match event.name.as_str() {
+                "agent.ended" => "Ended: ",
+                _ => "Failed: ",
+            };
+            let reason = event.data["reason"].as_str().unwrap_or("no reason given");
+            set(&mut lines, label, masked(reason).replace('\n', " "));
+        }
+        _ => {}
+    }
+    if lines.is_empty() {
+        // A title given to a session whose start was not recorded: nothing to say yet.
+        set(&mut lines, "Started: ", day(agent.created_at));
+    }
+    if let Some(launcher) = &agent.launched_by {
+        sources.push(Source::new("session", launcher.clone()));
+    }
+    let has = |label: &str| lines.iter().any(|(known, _)| known == label);
+    let state = if has("Failed: ") {
+        "failed"
+    } else if has("Ended: ") {
+        "ended"
+    } else if has("Reported: ") {
+        "reported"
+    } else {
+        "started"
+    };
+    let body = lines
+        .iter()
+        .map(|(label, text)| format!("{label}{}", text.trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(Recorded {
+        project: agent.project.clone(),
+        kind: "session".into(),
+        key,
+        at: match event.name.as_str() {
+            "agent.titled" => known.map_or(event.at, |entry| entry.at),
+            _ => event.at,
+        },
+        title: format!("\"{}\" {state}", name_of(&agent)),
+        body: cut(&body, BODY_MAX),
+        outside: Vec::new(),
+        sources,
+        filled: false,
+    })
+}
+
+/// How a pull request or a ticket is named in its project: `#212` (`api#212` in a project of
+/// several repositories), or its Jira key.
+fn item_ref(source: &str, repository: &str, key: &str) -> String {
+    match (source, repository) {
+        ("jira", _) => key.to_owned(),
+        (_, "" | ".") => format!("#{key}"),
+        (_, repository) => format!("{repository}#{key}"),
+    }
+}
+
+/// When the forge says the item last changed, unless that is later than Flottille read it.
+fn item_at(item: Option<&flottille_core::item::Item>, read: u64) -> u64 {
+    item.and_then(|item| item.updated_at.as_deref())
+        .and_then(|at| at.parse::<Timestamp>().ok())
+        .map(|at| at.as_millisecond().max(0) as u64)
+        .filter(|at| *at <= read)
+        .unwrap_or(read)
+}
+
+/// A pull request opened, merged or closed unmerged; a ticket closed or reopened.
+fn item(store: &Store, event: &Event) -> Option<Recorded> {
+    let data = &event.data;
+    let (project, kind, source, repository, key) = (
+        data["project"].as_str()?,
+        data["kind"].as_str()?,
+        data["source"].as_str().unwrap_or_default(),
+        data["repository"].as_str().unwrap_or_default(),
+        data["key"].as_str()?,
+    );
+    let named = item_ref(source, repository, key);
+    let title = title_of(&masked(data["title"].as_str().unwrap_or_default()));
+    let found = store.item(project, kind, repository, key).ok().flatten();
+    let reopened = event.name == "item.changed"
+        && data["changes"]["state"]["from"] == "closed"
+        && data["changes"]["state"]["to"] == "open";
+    let what = match (kind, event.name.as_str()) {
+        ("pull", "item.opened") => "Opened",
+        ("pull", "item.merged") => "Merged",
+        ("pull", "item.closed") => "Closed",
+        ("ticket", "item.closed") => "Closed",
+        ("ticket", "item.changed") if reopened => "Reopened",
+        _ => return None,
+    };
+    let details = found.as_ref().map(|item| &item.details);
+    let detail = |name: &str| {
+        details
+            .and_then(|details| details[name].as_str())
+            .map(str::to_owned)
+    };
+    let mut sources = vec![Source::new(kind, named.clone())];
+    let mut body = Vec::new();
+    let mut title = format!("{what} {named} \"{title}\"");
+    if kind == "pull" {
+        let base = detail("base");
+        let head = detail("head");
+        match (what, &base) {
+            ("Merged", Some(base)) => title.push_str(&format!(" into {base}")),
+            ("Closed", _) => title.push_str(" unmerged"),
+            _ => {}
+        }
+        if let Some(base) = &base {
+            body.push(format!("Base: {base}"));
+        }
+        if let Some(head) = &head {
+            body.push(format!("Branch: {head}"));
+            for session in sessions_of_branch(store, project, head) {
+                sources.push(Source::new("session", session));
+            }
+        }
+        if let Some(commit) = detail("head_commit") {
+            body.push(format!("Head commit: {commit}"));
+        }
+    }
+    if let Some(url) = found.as_ref().and_then(|item| item.url.clone()) {
+        body.push(format!("Link: {url}"));
+    }
+    Some(Recorded {
+        project: project.to_owned(),
+        kind: kind.to_owned(),
+        key: format!("{kind}:{source}:{repository}:{key}"),
+        at: match what {
+            "Opened" | "Reopened" => event.at,
+            _ => item_at(found.as_ref(), event.at),
+        },
+        title: title_of(&title),
+        body: cut(&masked(&body.join("\n")), BODY_MAX),
+        outside: vec!["title".into()],
+        sources,
+        filled: false,
+    })
+}
+
+/// The root sessions that work, or worked, in the workspace of `project` on `branch`.
+fn sessions_of_branch(store: &Store, project: &str, branch: &str) -> Vec<String> {
+    let Ok(branches) = store.workspace_branches(Some(project)) else {
+        return Vec::new();
+    };
+    let mut sessions = Vec::new();
+    for ((_, workspace), (on, _)) in branches {
+        if on == branch {
+            sessions.extend(
+                store
+                    .roots_in_workspace(project, &workspace)
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    sessions.sort();
+    sessions
+}
+
+/// What the user denied, or allowed against the strong warning.
+fn request(store: &Store, event: &Event) -> Option<Recorded> {
+    if event.data["by"] != "user" {
+        return None;
+    }
+    let number = event.data["number"].as_u64()?;
+    let request = store.request(number).ok()??;
+    let what = match (event.data["decision"].as_str()?, request.base) {
+        ("deny", _) => "Denied",
+        ("once", true) => "Allowed against the strong warning",
+        _ => return None,
+    };
+    let agent = store.agent(&request.agent).ok()??;
+    let asked = match request.says.first() {
+        Some(says) => says.clone(),
+        None => {
+            let arguments: Vec<String> = request
+                .shown
+                .as_object()
+                .map(|shown| {
+                    shown
+                        .values()
+                        .filter_map(|value| value.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            format!("{} {}", request.tool, arguments.join(" "))
+        }
+    };
+    let mut body: Vec<String> = request
+        .reasons
+        .iter()
+        .map(|reason| format!("Held: {reason}"))
+        .collect();
+    body.push(format!("Request #{number}, asked by {}", agent.id));
+    let mut sources = vec![
+        Source::new("request", number.to_string()),
+        Source::new("session", agent.id.clone()),
+    ];
+    if let Some(root) = root_of(store, &agent)
+        && root != agent.id
+    {
+        sources.push(Source::new("session", root));
+    }
+    Some(Recorded {
+        project: agent.project.clone(),
+        kind: "request".into(),
+        key: format!("request:{number}"),
+        at: event.at,
+        title: title_of(&masked(&format!("{what}: {}", asked.trim()))),
+        body: cut(&masked(&body.join("\n")), BODY_MAX),
+        outside: Vec::new(),
+        sources,
+        filled: false,
+    })
+}
+
+/// The root of the tree `agent` is of.
+fn root_of(store: &Store, agent: &Agent) -> Option<String> {
+    let mut at = agent.clone();
+    for _ in 0..64 {
+        match &at.parent {
+            None => return Some(at.id),
+            Some(parent) => at = store.agent(parent).ok()??,
+        }
+    }
+    None
+}
+
+/// The questions of an `agent.asked` event, each with its options' labels.
+fn questions_of(asked: &Value) -> Vec<String> {
+    match asked["questions"].as_array() {
+        Some(questions) => questions
+            .iter()
+            .filter_map(|question| question["question"].as_str().map(str::to_owned))
+            .collect(),
+        None => asked["question"]
+            .as_str()
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// The user's answer of one question: the options chosen, then their words.
+fn answer_text(answer: &Value) -> String {
+    let mut parts: Vec<String> = answer["choices"]
+        .as_array()
+        .map(|choices| {
+            choices
+                .iter()
+                .filter_map(|choice| choice.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(text) = answer["text"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+    {
+        parts.push(text.trim().to_owned());
+    }
+    parts.join("; ")
+}
+
+fn answer_entry(agent: &Agent, asked: &Event, answers: &[String], at: u64) -> Recorded {
+    let questions = questions_of(&asked.data);
+    let title = questions
+        .first()
+        .and_then(|question| question.lines().next())
+        .unwrap_or("A question");
+    let body: Vec<String> = questions
+        .iter()
+        .enumerate()
+        .map(|(n, question)| {
+            let answer = answers.get(n).or(answers.last()).map_or("", String::as_str);
+            format!("{} → \"{}\"", question.trim(), answer.trim())
+        })
+        .collect();
+    Recorded {
+        project: agent.project.clone(),
+        kind: "answer".into(),
+        key: format!("answer:{}", asked.seq),
+        at,
+        title: title_of(&masked(title)),
+        body: cut(&masked(&body.join("\n")), BODY_MAX),
+        outside: Vec::new(),
+        sources: vec![Source::new("session", agent.id.clone())],
+        filled: false,
+    }
+}
+
+/// The user's answers to an `ask`: those given from its card, or, when a message of the user's
+/// answered the questions waiting, that message for each.
+fn answers(store: &Store, event: &Event) -> Vec<Recorded> {
+    let data = &event.data;
+    if data.get("why").is_some_and(|why| !why.is_null()) {
+        return Vec::new();
+    }
+    let Some(id) = data["agent"].as_str() else {
+        return Vec::new();
+    };
+    let Ok(Some(agent)) = store.agent(id) else {
+        return Vec::new();
+    };
+    if let Some(asked) = data["asked"].as_u64() {
+        let Ok(Some(asked)) = store.event_numbered(asked) else {
+            return Vec::new();
+        };
+        let answers: Vec<String> = data["answers"]
+            .as_array()
+            .map(|answers| answers.iter().map(answer_text).collect())
+            .unwrap_or_default();
+        return vec![answer_entry(&agent, &asked, &answers, event.at)];
+    }
+    // A message answered what was asked since the last answer: the user's last message given
+    // before this event that is not an answer from a card.
+    let Ok(answered) = store.last_agent_events(id, "agent.answered", 16) else {
+        return Vec::new();
+    };
+    let since = answered
+        .iter()
+        .find(|earlier| earlier.seq < event.seq && earlier.data["asked"].is_null())
+        .map_or(0, |earlier| earlier.seq);
+    let Ok(asks) = store.last_agent_events(id, "agent.asked", 16) else {
+        return Vec::new();
+    };
+    let message = store
+        .last_deliveries_of(id, "user", 16)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|delivery| {
+            delivery.created_at <= event.at
+                && flottille_core::question::answered_ask(&delivery.id).is_none()
+        });
+    let Some(message) = message else {
+        return Vec::new();
+    };
+    asks.iter()
+        .rev()
+        .filter(|ask| ask.seq > since && ask.seq < event.seq && ask.data["to"] == "user")
+        .filter(|ask| {
+            store
+                .recorded_memory(&agent.project, &format!("answer:{}", ask.seq))
+                .is_ok_and(|known| known.is_none())
+        })
+        .map(|ask| answer_entry(&agent, ask, &[message.body.trim().to_owned()], event.at))
+        .collect()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct List {
+    project: Option<String>,
+    scope: Option<String>,
+    words: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    ticket: Option<String>,
+    pull: Option<String>,
+    file: Option<String>,
+    session: Option<String>,
+    state: Option<String>,
+    limit: Option<usize>,
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Show {
+    id: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    project: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Set {
+    project: Option<String>,
+    on: bool,
+}
+
+/// An instant of `memory.list`: a day (`2026-11-01`, its start in UTC; with `end`, the start of
+/// the next) or an instant (`2026-11-12T13:00Z`), in milliseconds.
+fn instant(text: &str, end: bool) -> Result<u64, Failure> {
+    if let Ok(day) = text.parse::<jiff::civil::Date>() {
+        let day = if end {
+            day.tomorrow()
+                .map_err(|error| Failure::new("invalid-params", error.to_string()))?
+        } else {
+            day
+        };
+        let at = day
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|error| Failure::new("invalid-params", error.to_string()))?;
+        return Ok(at.timestamp().as_millisecond().max(0) as u64);
+    }
+    let at: Timestamp = text.parse().map_err(|_| {
+        Failure::new(
+            "invalid-params",
+            format!("{text} is neither a day (2026-11-01) nor an instant (2026-11-12T13:00Z)"),
+        )
+    })?;
+    Ok(at.as_millisecond().max(0) as u64)
+}
+
+fn params<T: for<'a> Deserialize<'a> + Default>(params: Value) -> Result<T, Failure> {
+    match params {
+        Value::Null => Ok(T::default()),
+        params => Ok(serde_json::from_value(params)?),
+    }
+}
+
+fn settings_of(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
+    let mut answer = json!({"on": is_on(&daemon.paths)});
+    if let Some(project) = project {
+        let found = crate::projects::load_project(daemon, project)?;
+        answer["project"] = json!({"name": found.name, "on": found.memory.on});
+    }
+    Ok(answer)
+}
+
+/// Answers a `memory.*` request of the user's.
+pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, Failure> {
+    match method {
+        "memory.list" => {
+            let asked: List = params(asked)?;
+            if let Some(project) = &asked.project {
+                crate::projects::load_project(daemon, project)?;
+            }
+            if let Some(scope) = &asked.scope
+                && !matches!(scope.as_str(), "project" | "global" | "both")
+            {
+                return Err(Failure::new(
+                    "invalid-params",
+                    format!("scope is project, global or both, not {scope}"),
+                ));
+            }
+            let all_states = match asked.state.as_deref() {
+                None | Some("current") => false,
+                Some("all") => true,
+                Some(other) => {
+                    return Err(Failure::new(
+                        "invalid-params",
+                        format!("state is current or all, not {other}"),
+                    ));
+                }
+            };
+            let filter = Filter {
+                project: asked.project,
+                scope: asked.scope,
+                kind: asked.kind,
+                words: asked.words,
+                since: asked
+                    .since
+                    .as_deref()
+                    .map(|at| instant(at, false))
+                    .transpose()?,
+                until: asked
+                    .until
+                    .as_deref()
+                    .map(|at| instant(at, true))
+                    .transpose()?,
+                ticket: asked.ticket,
+                pull: asked.pull,
+                file: asked.file,
+                session: asked.session,
+                all_states,
+                limit: asked.limit.unwrap_or_default(),
+                cursor: asked.cursor,
+            };
+            let (entries, cursor) = daemon.read(|store| store.memory_entries(&filter)).map_err(
+                |error| match error {
+                    flottille_core::Error::Refused(why) => Failure::new("invalid-params", why),
+                    error => Failure::from(error),
+                },
+            )?;
+            Ok(json!({
+                "entries": entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
+                "cursor": cursor,
+            }))
+        }
+        "memory.show" => {
+            let asked: Show = serde_json::from_value(asked)?;
+            let entry = daemon
+                .read(|store| store.memory_entry(&asked.id))?
+                .ok_or_else(|| Failure::new("not-found", format!("no entry {}", asked.id)))?;
+            Ok(json!({"entry": entry.to_json()}))
+        }
+        "memory.settings" => {
+            let asked: Asked = params(asked)?;
+            settings_of(daemon, asked.project.as_deref())
+        }
+        "memory.set" => {
+            let asked: Set = serde_json::from_value(asked)?;
+            set(daemon, asked)
+        }
+        _ => Err(Failure::new(
+            "unknown-method",
+            format!("unknown method `{method}`"),
+        )),
+    }
+}
+
+/// Turns the memory on or off, on this machine or in a project: what is recorded follows from
+/// the events after the change, and the entries stay.
+fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
+    let _keeping = KEEPING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let was = match &asked.project {
+        None => {
+            let was = settings(&daemon.paths)
+                .map_err(|why| Failure::new("invalid-config", why))?
+                .on;
+            let path = file(&daemon.paths);
+            let unavailable = |error: std::io::Error| {
+                Failure::new("unavailable", format!("memory.toml: {error}"))
+            };
+            match asked.on {
+                true => match std::fs::remove_file(&path) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(unavailable(error));
+                    }
+                    _ => {}
+                },
+                false => {
+                    std::fs::create_dir_all(&daemon.paths.config).map_err(unavailable)?;
+                    crate::providers::write_in_place(&path, "on = false\n").map_err(unavailable)?;
+                }
+            }
+            was
+        }
+        Some(project) => {
+            let mut was = true;
+            crate::projects::rewrite(daemon, project, |project, document| {
+                was = project.memory.on;
+                match asked.on {
+                    true => {
+                        if let Some(table) = document
+                            .get_mut("memory")
+                            .and_then(toml_edit::Item::as_table_like_mut)
+                        {
+                            table.remove("on");
+                            if table.is_empty() {
+                                document.remove("memory");
+                            }
+                        }
+                    }
+                    false => {
+                        if !document
+                            .get("memory")
+                            .is_some_and(toml_edit::Item::is_table)
+                        {
+                            document.insert("memory", toml_edit::Item::Table(Default::default()));
+                        }
+                        document["memory"]["on"] = toml_edit::value(false);
+                    }
+                }
+                Ok(())
+            })?;
+            was
+        }
+    };
+    if was != asked.on {
+        daemon
+            .emit(
+                SETTINGS_CHANGED,
+                json!({"project": asked.project, "on": asked.on, "was": was}),
+            )
+            .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    }
+    settings_of(daemon, asked.project.as_deref())
+}
