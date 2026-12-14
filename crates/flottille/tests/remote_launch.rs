@@ -1107,6 +1107,59 @@ fn a_held_launch_runs_no_setup_step_until_the_user_allows() {
 }
 
 #[test]
+fn a_setup_step_unchecked_by_default_never_runs_in_a_workspace_launched_from_another_machine() {
+    // Machines are one: a launch from another machine chooses no step, so the defaults run, as
+    // a creation on this machine that names none.
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let mark = server.user.path("setup-ran");
+    let own = server.user.path("own-ran");
+    let script = server.user.path("setup.sh");
+    std::fs::write(&script, "touch \"$1\"\n").unwrap();
+    let checked = format!(
+        "[[setup]]\nrun = \"sh {script} {mark}\"\n",
+        script = script.display(),
+        mark = mark.display()
+    );
+    server.register(&checked);
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+    let number = held_launch(&pc, &server, &mcp, "Unchecked setup");
+    // The setup changes while the launch is held: it is laid again, as it is, once allowed.
+    server.register(&format!(
+        "{checked}[[setup]]\nlabel = \"Own database\"\nchecked = false\n\
+         run = \"sh {script} {own}\"\n",
+        script = script.display(),
+        own = own.display()
+    ));
+
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    eventually("the checked step, once allowed", || mark.exists());
+    a_while();
+    assert!(!own.exists(), "the step unchecked by default ran");
+    let name = workspaces(&server).pop().unwrap();
+    let shown = server
+        .user
+        .call("workspace.show", json!({"project": "app", "name": name}))
+        .unwrap();
+    let own_step = shown["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| {
+            step["line"]
+                .as_str()
+                .is_some_and(|line| line.ends_with("own-ran"))
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("no step of its own: {shown}"));
+    assert_eq!(own_step["state"], "skipped", "{shown}");
+}
+
+#[test]
 fn a_refused_launch_never_runs_its_setup_even_after_a_restart() {
     let (_hub, pc, server) = pc_and_server(server_user(None), None);
     let mark = with_marking_setup(&server);
