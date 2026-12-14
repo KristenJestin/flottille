@@ -498,9 +498,10 @@ fn two_served_tasks_restarting_each_other_that_end_at_once_never_wait_on_each_ot
     loop {
         let all = runs(&user);
         let going: Vec<&Value> = all.iter().filter(|r| r["state"] == "running").collect();
-        let ended = [&ping, &pong]
-            .iter()
-            .all(|id| all.iter().any(|r| r["run"] == **id && r["state"] != "running"));
+        let ended = [&ping, &pong].iter().all(|id| {
+            all.iter()
+                .any(|r| r["run"] == **id && r["state"] != "running")
+        });
         if ended && going.is_empty() {
             break;
         }
