@@ -240,9 +240,10 @@ const COMPACT_AT: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
 /// The bridge keeps nothing of an agent but its sessions' histories.
 fn forget_agent(_paths: &Paths, _agent: &str) {}
 
-/// Claude's login file: in `$CLAUDE_CONFIG_DIR`, or `~/.claude`: the first account's.
+/// Claude's login file: the active account's, where Flottille's own questions run too
+/// (`docs/agents.md`, "Accounts"): `$CLAUDE_CONFIG_DIR`, or `~/.claude`, for the first one.
 fn login_file() -> Option<PathBuf> {
-    crate::accounts::default_folder().map(|folder| crate::accounts::sign_in_file(&folder))
+    crate::accounts::active_folder().map(|folder| crate::accounts::sign_in_file(&folder))
 }
 
 #[cfg(test)]

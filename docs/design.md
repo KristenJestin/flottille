@@ -1819,7 +1819,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   then /login` with the command that signs it in (`CLAUDE_CONFIG_DIR=<folder> claude`) in a block to
   copy, which unfolds while it is not signed in and folds away once it is; a row's "⋯" holds
   Remove… (a confirmation), the first account has none; once there are two, **New sessions start
-  on**, a select of the accounts, unfolds above the rows. A session's root line in the rail says
+  on**, a select of the accounts, unfolds above the rows. While a sign-in variable is set where
+  Flottille runs, one line above them says that every session signs in with it, whichever account
+  it starts on (its name, never its value). A session's root line in the rail says
   the account it keeps after its model (`claude · Fable · Work 1`) once there is one to tell apart.
   **New sessions** ("What a
   session starts on when its project says nothing and you pick nothing: left alone, the provider's

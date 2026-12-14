@@ -174,8 +174,10 @@ no agent is told of the accounts nor can change one (bare mode does not move).
   folder = "/home/user/.claude-work"
   ```
 
-  A name is said once (`Default` is taken), a folder is a full path. Flottille provides no login of
-  its own: the user signs an account in in a terminal (`CLAUDE_CONFIG_DIR=<folder> claude`, then
+  A name is said once (`Default` is taken), a folder is a full path (`~/…` is the daemon's home),
+  kept where it leads (every link followed). A folder is refused when another account has it, or
+  when it is in a project, a project's workspaces or a workspace (where agents work), or in one of
+  Flottille's own folders. Flottille provides no login of its own: the user signs an account in in a terminal (`CLAUDE_CONFIG_DIR=<folder> claude`, then
   `/login`), as the window says, and Flottille checks only that its sign-in file
   (`<folder>/.credentials.json`) is there, never opening it. Removing an account forgets it, not
   its folder; the first one stays.
@@ -183,7 +185,8 @@ no agent is told of the accounts nor can change one (bare mode does not move).
   user's choice (`provider.set_account`), one per program. A session the user starts, or the pilot
   door starts, runs on it. A child, and a session an agent starts, take the account of their
   launcher's tree; a session another machine starts here takes the account its launch names.
-  The account is kept in the agent (`account` of `agent.show`) and never changes: a running
+  A child of an agent of before the accounts runs on the first account, as its tree did. The account
+  is kept in the agent (`account` of `agent.show`) and never changes: a running
   session keeps it when the active one changes, through its releases, restarts and replacements,
   and its page says it.
 - **At each start of a Claude agent's process** its account is read again on the machine it runs
@@ -195,8 +198,18 @@ no agent is told of the accounts nor can change one (bare mode does not move).
 - **Machines are one**: each machine has its own folders, and an account is known by its name. A
   session started on another machine runs there on the account of that name.
 - Each turn records its account (`docs/usage.md`); the usage page splits by it.
-- The Auto judge, the compactor and the reading of the models run on the first account: they are
-  Flottille's own questions, not a session.
+- The Auto judge, the compactor and the reading of the models run on the active account, and the
+  sign-in a provider's row and `flottille doctor` look for is the active account's: a user signed
+  in to work accounts only gets a judge that works.
+- **An API key overrides every account**: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or
+  `ANTHROPIC_AUTH_TOKEN` in the daemon's environment reaches every Claude agent ("The agent's
+  environment"), and Claude Code signs in with it whatever the account's folder holds. The window
+  says so on the section while one is set.
+- **An account's folder is a login's place** for the gate, as `~/.claude` is, whatever its name: the
+  daemon's own `$CLAUDE_CONFIG_DIR` and every account's folder, as written and where it leads. An
+  agent never reads nor writes in it (its sign-in, its `settings.json` and hooks), in any mode,
+  Full included, nor runs a line that reads every file below a folder that holds one
+  (`docs/design.md` §7.1).
 - Codex keeps its sign-in in `CODEX_HOME` the same way; its accounts are for later.
 
 ## Providers

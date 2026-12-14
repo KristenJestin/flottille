@@ -1477,11 +1477,11 @@ impl SettingsPage {
         if self.judge_turning == Some(providers.judge.is_some()) {
             self.judge_turning = None;
         }
-        let accounts = providers
-            .get("claude")
-            .and_then(|claude| claude.accounts.clone());
+        let claude = providers.get("claude");
+        let accounts = claude.and_then(|claude| claude.accounts.clone());
+        let api_key = claude.and_then(|claude| claude.api_key.clone());
         self.accounts
-            .update(cx, |section, cx| section.set(accounts, cx));
+            .update(cx, |section, cx| section.set(accounts, api_key, cx));
         if self.providers != *providers {
             self.providers = providers.clone();
             cx.notify();

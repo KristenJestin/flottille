@@ -10,12 +10,13 @@ use std::collections::HashMap;
 
 use gpui_design_system::{
     Button, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Section, Select, SelectOption,
-    Toast, icon, palette, presence, space, toast,
+    Toast, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, Context, ElementId, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window, div, px,
+    App, Context, ElementId, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
@@ -40,6 +41,15 @@ pub const DIALOG_SENTENCE: &str = "A folder of its own where Claude Code keeps t
 
 /// The label of the choice of the active account.
 pub const ACTIVE_LABEL: &str = "New sessions start on";
+
+/// What the section says while a sign-in variable is set where the daemon runs: Claude Code signs
+/// in with it, whatever the account (`docs/agents.md`, "Accounts").
+pub fn api_key_line(name: &str) -> String {
+    format!(
+        "{name} is set where Flottille runs: every session signs in with it, whichever account \
+         it starts on."
+    )
+}
 
 /// An account as `provider.list` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +120,8 @@ pub struct AccountsSection {
     modals: Entity<Modals>,
     /// The accounts as the daemon listed them; `None` for a daemon that lists none.
     listed: Option<Vec<Account>>,
+    /// The sign-in variable set where the daemon runs, by its name: it overrides every account.
+    api_key: Option<String>,
     /// The rows as drawn: a removed account folds away before it is gone.
     rows: Listing<Account>,
     menus: HashMap<String, Entity<Menu>>,
@@ -130,6 +142,7 @@ impl AccountsSection {
             shell,
             modals,
             listed: None,
+            api_key: None,
             rows: Listing::default(),
             menus: HashMap::new(),
             open: false,
@@ -175,9 +188,15 @@ impl AccountsSection {
 
     /// Claude's accounts as `provider.list` gave them; nothing is drawn again when they are what
     /// was drawn.
-    pub fn set(&mut self, listed: Option<Vec<Account>>, cx: &mut Context<Self>) {
-        if self.listed != listed {
+    pub fn set(
+        &mut self,
+        listed: Option<Vec<Account>>,
+        api_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.listed != listed || self.api_key != api_key {
             self.listed = listed;
+            self.api_key = api_key;
             cx.notify();
         }
     }
@@ -508,6 +527,26 @@ impl Render for AccountsSection {
                 self.listed.is_some(),
                 space::MD,
                 stack(space::MD)
+                    .child(
+                        presence_of(
+                            "accounts-api-key-block",
+                            self.api_key
+                                .as_deref()
+                                .map(api_key_line)
+                                .map(SharedString::from),
+                            move |said| {
+                                div()
+                                    .id("accounts-api-key")
+                                    .aria_label(said.clone())
+                                    .text_size(px(12.5))
+                                    .text_color(p.wait)
+                                    .child(said)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        )
+                        .space(space::MD),
+                    )
                     .child(
                         presence(
                             "account-active-block",

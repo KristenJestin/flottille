@@ -4,6 +4,8 @@
 //! sign-in is only ever checked for its presence: its file is never opened.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use flottille_core::paths::Paths;
 use flottille_core::provider::{self, Account, DEFAULT_ACCOUNT, Settings, WITH_ACCOUNTS};
@@ -29,9 +31,143 @@ pub fn sign_in_file(folder: &Path) -> PathBuf {
     folder.join(SIGN_IN)
 }
 
-/// Whether the folder is signed in: its sign-in file is there, never opened.
+/// Whether the folder is signed in: its sign-in file is there, never opened. A link to nothing is
+/// no sign-in.
 fn signed_in(folder: &Path) -> bool {
-    sign_in_file(folder).symlink_metadata().is_ok()
+    std::fs::metadata(sign_in_file(folder)).is_ok_and(|meta| meta.is_file())
+}
+
+/// This machine's folders, set at the daemon's start: the gate reads the accounts from them
+/// without being given them.
+static PATHS: OnceLock<Paths> = OnceLock::new();
+
+/// The state of `providers.toml` (its time and size), `None` when it is not there.
+type FileState = Option<(SystemTime, u64)>;
+
+/// The settings last read, with the state of `providers.toml` they were read from.
+static READ: Mutex<Option<(FileState, Settings)>> = Mutex::new(None);
+
+/// Sets this machine's folders: the daemon's start, once.
+pub fn init(paths: &Paths) {
+    let _ = PATHS.set(paths.clone());
+}
+
+/// The settings as `providers.toml` says them now, read again only when the file changed
+/// (its time and size); `None` before [`init`] (a test of a part alone) or when it cannot be read.
+fn known() -> Option<Settings> {
+    let paths = PATHS.get()?;
+    let state = std::fs::metadata(provider::file(paths))
+        .ok()
+        .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+    let mut read = READ.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((was, settings)) = read.as_ref()
+        && *was == state
+    {
+        return Some(settings.clone());
+    }
+    let settings = Settings::load(paths).ok()?;
+    *read = Some((state, settings.clone()));
+    Some(settings)
+}
+
+/// Forgets the settings read: a write of the daemon's own may keep the file's time and size.
+fn forget() {
+    *READ.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// The folders where Claude Code keeps a sign-in other than `~/.claude`, which the gate knows by
+/// its name (`gate.rs`, "agent_folder"): the daemon's own `$CLAUDE_CONFIG_DIR` and every account's,
+/// each as written and where it leads. The gate treats each as `~/.claude`: a login's place.
+pub fn login_folders() -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    if let Some(settings) = known() {
+        folders.extend(settings.accounts.into_iter().map(|account| account.folder));
+    }
+    let real: Vec<PathBuf> = folders
+        .iter()
+        .filter_map(|folder| crate::place::real_path(folder).ok())
+        .collect();
+    folders.extend(real);
+    folders.sort();
+    folders.dedup();
+    folders
+}
+
+/// The folder of the active account: where Flottille's own questions run (the Auto judge, the
+/// compactor, the reading of the models), and where a sign-in is looked for.
+pub fn active_folder() -> Option<PathBuf> {
+    let settings = known();
+    let active = settings.as_ref().map(Settings::active_account);
+    settings
+        .as_ref()
+        .and_then(|settings| {
+            settings
+                .accounts
+                .iter()
+                .find(|a| Some(a.name.as_str()) == active)
+        })
+        .map(|account| account.folder.clone())
+        .or_else(default_folder)
+}
+
+/// The name of the active account, as `providers.toml` says it now; `None` before [`init`].
+/// Flottille's own questions (the Auto judge, the compactor, the reading of the models) run on it:
+/// a user signed in to work accounts only gets a judge that works.
+pub fn active_name() -> Option<String> {
+    known().map(|settings| settings.active_account().to_owned())
+}
+
+/// A folder as it is on the disk: every link followed, a part that is not there yet kept as
+/// written.
+fn real(folder: &Path) -> PathBuf {
+    crate::place::real_path(folder).unwrap_or_else(|_| folder.to_owned())
+}
+
+/// Why `folder` cannot be an account's: in a project, a workspace or a folder of Flottille's own,
+/// where an agent works or Flottille keeps its state.
+fn misplaced(daemon: &Daemon, folder: &Path) -> Option<String> {
+    let paths = &daemon.paths;
+    let own = [&paths.data, &paths.state, &paths.config, &paths.runtime];
+    if own.iter().any(|own| folder.starts_with(real(own))) {
+        return Some(format!(
+            "{} is in a folder of Flottille's own: an account's folder is one of yours",
+            folder.display()
+        ));
+    }
+    for project in crate::projects::all(daemon) {
+        for (place, what) in [
+            (&project.folder, "the project"),
+            (&project.workspaces_root, "the workspaces of the project"),
+        ] {
+            if folder.starts_with(real(place)) {
+                return Some(format!(
+                    "{} is in {what} {}, where agents work: an account's folder is outside every \
+                     project",
+                    folder.display(),
+                    project.name
+                ));
+            }
+        }
+    }
+    let workspaces = daemon
+        .read(|store| store.workspaces(None))
+        .unwrap_or_default();
+    workspaces
+        .iter()
+        .find(|workspace| folder.starts_with(real(&workspace.folder)))
+        .map(|workspace| {
+            format!(
+                "{} is in the workspace {} of {}, where agents work: an account's folder is \
+                 outside every project",
+                folder.display(),
+                workspace.name,
+                workspace.project
+            )
+        })
 }
 
 /// Every account of this machine, the first one first: its name and its folder.
@@ -139,9 +275,36 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 .to_str()
                 .and_then(crate::projects::home_expanded)
                 .unwrap_or(folder);
+            // Kept where it leads, so that the gate and the checks below see the real folder.
+            let folder = match folder.is_absolute() {
+                true => real(&folder),
+                false => folder,
+            };
+            if folder.is_absolute()
+                && let Some(why) = misplaced(daemon, &folder)
+            {
+                return Err(Failure::refused(why));
+            }
             edit(&daemon.paths, &provider, |settings| {
                 if let Some(why) = provider::refuse_account(&settings.accounts, &name, &folder) {
                     return Err(Failure::refused(why));
+                }
+                let taken = default_folder()
+                    .map(|first| (DEFAULT_ACCOUNT.to_owned(), first))
+                    .into_iter()
+                    .chain(
+                        settings
+                            .accounts
+                            .iter()
+                            .map(|a| (a.name.clone(), a.folder.clone())),
+                    )
+                    .find(|(_, other)| real(other) == folder);
+                if let Some((other, _)) = taken {
+                    return Err(Failure::refused(format!(
+                        "{} is the folder of the account {other} already: each account has a \
+                         folder of its own",
+                        folder.display()
+                    )));
                 }
                 settings.accounts.push(Account { name, folder });
                 Ok(true)
@@ -175,6 +338,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             Ok(true)
         })?,
     };
+    forget();
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
     let accounts = listed(&settings);

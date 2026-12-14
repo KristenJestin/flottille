@@ -1273,15 +1273,16 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
 }
 
 /// The Claude account of the tree of the agent `id`, a child's parent or a session's launcher: its
-/// own, which it took from its tree. None for an agent of another machine stood in for here,
-/// whose launch names it, and for one of before.
+/// own, which it took from its tree, and the first account for one of before, which ran on it.
+/// None for an agent of another machine stood in for here, whose launch names the account.
 fn tree_account(daemon: &Daemon, id: Option<&String>) -> Option<String> {
-    let id = id?;
-    daemon
-        .read(|store| store.agent(id))
-        .ok()
-        .flatten()
-        .and_then(|agent| agent.account)
+    let id = id.filter(|id| !crate::across::is_stand_in(id))?;
+    let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
+    Some(
+        agent
+            .account
+            .unwrap_or_else(|| flottille_core::provider::DEFAULT_ACCOUNT.to_owned()),
+    )
 }
 
 /// Starts the ended `agent` again on its own session: the write of `agent.resume`. The room of
