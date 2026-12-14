@@ -571,18 +571,10 @@ async fn performed(
         request.digest.as_deref(),
         number,
     );
-    // The situation may have changed since the request was made. A creation is judged as the
-    // agent asked it: the setup steps the user's answer chose are the user's own word, each read
-    // on the card, which `prepared` below holds to.
-    let judged = match creates_a_workspace(request) {
-        true => daemon
-            .read(|store| store.request(request.number))
-            .ok()
-            .flatten()
-            .map_or_else(|| request.arguments.clone(), |stored| stored.arguments),
-        false => request.arguments.clone(),
-    };
-    let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &judged).await;
+    // The situation may have changed since the request was made. A creation is judged with the
+    // setup steps the user's answer chose: a line refused outright is still refused.
+    let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &request.arguments).await;
+    let creates = creates_a_workspace(request);
     // A connection's write compares once more, where it writes, what it does with what the user
     // read: the words go with it.
     let first = match tool {
@@ -597,6 +589,9 @@ async fn performed(
                 .iter()
                 .map(|reason| mcp::masked(reason, &grant.place))
                 .filter(|reason| !request.reasons.contains(reason))
+                // A setup step the user's answer checked asks for what the user just gave, each
+                // step read on the card, which `prepared` below holds to.
+                .filter(|reason| !(creates && crate::actions::is_setup_reason(reason)))
                 .collect();
             (!new.is_empty()).then(|| {
                 format!(

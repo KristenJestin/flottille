@@ -707,6 +707,18 @@ pub const TEARDOWN_UNCHECKED: &str = "Teardown step, unchecked: ";
 pub const SETUP_CHECKED: &str = "Setup step, checked: ";
 pub const SETUP_UNCHECKED: &str = "Setup step, unchecked: ";
 
+/// The words after a setup step's number in the reasons the gate gives for it: `step 2 of the
+/// setup, run …`.
+pub const SETUP_REASON: &str = "of the setup";
+
+/// Whether a reason of the gate is a setup step's (`step 2 of the setup, …`).
+pub fn is_setup_reason(reason: &str) -> bool {
+    reason
+        .strip_prefix("step ")
+        .map(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
+        .is_some_and(|rest| rest.starts_with(&format!(" {SETUP_REASON}, ")))
+}
+
 /// What of a card the user's answer holds to: all of it but the commands a removal of the
 /// agent's own workspace stops, which may end or start between the card and the answer, and
 /// lose nothing either way, and the teardown steps it runs, which the answer chooses. The setup

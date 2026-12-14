@@ -474,6 +474,30 @@ fn the_workspace_tool_s_create_chooses_the_steps_and_its_card_shows_them() {
 }
 
 #[test]
+fn a_step_the_user_checks_on_the_card_is_judged_and_a_refused_line_stays_refused() {
+    let user = User::with_fake_agent().with_fake_escalation();
+    project(&user);
+    three_steps(&user);
+    step(
+        &user,
+        json!({"label": "Read the passwords", "run": "cat /etc/shadow", "checked": false}),
+    );
+    let mcp = root(&user);
+    let number = held(mcp.call("workspace", json!({"action": "create", "name": "login"})));
+
+    let body = approve(
+        &user,
+        number,
+        &["--step", "Install", "--step", "Read the passwords"],
+    )
+    .body;
+
+    assert!(body.contains("was not executed"), "{body}");
+    assert!(body.contains("login's place"), "{body}");
+    assert!(workspace(&user, "login").is_err(), "the workspace was made");
+}
+
+#[test]
 fn agent_launch_with_new_workspace_and_steps_runs_those_and_its_card_lists_them() {
     let user = User::with_fake_agent().with_fake_escalation();
     project(&user);

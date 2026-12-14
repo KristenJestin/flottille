@@ -3433,8 +3433,9 @@ fn verdict_of(
     let set = crate::actions::asked("setup");
     for (at, (step, frozen)) in steps.iter().enumerate() {
         let said = format!(
-            "step {} of the setup, {}",
+            "step {} {}, {}",
             at + 1,
+            crate::actions::SETUP_REASON,
             crate::actions::played_said(step, frozen)
         );
         // A step played again runs with the arguments its values froze: judged with them.
