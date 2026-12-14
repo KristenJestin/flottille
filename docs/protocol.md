@@ -3762,7 +3762,8 @@ asked, by week, the oldest first: `week` is the Monday it starts on, in the mach
 week with neither is left out. Its `reasons` are its ten most frequent, the most frequent first
 (then by tool and reason): the calls of one `tool` whose answer, as the agent's report of the call
 holds it (`agent.tool_call`), starts with the same sentence, `reason`, masked and cut at 200
-characters (`null` when the agent reported no answer), with their `count`, and the `agent` of the
+characters (`null` when the call had no key, which only Claude's agents give, or the agent
+reported no answer among its next 50 reports), with their `count`, and the `agent` of the
 last of them and its `session`, the root of its tree, which a client opens. Nothing is recorded for
 them: they are read from the period's events. The cost in US dollars is never in it.
 
