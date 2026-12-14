@@ -501,6 +501,7 @@ fn turn(session: &str, agent: &str, started: u64, lasted: u64, models: &[&str]) 
             effort: Some(String::new()),
             purpose: Some("session".into()),
             review: None,
+            filled: None,
             account: Some(String::new()),
         })
         .collect()

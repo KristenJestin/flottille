@@ -151,6 +151,56 @@ to the cache whatever is long enough, so every prompt was under the minimum, whi
 alone does not tell. A part with a turn of another provider never is: OpenAI caches by itself and
 says no write, so its 0 tells nothing of a prompt's length.
 
+## Where the tokens go
+
+Each turn records what filled its agent's context at its end, in estimated tokens, from what the
+daemon already knows of it: no provider says it, and nothing new is asked of one.
+
+- **Instructions**: what the agent is told. A new agent, or one that goes on in a new session,
+  starts with its instructions and the list of its tools, as Flottille gives them; each prompt
+  it is sent then adds its text (the user's messages, the deliveries, a brief given again).
+- **Files read**: the text of each result of `fs_read`, as the agent was given it.
+- **Tool and command outputs**: the text of each result of its other tools, `run`'s output
+  included, refusals and failures too. A call held for the user's answer counts the text it is
+  answered at once (the placeholder that says it is held); its result, delivered later, comes
+  in a prompt and counts among the instructions, as the reports of the agents it launched do.
+- **Reasoning and replies**: the output tokens of each of its turns, as the provider counted
+  them, added once the turn ended: thinking a provider leaves out of the next request is counted
+  as if it stayed.
+- **Compactions**: the summary a compaction by Flottille started a new session from, carried by
+  its first prompt: after it, the context holds that, the instructions, the tool list and what
+  comes next. The CLI's own compaction says no size: after it, the context starts again from
+  the instructions and the tool list alone.
+
+A text is counted as 4 characters a token, as the compaction counts it: every part but the
+replies is an estimate. What filled the context before the daemon started is read once from the
+agent's last row.
+
+A turn's weighted tokens are split by it: its output (`5 × output`) is the agent's own replies;
+the rest, what it paid to read its context, is shared by the parts in proportion to what its
+context held. A turn of the compactor is all **compactions**; a turn of the Auto judge is all
+**tool and command outputs**, the price of the calls it judged. Rows recorded before are **Not
+recorded**.
+
+## The weekly trend
+
+Each week of the period from the first that had a turn or a refused call (the weeks between
+included), its Monday in the machine's time zone: the cost per merged task of its
+turns (a task with turns in two weeks is counted in each, with the cost it spent there), the cache
+reads' share of its cost, the share of its finished tasks that failed, and the calls refused,
+each with its change from the week before when that week had turns. A week whose turns ran with
+other sets of optimisations (`tuning`, as the split by tuning reads them) than the last week with
+turns before it is marked: a change of Flottille's is read against the curve. There is no outside
+reference for a "normal" cost: the user judges it against their own history.
+
+## The costliest tasks
+
+The ten tasks that cost the most in the period, each with what explains it: its turns (a turn is
+one, whatever the models it used), the calls of its agents refused, its compactions (the
+compactor's turns in it), the share of its weighted tokens that files read and tool outputs filled,
+how it ended, what filled its context, and the session that cost it the most, which the window
+opens.
+
 ## Reading them
 
 `usage.stats` ([`protocol.md`](protocol.md)), `flottille usage` ([`cli.md`](cli.md)) and the
@@ -163,7 +213,8 @@ per merged task, a bar per purpose with its share of the total, the costliest se
 opening its session, and the tool calls refused or failed each week, so that the effect of a
 project's rule can be seen. Under each week, folded, its ten most frequent reasons: by tool and by
 the first sentence of what the agent was told, masked, with their count, each opening the session
-of one of its calls, so that the rule or the tool that wastes turns is named. A reason is found by
+of one of its calls, so that the rule or the tool that wastes turns is named. Above them, the weekly
+trend, with the curve of the cost per merged task, where the tokens go, and the costliest tasks. A reason is found by
 the call's key, which only Claude gives today: the refusals of another provider's agents, and
 those whose answer the agent never reported, are counted under **No reason recorded**.
 

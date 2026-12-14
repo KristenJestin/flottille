@@ -260,7 +260,10 @@ const SERVED: [Definition; 35] = [
                     "position": {"type": "integer", "minimum": 1, "description": "The value is the Nth argument after the line; positions are 1 to N."},
                     "flag": {"type": "string", "description": "The value follows the flag (--from <value>); a boolean is the flag alone. Exactly one of position and flag; a boolean takes flag."},
                     "optional": {"type": "boolean", "description": "It may be left out."}
-                }, "required": ["name", "kind"], "additionalProperties": false}}
+                }, "required": ["name", "kind"], "additionalProperties": false}},
+                "then": {"type": ["object", "null"], "description": "add, edit: {\"restart\": [served tasks]}: once a run of it exits 0, their runs in the same place restart; null removes it.", "properties": {
+                    "restart": {"type": "array", "items": {"type": "string"}}
+                }, "additionalProperties": false}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1067,7 +1070,11 @@ const TASKS_WHOLE: &str = "The project's tasks: named lines (tests, lint, server
     once, the result may come later. {\"action\": \"add\", \"name\": \"test\", \"line\": \
     \"cargo test\"}; {\"action\": \"add\", \"name\": \"e2e\", \"line\": \"pnpm e2e\", \
     \"params\": [{\"name\": \"scenario\", \"kind\": \"choice\", \"values\": [\"login\", \
-    \"checkout\"], \"flag\": \"--scenario\"}]}.";
+    \"checkout\"], \"flag\": \"--scenario\"}]}. A task that changes what a server reads only \
+    when it starts (its database, an environment file) says which served tasks to restart: \
+    {\"action\": \"edit\", \"name\": \"db-own\", \"then\": {\"restart\": [\"api:dev\"]}}; once \
+    a run of it exits 0, every run of them in the same place is stopped and started again with \
+    its own line, values and owner (judged when it first ran), and run's answer says it.";
 /// The whole description of `setup`, its guide (`docs/tools.md`, "Guides read on demand").
 const SETUP_WHOLE: &str = "The steps that prepare each new workspace, in order, by number. list reads \
     them; add (at a number, the last by default), edit, remove and move (to) change them, \
@@ -1323,6 +1330,18 @@ fn definition(name: &str) -> Option<&'static Definition> {
         .iter()
         .find(|tool| tool.name == name)
         .or_else(|| crate::extensions::definition(name))
+}
+
+/// The characters of the list of `tools` an agent is given, as a client lists it: a part of
+/// what fills its context (`crate::filled`).
+pub fn listed_chars(tools: &[String]) -> usize {
+    tools
+        .iter()
+        .filter_map(|name| definition(name))
+        .map(|definition| {
+            serde_json::to_string(&tool_of(definition, true)).map_or(0, |listed| listed.len())
+        })
+        .sum()
 }
 
 /// The tool as a client lists it. `always_load` loads it upfront in Claude Code instead of
@@ -3661,7 +3680,8 @@ pub(crate) fn classified_in(
     }
 }
 
-/// Whether a `setup` edit gives the step it changes the values that step already gives.
+/// Whether a `setup` edit gives the step it changes the values that step already gives, to the
+/// same task: the user chose them for that task, not another.
 fn keeps_step_values(project: Option<&Project>, tool: &str, args: &Value) -> bool {
     if tool != "setup" || args["action"] != "edit" {
         return false;
@@ -3673,10 +3693,21 @@ fn keeps_step_values(project: Option<&Project>, tool: &str, args: &Value) -> boo
         return false;
     };
     let stored = match args["teardown"].as_bool().unwrap_or(false) {
-        true => project.teardown.get(at).map(|step| &step.params),
-        false => project.setup.get(at).map(|step| &step.params),
+        true => project
+            .teardown
+            .get(at)
+            .map(|step| (&step.task, &step.run, &step.params)),
+        false => project
+            .setup
+            .get(at)
+            .map(|step| (&step.task, &step.run, &step.params)),
     };
-    stored.is_some_and(|stored| Some(stored) == args["step"]["params"].as_object())
+    let step = &args["step"];
+    stored.is_some_and(|(task, run, params)| {
+        task.as_deref() == step["task"].as_str()
+            && run.as_deref() == step["run"].as_str()
+            && Some(params) == step["params"].as_object()
+    })
 }
 
 /// The verdict without `reason`: a base reason less, and no ask once none is left.
@@ -4039,6 +4070,12 @@ fn record(
     cut: Option<&crate::results::Cut>,
 ) {
     let duration = started.elapsed().as_millis() as u64;
+    let (Outcome::Done(text)
+    | Outcome::Refused(text)
+    | Outcome::Invalid(text)
+    | Outcome::Failed(text)
+    | Outcome::Held(text)) = outcome;
+    crate::filled::served(daemon, &grant.agent, tool, text);
     // What the call took in hand, before `recorded` goes into the event.
     let took = (tool, recorded.clone(), matches!(outcome, Outcome::Done(_)));
     let mut data = json!({"agent": grant.agent, "tool": tool, "call_key": key,
@@ -5070,7 +5107,8 @@ mod tests {
         // 118. The limits are not raised, and no tool is trimmed. The teardown of a workspace's
         // removal (#1841) brought it to 60,116; `workspace` is listed short since, which made
         // 58,770 (2026-12-13). A task's parameters (#1842) gave `run` its `params` and `tasks` its
-        // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13).
+        // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13). A task's
+        // `then` (#1843) took 131, its sentence in the guide: 58,354, 1,646 left (2026-12-14).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),

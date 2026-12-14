@@ -73,6 +73,8 @@ mod task_copy;
 mod task_history;
 #[path = "../task_params.rs"]
 mod task_params;
+#[path = "../task_restart.rs"]
+mod task_restart;
 #[path = "../tasks.rs"]
 mod tasks;
 #[path = "../tree.rs"]

@@ -2334,14 +2334,16 @@ refuse, `invalid-config` when the project's file cannot be used.
 #### `task.add`
 
 `{"project", "name", "line", "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?}`: the task. `refused` when the project has one of that
-name, or `needs` names a service `services.toml` does not hold.
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?, "then"?}`: the task. `refused` when the project has one of that
+name, `needs` names a service `services.toml` does not hold, or `then.restart` names a task that
+is not a served task of the project (`{"restart": ["api:dev"]}`, `docs/projects.md`, "Tasks").
 
 #### `task.edit`
 
 `{"project", "name", "line"?, "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?}`: what is given replaces what the task had
-(`params` the whole list, `[]` removing them)
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?, "then"?}`: what is given replaces what the task had
+(`params` the whole list, `[]` removing them; `then` `null` or `""` removing it; `serve: false` is
+`refused` while another task restarts it)
 (`repository: null` puts it back at the top; `ready`, `down` or `url` `null` or `""` removes it, and removing `ready` removes `down`). Answers
 the task.
 
@@ -2355,7 +2357,8 @@ project or a task that does not exist.
 
 #### `task.remove`
 
-`{"project", "name"}`: `{"project", "removed": "<name>"}`. `refused` while a setup step runs it.
+`{"project", "name"}`: `{"project", "removed": "<name>"}`. `refused` while a setup step runs it,
+or another task restarts it (`then.restart`).
 
 #### `task.run`
 
@@ -3759,6 +3762,18 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
             "cache_hit": 0.746, "too_short_to_cache": false},
   "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
             "cost_per_merged_task": 1250.0},
+  "filled": {"instructions": 300.0, "files": 450.0, "tools": 350.0, "replies": 100.0,
+             "compaction": 100.0, "unknown": 50.0},
+  "weeks": [{"week": "2026-11-23", "weighted": 900.0, "merged": 1, "failed": 1,
+             "cost_per_merged_task": 900.0, "failed_share": 0.5, "cache_read_share": 0.05,
+             "refused": 4, "tunings": ["filters,outline"], "tuning_changed": false,
+             "change": null},
+            {"week": "2026-11-30", "weighted": 450.0, "...": "...", "tuning_changed": true,
+             "change": {"cost_per_merged_task": -0.5, "failed_share": -0.5,
+                        "cache_read_share": 0.1, "refused": -2}}],
+  "costliest": [{"project": "app", "workspace": "login", "weighted": 900.0, "outcome": "merged",
+                 "turns": 12, "refused": 3, "compactions": 1, "tool_output_share": 0.61,
+                 "filled": {"instructions": 120.0, "...": "..."}, "session": "4f2a9c01d3e8"}],
   "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
               "agents_per_review": 2.0, "efforts": ["xhigh"], "share_of_task": 0.24},
   "groups": [{"key": "outline", "weighted": 1350.0, "input": 300, "...": "...",
@@ -3805,7 +3820,26 @@ holds it (`agent.tool_call`), starts with the same sentence, `reason`, masked an
 characters (`null` when the call had no key, which only Claude's agents give, or the agent
 reported no answer among its next 50 reports), with their `count`, and the `agent` of the
 last of them and its `session`, the root of its tree, which a client opens. Nothing is recorded for
-them: they are read from the period's events. The cost in US dollars is never in it.
+them: they are read from the period's events. `filled` is `weighted` by what filled the agents'
+context (`docs/usage.md`, "Where the tokens go"): `instructions`, `files`, `tools`, `replies`,
+`compaction`, and `unknown` for the turns recorded before it was; their sum is `weighted`. `weeks`
+is the weekly trend (`docs/usage.md`, "The weekly trend"): every week of the period from the
+first that had a turn or a refused call, the oldest first, `week` its Monday in the machine's
+time zone, a week with no turn between them included (its `weighted` 0). Each has its `weighted` tokens, its `merged` and `failed` tasks and
+`cost_per_merged_task` as `tasks` counts them, `failed_share`, the part of its finished tasks
+that failed (`null` with none finished), `cache_read_share`, `refused`, its calls refused,
+`tunings`, the sets of optimisations its turns ran with (sorted, `""` for none on), and
+`tuning_changed`, true when they are not those of the last week before it that had turns.
+`change` is its change from the week before, `null` when that week had no turn: the cost per
+merged task as a ratio (`-0.5`: half), the two shares as differences, the refused calls as a
+count; each `null` when one of the two weeks has none. `costliest` lists the ten tasks that cost
+the most in the period, the costliest first (then by project and workspace): its `project`,
+`workspace`, `weighted` tokens, `outcome` (`merged`, `failed`, `in_progress` or `unknown`),
+`turns`, `refused` (the calls refused of the agents whose turns it holds), `compactions` (the
+compactor's turns in it), `tool_output_share` (the part of `weighted` that files read and tool
+outputs filled, `null` when none of its turns recorded what filled its context), `filled` (as
+above), and `session`, the session that cost it the most, which a client opens. The cost in US
+dollars is never in it.
 
 ### `test.advance`
 

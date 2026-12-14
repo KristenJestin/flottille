@@ -1855,6 +1855,27 @@ async fn prepare_steps(
             }
         }
 
+        // A task that succeeded restarts what it asks to in this workspace, as a run of it does:
+        // nothing at its creation, which runs nothing yet.
+        if let (
+            Ok(StepState::Done),
+            Action::Run {
+                task: Some(task), ..
+            },
+        ) = (&outcome, &step.action)
+        {
+            let said = crate::runs::restart_served(
+                daemon,
+                &workspace.project,
+                task,
+                Some(&workspace.name),
+                None,
+            )
+            .await;
+            for line in said {
+                live.push(format!("\nflottille: {line}\n").as_bytes());
+            }
+        }
         let (state, failure, name) = match outcome {
             Ok(StepState::Skipped) => (StepState::Skipped, None, "workspace.step_skipped"),
             Ok(_) => (StepState::Done, None, "workspace.step_done"),

@@ -125,6 +125,8 @@ mod window_sign_in;
 mod window_switcher;
 #[path = "../window_task_params.rs"]
 mod window_task_params;
+#[path = "../window_task_restart.rs"]
+mod window_task_restart;
 #[path = "../window_this_machine_behind.rs"]
 mod window_this_machine_behind;
 #[path = "../window_timings.rs"]

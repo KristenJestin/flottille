@@ -29,7 +29,9 @@ fn window<'a>(
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
-    cx.simulate_resize(size(px(1280.), px(2400.)));
+    // The Usage tab is long: its weekly trend, where the tokens go and the costliest tasks come
+    // before the splits and the calls, all in view.
+    cx.simulate_resize(size(px(1280.), px(4800.)));
     (shell, cx)
 }
 
@@ -788,4 +790,319 @@ fn a_week_that_leaves_the_period_comes_back_folded(cx: &mut TestAppContext) {
         label(cx, &format!("{fold}-summary")).as_deref(),
         Some("1 reason")
     );
+}
+
+/// A turn of the session `session` in `workspace` at `at`, as the daemon records one: `input`
+/// tokens, `cache_read` cache reads, the optimisations `tuning` on, for `purpose`, and what filled
+/// its context (instructions, files read, tool outputs, replies, compactions).
+#[allow(clippy::too_many_arguments)]
+fn turn_at(
+    user: &User,
+    session: &str,
+    workspace: &str,
+    at: u64,
+    input: u64,
+    cache_read: u64,
+    tuning: &str,
+    purpose: &str,
+    filled: [u64; 5],
+) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    store
+        .execute(
+            "INSERT INTO turn_usage (agent, session, project, workspace, provider, role, model, \
+             started_at, ended_at, stop_reason, input, output, cache_read, cache_write, tuning, \
+             purpose, filled_instructions, filled_files, filled_tools, filled_replies, \
+             filled_compaction) \
+             VALUES (?1, ?1, 'app', ?2, 'claude', 'lead', 'fable', ?3, ?4, 'end_turn', ?5, 0, ?6, \
+             NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            rusqlite::params![
+                session,
+                workspace,
+                at,
+                at + 1000,
+                input,
+                cache_read,
+                tuning,
+                purpose,
+                filled[0],
+                filled[1],
+                filled[2],
+                filled[3],
+                filled[4]
+            ],
+        )
+        .unwrap();
+}
+
+/// A call of the agent `agent` refused at `at` (`docs/events.md`, `agent.tool_served`).
+fn refused_at(user: &User, agent: &str, at: u64) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    store
+        .execute(
+            "INSERT OR IGNORE INTO agents (id, provider, role, project, folder, state, created_at, \
+             updated_at, instructions, tools) \
+             VALUES (?1, 'claude', 'lead', 'app', '/work', 'ended', ?2, ?2, '', '[]')",
+            rusqlite::params![agent, at],
+        )
+        .unwrap();
+    let data = json!({"agent": agent, "tool": "run", "outcome": "refused"});
+    store
+        .execute(
+            "INSERT INTO events (at, name, data) VALUES (?1, 'agent.tool_served', ?2)",
+            rusqlite::params![at, data.to_string()],
+        )
+        .unwrap();
+}
+
+const NOTHING: [u64; 5] = [1, 0, 0, 0, 0];
+
+/// Two weeks ago `login` (merged) and `search` (failed) cost 1,000 each, a call refused; last week
+/// `login` cost 600 and 4,000 read from the cache, with the outline on, two calls refused.
+fn two_weeks(user: &User) -> (String, String) {
+    let (older, older_at) = week_ago(2);
+    let (newer, newer_at) = week_ago(1);
+    turn_at(
+        user, "s1", "login", older_at, 1000, 0, "filters", "session", NOTHING,
+    );
+    turn_at(
+        user, "s2", "search", older_at, 1000, 0, "filters", "session", NOTHING,
+    );
+    refused_at(user, "s2", older_at);
+    turn_at(
+        user,
+        "s1",
+        "login",
+        newer_at,
+        600,
+        4000,
+        "filters,outline",
+        "session",
+        NOTHING,
+    );
+    refused_at(user, "s1", newer_at);
+    refused_at(user, "s1", newer_at + 1);
+    (older, newer)
+}
+
+#[gpui_kit::test]
+fn the_weekly_trend_shows_each_week_s_cost_per_merged_task_cache_share_failure_share_and_refusals(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let (older, newer) = two_weeks(&user);
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-weeks-title").as_deref(),
+        Some("Weekly trend")
+    );
+    // The cost per merged task drawn week by week, by the kit's chart.
+    assert!(present(cx, "usage-weeks-chart-plot"));
+    assert_eq!(
+        label(cx, &format!("usage-weeks-{older}-value")).as_deref(),
+        Some("2,000")
+    );
+    assert_eq!(
+        label(cx, &format!("usage-weeks-{older}-line")).as_deref(),
+        Some("Cache reads 0% of the cost · 50% of tasks failed · 1 refused call")
+    );
+    assert_eq!(
+        label(cx, &format!("usage-weeks-{newer}-value")).as_deref(),
+        Some("1,000")
+    );
+    // With its change from the week before.
+    assert_eq!(
+        label(cx, &format!("usage-weeks-{newer}-line")).as_deref(),
+        Some(
+            "Cost −50% · Cache reads 40% of the cost (+40 pts) · 0% of tasks failed (−50 pts) · \
+             2 refused calls (+1)"
+        )
+    );
+    // The newest first.
+    let top = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| window.find(id.to_owned()).bounds().origin.y)
+    };
+    assert!(
+        top(cx, &format!("usage-weeks-{newer}")) < top(cx, &format!("usage-weeks-{older}")),
+        "the newest week is not first"
+    );
+}
+
+#[gpui_kit::test]
+fn a_week_with_another_tuning_is_marked(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let (older, newer) = two_weeks(&user);
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, &format!("usage-weeks-{newer}-tag-0")).as_deref(),
+        Some("tuning changed")
+    );
+    assert!(!present(cx, &format!("usage-weeks-{older}-tag-0")));
+}
+
+#[gpui_kit::test]
+fn a_task_s_tokens_are_split_by_what_filled_its_context(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let (_, at) = week_ago(1);
+    // 1,000 shared 1:2:1:0:0 by what filled the context.
+    turn_at(
+        &user,
+        "s1",
+        "login",
+        at,
+        1000,
+        0,
+        "",
+        "session",
+        [1, 2, 1, 0, 0],
+    );
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-filled-title").as_deref(),
+        Some("Where the tokens go")
+    );
+    assert_eq!(
+        label(cx, "usage-filled-files").as_deref(),
+        Some("Files read")
+    );
+    assert_eq!(
+        label(cx, "usage-filled-files-value").as_deref(),
+        Some("500")
+    );
+    assert_eq!(
+        label(cx, "usage-filled-files-line").as_deref(),
+        Some("33% of the total")
+    );
+    assert_eq!(
+        label(cx, "usage-filled-tools").as_deref(),
+        Some("Tool and command outputs")
+    );
+    // The turn written without it is not recorded.
+    assert_eq!(
+        label(cx, "usage-filled-unknown-value").as_deref(),
+        Some("500")
+    );
+    // And each costly task says its own.
+    assert_eq!(
+        label(cx, "usage-tasks-app-login-filled").as_deref(),
+        Some("Files read 33% · Instructions 17% · Tool and command outputs 17% · Not recorded 33%")
+    );
+}
+
+#[gpui_kit::test]
+fn the_costliest_tasks_list_their_causes_and_open_their_session(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let (_, at) = week_ago(1);
+    turn_at(
+        &user,
+        "s2",
+        "search",
+        at,
+        3000,
+        0,
+        "",
+        "session",
+        [0, 1, 1, 0, 0],
+    );
+    turn_at(
+        &user,
+        "s2",
+        "search",
+        at + 1,
+        1000,
+        0,
+        "",
+        "compaction",
+        NOTHING,
+    );
+    refused_at(&user, "s2", at);
+    let (shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-tasks-title").as_deref(),
+        Some("Costliest tasks")
+    );
+    assert_eq!(
+        label(cx, "usage-tasks-app-search").as_deref(),
+        Some("search")
+    );
+    assert_eq!(
+        label(cx, "usage-tasks-app-search-value").as_deref(),
+        Some("4,000")
+    );
+    assert_eq!(
+        label(cx, "usage-tasks-app-search-line").as_deref(),
+        Some("app · Failed · 2 turns · 1 refused call · 1 compaction · 75% tool outputs")
+    );
+    let top = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| window.find(id.to_owned()).bounds().origin.y)
+    };
+    assert!(
+        top(cx, "usage-tasks-app-search") < top(cx, "usage-tasks-app-login"),
+        "the costliest is not first"
+    );
+
+    cx.update(|window, cx| window.click("usage-tasks-app-search", cx));
+    settle(cx);
+
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Session("s2".to_owned()))
+    );
+}
+
+#[gpui_kit::test]
+fn the_trend_s_chart_folds_away_with_its_last_curve_when_the_period_has_none(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    // A merged task each week for two weeks before the last seven days, and today.
+    turn(&user, Some("login"), "fable", 500, 0);
+    for weeks in [2, 3] {
+        let (_, at) = week_ago(weeks);
+        turn_at(&user, "s1", "login", at, 1000, 0, "", "session", NOTHING);
+    }
+    let (shell, cx) = on_usage(&user, cx);
+    assert!(present(cx, "usage-weeks-chart-plot"));
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .find("usage-weeks-chart-presence")
+                .bounds()
+                .size
+                .height
+        })
+    };
+    let whole = height(cx);
+
+    // Seven days hold one week with a cost: no curve.
+    cx.update(|window, cx| window.click("usage-period-7", cx));
+    until(&shell, cx, "the seven days are read", |cx| {
+        label(cx, "usage-summary-cost-value").as_deref() == Some("500")
+    });
+    cx.executor().advance_clock(PANEL / 3);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+
+    // Mid-fold, the last curve is still drawn, in a block folding away.
+    assert!(
+        present(cx, "usage-weeks-chart-plot"),
+        "the chart left at once"
+    );
+    let folding = height(cx);
+    assert!(
+        folding < whole && folding > px(0.),
+        "the chart does not fold: {whole:?}, {folding:?}"
+    );
+    settle(cx);
+    assert!(!present(cx, "usage-weeks-chart-plot"), "the chart stayed");
 }
