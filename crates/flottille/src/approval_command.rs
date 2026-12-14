@@ -87,6 +87,15 @@ pub fn request_lines(requests: &[Value]) -> String {
         for reason in request["reasons"].as_array().into_iter().flatten() {
             text.push_str(&format!("    {}\n", reason.as_str().unwrap_or("?")));
         }
+        // A removal's teardown steps, with their values: what `approve --step` chooses among.
+        for said in request["says"].as_array().into_iter().flatten() {
+            let said = said.as_str().unwrap_or_default();
+            if said.starts_with(crate::actions::TEARDOWN_CHECKED)
+                || said.starts_with(crate::actions::TEARDOWN_UNCHECKED)
+            {
+                text.push_str(&format!("    {said}\n"));
+            }
+        }
         for forward in request["forwards"].as_array().into_iter().flatten() {
             text.push_str(&format!(
                 "    forwarded by {}: {}\n",

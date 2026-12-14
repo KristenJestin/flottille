@@ -416,6 +416,8 @@ pub enum Stopper {
     Unknown,
     Agent,
     User,
+    /// A task that succeeded restarted it (`then.restart`).
+    Restart,
     Session,
     Workspace,
 }
@@ -426,6 +428,7 @@ impl Stopper {
         match by {
             Some("agent") => Stopper::Agent,
             Some("user") => Stopper::User,
+            Some("restart") => Stopper::Restart,
             Some("session") => Stopper::Session,
             Some("workspace") => Stopper::Workspace,
             _ => Stopper::Unknown,
@@ -443,6 +446,7 @@ impl Ending {
             Ending::Stopped(Stopper::Unknown) => "stopped".into(),
             Ending::Stopped(Stopper::Agent) => "stopped by the agent".into(),
             Ending::Stopped(Stopper::User) => "stopped by you".into(),
+            Ending::Stopped(Stopper::Restart) => "stopped to be restarted by a task".into(),
             Ending::Stopped(Stopper::Session) => "stopped when its session ended".into(),
             Ending::Stopped(Stopper::Workspace) => "stopped when its workspace was removed".into(),
             Ending::Interrupted => "interrupted when Flottille stopped".into(),

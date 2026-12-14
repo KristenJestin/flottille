@@ -181,6 +181,10 @@ pub struct Task {
     /// (`crate::params`). A boxed slice, as `needs`.
     #[serde(default, skip_serializing_if = "<[TaskParam]>::is_empty")]
     pub params: Box<[TaskParam]>,
+    /// What a run of it does once it exits with 0: the served tasks it restarts. Boxed, as
+    /// `ready`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<Box<Then>>,
     /// Obsolete: who added it (a line the user allowed always). Read and not followed: the line
     /// is a plain task, and the daemon's migration drops the key.
     ///
@@ -231,6 +235,16 @@ pub struct Down {
     pub line: String,
 }
 
+/// What a run of a task does once it exits with 0 (`docs/projects.md`, "Tasks").
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Then {
+    /// The served tasks of the project whose runs in the same place are restarted: a task that
+    /// changes what a server reads only when it starts (its database, an environment file).
+    #[serde(default)]
+    pub restart: Vec<String>,
+}
+
 /// Where a run of a task answers: an address, a template, or a line that prints it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -258,6 +272,11 @@ impl TaskUrl {
 }
 
 impl Task {
+    /// The served tasks a run of it restarts once it exits with 0.
+    pub fn restarts(&self) -> &[String] {
+        self.then.as_deref().map_or(&[], |then| &then.restart)
+    }
+
     /// The lines besides its own that a run of it runs: its ready's and its address's commands.
     pub fn other_lines(&self) -> Vec<&str> {
         self.ready
@@ -1006,6 +1025,7 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
             })
             .map_err(|error| format!("tasks.{task}.needs: {error}"))?;
         }
+        check_restarts(entry, &tasks).map_err(|error| format!("tasks.{task}{error}"))?;
     }
 
     for (index, step) in setup.iter().enumerate() {
@@ -1280,6 +1300,26 @@ pub fn check_task(name: &str, task: &Task, known: &dyn Fn(&str) -> bool) -> Resu
             names(command, false).map_err(|why| format!(".url: {why}"))?;
         }
         None => {}
+    }
+    Ok(())
+}
+
+/// What is wrong with the tasks a task restarts, as `<.key>: <what>` to follow `tasks.<name>`:
+/// each must be a served task of the project, `tasks`.
+pub fn check_restarts(task: &Task, tasks: &BTreeMap<String, Task>) -> Result<(), String> {
+    for name in task.restarts() {
+        match tasks.get(name) {
+            None => {
+                return Err(format!(".then.restart: the project has no task \"{name}\""));
+            }
+            Some(named) if !named.serve => {
+                return Err(format!(
+                    ".then.restart: the task \"{name}\" is not a server (serve = true): only a \
+                     run that keeps going is restarted"
+                ));
+            }
+            Some(_) => {}
+        }
     }
     Ok(())
 }
@@ -2094,6 +2134,55 @@ line = \"serve\"
             );
             let refusal = refusal(&text);
             assert!(refusal.contains(says), "{task}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn a_task_s_then_restart_is_read() {
+        let project = parse(&format!(
+            "{MINIMAL}
+[tasks.\"api:dev\"]
+line = \"pnpm dev\"
+serve = true
+
+[tasks.db-own]
+line = \"tools/db own\"
+then = {{ restart = [\"api:dev\"] }}
+"
+        ))
+        .unwrap();
+        assert_eq!(project.tasks["db-own"].restarts(), ["api:dev"]);
+        assert!(project.tasks["api:dev"].restarts().is_empty());
+    }
+
+    #[test]
+    fn a_restart_naming_an_unknown_or_unserved_task_is_refused_naming_it() {
+        for (restart, says) in [
+            (
+                "\"api:prod\"",
+                "tasks.db-own.then.restart: the project has no task \"api:prod\"",
+            ),
+            (
+                "\"seed\"",
+                "tasks.db-own.then.restart: the task \"seed\" is not a server",
+            ),
+        ] {
+            let text = format!(
+                "{MINIMAL}
+[tasks.\"api:dev\"]
+line = \"pnpm dev\"
+serve = true
+
+[tasks.seed]
+line = \"tools/db seed\"
+
+[tasks.db-own]
+line = \"tools/db own\"
+then = {{ restart = [\"api:dev\", {restart}] }}
+"
+            );
+            let refusal = refusal(&text);
+            assert!(refusal.contains(says), "{restart}: {refusal}");
         }
     }
 

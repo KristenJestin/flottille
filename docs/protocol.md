@@ -2331,14 +2331,16 @@ refuse, `invalid-config` when the project's file cannot be used.
 #### `task.add`
 
 `{"project", "name", "line", "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?}`: the task. `refused` when the project has one of that
-name, or `needs` names a service `services.toml` does not hold.
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?, "then"?}`: the task. `refused` when the project has one of that
+name, `needs` names a service `services.toml` does not hold, or `then.restart` names a task that
+is not a served task of the project (`{"restart": ["api:dev"]}`, `docs/projects.md`, "Tasks").
 
 #### `task.edit`
 
 `{"project", "name", "line"?, "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?}`: what is given replaces what the task had
-(`params` the whole list, `[]` removing them)
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?, "then"?}`: what is given replaces what the task had
+(`params` the whole list, `[]` removing them; `then` `null` or `""` removing it; `serve: false` is
+`refused` while another task restarts it)
 (`repository: null` puts it back at the top; `ready`, `down` or `url` `null` or `""` removes it, and removing `ready` removes `down`). Answers
 the task.
 
@@ -2352,7 +2354,8 @@ project or a task that does not exist.
 
 #### `task.remove`
 
-`{"project", "name"}`: `{"project", "removed": "<name>"}`. `refused` while a setup step runs it.
+`{"project", "name"}`: `{"project", "removed": "<name>"}`. `refused` while a setup step runs it,
+or another task restarts it (`then.restart`).
 
 #### `task.run`
 

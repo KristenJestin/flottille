@@ -638,8 +638,9 @@ regular file, not a link nor a FIFO, of 256 KiB at most.
 (tests, lint, servers), and the user with a place's ▶ on the project page, "Run a task here". Each holds `line` (one line, never run by a shell) and, when they apply,
 `repository` (where it runs; the workspace folder when left out), `serve` (it keeps running),
 `check` (tests, lint), `read_only` (it changes nothing), `ask_before_running` (held for
-approval each time an agent runs it), `needs` (the services of the machine it needs, below) and
-`params` (the values a run gives it, "Parameters"). A setup step runs one with `task = "<name>"`; a task a step
+approval each time an agent runs it), `needs` (the services of the machine it needs, below),
+`params` (the values a run gives it, "Parameters") and `then` (the served tasks it restarts once
+it succeeds, below). A setup step runs one with `task = "<name>"`; a task a step
 runs cannot be removed. The project's Settings, Tasks tab, adds, edits and removes them
 (`task.*`, `docs/protocol.md`), and so does a root agent with `tasks`, each write judged
 (`docs/tools.md`). A task's menu there has "Copy to…", which adds the task to another project
@@ -749,6 +750,35 @@ choice, a box per boolean, each with its name and its bounds; a value outside th
 its field and nothing runs. The Tasks tab's form edits the parameters: each a row, a click opens
 its form under the list (its name, its kind and pattern or values, where its value goes, whether it
 may be left out), checked as the file would be before it is kept.
+
+A task may also say what a run of it does once it succeeds, with `then`. A served task reads some
+of its configuration only when it starts (which database it uses, an environment file); a task
+that changes it says which served tasks to restart:
+
+```toml
+[tasks.db-own]
+line = "tools/db own"
+then = { restart = ["api:dev"] }
+```
+
+When a run of `db-own` exits with 0, every run of `api:dev` still running in the same place (the
+workspace, or `main`), whoever started it, is restarted as the user's `run.restart` does: stopped,
+started again with its own line, values, environment and owner, its `notify` kept, so that its
+starter is told when it is ready again, and told it was restarted as `db-own` asks; the run
+stopped says it was stopped to be restarted (`stopped_by` `restart`). A restarted run is not
+judged again: its line and its values were judged when it first ran. Since a restart stops runs
+that are not the writer's own (the user's, another session's), an agent's `tasks` write that sets
+a `restart` is the user's word, held for the user, as `params` is. A run whose process already
+ended is not running: two tasks that restart each other and end at once never wait on each other. A run that fails,
+or a task named that does not run there, restarts nothing. The run's output ends with what was
+done, which `run`'s answer and the `command-ended` delivery hold: `flottille: Restarted api:dev
+(run <id>), as db-own asks`, or `flottille: api:dev was not running here: nothing restarted`. A
+setup step that runs such a task restarts what its workspace runs, which is nothing at its
+creation; its output says it the same way. Each name in `restart` must be a served task (`serve =
+true`) of the project: anything else is refused when the task is written (the Settings, `tasks`,
+the file read), naming it, and a served task another restarts can be neither removed nor made
+one that does not keep running while it does. The Tasks tab's form edits it: "Restarts", the
+project's served tasks to pick from.
 
 In a monorepo, one task per server reads best, each with its own `ready` and `url`:
 
