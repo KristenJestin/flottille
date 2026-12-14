@@ -882,9 +882,9 @@ async fn requests_are_signed_with_the_device_key() {
     );
 
     // The runner took it as the phone's: a member's signature over it, checked as a daemon checks.
+    // The last: the phone's link lists the projects as it loads (#1768).
     let taken = place.runner.taken("project.list");
-    assert_eq!(taken.len(), 1);
-    let (request, checked) = &taken[0];
+    let (request, checked) = taken.last().unwrap();
     let accepted = checked.as_ref().expect("the runner accepted it");
     assert_eq!(accepted.device.name, "phone");
     assert_eq!(Some(accepted.device.key.fingerprint()), phone.fingerprint());
@@ -4048,5 +4048,602 @@ async fn a_notice_whose_row_could_not_be_read_is_read_again_when_the_hub_sends_i
     })
     .await;
     assert_eq!(noticed(&view), [12]);
+    place.served.stop().await;
+}
+
+// ---- A new session from the phone (#1768): any project of any machine, the window's method ----
+
+/// The projects the New session sheet lists, as `(machine, project)`, in order.
+fn listed(view: &ViewState) -> Vec<(String, String)> {
+    view.listed
+        .iter()
+        .map(|project| (project.machine.clone(), project.name.clone()))
+        .collect()
+}
+
+fn pair(machine: &str, project: &str) -> (String, String) {
+    (machine.to_owned(), project.to_owned())
+}
+
+/// `phone` linked to `runner` too, another machine of the list.
+async fn linked_to(phone: &Core, runner: &Runner) {
+    until(phone, "the other runner online", |view| {
+        view.machines
+            .iter()
+            .any(|machine| machine.name == runner.name && machine.online)
+    })
+    .await;
+}
+
+fn projects_of(names: &[&str]) -> Value {
+    json!({"projects": names.iter().map(|name| json!({"name": name, "folder": format!("/work/{name}")})).collect::<Vec<_>>(), "errors": []})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_starts_a_session_in_a_project_with_no_session_yet_on_this_machine_and_on_another()
+ {
+    let place = Place::new().await;
+    place.runner.answer("project.list", projects_of(&["atlas"]));
+    place.runner.answer(
+        "agent.start",
+        json!({"agent": {"id": "s1", "title": "Fix the login"}, "after": 3}),
+    );
+    let laptop = place.runner("laptop", 2).await;
+    laptop.answer("project.list", projects_of(&["shop"]));
+    laptop.answer("agent.start", json!({"agent": {"id": "l1"}, "after": 1}));
+    let (phone, _taken) = place.linked().await;
+    linked_to(&phone, &laptop).await;
+    until(&phone, "both machines' projects listed", |view| {
+        listed(view).contains(&pair("server", "atlas"))
+            && listed(view).contains(&pair("laptop", "shop"))
+    })
+    .await;
+
+    let started = phone
+        .start(
+            "server".to_owned(),
+            "atlas".to_owned(),
+            None,
+            Some("claude".to_owned()),
+            Some("opus".to_owned()),
+            None,
+            "auto".to_owned(),
+            "Fix the login\nand its test".to_owned(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started, "s1");
+    // The window's own method and parameters (`actions.rs`, `start_params`), on the project's
+    // machine, signed by the phone.
+    let took = place.runner.taken("agent.start");
+    assert_eq!(took.len(), 1);
+    assert!(took[0].1.is_ok(), "{:?}", took[0].1);
+    assert_eq!(
+        params_of(&took[0]),
+        json!({"project": "atlas", "workspace": null, "provider": "claude", "model": "opus",
+            "effort": null, "gate_mode": "auto", "message": "Fix the login\nand its test"})
+    );
+    assert!(laptop.taken("agent.start").is_empty());
+    // Under its project at once, before its machine's event says more.
+    let view = phone.view();
+    let atlas = view
+        .projects
+        .iter()
+        .find(|p| p.name == "atlas")
+        .expect("atlas listed");
+    assert_eq!(atlas.sessions[0].agent, "s1");
+    assert_eq!(atlas.sessions[0].machine, "server");
+
+    // On another machine, in one of its workspaces, the same way.
+    let started = phone
+        .start(
+            "laptop".to_owned(),
+            "shop".to_owned(),
+            Some("checkout".to_owned()),
+            None,
+            None,
+            None,
+            "ask".to_owned(),
+            "Refunds".to_owned(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started, "l1");
+    let took = laptop.taken("agent.start");
+    assert_eq!(
+        params_of(&took[0]),
+        json!({"project": "shop", "workspace": "checkout", "provider": null, "model": null,
+            "effort": null, "gate_mode": "ask", "message": "Refunds"})
+    );
+    assert_eq!(place.runner.taken("agent.start").len(), 1);
+    let view = phone.view();
+    let shop = view
+        .projects
+        .iter()
+        .find(|p| p.name == "shop")
+        .expect("shop listed");
+    assert_eq!(
+        (
+            shop.sessions[0].machine.as_str(),
+            shop.sessions[0].agent.as_str()
+        ),
+        ("laptop", "l1")
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_project_list_holds_every_project_of_every_machine_most_recent_first() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("project.list", projects_of(&["atlas", "beta", "zephyr"]));
+    place.runner.answer(
+        "agent.list",
+        json!({"agents": [
+            {"id": "z1", "parent": null, "depth": 0, "title": "Old", "project": "zephyr",
+                "state": "idle", "created_at": 100, "exchanged_at": 500},
+            {"id": "b1", "parent": null, "depth": 0, "title": "New", "project": "beta",
+                "state": "idle", "created_at": 200, "exchanged_at": 900},
+        ]}),
+    );
+    let laptop = place.runner("laptop", 2).await;
+    laptop.answer("project.list", projects_of(&["atlas"]));
+    let (phone, _taken) = place.linked().await;
+    linked_to(&phone, &laptop).await;
+    let view = until(&phone, "both machines' projects listed", |view| {
+        view.listed.len() == 4
+    })
+    .await;
+    // The most recent first; those with no session yet after, by name, each with its machine.
+    assert_eq!(
+        listed(&view),
+        [
+            pair("server", "beta"),
+            pair("server", "zephyr"),
+            pair("laptop", "atlas"),
+            pair("server", "atlas"),
+        ]
+    );
+    // A project added or removed on a machine is in the list, or out of it, at once.
+    place.runner.emit(
+        "project.added",
+        json!({"name": "comet", "folder": "/work/comet"}),
+    );
+    place
+        .runner
+        .emit("project.removed", json!({"name": "zephyr"}));
+    let view = until(&phone, "comet in, zephyr out", |view| {
+        listed(view).contains(&pair("server", "comet"))
+            && !listed(view).contains(&pair("server", "zephyr"))
+    })
+    .await;
+    assert_eq!(view.listed.len(), 4);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_new_session_s_choices_are_the_window_s_defaults() {
+    let place = Place::new().await;
+    let providers = |project: Value| {
+        json!({
+            "providers": [
+                {"name": "claude", "title": "Claude", "enabled": true, "ready": true, "why": null,
+                    "warnings": [], "warning_kinds": []},
+                {"name": "codex", "title": "Codex", "enabled": true, "ready": true, "why": null,
+                    "warnings": ["Codex's login expired: sign in again (run codex login)",
+                        "version 0.9 is not the one checked"],
+                    "warning_kinds": ["sign_in", "version"]},
+                {"name": "gemini", "title": "Gemini", "enabled": true, "ready": false,
+                    "why": "is not signed in (run gemini)", "warnings": [], "warning_kinds": []},
+                {"name": "opencode", "title": "OpenCode", "enabled": false, "ready": false,
+                    "why": "is not enabled", "warnings": [], "warning_kinds": []}
+            ],
+            "project": project,
+            "new_session": {"provider": "codex", "model": "gpt-5", "effort": "high"},
+            "new_session_mode": "ask"
+        })
+    };
+    place.runner.answer(
+        "provider.list",
+        providers(json!({"name": "atlas", "provider": "claude", "model": "sonnet"})),
+    );
+    place.runner.answer(
+        "workspace.list",
+        json!({"workspaces": [
+            {"project": "atlas", "name": "login",
+                "steps": [{"state": "done"}, {"state": "skipped"}]},
+            {"project": "atlas", "name": "export",
+                "steps": [{"state": "done"}, {"state": "running"}]}
+        ]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let choices = phone
+        .start_choices("server".to_owned(), "atlas".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("provider.list")[0]),
+        json!({"project": "atlas"})
+    );
+    assert_eq!(
+        params_of(&place.runner.taken("workspace.list")[0]),
+        json!({"project": "atlas"})
+    );
+    // The agents a session can start on (enabled and ready), as the window's picker offers them;
+    // the project's chosen, on its model; the one chosen for new sessions on its own.
+    let agents: Vec<(&str, &str, Option<&str>, Option<&str>)> = choices
+        .agents
+        .iter()
+        .map(|agent| {
+            (
+                agent.name.as_str(),
+                agent.title.as_str(),
+                agent.model.as_deref(),
+                agent.effort.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        agents,
+        [
+            ("claude", "Claude", Some("sonnet"), None),
+            ("codex", "Codex", Some("gpt-5"), Some("high"))
+        ]
+    );
+    assert_eq!(choices.agent, "claude");
+    // The sign-in warnings, as the window says them under its pickers; never the others.
+    assert!(choices.agents[0].warnings.is_empty());
+    assert_eq!(
+        choices.agents[1].warnings,
+        ["Codex's login expired: sign in again (run codex login)"]
+    );
+    assert!(choices.why_none.is_empty());
+    assert_eq!(choices.mode, "ask");
+    let places: Vec<(&str, bool)> = choices
+        .places
+        .iter()
+        .map(|place| (place.workspace.as_str(), place.ready))
+        .collect();
+    // By name, as the window's place menu: one still prepared cannot take a session yet.
+    assert_eq!(places, [("export", false), ("login", true)]);
+
+    // A project that names no provider starts on the one chosen for new sessions.
+    place.runner.answer(
+        "provider.list",
+        providers(json!({"name": "atlas", "provider": null, "model": null})),
+    );
+    let choices = phone
+        .start_choices("server".to_owned(), "atlas".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(choices.agent, "codex");
+
+    // None that can start a session: why each cannot, in the window's words.
+    place.runner.answer(
+        "provider.list",
+        json!({"providers": [
+            {"name": "gemini", "title": "Gemini", "enabled": true, "ready": false,
+                "why": "is not signed in (run gemini)", "warnings": [], "warning_kinds": []}],
+            "project": {"name": "atlas", "provider": null, "model": null},
+            "new_session": null, "new_session_mode": "auto"}),
+    );
+    let choices = phone
+        .start_choices("server".to_owned(), "atlas".to_owned())
+        .await
+        .unwrap();
+    assert!(choices.agents.is_empty());
+    assert_eq!(choices.agent, "");
+    assert_eq!(choices.why_none, ["gemini is not signed in (run gemini)"]);
+    assert_eq!(choices.mode, "auto");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_off_says_so_and_starts_nothing() {
+    let place = Place::new().await;
+    place
+        .runner_as(
+            "far",
+            2,
+            Behaviour {
+                offline: true,
+                ..Behaviour::default()
+            },
+        )
+        .await;
+    let (phone, _taken) = place.linked().await;
+    let start = |machine: &str, mode: &str, message: &str| {
+        phone.start(
+            machine.to_owned(),
+            "atlas".to_owned(),
+            None,
+            None,
+            None,
+            None,
+            mode.to_owned(),
+            message.to_owned(),
+        )
+    };
+    let why = start("far", "auto", "Fix the login")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(why.starts_with("far is not linked: "), "{why}");
+    // What the window refuses before it sends is refused here too, and nothing reaches a machine.
+    let why = start("server", "reckless", "Fix the login")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("reckless"), "{why}");
+    let why = start("server", "auto", "  \n")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(why, "the message is empty");
+    assert!(place.runner.taken("agent.start").is_empty());
+    // A refusal of the machine is said in its own words.
+    place.runner.refuse(
+        "agent.start",
+        "provider `codex` is not ready: Codex is not signed in (run codex login)",
+    );
+    let why = start("server", "auto", "Fix the login")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        why,
+        "provider `codex` is not ready: Codex is not signed in (run codex login)"
+    );
+    assert!(
+        !phone.view().projects.iter().any(|p| p.name == "atlas"),
+        "nothing started"
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_list_that_fails_keeps_the_machine_s_last_list() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("project.list", projects_of(&["atlas", "beta"]));
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "both projects listed", |view| {
+        view.listed.len() == 2
+    })
+    .await;
+    let loads = place.runner.taken("agent.list").len();
+
+    // The app goes and comes back; this time the machine will not list its projects.
+    place
+        .runner
+        .refuse("project.list", "the configuration folder cannot be read");
+    phone.disconnect();
+    let taken = Arc::new(Taken::default());
+    connected(&phone, taken, &place.runner).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while place.runner.taken("project.list").len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("its projects asked again within 10 s");
+    assert!(
+        place.runner.taken("agent.list").len() > loads,
+        "loaded again"
+    );
+    // The batch of that load is handed over.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        listed(&phone.view()),
+        [pair("server", "atlas"), pair("server", "beta")],
+        "the last list stays"
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_the_list_dropped_or_an_effort_not_offered_is_kept_as_the_window_keeps_it() {
+    let place = Place::new().await;
+    let models = json!([
+        {"id": "gpt-5.1", "name": "GPT-5.1", "efforts": ["low", "medium"], "default": true},
+        {"id": "o4", "name": "o4", "efforts": ["low", "medium", "high"]}
+    ]);
+    let answer = |setting: Value, project: Value| {
+        json!({
+            "providers": [
+                {"name": "codex", "title": "Codex", "enabled": true, "ready": true, "why": null,
+                    "warnings": [], "warning_kinds": [], "models": models}
+            ],
+            "project": project,
+            "new_session": setting,
+            "new_session_mode": "auto"
+        })
+    };
+    let no_project = json!({"name": "atlas", "provider": null, "model": null});
+    let (phone, _taken) = place.linked().await;
+    let chosen = |phone: Arc<Core>| async move {
+        let choices = phone
+            .start_choices("server".to_owned(), "atlas".to_owned())
+            .await
+            .unwrap();
+        (
+            choices.agents[0].model.clone(),
+            choices.agents[0].effort.clone(),
+        )
+    };
+
+    // A model the list dropped is the newest of its family; an effort it does not offer goes.
+    place.runner.answer(
+        "provider.list",
+        answer(
+            json!({"provider": "codex", "model": "gpt-5", "effort": "high"}),
+            no_project.clone(),
+        ),
+    );
+    assert_eq!(
+        chosen(phone.clone()).await,
+        (Some("gpt-5.1".to_owned()), None)
+    );
+
+    // A model of no family offered goes, with its effort.
+    place.runner.answer(
+        "provider.list",
+        answer(
+            json!({"provider": "codex", "model": "zeta-9", "effort": "low"}),
+            no_project.clone(),
+        ),
+    );
+    assert_eq!(chosen(phone.clone()).await, (None, None));
+
+    // No model: the effort is the default model's to offer.
+    place.runner.answer(
+        "provider.list",
+        answer(
+            json!({"provider": "codex", "model": null, "effort": "high"}),
+            no_project,
+        ),
+    );
+    assert_eq!(chosen(phone.clone()).await, (None, None));
+
+    // The project's model stays, even one the list does not offer: the machine says why.
+    place.runner.answer(
+        "provider.list",
+        answer(
+            json!({"provider": "codex", "model": "o4", "effort": "high"}),
+            json!({"name": "atlas", "provider": "codex", "model": "retired-1"}),
+        ),
+    );
+    assert_eq!(
+        chosen(phone.clone()).await,
+        (Some("retired-1".to_owned()), None)
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_workspace_is_made_through_the_window_s_method_and_waits_until_it_is_ready() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "project.list",
+        json!({"projects": [{"name": "atlas", "folder": "/work/atlas",
+            "default_repositories": ["api", "web"]}], "errors": []}),
+    );
+    place.runner.answer(
+        "project.repositories",
+        json!({"name": "atlas", "folder": "/work/atlas", "repositories": [
+            {"path": "api", "base": ["main", "master"]},
+            {"path": "web", "base": []},
+            {"path": "docs", "base": ["main"]}
+        ], "new": []}),
+    );
+    place.runner.answer(
+        "workspace.create",
+        json!({"project": "atlas", "name": "login-fix", "steps": [{"state": "pending"}]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "atlas listed", |view| view.listed.len() == 1).await;
+
+    // The form's bases: the default set's repositories, each with the rule its field proposes.
+    let choices = phone
+        .start_choices("server".to_owned(), "atlas".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("project.repositories")[0]),
+        json!({"name": "atlas"})
+    );
+    let repositories: Vec<(&str, &str, &str)> = choices
+        .repositories
+        .iter()
+        .map(|r| (r.path.as_str(), r.label.as_str(), r.rule.as_str()))
+        .collect();
+    assert_eq!(
+        repositories,
+        [
+            ("api", "api", "base: main, else master"),
+            ("web", "web", "base: the project's rule")
+        ]
+    );
+
+    // Nothing is sent without a name.
+    let why = phone
+        .create_workspace(
+            "server".to_owned(),
+            "atlas".to_owned(),
+            " ".to_owned(),
+            None,
+            HashMap::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(why.to_string(), "a workspace needs a name");
+    assert!(place.runner.taken("workspace.create").is_empty());
+
+    // The window's method and parameters: the bases typed, the branch left to the machine.
+    let made = phone
+        .create_workspace(
+            "server".to_owned(),
+            "atlas".to_owned(),
+            " login-fix ".to_owned(),
+            Some("  ".to_owned()),
+            HashMap::from([
+                ("api".to_owned(), "release".to_owned()),
+                ("web".to_owned(), " ".to_owned()),
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(made, "login-fix");
+    let took = place.runner.taken("workspace.create");
+    assert_eq!(
+        params_of(&took[0]),
+        json!({"project": "atlas", "name": "login-fix", "ticket": null, "repositories": null,
+            "branch": null, "bases": {"api": "release"}})
+    );
+    let state = |view: &ViewState| {
+        view.workspaces
+            .iter()
+            .find(|w| {
+                (w.machine.as_str(), w.project.as_str(), w.name.as_str())
+                    == ("server", "atlas", "login-fix")
+            })
+            .map(|w| w.state.clone())
+    };
+    assert_eq!(state(&phone.view()).as_deref(), Some("preparing"));
+    // Ready once its machine says so, and a session can start there.
+    place.runner.emit(
+        "workspace.ready",
+        json!({"project": "atlas", "workspace": "login-fix", "total_ms": 900}),
+    );
+    until(&phone, "the workspace ready", |view| {
+        state(view).as_deref() == Some("ready")
+    })
+    .await;
+
+    // A branch typed is sent as typed; the machine's refusal is its sentence.
+    place.runner.refuse(
+        "workspace.create",
+        "the project has a workspace named login-fix",
+    );
+    let why = phone
+        .create_workspace(
+            "server".to_owned(),
+            "atlas".to_owned(),
+            "login-fix".to_owned(),
+            Some("feat/login".to_owned()),
+            HashMap::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "the project has a workspace named login-fix"
+    );
+    assert_eq!(
+        params_of(&place.runner.taken("workspace.create")[1])["branch"],
+        "feat/login"
+    );
     place.served.stop().await;
 }

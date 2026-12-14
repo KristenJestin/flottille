@@ -25,7 +25,7 @@ use flottille_core::secrets;
 use flottille_core::store::{Store, now_ms};
 use flottille_core::variables::{self, Names};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -303,13 +303,20 @@ struct RunArguments {
     notify: Option<String>,
     #[allow(dead_code)]
     why: Option<String>,
+    /// The values of the task's parameters.
+    params: Option<Map<String, Value>>,
 }
 
 /// What a call to `run` asks, once its task is found and its line split.
 struct Request {
     name: Option<String>,
     line: String,
+    /// The words of the line as it is declared, which the gate judges.
     words: Vec<String>,
+    /// The arguments its task's parameters put after them, checked against their bounds.
+    args: Vec<String>,
+    /// The values those arguments were made of, which a restart gives again.
+    params: Map<String, Value>,
     repository: String,
     serve: bool,
     /// Where it runs.
@@ -323,6 +330,8 @@ struct Request {
 }
 
 fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request, Outcome> {
+    let params = args.params.unwrap_or_default();
+    let mut extra = Vec::new();
     let (name, line, repository, serve, ready, down, url, needs) = match (args.task, args.line) {
         (Some(name), None) => {
             let project = match projects::load_project(daemon, &place.project) {
@@ -335,6 +344,8 @@ fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request
                      \"list\"}}"
                 )));
             };
+            extra = flottille_core::params::arguments(&name, &task.params, Some(&params))
+                .map_err(Outcome::Refused)?;
             let repository = args.repository.or(task.repository.clone());
             (
                 Some(name),
@@ -346,6 +357,9 @@ fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request
                 task.url.clone(),
                 task.needs.to_vec(),
             )
+        }
+        (None, Some(_)) if !params.is_empty() => {
+            return Err(Outcome::Refused(params_with_a_line()));
         }
         (None, Some(line)) => (
             None,
@@ -373,6 +387,8 @@ fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request
         name,
         line,
         words,
+        args: extra,
+        params,
         repository,
         serve,
         folder,
@@ -381,6 +397,30 @@ fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request
         url,
         needs,
     })
+}
+
+fn params_with_a_line() -> String {
+    "refused: params are the values of a task's parameters: give them with task, not with a line"
+        .into()
+}
+
+/// Why a call to `run` is refused before the gate is asked: values of a task's parameters outside
+/// their bounds, unknown, missing, or given to a task with none or to a line. The task is judged
+/// as it is declared, so a value is checked before anything is asked or runs. None for a call
+/// that fits, or that the tool refuses for another reason.
+pub fn params_refused(daemon: &Daemon, place: &Place, args: &Value) -> Option<String> {
+    let args = serde_json::from_value::<RunArguments>(args.clone()).ok()?;
+    match (args.task, args.line) {
+        (Some(name), None) => {
+            let project = projects::load_project(daemon, &place.project).ok()?;
+            let task = project.tasks.get(&name)?;
+            flottille_core::params::arguments(&name, &task.params, args.params.as_ref()).err()
+        }
+        (None, Some(_)) if args.params.is_some_and(|params| !params.is_empty()) => {
+            Some(params_with_a_line())
+        }
+        _ => None,
+    }
 }
 
 /// Why a run cannot be told ready, for `notify` on a task that does not say when it is.
@@ -488,6 +528,20 @@ pub fn reaches(
         })
 }
 
+/// The arguments the values of a call to `run` put after its task's line, as the run will have
+/// them; none for a call without values or that does not fit (the tool refuses it).
+pub fn values_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
+    serde_json::from_value::<RunArguments>(args.clone())
+        .ok()
+        .filter(|args| {
+            args.params
+                .as_ref()
+                .is_some_and(|params| !params.is_empty())
+        })
+        .and_then(|args| request(daemon, place, args).ok())
+        .map_or_else(Vec::new, |request| request.args)
+}
+
 /// The services a call to `run` would start first: those its task needs; none for a call that does
 /// not fit.
 pub fn needs_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
@@ -533,6 +587,8 @@ pub async fn run(
         name,
         line,
         words,
+        args,
+        params,
         repository,
         serve,
         folder,
@@ -544,6 +600,12 @@ pub async fn run(
         Ok(request) => request,
         Err(refusal) => return refusal,
     };
+    // A parameter's value is a whole argument as it was given: never split nor templated.
+    let line = flottille_core::params::shown(&line, &args);
+    // Whether it pushes, and so is lent the user's credentials, is the task's as declared: a
+    // value never makes a line a push.
+    let declared_push = gate::is_push(&words);
+    let words = [words, args].concat();
     if notify && ready.is_none() {
         return says_no_ready(name.as_deref());
     }
@@ -635,7 +697,7 @@ pub async fn run(
     // may have written: git takes the first it reads, the repository's, so only the line's own
     // option wins over it (the gate refuses the agent's).
     // In Full, a push is a run of the user's own as any other: never lent (`own_environment`).
-    let pushing = approved && !full && gate::is_push(&words);
+    let pushing = approved && !full && declared_push && gate::is_push(&words);
     // The words added to it below (its probe's `--dry-run`) must be read as options of their own.
     if pushing && let Err(refusal) = crate::message_checks::push_options(&words) {
         return Outcome::Refused(refusal);
@@ -824,6 +886,7 @@ pub async fn run(
     ) {
         return Outcome::Failed(why);
     }
+    keep_params(daemon, &id, &params);
     crate::mcp::started_run(&id);
     if serve {
         detach(daemon, &id);
@@ -876,11 +939,13 @@ pub async fn run_for_user(
     project: &flottille_core::project::Project,
     name: &str,
     workspace: Option<&str>,
+    params: &Map<String, Value>,
 ) -> Result<String, String> {
     let task = project
         .tasks
         .get(name)
         .ok_or_else(|| format!("project {} has no task named {name}", project.name))?;
+    let args = flottille_core::params::arguments(name, &task.params, Some(params))?;
     let place = user_place(daemon, project, workspace)?;
     let serving = task
         .serve
@@ -902,7 +967,7 @@ pub async fn run_for_user(
     crate::services::start_needed(daemon, &task.needs, None)
         .await
         .map_err(|why| format!("task {name} cannot run: {why}"))?;
-    let words = split_line(&task.line)?;
+    let words = [split_line(&task.line)?, args.clone()].concat();
     let (repository, base) = place.base_for(task.repository.as_deref(), Folder::Task)?;
     let folder = place.resolve(base, ".");
     let env = environment(daemon, &place, repository)?;
@@ -928,7 +993,7 @@ pub async fn run_for_user(
         id: id.clone(),
         agent: None,
         name: Some(name.to_owned()),
-        line: masked(&task.line, &place),
+        line: masked(&flottille_core::params::shown(&task.line, &args), &place),
         folder: folder.path,
         state: RunState::Running,
         exit_code: None,
@@ -961,7 +1026,24 @@ pub async fn run_for_user(
         &task.needs,
         false,
     )?;
+    keep_params(daemon, &id, params);
     Ok(id)
+}
+
+/// The values of a run's parameters, which a restart gives again.
+fn keep_params(daemon: &Daemon, id: &str, params: &Map<String, Value>) {
+    if params.is_empty() {
+        return;
+    }
+    let params = Value::Object(params.clone()).to_string();
+    let kept = daemon.write(|store| {
+        store
+            .set_run_params(id, &params)
+            .map(|()| ((), None::<flottille_core::protocol::Event>))
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: keeping the values of run {id}: {error}");
+    }
 }
 
 /// Where a task the user runs runs: the workspace named, or the project folder.
@@ -2295,6 +2377,12 @@ pub async fn restart_by_user(
         .iter()
         .find(|(_, folder)| here(folder) == here(&old.folder))
         .map(|(path, _)| path.clone());
+    // The values its task's parameters were given, given again.
+    let params: Map<String, Value> = daemon
+        .read(|store| store.run_params(&old.id))
+        .map_err(|error| error.to_string())?
+        .and_then(|params| serde_json::from_str(&params).ok())
+        .unwrap_or_default();
     let (name, line, words, repository, ready, down, url, needs, serve) = match &old.name {
         Some(name) => {
             let args = RunArguments {
@@ -2304,12 +2392,13 @@ pub async fn restart_by_user(
                 timeout: None,
                 notify: None,
                 why: None,
+                params: Some(params.clone()),
             };
             match request(daemon, &place, args) {
                 Ok(r) => (
                     r.name,
-                    r.line,
-                    r.words,
+                    flottille_core::params::shown(&r.line, &r.args),
+                    [r.words, r.args].concat(),
                     r.repository,
                     r.ready,
                     r.down,
@@ -2474,6 +2563,7 @@ pub async fn restart_by_user(
         }
         return Err(why);
     }
+    keep_params(daemon, &id, &params);
     if let Some(agent) = &owner {
         let body = format!(
             "Your command `{}` (run {}) was restarted by the user: it now runs as run {id}, \

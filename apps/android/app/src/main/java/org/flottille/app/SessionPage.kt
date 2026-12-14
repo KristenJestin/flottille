@@ -541,7 +541,7 @@ private fun WaitLine(blocked: Blocked?, zone: ZoneId, now: Long) {
 }
 
 /** Why nothing can be sent to a machine that is not linked, and since when. */
-private fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
+internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
     when (machine?.state) {
         MachineState.NeedsUpdate -> "$name needs an update"
         MachineState.Offline -> "$name is offline since ${timeOfDay(machine.since, zone)}"

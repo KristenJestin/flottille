@@ -109,6 +109,7 @@ fun FlottilleApp(
         var joining by rememberSaveable { mutableStateOf(!phone.view.joined) }
         var tab by rememberSaveable { mutableStateOf(Tab.NeedsYou) }
         var settings by rememberSaveable { mutableStateOf(false) }
+        var newSession by rememberSaveable { mutableStateOf(false) }
         var toast by remember { mutableStateOf<String?>(null) }
         // The session page on screen: one entry point, by machine and session id, for the list and
         // for a notification that opens it.
@@ -162,6 +163,7 @@ fun FlottilleApp(
                     tab = tab,
                     onTab = { tab = it },
                     onSettings = { settings = true },
+                    onNewSession = { newSession = true },
                     onOpenSession = { machine, agent ->
                         onOpenSession(machine, agent)
                         page = SessionKey(machine, agent)
@@ -172,6 +174,18 @@ fun FlottilleApp(
                         onSharedPlaced()
                     },
                     onToast = { toast = it },
+                )
+                NewSessionSheet(
+                    visible = newSession && view.role != "viewer",
+                    phone = phone,
+                    view = view,
+                    zone = zone,
+                    onClose = { newSession = false },
+                    onStarted = { machine, agent ->
+                        newSession = false
+                        onOpenSession(machine, agent)
+                        page = SessionKey(machine, agent)
+                    },
                 )
                 AnimatedVisibility(
                     visible = page != null,
@@ -242,6 +256,7 @@ private fun Main(
     tab: Tab,
     onTab: (Tab) -> Unit,
     onSettings: () -> Unit,
+    onNewSession: () -> Unit,
     onOpenSession: (String, String) -> Unit,
     sharing: Boolean,
     onDiscard: () -> Unit,
@@ -280,7 +295,7 @@ private fun Main(
             ) { shown ->
                 when (shown) {
                     Tab.NeedsYou -> NeedsYouScreen(phone, view, onOpenSession, onToast)
-                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession)
+                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession, onNewSession.takeIf { view.role != "viewer" })
                     Tab.Machines -> MachinesScreen(view, zone)
                 }
             }

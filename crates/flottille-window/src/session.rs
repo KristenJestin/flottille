@@ -1091,7 +1091,30 @@ impl SessionPage {
 
     /// The rail's Run a task: the task starts as the user's in the session's place, and its row
     /// unfolds into the Runs once the daemon lists it.
-    pub fn run_task(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub fn run_task(
+        &mut self,
+        task: &crate::tasks::TaskInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        let name = task.name.clone();
+        let run = move |params: serde_json::Map<String, serde_json::Value>, cx: &mut App| {
+            this.update(cx, |this, cx| this.run_task_with(&name, params, cx))
+                .ok();
+        };
+        if !crate::run_params::RunParams::ask(&self.shell, task, run, window, cx) {
+            self.run_task_with(&task.name, serde_json::Map::new(), cx);
+        }
+    }
+
+    /// Starts the task in the session's place, with the values of its parameters.
+    pub fn run_task_with(
+        &mut self,
+        name: &str,
+        params: serde_json::Map<String, serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
         self.perform(
             Command::RunTask {
                 project: self.opened.project.clone(),
@@ -1099,6 +1122,7 @@ impl SessionPage {
                 from: RunFrom::Session {
                     workspace: self.opened.place.clone(),
                 },
+                params,
             },
             cx,
         );

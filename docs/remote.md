@@ -1725,6 +1725,34 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   update`); **Settings**, from the top bar's gear icon: this device's name and role, the
   members, **Remove this device** (it asks once). There is no Add a device. The hub's card says
   that the link is in clear when its URL is `http://`.
+- **New session** (#1768): a primary button at the top of Sessions (none on a `viewer`, which
+  starts nothing) opens a sheet. First the project: every project of every machine the phone sees
+  (the view's `listed`: each runner's `project.list`, read as its link loads and kept by
+  `project.added` and `project.removed`, kept while it is offline), the most recent first (its
+  latest session's last exchange), those with no session yet after, by name; each row carries its
+  machine's mark and name, and one field searches by project or machine. Then what the window's
+  composer asks, with its defaults (`start_choices`: `provider.list` and `workspace.list` of the
+  project, on its machine): the agent (those enabled and ready, the project's chosen, else the one
+  chosen for new sessions, else the first; the model and effort the window would start it on, kept
+  as the window's `Pick::kept` keeps them: a model the list dropped is the newest of its family,
+  one of no family offered goes with its effort, an effort the model does not offer goes; the
+  naming of models is `flottille_protocol::models`, shared with the daemon and the window), its
+  sign-in warnings as the window says them under its pickers, the mode (the machine's default for
+  new sessions; Full confirmed first), where (`main`, the project's folder, or a workspace, one
+  still prepared not chosen) and the first message. **New workspace…**, beside the places as in
+  the window's place menu, unfolds the window's New workspace form: its name, each repository's
+  base (the project's default set, from `project.repositories`, each field saying the project's
+  rule) and its branch (`prefix/name` by default); `create_workspace` is `workspace.create` with the
+  window's parameters, the workspace made becomes the place, and Start waits for it in the window's
+  words (`login-fix is not ready: a session starts there once it is prepared`) until its machine
+  says `workspace.ready` (the view's `workspaces`, from the workspace events). **Start** is
+  `agent.start` with the window's own parameters, on the project's machine (`start`; "Machines are
+  one": no rule of the phone's); the session is under its project at once and its page opens. A
+  machine that is off is said in the window's words (`server is offline since 22:14: pick another
+  machine, or wait for it.`) and nothing is asked of it; a refusal (an agent not signed in) is the
+  machine's sentence, in the sheet, the message kept; choices that could not be read stay said,
+  with **Try again**. Each project's form is its own: an answer for one never reaches another's. A
+  machine that cannot list its projects keeps the list it gave last.
 - **The core's view state** gives each session its `created` (what orders the list), its `pilot`
   and the `pilot_machine` that lists it (#1441, #1522: the root of the tree of the agent that leads
   it, `led_by`; an agent of another machine leads it through its stand-in `<agent>@<machine's

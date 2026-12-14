@@ -1647,6 +1647,10 @@ fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
                 StepKind::Run(line) => (line.to_owned(), None),
                 _ => unreachable!("a teardown step runs a line or a task"),
             };
+            let (args, refused) = match task_args(project, task.as_deref(), &step.params) {
+                Ok(args) => (args, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
             let places = if step.for_each_repository {
                 in_order.iter().cloned().map(Some).collect()
             } else {
@@ -1661,6 +1665,8 @@ fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
                 checked: step.checked,
                 places,
                 line,
+                args,
+                refused,
                 task,
                 time_limit: step.time_limit.unwrap_or(project.run_time_limit),
                 on_failure: step.on_failure,
@@ -1686,14 +1692,40 @@ fn action_of(project: &Project, step: &SetupStep) -> Action {
         },
         StepKind::Run(line) => Action::Run {
             line: line.into(),
+            args: Vec::new(),
+            refused: None,
             task: None,
             time_limit,
         },
-        StepKind::Task(name) => Action::Run {
-            line: project.tasks[name].line.clone(),
-            task: Some(name.into()),
-            time_limit,
-        },
+        StepKind::Task(name) => {
+            let (args, refused) = match task_args(project, Some(name), &step.params) {
+                Ok(args) => (args, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
+            Action::Run {
+                line: project.tasks[name].line.clone(),
+                args,
+                refused,
+                task: Some(name.into()),
+                time_limit,
+            }
+        }
+    }
+}
+
+/// The arguments a step's values put after its task's line, as they are now, or why they do not fit:
+/// a checked project's step gives values within its task's bounds, and one that does not fails
+/// rather than run the line without them.
+fn task_args(
+    project: &Project,
+    task: Option<&str>,
+    params: &serde_json::Map<String, Value>,
+) -> Result<Vec<String>, String> {
+    match task {
+        Some(name) => {
+            flottille_core::params::arguments(name, &project.tasks[name].params, Some(params))
+        }
+        None => Ok(Vec::new()),
     }
 }
 
@@ -1983,10 +2015,25 @@ async fn run_step(
             .map_err(fail)?
         }
         Action::Run {
-            line, time_limit, ..
-        } => run_line(daemon, workspace, &place, line, &target, *time_limit, live)
-            .await
-            .map_err(fail)?,
+            refused: Some(why), ..
+        } => return Err(fail(why.clone())),
+        Action::Run {
+            line,
+            args,
+            time_limit,
+            ..
+        } => run_line(
+            daemon,
+            workspace,
+            &place,
+            line,
+            args,
+            &target,
+            *time_limit,
+            live,
+        )
+        .await
+        .map_err(fail)?,
     }
     Ok(StepState::Done)
 }
@@ -2281,11 +2328,13 @@ fn root_entries(folder: &Path, root: &Path, except: &[String]) -> Result<Vec<Str
 /// Runs one line in `dir`, in the environment of a run in the workspace and kept from what a run
 /// is kept from (an agent may have written what it runs), for at most `time_limit` seconds. The
 /// error is the last lines of its output, masked.
+#[allow(clippy::too_many_arguments)]
 async fn run_line(
     daemon: &Daemon,
     workspace: &Workspace,
     repository: &str,
     line: &str,
+    args: &[String],
     dir: &Path,
     time_limit: u64,
     live: &StepLive,
@@ -2301,6 +2350,8 @@ async fn run_line(
     for word in split_line(line)? {
         words.push(variables::fill(&word, &names)?);
     }
+    // A parameter's value is a whole argument as it was given: never split nor templated.
+    words.extend_from_slice(args);
     let place = Place::of_workspace(workspace, workspace.folder.clone());
     let env = crate::runs::environment(daemon, &place, repository)?;
     live.env.lock().unwrap().clone_from(&env);
@@ -3362,6 +3413,10 @@ async fn tear_down(
                 continue;
             }
             reached = true;
+            if let Some(why) = &step.refused {
+                failure = Some(why.clone());
+                break;
+            }
             let id = format!("teardown-{}-{}", workspace.id, now_ms());
             let live = StepLive::default();
             let ran = match guard_line(daemon, workspace, &id).await {
@@ -3372,6 +3427,7 @@ async fn tear_down(
                         workspace,
                         place,
                         &step.line,
+                        &step.args,
                         &dir,
                         step.time_limit,
                         &live,
@@ -4010,6 +4066,48 @@ fn depth(path: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project whose setup and teardown give the task `own` a value its bounds no longer take,
+    /// as no checked file would: written by hand, past the check.
+    fn unfitting() -> Project {
+        let data = std::env::temp_dir();
+        let mut project = Project::new("app", data.join("app"), vec![".".into()], &data);
+        let task: flottille_core::project::Task = serde_json::from_value(json!({
+            "line": "tools/db own",
+            "params": [{"name": "from", "kind": "string", "pattern": "app", "flag": "--from"}],
+        }))
+        .unwrap();
+        project.tasks.insert("own".into(), task);
+        let params = json!({"from": "prod"}).as_object().unwrap().clone();
+        project.setup.push(SetupStep {
+            task: Some("own".into()),
+            params: params.clone(),
+            ..SetupStep::default()
+        });
+        let mut teardown = flottille_core::project::TeardownStep::run("Drop", "x");
+        teardown.run = None;
+        teardown.task = Some("own".into());
+        teardown.params = params;
+        project.teardown.push(teardown);
+        project
+    }
+
+    #[test]
+    fn a_step_whose_values_no_longer_fit_its_task_fails_rather_than_run_the_bare_line() {
+        let project = unfitting();
+        let steps = snapshot(&project, &[".".into()]);
+        match &steps[1].action {
+            Action::Run { refused, args, .. } => {
+                assert!(args.is_empty());
+                let refused = refused.as_deref().unwrap_or_default();
+                assert!(refused.contains("from must match app"), "{refused}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let teardown = teardown_snapshot(&project, &[".".into()]);
+        let refused = teardown[0].refused.as_deref().unwrap_or_default();
+        assert!(refused.contains("from must match app"), "{refused}");
+    }
 
     /// Gives a few bytes, then fails.
     struct Failing(bool);

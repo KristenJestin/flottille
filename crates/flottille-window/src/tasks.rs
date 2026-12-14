@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use flottille_core::params::{ParamKind, TaskParam};
 use gpui_design_system::drawer::Closed;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
@@ -22,7 +23,7 @@ use gpui_kit::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt as _, Window, div, px,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::actions::{Command, RunAct, RunAnswer, RunFrom};
 use crate::commands::{
@@ -54,6 +55,8 @@ pub struct TaskInfo {
     pub url: Option<(AddressKind, String)>,
     /// The services of the machine it needs, started first.
     pub needs: Vec<String>,
+    /// Its parameters, whose values a run asks first.
+    pub params: Vec<TaskParam>,
 }
 
 /// How a task says it is ready (`docs/projects.md`, "Tasks").
@@ -193,6 +196,7 @@ impl TaskInfo {
                     .map(|line| (AddressKind::Command, line.to_owned())),
             },
             needs: names_of(&value["needs"]),
+            params: serde_json::from_value(value["params"].clone()).unwrap_or_default(),
         }
     }
 
@@ -307,7 +311,41 @@ struct Fields {
     ready: ReadyFields,
     /// The text that says a ready run is down: offered while it says when it is ready.
     down: Entity<InputState>,
+    /// The fields of the parameter being added or changed.
+    param: ParamFields,
 }
+
+/// The fields of a parameter's form, under the task's parameters.
+struct ParamFields {
+    name: Entity<InputState>,
+    pattern: Entity<InputState>,
+    /// A choice's values, separated by commas.
+    values: Entity<InputState>,
+    position: Entity<InputState>,
+    flag: Entity<InputState>,
+}
+
+/// What the parameter's form chose besides its fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ParamChoices {
+    kind: ParamKind,
+    /// Its value follows a flag, rather than standing at a position.
+    flag: bool,
+    optional: bool,
+}
+
+impl Default for ParamChoices {
+    fn default() -> Self {
+        Self {
+            kind: ParamKind::String,
+            flag: false,
+            optional: false,
+        }
+    }
+}
+
+/// The kinds of parameter, in the order the form offers them.
+const PARAM_KINDS: [ParamKind; 3] = [ParamKind::String, ParamKind::Boolean, ParamKind::Choice];
 
 /// The fields of when a run is ready and where it answers, one for each kind of ready and of
 /// address: a kind keeps what was typed for it. A task's form and a service's share them.
@@ -433,6 +471,13 @@ pub struct TasksSection {
     copying: Option<String>,
     /// What the dialog names, kept while it fades away.
     copy_of: String,
+    /// The task's parameters as drawn: one added unfolds, one removed folds away.
+    param_rows: Listing<TaskParam>,
+    /// The parameter's form is open: on a new one (`Some(None)`) or the one at that index.
+    param_editing: Option<Option<usize>>,
+    param: ParamChoices,
+    /// Why the parameter cannot be kept as it is.
+    param_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -457,6 +502,10 @@ impl TasksSection {
             asked: String::new(),
             copying: None,
             copy_of: String::new(),
+            param_rows: Listing::default(),
+            param_editing: None,
+            param: ParamChoices::default(),
+            param_error: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -598,11 +647,33 @@ impl TasksSection {
             let needs = line_field("Add a service…", window, cx);
             let ready = ReadyFields::new(false, window, cx);
             let down = line_field(DOWN_FIELD.1, window, cx);
+            let param = ParamFields {
+                name: line_field("scenario", window, cx),
+                pattern: line_field("^[a-z0-9-]{1,40}$", window, cx),
+                values: line_field("login, checkout", window, cx),
+                position: line_field("1", window, cx),
+                flag: line_field("--scenario", window, cx),
+            };
             // Typing clears what a refusal said.
             for input in [&name, &line, &down].into_iter().chain(ready.inputs()) {
                 self._subscriptions
                     .push(cx.subscribe(input, |this, _, event, cx| {
                         if matches!(event, InputEvent::Change) && this.form_error.take().is_some() {
+                            cx.notify();
+                        }
+                    }));
+            }
+            for input in [
+                &param.name,
+                &param.pattern,
+                &param.values,
+                &param.position,
+                &param.flag,
+            ] {
+                self._subscriptions
+                    .push(cx.subscribe(input, |this, _, event, cx| {
+                        if matches!(event, InputEvent::Change) && this.param_error.take().is_some()
+                        {
                             cx.notify();
                         }
                     }));
@@ -613,6 +684,7 @@ impl TasksSection {
                 needs,
                 ready,
                 down,
+                param,
             });
         }
         self.fields.as_ref().expect("made above")
@@ -637,6 +709,8 @@ impl TasksSection {
         self.flags = shown;
         self.editing = Some(info.map(|info| info.name.clone()));
         self.form_error = None;
+        self.param_editing = None;
+        self.param_error = None;
         self.saving = false;
         let focus = if info.is_some() { line } else { name }
             .read(cx)
@@ -712,11 +786,384 @@ impl TasksSection {
             false => "".into(),
         };
         params["needs"] = json!(self.flags.needs);
+        params["params"] = json!(self.flags.params);
         let (method, writing) = match original {
             Some(_) => ("task.edit", Writing::Saved(name)),
             None => ("task.add", Writing::Added(name)),
         };
         self.write(method, params, writing, cx);
+    }
+
+    /// The parameters the form says the task has.
+    pub fn params(&self) -> &[TaskParam] {
+        &self.flags.params
+    }
+
+    /// Whether the parameter's form is open.
+    pub fn is_editing_param(&self) -> bool {
+        self.param_editing.is_some()
+    }
+
+    /// Why the parameter cannot be kept, said under its form.
+    pub fn param_error(&self) -> Option<&str> {
+        self.param_error.as_deref()
+    }
+
+    /// A field of the parameter's form: `name`, `pattern`, `values`, `position` or `flag`.
+    pub fn param_field(&self, which: &str) -> Option<&Entity<InputState>> {
+        let fields = &self.fields.as_ref()?.param;
+        Some(match which {
+            "name" => &fields.name,
+            "pattern" => &fields.pattern,
+            "values" => &fields.values,
+            "position" => &fields.position,
+            "flag" => &fields.flag,
+            _ => return None,
+        })
+    }
+
+    /// "Add a parameter", or a click on one: its form, filled with it.
+    pub fn open_param(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = &self.fields else {
+            return;
+        };
+        let param = at.and_then(|at| self.flags.params.get(at).cloned());
+        let text = |param: &Option<TaskParam>, of: fn(&TaskParam) -> String| {
+            param.as_ref().map(of).unwrap_or_default()
+        };
+        for (field, value) in [
+            (&fields.param.name, text(&param, |p| p.name.clone())),
+            (
+                &fields.param.pattern,
+                text(&param, |p| p.pattern.clone().unwrap_or_default()),
+            ),
+            (&fields.param.values, text(&param, |p| p.values.join(", "))),
+            (
+                &fields.param.position,
+                text(&param, |p| {
+                    p.position.map(|n| n.to_string()).unwrap_or_default()
+                }),
+            ),
+            (
+                &fields.param.flag,
+                text(&param, |p| p.flag.clone().unwrap_or_default()),
+            ),
+        ] {
+            field.update(cx, |f, cx| f.set_value(value, window, cx));
+        }
+        self.param = param
+            .as_ref()
+            .map_or_else(ParamChoices::default, |param| ParamChoices {
+                kind: param.kind,
+                flag: param.flag.is_some(),
+                optional: param.optional,
+            });
+        self.param_editing = Some(at);
+        self.param_error = None;
+        let focus = fields.param.name.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub fn close_param(&mut self, cx: &mut Context<Self>) {
+        self.param_editing = None;
+        self.param_error = None;
+        cx.notify();
+    }
+
+    pub fn choose_param_kind(&mut self, kind: ParamKind, cx: &mut Context<Self>) {
+        self.param.kind = kind;
+        self.param_error = None;
+        cx.notify();
+    }
+
+    /// Its value follows a flag (`true`) or stands at a position.
+    pub fn choose_param_flag(&mut self, flag: bool, cx: &mut Context<Self>) {
+        self.param.flag = flag;
+        self.param_error = None;
+        cx.notify();
+    }
+
+    pub fn toggle_param_optional(&mut self, cx: &mut Context<Self>) {
+        self.param.optional = !self.param.optional;
+        cx.notify();
+    }
+
+    /// Keeps the parameter of the form among the task's, checked with the others as the file
+    /// would be; what is wrong is said under the form. The task is written by its Save.
+    pub fn keep_param(&mut self, cx: &mut Context<Self>) {
+        let (Some(at), Some(fields)) = (self.param_editing, &self.fields) else {
+            return;
+        };
+        let value = |field: &Entity<InputState>| field.read(cx).value().trim().to_owned();
+        let choices = self.param;
+        let flagged = choices.flag || choices.kind == ParamKind::Boolean;
+        let position = match flagged {
+            true => None,
+            false => match value(&fields.param.position).parse::<u32>() {
+                Ok(position) => Some(position),
+                Err(_) => {
+                    self.param_error =
+                        Some("The position is a number: 1 is the first argument.".into());
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        let param = TaskParam {
+            name: value(&fields.param.name),
+            kind: choices.kind,
+            pattern: (choices.kind == ParamKind::String).then(|| value(&fields.param.pattern)),
+            values: match choices.kind {
+                ParamKind::Choice => value(&fields.param.values)
+                    .split(',')
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+                    .collect(),
+                _ => Vec::new(),
+            },
+            position,
+            flag: flagged.then(|| value(&fields.param.flag)),
+            optional: choices.optional && choices.kind != ParamKind::Boolean,
+        };
+        let mut params = self.flags.params.clone();
+        match at {
+            Some(at) if at < params.len() => params[at] = param,
+            _ => params.push(param),
+        }
+        if let Err(why) = flottille_core::params::check(&params) {
+            // `.params[1].pattern: needs …`: what is wrong, for the form of one.
+            let why = why.split_once(": ").map_or(why.as_str(), |(_, why)| why);
+            self.param_error = Some(crate::run_params::capital(why).into());
+            cx.notify();
+            return;
+        }
+        self.flags.params = params;
+        self.close_param(cx);
+    }
+
+    /// Takes the parameter being changed out of the task's.
+    pub fn remove_param(&mut self, cx: &mut Context<Self>) {
+        if let Some(Some(at)) = self.param_editing
+            && at < self.flags.params.len()
+        {
+            self.flags.params.remove(at);
+        }
+        self.close_param(cx);
+    }
+
+    /// The task's parameters, each a row a click edits, and the form of the one being added or
+    /// changed, which unfolds under them.
+    fn params_section(&mut self, cx: &mut Context<Self>) -> Section {
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let params = self.flags.params.clone();
+        self.param_rows.sync(
+            params.into_iter().map(|param| (param.name.clone(), param)),
+            now,
+            reduce,
+        );
+        let drawn: Vec<_> = self
+            .param_rows
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let mut list = ListCard::new("task-params-list");
+        for (key, placement, param) in drawn {
+            let at = self.flags.params.iter().position(|p| p.name == key);
+            let row = ListRow::new(
+                ElementId::Name(format!("task-param-{key}").into()),
+                SharedString::from(key.clone()),
+            )
+            .mono()
+            .line(SharedString::from(param.bounds()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(at) = at {
+                    this.open_param(Some(at), window, cx);
+                }
+            }));
+            list = list.item(
+                ElementId::Name(format!("task-param-item-{key}").into()),
+                placement,
+                row,
+            );
+        }
+        let count = self.param_rows.len();
+        let open = self.param_editing.is_some();
+        let form = self.param_form(cx);
+        Section::new("task-section-params", "Parameters")
+            .sentence(
+                "Values a run asks for, each put after the line as whole arguments, never                  through a shell.",
+            )
+            .child(
+                stack(space::MD)
+                    .child(presence("task-params-block", count > 0, list).space(space::MD))
+                    .child(
+                        presence(
+                            "task-param-add-block",
+                            !open,
+                            spaced(
+                                space::MD,
+                                Button::secondary("task-param-add", "New parameter")
+                                    .leading(Icon::Plus)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_param(None, window, cx)
+                                    })),
+                            ),
+                        )
+                        .space(space::MD),
+                    )
+                    .child(presence("task-param-form-block", open, form).space(space::MD)),
+            )
+    }
+
+    /// The form of one parameter: its name, its kind and bounds, where its value goes.
+    fn param_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(fields) = &self.fields else {
+            return div().into_any_element();
+        };
+        let fields = &fields.param;
+        let choices = self.param;
+        let field = |id: &'static str, label: &'static str, hint: &'static str, input, short| {
+            let boxed = match short {
+                true => boxed_short(id, Input::new(input), cx).into_any_element(),
+                false => boxed(id, Input::new(input), cx).into_any_element(),
+            };
+            Field::new(ElementId::Name(format!("{id}-field").into()), label, boxed).hint(hint)
+        };
+        let this = cx.entity().downgrade();
+        let kind = RadioChoices::new("task-param-kind", "Its value")
+            .choice("string", "Text", "Matching a pattern you give.")
+            .choice("boolean", "Yes or no", "A flag present or not.")
+            .choice("choice", "One of a list", "One of the values you name.")
+            .chosen(
+                PARAM_KINDS
+                    .iter()
+                    .position(|k| *k == choices.kind)
+                    .unwrap_or(0),
+            )
+            .on_choose(move |index, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.choose_param_kind(PARAM_KINDS[index], cx)
+                })
+                .ok();
+            });
+        let this = cx.entity().downgrade();
+        let place = RadioChoices::new("task-param-where", "Where its value goes")
+            .choice("position", "An argument", "The Nth after the line.")
+            .choice("flag", "After a flag", "--from <value>.")
+            .chosen(usize::from(choices.flag))
+            .on_choose(move |index, _, cx| {
+                this.update(cx, |this, cx| this.choose_param_flag(index == 1, cx))
+                    .ok();
+            });
+        let boolean = choices.kind == ParamKind::Boolean;
+        let flagged = choices.flag || boolean;
+        let editing = matches!(self.param_editing, Some(Some(_)));
+        let buttons = div()
+            .flex()
+            .gap(space::SM)
+            .child(
+                Button::secondary("task-param-keep", if editing { "Keep" } else { "Add" })
+                    .on_click(cx.listener(|this, _, _, cx| this.keep_param(cx))),
+            )
+            .child(
+                Button::quiet("task-param-cancel", "Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_param(cx))),
+            )
+            .when(editing, |row| {
+                row.child(
+                    Button::danger("task-param-remove", "Remove")
+                        .on_click(cx.listener(|this, _, _, cx| this.remove_param(cx))),
+                )
+            });
+        stack(space::MD)
+            .child(field(
+                "task-param-name",
+                "Name",
+                "A run gives its value by this name.",
+                &fields.name,
+                true,
+            ))
+            .child(spaced(space::MD, kind))
+            .child(
+                presence(
+                    "task-param-pattern-block",
+                    choices.kind == ParamKind::String,
+                    field(
+                        "task-param-pattern",
+                        "Pattern",
+                        "A regular expression the whole value matches.",
+                        &fields.pattern,
+                        false,
+                    ),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence(
+                    "task-param-values-block",
+                    choices.kind == ParamKind::Choice,
+                    field(
+                        "task-param-values",
+                        "Values",
+                        "Separated by commas.",
+                        &fields.values,
+                        false,
+                    ),
+                )
+                .space(space::MD),
+            )
+            .child(presence("task-param-where-block", !boolean, place).space(space::MD))
+            .child(
+                presence(
+                    "task-param-position-block",
+                    !flagged,
+                    field(
+                        "task-param-position",
+                        "Position",
+                        "1 is the first argument after the line.",
+                        &fields.position,
+                        true,
+                    ),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence(
+                    "task-param-flag-block",
+                    flagged,
+                    field(
+                        "task-param-flag",
+                        "Flag",
+                        "One word starting with a dash, like --scenario.",
+                        &fields.flag,
+                        true,
+                    ),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence(
+                    "task-param-optional-block",
+                    !boolean,
+                    Switch::new(
+                        "task-param-optional",
+                        choices.optional,
+                        "It may be left out",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_param_optional(cx))),
+                )
+                .space(space::MD),
+            )
+            .child(problem_line(
+                "task-param-error",
+                self.param_error.clone(),
+                px(0.),
+                cx,
+            ))
+            .child(buttons)
+            .into_any_element()
     }
 
     /// Asks to remove, in a confirmation; called again from it, removes.
@@ -804,14 +1251,37 @@ impl TasksSection {
         cx.notify();
     }
 
-    /// Run in a task's "⋯": the task starts in the project folder, a toast says so.
-    pub fn run(&self, name: &str, cx: &mut Context<Self>) {
-        let command = Command::RunTask {
-            project: self.project.clone(),
-            name: name.to_owned(),
-            from: RunFrom::Settings,
+    /// Run in a task's "⋯": the task starts in the project folder, a toast says so; the values of
+    /// its parameters are asked first.
+    pub fn run(&self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let info = self
+            .listed
+            .iter()
+            .flatten()
+            .find(|t| t.name == name)
+            .cloned();
+        let name = name.to_owned();
+        let (shell, project) = (self.shell.clone(), self.project.clone());
+        let run = move |params: Map<String, Value>, cx: &mut App| {
+            let command = Command::RunTask {
+                project: project.clone(),
+                name: name.clone(),
+                from: RunFrom::Settings,
+                params,
+            };
+            perform_later(&shell, command, cx);
         };
-        perform_later(&self.shell, command, cx);
+        match &info {
+            Some(info)
+                if crate::run_params::RunParams::ask(
+                    &self.shell,
+                    info,
+                    run.clone(),
+                    window,
+                    cx,
+                ) => {}
+            _ => run(Map::new(), cx),
+        }
     }
 
     fn menu(&mut self, name: &str, cx: &mut Context<Self>) -> Entity<Menu> {
@@ -829,8 +1299,9 @@ impl TasksSection {
                 format!("menu-run-task-{name}"),
                 "Run",
                 Some(Icon::Play),
-                move |_, cx| {
-                    run.update(cx, |this, cx| this.run(&to_run, cx)).ok();
+                move |window, cx| {
+                    run.update(cx, |this, cx| this.run(&to_run, window, cx))
+                        .ok();
                 },
             )
             .entry(
@@ -999,6 +1470,7 @@ impl TasksSection {
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
+        let params = self.params_section(cx);
         let (Some(original), Some(fields)) = (self.editing.clone(), self.fields.as_ref()) else {
             return modal;
         };
@@ -1116,6 +1588,7 @@ impl TasksSection {
                             ),
                     )
                     .child(optional_line("task-optional", cx))
+                    .child(params)
                     .child(
                         Section::new("task-section-kind", "What it is")
                             .sentence(
@@ -1609,13 +2082,55 @@ impl ProjectTasks {
     }
 
     /// A place's ▶: the task starts in that place (`None`: `main`), and its row joins the place's
-    /// runs.
-    pub fn run(&mut self, name: &str, workspace: Option<String>, cx: &mut Context<Self>) {
+    /// runs; the values of its parameters are asked first.
+    pub fn run(
+        &mut self,
+        name: &str,
+        workspace: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let info = self
+            .listed
+            .iter()
+            .flatten()
+            .find(|t| t.name == name)
+            .cloned();
+        let this = cx.entity().downgrade();
+        let (to_run, place) = (name.to_owned(), workspace.clone());
+        let run = move |params: Map<String, Value>, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.run_with(&to_run, place.clone(), params, cx)
+            })
+            .ok();
+        };
+        match &info {
+            Some(info)
+                if crate::run_params::RunParams::ask(
+                    &self.shell,
+                    info,
+                    run.clone(),
+                    window,
+                    cx,
+                ) => {}
+            _ => self.run_with(name, workspace, Map::new(), cx),
+        }
+    }
+
+    /// Starts the task in the place, with the values of its parameters.
+    pub fn run_with(
+        &mut self,
+        name: &str,
+        workspace: Option<String>,
+        params: Map<String, Value>,
+        cx: &mut Context<Self>,
+    ) {
         self.starting = Some((name.to_owned(), workspace.clone()));
         let command = Command::RunTask {
             project: self.project.clone(),
             name: name.to_owned(),
             from: RunFrom::Page { workspace },
+            params,
         };
         perform_later(&self.shell, command, cx);
         cx.notify();

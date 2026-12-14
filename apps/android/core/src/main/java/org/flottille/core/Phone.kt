@@ -156,6 +156,68 @@ data class Reply(val choices: List<String>, val text: String)
 /** The sessions of every machine under a project's name: one group, whichever machine runs them. */
 data class Project(val name: String, val sessions: List<SessionRow>)
 
+/**
+ * A project of a machine, where a new session can start: [last] is when its latest session there
+ * last exchanged (milliseconds since the epoch), 0 while it has none.
+ */
+data class ListedProject(val machine: String, val name: String, val last: Long = 0)
+
+/**
+ * An agent a session can start on: [name] is what the machine takes, [title] what it is shown by;
+ * [model] and [effort] are those the window starts a session on it with (none: the machine's
+ * default); [warnings] what the user can act on first (a sign-in), as the window says it.
+ */
+data class StartAgent(
+    val name: String,
+    val title: String,
+    val model: String? = null,
+    val effort: String? = null,
+    val warnings: List<String> = emptyList(),
+)
+
+/** A workspace of the project, and whether a session can start there now. */
+data class StartPlace(val workspace: String, val ready: Boolean)
+
+/**
+ * A repository a new workspace takes: its [path], what it is named by ([label]) and what its base
+ * field proposes while it is empty ([rule], `base: main, else master`).
+ */
+data class StartRepository(val path: String, val label: String, val rule: String)
+
+/** A workspace whose events the phone saw: [state] is `preparing`, `ready` or `failed`. */
+data class WorkspaceState(val machine: String, val project: String, val name: String, val state: String)
+
+/**
+ * What the New session sheet offers for a project, with the window's defaults: the [agents] (the
+ * one chosen [agent], empty when none can start a session, and then [whyNone] says why), the
+ * [mode], and the workspaces ([places]; the project's folder is none of them).
+ */
+data class StartChoices(
+    val agents: List<StartAgent>,
+    val agent: String,
+    val mode: String,
+    val places: List<StartPlace> = emptyList(),
+    val whyNone: List<String> = emptyList(),
+    /** What a new workspace's form asks the base of. */
+    val repositories: List<StartRepository> = emptyList(),
+)
+
+/**
+ * A session to start in [project] of [machine], as the window's composer starts one: in
+ * [workspace] (none for the project's folder), on [agent] with [model] and [effort] (none for the
+ * machine's defaults), in [mode], with its first [message].
+ */
+data class NewSession(
+    val machine: String,
+    val project: String,
+    val workspace: String?,
+    val agent: String?,
+    val model: String?,
+    val effort: String?,
+    val mode: String,
+    val message: String,
+)
+
 /** A device of the user's list. [you] marks this phone. */
 data class Member(
     val name: String,
@@ -198,6 +260,10 @@ data class PhoneView(
     val reconnecting: Boolean = false,
     val machines: List<Machine> = emptyList(),
     val projects: List<Project> = emptyList(),
+    /** Every project of every machine, where a session can start: the most recent first. */
+    val listed: List<ListedProject> = emptyList(),
+    /** The workspaces whose events came: what says a workspace just made is ready. */
+    val workspaces: List<WorkspaceState> = emptyList(),
     val members: List<Member> = emptyList(),
     val said: List<String> = emptyList(),
     /** The conversation the page on screen follows, none when no page is. */
@@ -263,6 +329,22 @@ interface Phone {
 
     /** Puts the session's tree in `ask`, `auto` or `full`. */
     suspend fun setMode(machine: String, agent: String, mode: String)
+
+    /** What a new session in [project] of [machine] can start on, with the window's defaults. */
+    suspend fun startChoices(machine: String, project: String): StartChoices
+
+    /**
+     * Starts [session] through the window's own method, on its project's machine: the id of the
+     * session started, which is under its project at once. Refused with the machine's sentence.
+     */
+    suspend fun start(session: NewSession): String
+
+    /**
+     * Makes the workspace [name] of [project] on [machine] as the window's New workspace form does:
+     * [branch] none for the machine's own, [bases] the bases typed by repository path. Its name; it
+     * is preparing until [PhoneView.workspaces] says it is ready. Refused with the machine's sentence.
+     */
+    suspend fun createWorkspace(machine: String, project: String, name: String, branch: String?, bases: Map<String, String>): String
 
     /** Stops the turn the session runs; the agent stays. */
     suspend fun stop(machine: String, agent: String)

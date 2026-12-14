@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::commands::{Command, OBSOLETE_GRANTS};
 use crate::declared::{ProjectTracker, RepositoryForge};
+use crate::params::TaskParam;
 use crate::place::{self, Place};
 
 /// Children running at once per project: the bounds of `max_children`.
@@ -176,6 +177,10 @@ pub struct Task {
     /// boxed slice, not a `Vec`, for the gate's answers to stay small.
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub needs: Box<[String]>,
+    /// Its typed, bounded parameters, each value whole arguments after its line
+    /// (`crate::params`). A boxed slice, as `needs`.
+    #[serde(default, skip_serializing_if = "<[TaskParam]>::is_empty")]
+    pub params: Box<[TaskParam]>,
     /// Obsolete: who added it (a line the user allowed always). Read and not followed: the line
     /// is a plain task, and the daemon's migration drops the key.
     ///
@@ -286,6 +291,9 @@ pub struct SetupStep {
     /// A task of the project. `command`, its name before tasks, is still read.
     #[serde(default, alias = "command", skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The values of the task's parameters, with `task` only.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, serde_json::Value>,
     /// Where the step is done; the workspace folder when left out (or, for a task, where the
     /// task says).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -354,6 +362,8 @@ pub struct TeardownStep {
     pub run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -400,6 +410,7 @@ impl TeardownStep {
             checked: true,
             run: Some(line.into()),
             task: None,
+            params: serde_json::Map::new(),
             repository: None,
             for_each_repository: false,
             time_limit: None,
@@ -415,6 +426,7 @@ impl TeardownStep {
         SetupStep {
             run: self.run.clone(),
             task: self.task.clone(),
+            params: self.params.clone(),
             repository: self.repository.clone(),
             for_each_repository: self.for_each_repository,
             time_limit: self.time_limit,
@@ -1197,6 +1209,7 @@ pub fn check_task(name: &str, task: &Task, known: &dyn Fn(&str) -> bool) -> Resu
     if task.line.trim().is_empty() {
         return Err(".line: must not be empty".into());
     }
+    crate::params::check(&task.params)?;
     if let Some(path) = &task.repository
         && !known(path)
     {
@@ -1320,6 +1333,11 @@ pub fn check_step(
             "{key}: must hold exactly one of copy, link, root_entries, run, task"
         ));
     }
+    if !step.params.is_empty() && !matches!(kinds[0], StepKind::Task(_)) {
+        return Err(format!(
+            "{key}.params: the values of a task's parameters, given with task only"
+        ));
+    }
     if let Some(path) = &step.repository {
         if step.for_each_repository {
             return Err(format!(
@@ -1380,9 +1398,15 @@ pub fn check_step(
             }
         }
         StepKind::Task(name) => {
-            if !tasks.contains_key(name) {
+            let Some(task) = tasks.get(name) else {
                 return Err(format!("{key}.task: the project has no task \"{name}\""));
-            }
+            };
+            crate::params::arguments(name, &task.params, Some(&step.params)).map_err(|why| {
+                format!(
+                    "{key}.params: {}",
+                    why.strip_prefix("refused: ").unwrap_or(&why)
+                )
+            })?;
         }
     }
     Ok(())

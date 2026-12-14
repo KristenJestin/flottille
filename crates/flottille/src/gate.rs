@@ -1201,6 +1201,15 @@ fn later(call: &Call) -> Vec<String> {
                         .into(),
                 );
             }
+            // A parameter is a hole in the line the gate judged: its bounds say what any run may
+            // put there unasked, which only the user decides.
+            if args.get("params").is_some() {
+                why.push(
+                    "it sets the task's parameters, whose bounds say what any run of it may add \
+                     to its line without being asked: the user's word"
+                        .into(),
+                );
+            }
             for (flag, said) in [("check", "is a check"), ("read_only", "changes nothing")] {
                 if args[flag] == true {
                     why.push(format!(
@@ -1221,6 +1230,14 @@ fn later(call: &Call) -> Vec<String> {
         }
         ("setup", Some("add" | "edit")) => {
             let step = &args["step"];
+            // A step's values play at every new workspace, outside the gate: they are a run the
+            // user chooses, as a task's parameters are.
+            if step["params"]
+                .as_object()
+                .is_some_and(|params| !params.is_empty())
+            {
+                why.push(STEP_VALUES.into());
+            }
             if step.get("link").is_some() || step.get("root_entries").is_some() {
                 why.push(
                     "a link step makes what is written in each workspace reach the user's \
@@ -3489,6 +3506,10 @@ pub const PUSH: &str = "git push sends commits to a remote";
 pub const FORCES: &str = "forces the push or deletes on the remote";
 /// How the reason of a line the project's never list holds starts.
 pub const NEVER_HOLDS: &str = "the project's never list holds";
+/// Why writing a step that gives a task's parameters values is held: a step the project already
+/// holds, played by a new workspace, is not written, and is judged by its run alone.
+pub const STEP_VALUES: &str = "it gives a task's parameters values that play at each new \
+    workspace, without being asked again: the user's word";
 /// How the reason of a merge the user waives starts.
 pub const WAIVED: &str = "it merges a pull request whose checks or review block it, waived";
 
@@ -5386,6 +5407,7 @@ mod tests {
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                params: Box::default(),
                 down: None,
                 needs: Box::default(),
                 ready: None,

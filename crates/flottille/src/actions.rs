@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use flottille_core::commands::{self, Command};
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
+use flottille_core::params::TaskParam;
 use flottille_core::project::{
     Down, OnFailure, Project, Ready, SetupStep, Skill, StepKind, Task, TaskUrl, TeardownStep,
     check_skill, check_task,
@@ -74,6 +75,8 @@ struct TasksCall {
     url: Option<Option<Box<TaskUrl>>>,
     /// The services it needs, all of them; left out: unchanged.
     needs: Option<Vec<String>>,
+    /// Its parameters, all of them; left out: unchanged.
+    params: Option<Vec<TaskParam>>,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +273,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                     read_only: false,
                     ask_before_running: false,
                     added_by: None,
+                    params: Box::default(),
                     down: None,
                     needs: Box::default(),
                     ready: None,
@@ -301,6 +305,7 @@ pub fn sets(tasks: &BTreeMap<String, Task>, tool: &str, args: &Value) -> Option<
                         read_only: false,
                         ask_before_running: false,
                         added_by: None,
+                        params: Box::default(),
                         down: None,
                         needs: Box::default(),
                         ready: None,
@@ -1033,9 +1038,16 @@ fn task_said(task: &Task) -> String {
     if !task.needs.is_empty() {
         notes.push(format!("needs the services {}", task.needs.join(", ")));
     }
-    match notes.is_empty() {
+    let said = match notes.is_empty() {
         true => format!("`{}`", task.line),
         false => format!("`{}` ({})", task.line, notes.join(", ")),
+    };
+    match task.params.is_empty() {
+        true => said,
+        false => {
+            let params: Vec<String> = task.params.iter().map(TaskParam::said).collect();
+            format!("{said}; its parameters: {}", params.join("; "))
+        }
     }
 }
 
@@ -1081,6 +1093,7 @@ fn tasks_says(project: &Project, call: &TasksCall) -> Result<Vec<String>, Outcom
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                params: Box::default(),
                 down: None,
                 needs: Box::default(),
                 ready: None,
@@ -1167,6 +1180,9 @@ fn edited(task: &Task, call: &TasksCall) -> Task {
     if let Some(needs) = &call.needs {
         task.needs = needs.clone().into();
     }
+    if let Some(params) = &call.params {
+        task.params = params.clone().into();
+    }
     task
 }
 
@@ -1179,6 +1195,10 @@ pub fn step_said(step: &SetupStep) -> String {
         StepKind::Link(path) => format!("link {path}"),
         StepKind::RootEntries => "link the project folder's other entries".to_owned(),
         StepKind::Run(line) => format!("run `{line}`"),
+        StepKind::Task(name) if !step.params.is_empty() => format!(
+            "run the task {name} with {}",
+            Value::Object(step.params.clone())
+        ),
         StepKind::Task(name) => format!("run the task {name}"),
     };
     let place = match (&step.repository, step.for_each_repository, step.kind()) {
@@ -1826,8 +1846,15 @@ async fn performed(
                     let history =
                         crate::runs::history_said(daemon, &grant.agent, &grant.place, &task)
                             .map_err(unread)?;
+                    let example = match shown.params.is_empty() {
+                        true => format!("{{\"task\": \"{task}\"}}"),
+                        false => format!(
+                            "{{\"task\": \"{task}\", \"params\": {}}}",
+                            Value::Object(flottille_core::params::example(&shown.params))
+                        ),
+                    };
                     Ok(format!(
-                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.{history}",
+                        "Task {task}: {}\nRun it with run {example}.{history}",
                         task_said(shown)
                     ))
                 }
@@ -1860,6 +1887,9 @@ async fn performed(
                     }
                     if let Some(needs) = &call.needs {
                         params["needs"] = json!(needs);
+                    }
+                    if let Some(given) = &call.params {
+                        params["params"] = json!(given);
                     }
                     answer(&format!("task.{action}"), params)?;
                     let written = projects::load_project(daemon, &name)
@@ -2174,7 +2204,16 @@ pub const CHILD_WORKSPACES: &str = "refused: the agent the user talks to manages
 /// (`workspace create`, `agent_launch` with `new_workspace`) plays the project's setup, resuming
 /// one (`workspace prepare`) the steps it does again. `None` for any other call, and for one that
 /// does not fit (the tool refuses it).
-pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option<Vec<SetupStep>> {
+///
+/// Each with the arguments its task's values froze when the workspace was made (`prepare`), which
+/// the step's line runs with: the gate judges it with them. A step of the project's setup (a new
+/// workspace) gives its values in its `params`.
+pub fn plays(
+    daemon: &Daemon,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+) -> Option<Vec<(SetupStep, Vec<String>)>> {
     let creates = match tool {
         "workspace" => match args["action"].as_str()? {
             "create" => true,
@@ -2187,10 +2226,41 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
     };
     let project = own(daemon, grant).ok()?;
     if creates {
-        return Some(project.setup);
+        return Some(
+            project
+                .setup
+                .into_iter()
+                .map(|step| (step, Vec::new()))
+                .collect(),
+        );
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
-    Some(again(&workspace).into_iter().filter_map(step_of).collect())
+    Some(
+        again(&workspace)
+            .into_iter()
+            .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+            .collect(),
+    )
+}
+
+/// The arguments a step's task's values froze after its line.
+fn frozen_args(step: &Step) -> Vec<String> {
+    match &step.action {
+        Action::Run { args, .. } => args.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// A step of a workspace in words, its line with the arguments it runs with.
+pub fn played_said(step: &SetupStep, args: &[String]) -> String {
+    match (&step.run, args.is_empty()) {
+        (Some(line), false) => {
+            let mut shown = step.clone();
+            shown.run = Some(flottille_core::params::shown(line, args));
+            step_said(&shown)
+        }
+        _ => step_said(step),
+    }
 }
 
 /// The steps a call plays, in words, numbered: what the judge reads of them.
@@ -2200,11 +2270,11 @@ pub fn plays_said(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> V
         .unwrap_or_default()
 }
 
-fn numbered(steps: &[SetupStep]) -> Vec<String> {
+fn numbered(steps: &[(SetupStep, Vec<String>)]) -> Vec<String> {
     steps
         .iter()
         .enumerate()
-        .map(|(at, step)| format!("{}. {}", at + 1, step_said(step)))
+        .map(|(at, (step, args))| format!("{}. {}", at + 1, played_said(step, args)))
         .collect()
 }
 
@@ -2339,8 +2409,10 @@ async fn workspace_says(
                              it"
                         )));
                     }
-                    let again: Vec<SetupStep> =
-                        again(&workspace).into_iter().filter_map(step_of).collect();
+                    let again: Vec<(SetupStep, Vec<String>)> = again(&workspace)
+                        .into_iter()
+                        .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+                        .collect();
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });
@@ -2491,7 +2563,12 @@ async fn create_says(
         true => says.push("The project has no setup: nothing else runs.".into()),
         false => {
             says.push("Its setup then runs, without the gate:".into());
-            says.extend(numbered(&project.setup));
+            let steps: Vec<_> = project
+                .setup
+                .iter()
+                .map(|step| (step.clone(), Vec::new()))
+                .collect();
+            says.extend(numbered(&steps));
             for (at, step) in project.setup.iter().enumerate() {
                 if let StepKind::Task(task) = step.kind() {
                     let run = json!({"task": task});
@@ -2773,7 +2850,7 @@ fn workspace_text(workspace: &Workspace, ready_at: Option<u64>) -> String {
     );
     for (at, step) in workspace.steps.iter().enumerate() {
         let what = match step_of(step) {
-            Some(set) => step_said(&set),
+            Some(set) => played_said(&set, &frozen_args(step)),
             None => format!("the copy of {}", step.repository.as_deref().unwrap_or(".")),
         };
         let took = step
