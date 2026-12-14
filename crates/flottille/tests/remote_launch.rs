@@ -864,6 +864,7 @@ pub(crate) fn launch_ask(launch: &str, caller: &str) -> LaunchAsk {
         depth: 0,
         copied: Vec::new(),
         tools: Vec::new(),
+        account: None,
     }
 }
 

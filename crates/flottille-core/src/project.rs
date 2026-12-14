@@ -162,6 +162,10 @@ pub struct Task {
     /// Held for approval each time an agent runs it.
     #[serde(default)]
     pub ask_before_running: bool,
+    /// A run of it that a daemon's stop or crash interrupted is started again at the next start
+    /// (`docs/projects.md`, "Tasks").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart_after_stop: bool,
     /// When a run of it is ready: until then it is starting. Without it, a run has no ready state.
     /// Boxed, as `url`: a task is carried by value in the gate's answers, which stay small.
     #[serde(default, skip_serializing_if = "Option::is_none")]

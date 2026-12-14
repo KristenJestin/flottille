@@ -9,6 +9,8 @@ mod common;
 
 #[path = "../about.rs"]
 mod about;
+#[path = "../account_folders.rs"]
+mod account_folders;
 #[path = "../agent_actions.rs"]
 mod agent_actions;
 #[path = "../agent_runs_on.rs"]
@@ -21,6 +23,8 @@ mod approvals;
 mod bridge;
 #[path = "../claude.rs"]
 mod claude;
+#[path = "../claude_accounts.rs"]
+mod claude_accounts;
 #[path = "../claude_import.rs"]
 mod claude_import;
 #[path = "../codex.rs"]

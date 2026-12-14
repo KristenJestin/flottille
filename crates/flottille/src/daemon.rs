@@ -126,6 +126,18 @@ pub fn run(paths: &Paths) -> Result<()> {
     ensure_private_dir(&paths.runtime)?;
     ensure_private_dir(&paths.state)?;
     let _lock = take_lock(paths)?;
+    // A start whose program was read from the file an update has since replaced (a client
+    // started it while a restart applied the build) would serve the old version from a file
+    // that is gone: it starts again from the file at its path, which is the new one (#1782).
+    if let Some(installed) = crate::program::replaced() {
+        drop(_lock);
+        return Err(start_again(paths, &installed));
+    }
+    // What the restart that stopped the daemon before could not start, said in the update's place.
+    if let Ok(why) = std::fs::read_to_string(paths.restart_failed()) {
+        let _ = std::fs::remove_file(paths.restart_failed());
+        crate::updates::refused_at_start(why.trim().to_owned());
+    }
     // Before anything else, holding the lock: no other daemon runs from the binary it replaces.
     match crate::update::apply_staged(paths) {
         crate::update::Staged::Nothing => {}
@@ -141,11 +153,11 @@ pub fn run(paths: &Paths) -> Result<()> {
                 binary.display()
             );
             drop(_lock);
-            return Err(start_again(&binary));
+            return Err(start_again(paths, &binary));
         }
     }
     // This build is the one that runs now: what ran before it is what is new since.
-    crate::whatsnew::record(paths);
+    let updated = crate::whatsnew::record(paths);
     // What a daemon that died left: the display folders it made, which only a daemon holding the
     // lock makes, so none is this daemon's; it makes its own again.
     crate::display::clean(paths);
@@ -184,6 +196,8 @@ pub fn run(paths: &Paths) -> Result<()> {
     // Before anything starts an agent: what a daemon that died left running is its own to kill.
     agents::kill_orphans(&store);
     crate::claude::forget_bridges(paths);
+    // The gate guards every account's folder: it reads them from this machine's folders.
+    crate::accounts::init(paths);
     let projects = Projects::open(paths)?;
     // Before anything runs: what a push reads, which every run has read-only, never a folder runs
     // work in.
@@ -204,7 +218,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?;
-                let served = runtime.block_on(serve(paths, store, projects, machine_key));
+                let served = runtime.block_on(serve(paths, store, projects, machine_key, updated));
                 // Everything it held is let go before another daemon takes its place.
                 drop(runtime);
                 // What failed is only said: its text crosses back to this thread.
@@ -221,7 +235,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     if served.is_ok() && crate::updates::restart_asked() {
         drop(_store_lock);
         drop(_lock);
-        return Err(start_again(&crate::update::binary()?));
+        return Err(start_again(paths, &crate::update::binary()?));
     }
     served
 }
@@ -265,15 +279,19 @@ pub fn work_folders(projects: &Projects, store: Option<&Store>) -> Vec<std::path
     work
 }
 
-/// Becomes `<binary> daemon`, in this process: it never returns but with why it could not.
-fn start_again(binary: &std::path::Path) -> Box<dyn std::error::Error> {
+/// Becomes `<binary> daemon`, in this process: it never returns but with why it could not, which
+/// is also left for the next daemon to say (`Paths::restart_failed`).
+fn start_again(paths: &Paths, binary: &std::path::Path) -> Box<dyn std::error::Error> {
     use std::os::unix::process::CommandExt;
     let error = std::process::Command::new(binary).arg("daemon").exec();
-    format!(
-        "cannot start the daemon again from {}: {error}",
+    let why = format!(
+        "the restart to update did not start again from {}: {error}",
         binary.display()
-    )
-    .into()
+    );
+    if let Err(error) = std::fs::write(paths.restart_failed(), format!("{why}\n")) {
+        eprintln!("flottille daemon: cannot keep why the restart failed: {error}");
+    }
+    why.into()
 }
 
 /// The lock is held for the daemon's whole life: the kernel lets go of it when the process ends,
@@ -896,6 +914,7 @@ async fn serve(
     store: Store,
     projects: Projects,
     machine_key: Option<flottille_link::MachineKey>,
+    updated: bool,
 ) -> Result<()> {
     let socket = paths.socket();
     // Holding the lock, a socket already there is one a dead daemon left.
@@ -972,6 +991,8 @@ async fn serve(
         tools,
         daemon.stopping.subscribe(),
     ));
+    // Once the tools are served: a run started again is an agent's, which reaches them.
+    tokio::spawn(runs::after_stop_at_start(daemon.clone(), updated));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));
     tokio::spawn(crate::timings::sample(daemon.clone()));
     crate::incidents::resume(&daemon);
@@ -1863,6 +1884,7 @@ pub(crate) mod tests {
             led: false,
             detached_from: None,
             titled_by: None,
+            account: None,
         }
     }
 

@@ -47,6 +47,8 @@ pub struct TaskInfo {
     pub check: bool,
     pub read_only: bool,
     pub ask_before_running: bool,
+    /// A run of it that Flottille's stop interrupted starts again at its next start.
+    pub restart_after_stop: bool,
     /// When a run of it is ready, and the text, address or line that says it.
     pub ready: Option<(ReadyKind, String)>,
     /// The text a line of a ready run's output holds once it is down, its process still running.
@@ -185,6 +187,7 @@ impl TaskInfo {
             check: value["check"] == true,
             read_only: value["read_only"] == true,
             ask_before_running: value["ask_before_running"] == true,
+            restart_after_stop: value["restart_after_stop"] == true,
             ready: ReadyKind::ALL.into_iter().find_map(|kind| {
                 value["ready"][kind.key()]
                     .as_str()
@@ -214,6 +217,10 @@ impl TaskInfo {
             (self.check, "a check"),
             (self.read_only, "changes nothing"),
             (self.ask_before_running, "judged each time an agent runs it"),
+            (
+                self.restart_after_stop,
+                "started again after Flottille restarts",
+            ),
         ] {
             if set {
                 notes.push(note.to_owned());
@@ -240,14 +247,16 @@ pub enum Flag {
     Check,
     ReadOnly,
     AskBeforeRunning,
+    RestartAfterStop,
 }
 
 impl Flag {
-    pub const ALL: [Flag; 4] = [
+    pub const ALL: [Flag; 5] = [
         Flag::ReadOnly,
         Flag::Check,
         Flag::Serve,
         Flag::AskBeforeRunning,
+        Flag::RestartAfterStop,
     ];
 
     /// The three kinds of task, what "What it is" offers; asking first is not one of them.
@@ -259,6 +268,7 @@ impl Flag {
             Flag::Check => "check",
             Flag::ReadOnly => "read_only",
             Flag::AskBeforeRunning => "ask_before_running",
+            Flag::RestartAfterStop => "restart_after_stop",
         }
     }
 
@@ -268,6 +278,7 @@ impl Flag {
             Flag::Check => "A check (tests, lint)",
             Flag::ReadOnly => "Changes nothing",
             Flag::AskBeforeRunning => "Ask before each run",
+            Flag::RestartAfterStop => "Start again after Flottille restarts",
         }
     }
 
@@ -279,6 +290,9 @@ impl Flag {
             Flag::AskBeforeRunning => {
                 "Each run by an agent waits for you, or for the judge in Auto."
             }
+            Flag::RestartAfterStop => {
+                "A run Flottille's stop or an update ended runs again, for whoever started it."
+            }
         }
     }
 
@@ -289,6 +303,7 @@ impl Flag {
             Flag::Check => "check",
             Flag::ReadOnly => "read-only",
             Flag::AskBeforeRunning => "asks",
+            Flag::RestartAfterStop => "starts again",
         }
     }
 
@@ -302,6 +317,7 @@ impl Flag {
             Flag::Check => info.check,
             Flag::ReadOnly => info.read_only,
             Flag::AskBeforeRunning => info.ask_before_running,
+            Flag::RestartAfterStop => info.restart_after_stop,
         }
     }
 }
@@ -758,6 +774,7 @@ impl TasksSection {
             Flag::Check => self.flags.check = on,
             Flag::ReadOnly => self.flags.read_only = on,
             Flag::AskBeforeRunning => self.flags.ask_before_running = on,
+            Flag::RestartAfterStop => self.flags.restart_after_stop = on,
         }
         cx.notify();
     }
@@ -1537,6 +1554,7 @@ impl TasksSection {
         };
         let kinds: Vec<_> = Flag::KINDS.into_iter().map(&mut switch).collect();
         let ask = switch(Flag::AskBeforeRunning);
+        let again = switch(Flag::RestartAfterStop);
         let mut places = vec![
             SelectOption::new("place", "The place's folder")
                 .line("The project folder, or the workspace's"),
@@ -1647,7 +1665,14 @@ impl TasksSection {
                                 "What agents may do with it without asking, and what they are \
                                  told of it.",
                             )
-                            .child(div().flex().flex_col().gap(space::MD).children(kinds)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(space::MD)
+                                    .children(kinds)
+                                    .child(again),
+                            ),
                     )
                     .child(needs_field(
                         "task",

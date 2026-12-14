@@ -1221,6 +1221,15 @@ fn later(call: &Call) -> Vec<String> {
                         .into(),
                 );
             }
+            // A run started again after Flottille restarts is not judged again, whoever started
+            // it: that it runs on unasked is the user's word.
+            if args["restart_after_stop"] == true {
+                why.push(
+                    "it says Flottille starts its runs again after it restarts, whoever started \
+                     them, without judging them again: the user's word"
+                        .into(),
+                );
+            }
             for (flag, said) in [("check", "is a check"), ("read_only", "changes nothing")] {
                 if args[flag] == true {
                     why.push(format!(
@@ -2660,6 +2669,12 @@ fn reads_a_login(call: &Call, layers: &[Vec<String>]) -> Option<String> {
                 })
         })
         .collect();
+    // Claude Code's folders wherever the user keeps them: as `~/.claude` (#1772).
+    let mut logins = logins;
+    logins.extend(crate::accounts::login_folders().into_iter().map(|folder| {
+        let name = format!("{}, a folder of Claude Code's sign-in", folder.display());
+        (folder, name)
+    }));
     let (layer, folder, held) = reads_below(call, layers, &logins)?;
     // The places that are there say what would be read; the first names the rule when none is.
     let mut names: Vec<&str> = Vec::new();
@@ -5126,6 +5141,18 @@ fn agent_folder(home: Option<&Path>, path: &Resolved) -> Option<AgentFolder> {
             return Some(AgentFolder::Login(format!("~/{entry}")));
         }
     }
+    // Claude Code's folder wherever the user keeps it: the daemon's `$CLAUDE_CONFIG_DIR` and each
+    // account's (`docs/agents.md`, "Accounts"), whatever its name, are `~/.claude` (#1772).
+    let accounts = crate::accounts::login_folders();
+    if let Some(folder) = accounts
+        .iter()
+        .find(|folder| seen.iter().any(|path| path.starts_with(folder)))
+    {
+        return Some(AgentFolder::Login(format!(
+            "{}, a folder of Claude Code's sign-in",
+            folder.display()
+        )));
+    }
     // Claude keeps copies of `~/.claude.json` beside it (`.backup`, a dated one): each holds what
     // it does.
     let copy = home
@@ -5417,6 +5444,7 @@ mod tests {
                 check: false,
                 read_only: false,
                 ask_before_running: false,
+                restart_after_stop: false,
                 added_by: None,
                 then: None,
                 params: Box::default(),
@@ -6583,6 +6611,30 @@ mod tests {
             copy,
             Some(&fixture.never)
         )));
+    }
+
+    #[test]
+    fn a_task_s_restart_after_stop_set_by_an_agent_is_the_user_s_word() {
+        let fixture = Fixture::workspace().command("build", "cargo build", |_| {});
+        for args in [
+            json!({"action": "add", "name": "api", "line": "cargo build",
+                "restart_after_stop": true}),
+            json!({"action": "edit", "name": "build", "restart_after_stop": true}),
+        ] {
+            let verdict = fixture.judge("tasks", args.clone(), Some(&fixture.never));
+            assert!(base_class(&verdict), "{args}: {verdict:?}");
+            assert!(
+                reasons(&verdict).contains("starts its runs again"),
+                "{verdict:?}"
+            );
+        }
+        // Turning it off starts nobody's run.
+        let verdict = fixture.judge(
+            "tasks",
+            json!({"action": "edit", "name": "build", "restart_after_stop": false}),
+            Some(&fixture.never),
+        );
+        assert!(!base_class(&verdict), "{verdict:?}");
     }
 
     #[test]

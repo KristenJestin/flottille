@@ -42,6 +42,17 @@ pub fn own(started: Started) -> std::io::Result<PathBuf> {
     Ok(of(std::env::current_exe()?, started))
 }
 
+/// The file now at this process's path, when it was replaced since this process started from it
+/// (`flottille update`, a restart that applied a build, `install.sh`); none while the process runs
+/// from the file at its path, or when no file is there any more.
+pub fn replaced() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let at_path = own(Started::ByAnother).ok()?;
+    let running = own(Started::Here).ok()?;
+    (running != at_path && !at_path.as_os_str().as_bytes().ends_with(b" (deleted)"))
+        .then_some(at_path)
+}
+
 fn of(exe: PathBuf, started: Started) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     if !exe.as_os_str().as_bytes().ends_with(b" (deleted)") {

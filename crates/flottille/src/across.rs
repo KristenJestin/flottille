@@ -2912,6 +2912,7 @@ fn stand_in_agent(
         led: false,
         detached_from: None,
         titled_by: None,
+        account: None,
     }
 }
 

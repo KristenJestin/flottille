@@ -1107,3 +1107,148 @@ fn a_forced_older_build_is_not_installed_over_a_daemon_started_meanwhile() {
     assert_eq!(sha256(&binary), before);
     assert!(!staging(&binary).exists());
 }
+
+/// A program standing for a newer build installed at `NEWER`: its `--version` says it, and run
+/// otherwise it notes each start in `marker`, then is the real binary.
+fn newer_installed(dir: &Path, marker: &Path) -> PathBuf {
+    let path = dir.join("flottille-installed");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"flottille {NEWER} (test, 000000000000)\"; exit 0; fi\n\
+             echo \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            marker.display(),
+            env!("CARGO_BIN_EXE_flottille")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    path
+}
+
+/// `program` takes the place of `binary`, renamed over it as an update does: what runs from the
+/// old file goes on from a file that is gone.
+fn replaced_by(binary: &Path, program: &Path) {
+    let beside = binary.with_file_name("flottille.new");
+    std::fs::copy(program, &beside).unwrap();
+    std::fs::rename(&beside, binary).unwrap();
+}
+
+/// `marker` until it says the daemon started from the new file, 20 s at most.
+fn started_from_the_new_file(marker: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !std::fs::read_to_string(marker).is_ok_and(|said| said.contains("daemon")) {
+        assert!(
+            Instant::now() < deadline,
+            "the daemon never started from the new file"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// #1782: while the restart applied the build, a client started a daemon whose program was read
+/// from the old file; it takes the lock once the build is applied, and starts again from the new
+/// file rather than serving the old version from a file that is gone.
+#[test]
+fn restart_to_update_leaves_the_daemon_on_the_new_version() {
+    use std::os::fd::AsRawFd;
+
+    let programs = tempfile::tempdir().unwrap();
+    let user = User::new();
+    let marker = user.path("started");
+    let newer = newer_installed(programs.path(), &marker);
+    let binary = installed();
+    // The old file, as the late start read it before the build took its place.
+    let old = std::fs::File::open(&*binary).unwrap();
+    replaced_by(&binary, &newer);
+
+    let mut late = user
+        .command_through(
+            Path::new(&format!(
+                "/proc/{}/fd/{}",
+                std::process::id(),
+                old.as_raw_fd()
+            )),
+            &["daemon"],
+        )
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    started_from_the_new_file(&marker);
+    let status = user.status();
+    assert_eq!(status["pid"], late.id(), "{status}");
+    let exe = std::fs::read_link(format!("/proc/{}/exe", late.id())).unwrap();
+    assert!(!exe.to_string_lossy().ends_with(" (deleted)"), "{exe:?}");
+    assert_eq!(
+        user.call("update.show", json!({})).unwrap()["installed"],
+        Value::Null
+    );
+    user.run(&["daemon", "stop"]);
+    late.wait().unwrap();
+}
+
+/// #1782: the restart cannot start the daemon again (the program at its path does not run): the
+/// daemon that starts next says why in the update's place.
+#[test]
+fn a_restart_that_cannot_happen_says_why() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    newer_stable(
+        &releases,
+        &runs_the_daemon(programs.path(), &user.path("started")),
+    );
+    let binary = installed();
+    let status = start_through(&user, &binary);
+    runs_from(&status, &binary);
+    assert!(stage(&user, &binary).status.success());
+    let broken = programs.path().join("broken");
+    std::fs::write(&broken, "not a program\n").unwrap();
+    replaced_by(&binary, &broken);
+    std::fs::set_permissions(
+        &*binary,
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .unwrap();
+
+    user.call("update.restart", json!({"when": "now"})).unwrap();
+
+    let pid = status["pid"].as_u64().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(Instant::now() < deadline, "the daemon never stopped");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shown = user.call("update.show", json!({})).unwrap();
+    assert!(
+        shown["refused"]
+            .as_str()
+            .is_some_and(|said| said.contains("did not start again")
+                && said.contains(&binary.display().to_string())),
+        "{shown}"
+    );
+}
+
+/// #1782: the binary at the daemon's path was replaced by a newer build while it ran: it says the
+/// version installed, and a restart, not a download, applies it.
+#[test]
+fn a_daemon_older_than_its_installed_binary_offers_a_restart_not_a_download() {
+    let programs = tempfile::tempdir().unwrap();
+    let user = User::new();
+    let marker = user.path("started");
+    let binary = installed();
+    runs_from(&start_through(&user, &binary), &binary);
+    replaced_by(&binary, &newer_installed(programs.path(), &marker));
+
+    let shown = user.call("update.show", json!({})).unwrap();
+
+    assert_eq!(shown["installed"], NEWER, "{shown}");
+    user.call("update.restart", json!({"when": "now"})).unwrap();
+    started_from_the_new_file(&marker);
+    assert_eq!(
+        user.call("update.show", json!({})).unwrap()["installed"],
+        Value::Null
+    );
+}

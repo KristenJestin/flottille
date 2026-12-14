@@ -127,7 +127,7 @@ pub fn only_at_root(repositories: &[String]) -> bool {
 }
 
 /// A folder as the page shows it: under the home folder, from `~`.
-fn home_relative(folder: &str) -> String {
+pub(crate) fn home_relative(folder: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && folder.starts_with(&format!("{home}/")) => {
             format!("~{}", &folder[home.len()..])

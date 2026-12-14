@@ -858,6 +858,7 @@ pub(crate) mod tests {
             led: false,
             detached_from: None,
             titled_by: None,
+            account: None,
         }
     }
 

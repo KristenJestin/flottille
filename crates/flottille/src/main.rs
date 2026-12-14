@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 mod about;
+mod accounts;
 mod acp;
 mod across;
 mod actions;
@@ -336,7 +337,7 @@ enum Command {
         /// From this many days back (7d) or this day (2026-11-01); the last 30 days without
         #[arg(long, value_name = "D")]
         since: Option<String>,
-        /// Split by day, model, provider, role, tuning, effort, purpose or session; two joined
+        /// Split by day, model, provider, role, tuning, effort, purpose, account or session; two joined
         /// by a comma (purpose,effort) split each part of the first by the second
         #[arg(long, value_name = "B", default_value = "day")]
         by: String,

@@ -1306,6 +1306,19 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE turn_usage ADD COLUMN filled_compaction INTEGER;
     CREATE INDEX turn_usage_by_agent ON turn_usage (agent, id);
 ",
+    "
+    -- A run a daemon's stop or crash interrupted (#1886), until the next daemon's start told its
+    -- agent and started it again if its task asks: 1 until then. And whether its agent asked to
+    -- be told when it is ready, which a run started again keeps.
+    ALTER TABLE runs ADD COLUMN after_stop INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;
+",
+    "
+    -- The Claude account an agent's tree runs on, by its name, and the one each turn ran on
+    -- (`docs/agents.md`, \"Accounts\"): NULL for an agent and a turn of before.
+    ALTER TABLE agents ADD COLUMN account TEXT;
+    ALTER TABLE turn_usage ADD COLUMN account TEXT;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -1484,7 +1497,7 @@ const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, sta
     created_at, updated_at, active_at, ended_at, chosen_model, chosen_effort, chosen_mode, \
     taken_model, taken_effort, taken_mode, native_id, agent_version, instructions, tools, parent, \
     depth, epoch, title, brief, reported_at, quiet_turns, waiting_on_answer, reopens, images, gate_mode, \
-    launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by";
+    launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by, account";
 
 const DELIVERY_COLUMNS: &str =
     "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands";
@@ -2080,7 +2093,8 @@ impl Store {
             &format!(
                 "INSERT INTO agents ({AGENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, \
-                 ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40)"
+                 ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, \
+                 ?41)"
             ),
             params![
                 agent.id,
@@ -2123,6 +2137,7 @@ impl Store {
                 agent.led,
                 agent.detached_from,
                 agent.titled_by,
+                agent.account,
             ],
         )?;
         // A child of a session that may write nothing may write nothing either, whatever becomes
@@ -2766,7 +2781,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
             "UPDATE runs SET state = ?2, exit_code = ?3, signal = ?4, output = ?5, ended_at = ?6, \
-             ready = CASE ready WHEN 'starting' THEN 'missed' ELSE ready END \
+             ready = CASE ready WHEN 'starting' THEN 'missed' ELSE ready END, \
+             after_stop = (?2 = 'interrupted') \
              WHERE id = ?1 AND state = 'running'",
             params![id, state.as_str(), exit_code, signal, output, now_ms()],
         )?;
@@ -2785,6 +2801,43 @@ impl Store {
             params![id, by],
         )?;
         Ok(())
+    }
+
+    /// The runs a daemon's stop or crash interrupted that the next start has not dealt with yet,
+    /// the oldest started first.
+    pub fn runs_after_stop(&self) -> Result<Vec<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE after_stop = 1 ORDER BY started_at, id"
+        ))?;
+        let rows = statement.query_map([], run_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The start dealt with the run a daemon's stop interrupted: it is not again.
+    pub fn clear_after_stop(&mut self, id: &str) -> Result<()> {
+        self.connection
+            .execute("UPDATE runs SET after_stop = 0 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Keeps that the run's agent asked to be told when it is ready.
+    pub fn set_run_notify(&mut self, id: &str) -> Result<()> {
+        self.connection
+            .execute("UPDATE runs SET notify = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Whether the run's agent asked to be told when it is ready.
+    pub fn run_notify(&self, id: &str) -> Result<bool> {
+        let notify: Option<bool> = self
+            .connection
+            .query_row(
+                "SELECT notify FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(notify.unwrap_or(false))
     }
 
     /// Keeps the values a run of a task was given for its parameters, as a JSON object.
@@ -5654,9 +5707,9 @@ impl Store {
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
                  cache_write, reasoning, cost_usd, tuning, effort, purpose, review, \
                  filled_instructions, filled_files, filled_tools, filled_replies, \
-                 filled_compaction) \
+                 filled_compaction, account) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -5686,7 +5739,8 @@ impl Store {
                     row.filled.map(|filled| filled.files),
                     row.filled.map(|filled| filled.tools),
                     row.filled.map(|filled| filled.replies),
-                    row.filled.map(|filled| filled.compaction)
+                    row.filled.map(|filled| filled.compaction),
+                    row.account
                 ])?;
             }
         }
@@ -5815,7 +5869,7 @@ impl Store {
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
              ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
              tuning, effort, purpose, review, filled_instructions, filled_files, filled_tools, \
-             filled_replies, filled_compaction FROM turn_usage WHERE {filter} ORDER BY id"
+             filled_replies, filled_compaction, account FROM turn_usage WHERE {filter} ORDER BY id"
         ))?;
         let rows = statement.query_map(values, |row| {
             Ok(TurnUsage {
@@ -5843,6 +5897,7 @@ impl Store {
                 purpose: row.get(19)?,
                 review: row.get(20)?,
                 filled: filled(row, 21)?,
+                account: row.get(26)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -7316,6 +7371,7 @@ fn agent_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Agent>> {
         led: row.get(37)?,
         detached_from: text(38)?,
         titled_by: text(39)?,
+        account: text(40)?,
     }))
 }
 
@@ -8818,6 +8874,7 @@ mod tests {
             led: false,
             detached_from: None,
             titled_by: None,
+            account: None,
         }
     }
 
@@ -11814,6 +11871,7 @@ mod tests {
                 replies: 4,
                 compaction: 5,
             }),
+            account: Some("Work 1".into()),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -11882,6 +11940,7 @@ mod tests {
             purpose: Some(purpose.into()),
             review: None,
             filled: None,
+            account: None,
         };
         store
             .record_turn_usage(&[

@@ -509,6 +509,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             launched_by: session.then(|| caller.id.clone()),
             led,
             launched: None,
+            account: None,
         },
     )
     .map_err(|f| refused(format!("refused: {}", f.message)))?;
@@ -765,6 +766,7 @@ pub fn launch_for_extension(
                 instructions,
                 at,
             }),
+            account: None,
         },
     )?;
     before(&child).map_err(Failure::refused)?;
@@ -3267,6 +3269,8 @@ pub(crate) fn summary_known(
     json!({
         "id": agent.id,
         "provider": agent.provider,
+        // The Claude account its tree runs on, by its name (`docs/agents.md`, "Accounts").
+        "account": agent.account,
         // What it runs on: what it took at its last start, else what was asked.
         "model": agent.taken.model.as_ref().or(agent.chosen.model.as_ref()),
         "effort": agent.taken.effort.as_ref().or(agent.chosen.effort.as_ref()),

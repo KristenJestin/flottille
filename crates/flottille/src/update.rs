@@ -684,6 +684,14 @@ pub fn binary() -> Result<PathBuf> {
     Ok(crate::client::program_to_start(std::env::current_exe()?).canonicalize()?)
 }
 
+/// The version of the build installed at this process's path over it, when it is newer than this
+/// one: what a restart applies, with nothing staged.
+pub fn installed_over() -> Option<String> {
+    let installed = installed_version(&crate::program::replaced()?)?;
+    let this = Version::parse(VERSION).ok()?;
+    (installed != this && !is_older(&installed, &this)).then(|| installed.to_string())
+}
+
 /// Where a build is staged: beside the binary, under its name and `.next`.
 pub fn staging_of(binary: &Path) -> PathBuf {
     let mut name = binary.file_name().unwrap_or_default().to_owned();

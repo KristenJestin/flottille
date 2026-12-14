@@ -43,6 +43,8 @@ pub struct TreeAgent {
     pub state: String,
     pub state_reason: Option<String>,
     pub provider: String,
+    /// The Claude account its tree runs on, by its name; `None` from a daemon of before.
+    pub account: Option<String>,
     pub model: Option<String>,
     /// The effort it runs at, when it took or was asked one.
     pub effort: Option<String>,
@@ -156,6 +158,7 @@ impl TreeAgent {
             state: text(&agent["state"]).unwrap_or_default(),
             state_reason: text(&agent["state_reason"]),
             provider: text(&agent["provider"]).unwrap_or_default(),
+            account: text(&agent["account"]),
             model: text(&agent["model"]),
             effort: text(&agent["effort"]),
             runs_on: crate::model::runs_on(&agent["runs_on"]),

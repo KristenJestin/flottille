@@ -735,8 +735,10 @@ is the old one or the new one, never half of one.
   than its own, it renames the binary over itself, writes the launcher entry as `flottille update`
   does, keeps what it applied in `$XDG_STATE_HOME/flottille/updated.json` (the manifest, with
   `from`, the version it replaced) and starts again from the new file. Anything else at the
-  staging name is removed (a link, never what it names) and said in the section. The window
-  started from the old file starts again from the new one once it sees the daemon's build differ
+  staging name is removed (a link, never what it names) and said in the section.
+  A daemon that takes its lock while running from a file an update has since replaced (a client
+  started it from the old file while a restart applied the build) starts again from the file at
+  its path rather than serve the old version. The window started from the old file starts again from the new one once it sees the daemon's build differ
   from its own, on the page it showed; a window whose binary was not replaced goes on as it is.
 - **Restart to update**: with no agent running, the daemon stops, starts again from its binary
   (which applies the build) and the window comes back on its page. When a session's agent has a
@@ -744,6 +746,9 @@ is the old one or the new one, never half of one.
   sessions stop, as the daemon lists them (`update.show`'s `stops`) (they are resumed as after any daemon restart) and
   offers **Restart now** and **Restart when idle**: the daemon then restarts itself once idle (as
   Install when idle reads it), this once; `flottille update --when-idle` stages and asks the same.
+  A newer build installed at the daemon's path while it ran is offered the same way (Restart to
+  update, never a Download it would refuse). A restart that cannot start the daemon again leaves
+  why, which the next daemon says in the section.
 - `install.sh` and `flottille update` stay as they are; `flottille update` while a build is
   staged installs the channel's latest and removes the staged one.
 
