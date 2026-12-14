@@ -1210,6 +1210,17 @@ fn later(call: &Call) -> Vec<String> {
                         .into(),
                 );
             }
+            // A restart stops and starts runs that are not the agent's own: the user's, another
+            // session's. Who may be restarted by whose run is the user's word.
+            if args["then"]["restart"]
+                .as_array()
+                .is_some_and(|restart| !restart.is_empty())
+            {
+                why.push(
+                    "it makes each run of the task that succeeds restart the servers it names                      in its place, whoever started them: the user's word"
+                        .into(),
+                );
+            }
             for (flag, said) in [("check", "is a check"), ("read_only", "changes nothing")] {
                 if args[flag] == true {
                     why.push(format!(
@@ -6572,6 +6583,32 @@ mod tests {
             copy,
             Some(&fixture.never)
         )));
+    }
+
+    #[test]
+    fn a_task_s_restart_set_by_an_agent_is_the_user_s_word() {
+        let fixture = Fixture::workspace().command("build", "cargo build", |_| {});
+        for args in [
+            json!({"action": "add", "name": "db-own", "line": "cargo build",
+                "then": {"restart": ["api:dev"]}}),
+            json!({"action": "edit", "name": "build", "then": {"restart": ["api:dev"]}}),
+        ] {
+            let verdict = fixture.judge("tasks", args.clone(), Some(&fixture.never));
+            assert!(base_class(&verdict), "{args}: {verdict:?}");
+            assert!(
+                reasons(&verdict).contains("restart the servers it names"),
+                "{verdict:?}"
+            );
+        }
+        // Removing it, or restarting nothing, restarts no one's run.
+        for then in [json!(null), json!({"restart": []})] {
+            let verdict = fixture.judge(
+                "tasks",
+                json!({"action": "edit", "name": "build", "then": then}),
+                Some(&fixture.never),
+            );
+            assert!(!base_class(&verdict), "{then}: {verdict:?}");
+        }
     }
 
     #[test]
