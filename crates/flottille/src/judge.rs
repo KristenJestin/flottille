@@ -1114,6 +1114,8 @@ fn record(
             effort: Some(model.effort.unwrap_or_default().to_owned()),
             purpose: Some(counted.purpose.as_str().to_owned()),
             review: counted.review.map(str::to_owned),
+            // The judge and the compactor are asked one question: no context of their own.
+            filled: None,
         })
         .collect();
     if let Err(error) = daemon.write(|store| Ok((store.record_turn_usage(&rows)?, None))) {

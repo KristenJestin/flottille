@@ -394,6 +394,8 @@ pub struct Daemon {
     pub judge_chose_none: Lock<Option<bool>>,
     /// Where each agent's compaction by Flottille stands.
     pub compactions: crate::compaction::Live,
+    /// What fills each agent's context, kept for its turns' rows (`filled`).
+    pub filled: crate::filled::Live,
     /// The models each provider's agents listed last, with the version they were read from: the
     /// store's `provider_models`, read once at the start and kept with each list written since
     /// (`providers::learn`), so that naming a model never waits for the store.
@@ -594,6 +596,7 @@ impl Daemon {
             incidents: crate::incidents::Incidents::default(),
             judge_chose_none: Lock::named("judge_chose_none", None),
             compactions: crate::compaction::Live::default(),
+            filled: crate::filled::Live::default(),
             provider_models: Lock::named("provider_models", provider_models),
             shared_connections: std::sync::Mutex::new(extensions::shared_connection_names(paths)),
             launching: Lock::named("launching", HashMap::new()),

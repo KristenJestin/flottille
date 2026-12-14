@@ -176,6 +176,9 @@ pub struct TurnUsage {
     pub purpose: Option<String>,
     /// The pilot of the review a turn of `review` is of: one review's agents share it.
     pub review: Option<String>,
+    /// What filled its agent's context at its end; `None` for a turn of the judge or the
+    /// compactor, which have none of their own, and for a row recorded before.
+    pub filled: Option<crate::usage::Filled>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

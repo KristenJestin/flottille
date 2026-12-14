@@ -2267,6 +2267,8 @@ fn renew(
     };
     // The new session has seen no page of any file: what the old one was shown is not before it.
     daemon.mcp.kept.compacted(id);
+    // Nor holds anything of the old one's context but, after a compaction, its summary.
+    crate::filled::started_again(daemon, id, if replay { resume.len() } else { 0 });
     // No process runs here: the old session is over, and nothing will load it.
     if let Some((provider, native)) = replaced {
         (provider.forget_session)(&daemon.paths, &native);
@@ -2555,6 +2557,8 @@ impl Recorder {
             .or_else(|| agent.chosen.effort.clone())
             .unwrap_or_default();
         let tuning = crate::results::tuning(&self.daemon.paths, &agent.provider);
+        let output = used.iter().filter_map(|used| used.output).sum();
+        let filled = crate::filled::turn_ended(&self.daemon, &agent, output);
         let rows: Vec<TurnUsage> = used
             .into_iter()
             .map(|used| TurnUsage {
@@ -2576,6 +2580,7 @@ impl Recorder {
                 effort: Some(effort.clone()),
                 purpose: Some(purpose.as_str().to_owned()),
                 review: review.clone(),
+                filled: Some(filled),
             })
             .collect();
         if let Err(error) = self
@@ -2691,6 +2696,8 @@ impl acp::Events for Recorder {
         }
         if name == "agent.compacted" {
             self.daemon.mcp.kept.compacted(&self.agent);
+            // The CLI's own compaction: a summary of a size it does not say.
+            crate::filled::started_again(&self.daemon, &self.agent, 0);
         }
         if name == "agent.tool_call"
             && data["update"] == false
@@ -2861,6 +2868,7 @@ impl acp::Events for Recorder {
 
     fn turn_started(&self, text: &str, images: &[String], typed: &Value, deliveries: &[String]) {
         *self.started_at.lock().unwrap() = Some(now_ms());
+        crate::filled::prompted(&self.daemon, &self.agent, text);
         let mut data = json!({"text": text, "deliveries": deliveries});
         // The pictures of a brief given again are the first message's, which shows them already.
         let again: Vec<String> = deliveries

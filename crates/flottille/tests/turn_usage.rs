@@ -450,3 +450,74 @@ fn a_turn_of_an_agent_with_no_effort_keeps_none() {
     let rows = rows(&user);
     assert_eq!(rows[0].effort.as_deref(), Some(""), "{rows:?}");
 }
+
+/// What filled each turn's context, as the store keeps it: instructions, files read, tool outputs,
+/// the agent's own replies, compactions, in estimated tokens.
+fn filled(user: &User) -> Vec<[Option<u64>; 5]> {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .prepare(
+            "SELECT filled_instructions, filled_files, filled_tools, filled_replies, \
+             filled_compaction FROM turn_usage ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok([
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ])
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// #1770: a turn records what its agent's context holds at its end, from what is known of it: its
+/// instructions and tool list and the prompts it was sent, the results of `fs_read` (files read)
+/// and of its other tools (tool outputs), its own output of the turns before, as 4 characters a
+/// token.
+#[test]
+fn a_turn_records_what_filled_its_agent_s_context() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "read", "answer_usage": {"totalTokens": 40, "inputTokens": 10, "outputTokens": 30}, "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": "notes.md"}}},
+            {"mcp": {"tool": "fs_list", "arguments": {}}}]},
+        {"when": "again", "answer_usage": {"totalTokens": 15, "inputTokens": 10, "outputTokens": 5},
+            "do": [{"say": "ok"}]}
+    ]}));
+    project(&user);
+    std::fs::write(
+        user.path("work/app/notes.md"),
+        "A line of the notes, forty characters.\n".repeat(100),
+    )
+    .unwrap();
+
+    let id = run(&user, "read the notes");
+    send(&user, &id, "again");
+
+    let filled = filled(&user);
+    assert_eq!(filled.len(), 2, "{filled:?}");
+    let [instructions, files, tools, replies, compaction] = filled[0].map(Option::unwrap);
+    // The instructions and the tool list are thousands of tokens.
+    assert!(instructions > 1000, "{filled:?}");
+    // The 4,000 characters of the file, about a thousand tokens.
+    assert!((900..=1500).contains(&files), "{filled:?}");
+    assert!(tools > 0 && tools < files, "{filled:?}");
+    // The turn's own output is its replies' cost, not yet its context.
+    assert_eq!((replies, compaction), (0, 0), "{filled:?}");
+    let [
+        later_instructions,
+        later_files,
+        later_tools,
+        later_replies,
+        _,
+    ] = filled[1].map(Option::unwrap);
+    // The second prompt adds to the instructions; the first turn's output is in the context now.
+    assert!(later_instructions > instructions, "{filled:?}");
+    assert_eq!((later_files, later_tools), (files, tools), "{filled:?}");
+    assert_eq!(later_replies, 30, "{filled:?}");
+}

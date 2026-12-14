@@ -68,6 +68,68 @@ impl Purpose {
     }
 }
 
+/// What filled an agent's context at the end of a turn, in estimated tokens (`docs/usage.md`,
+/// "Where the tokens go"): what it was told (its instructions, its tool list, the prompts it was
+/// sent), the files `fs_read` gave it, the outputs of its other tools, its own output of the
+/// turns before, and the summary a compaction started it again from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filled {
+    pub instructions: u64,
+    pub files: u64,
+    pub tools: u64,
+    pub replies: u64,
+    pub compaction: u64,
+}
+
+/// The parts of a turn's weighted tokens by what filled its context, in the order of
+/// [`split`]'s answer, as the store, the protocol and the window name them; the turns recorded
+/// before are `unknown`.
+pub const FILLED: [&str; 6] = [
+    "instructions",
+    "files",
+    "tools",
+    "replies",
+    "compaction",
+    UNKNOWN,
+];
+
+/// A turn's weighted tokens by what filled its agent's context, in the order of [`FILLED`]: a
+/// compaction's turn is all a compaction's cost, the judge's all the tool calls' it judged; any
+/// other turn's output is its replies', and the rest is shared by what its context held. A turn
+/// recorded before is all `unknown`.
+pub fn split(used: &Used, purpose: Option<&str>, filled: Option<&Filled>) -> [f64; 6] {
+    let weighted = weighted(used);
+    let mut parts = [0.0; 6];
+    match (purpose, filled) {
+        (Some("compaction"), _) => parts[4] = weighted,
+        (Some("judge"), _) => parts[2] = weighted,
+        (_, None) => parts[5] = weighted,
+        (_, Some(filled)) => {
+            let replies = OUTPUT * used.output.unwrap_or(0) as f64;
+            let context = weighted - replies;
+            let held = [
+                filled.instructions,
+                filled.files,
+                filled.tools,
+                filled.replies,
+                filled.compaction,
+            ];
+            let total: u64 = held.iter().sum();
+            match total {
+                // Nothing known of the context: what it was told.
+                0 => parts[0] = context,
+                total => {
+                    for (part, held) in parts.iter_mut().zip(held) {
+                        *part = context * held as f64 / total as f64;
+                    }
+                }
+            }
+            parts[3] += replies;
+        }
+    }
+    parts
+}
+
 /// The part of a split by effort or by purpose that a row recorded before they were is in.
 pub const UNKNOWN: &str = "unknown";
 
@@ -102,6 +164,39 @@ mod tests {
         };
         assert_eq!(weighted(&partial), 10.0);
         assert!(missing(&partial));
+    }
+
+    #[test]
+    fn a_turn_s_weight_is_split_by_what_filled_its_context() {
+        let used = Used {
+            input: Some(1000),
+            output: Some(100),
+            ..Used::default()
+        };
+        let filled = Filled {
+            instructions: 1,
+            files: 2,
+            tools: 1,
+            replies: 1,
+            compaction: 0,
+        };
+        assert_eq!(
+            split(&used, Some("session"), Some(&filled)),
+            [200.0, 400.0, 200.0, 700.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            split(&used, Some("session"), Some(&Filled::default())),
+            [1000.0, 0.0, 0.0, 500.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            split(&used, Some("compaction"), None),
+            [0.0, 0.0, 0.0, 0.0, 1500.0, 0.0]
+        );
+        assert_eq!(
+            split(&used, Some("judge"), None),
+            [0.0, 0.0, 1500.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(split(&used, None, None), [0.0, 0.0, 0.0, 0.0, 0.0, 1500.0]);
     }
 
     #[test]
