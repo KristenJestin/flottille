@@ -1804,14 +1804,26 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   (Routines' global settings are its section **Routines**, with 0.5). Nothing is typed on a page:
   a section says the state and holds the buttons, and every edit is a dialog of the window's
   host.
-  **Agents** holds five sections. **Providers** (a count; "The agent programs Flottille can
+  **Agents** holds six sections. **Providers** (a count; "The agent programs Flottille can
   start. Each signs in with its own login."): one row per provider, its switch labelled with its
   name (`Claude`), its version as a tag (the path of its program in the version's tooltip), and
   one line saying its state once: `Ready · signed in` (or `signed in with an API key`), `Not
   signed in: run claude login` (the command in a block to copy), `Not found on this machine` with
   a link to how to install it, `Off: sessions that run keep running`; a warning is one faint line
   with its icon; Check again, secondary, in the section's header. It names no file of the
-  configuration, no path of a login file, no environment variable. **New sessions** ("What a
+  configuration, no path of a login file, no environment variable. **Claude accounts** (a count;
+  "Each account is a folder where Claude Code keeps its sign-in. New sessions start on the one you
+  choose; a running session keeps its own.", `docs/agents.md`, "Accounts"; #1772): New account,
+  secondary, in the header, opens a dialog (Name, Folder, Add); one row per account, its name, its
+  folder from `~` as a tag and one line, `Signed in` or `Not signed in: run this in a terminal,
+  then /login` with the command that signs it in (`CLAUDE_CONFIG_DIR=<folder> claude`) in a block to
+  copy, which unfolds while it is not signed in and folds away once it is; a row's "⋯" holds
+  Remove… (a confirmation), the first account has none; once there are two, **New sessions start
+  on**, a select of the accounts, unfolds above the rows. While a sign-in variable is set where
+  Flottille runs, one line above them says that every session signs in with it, whichever account
+  it starts on (its name, never its value). A session's root line in the rail says
+  the account it keeps after its model (`claude · Fable · Work 1`) once there is one to tell apart.
+  **New sessions** ("What a
   session starts on when its project says nothing and you pick nothing: left alone, the provider's
   own recommendation."): one `ModelChoice` (rule 15), the provider and its model in one select and
   the effort beside it, opening on the provider's recommended model and effort, selected and

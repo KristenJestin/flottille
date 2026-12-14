@@ -77,6 +77,9 @@ pub struct Provider {
     /// Whether its agents take images in a prompt, as the last that started said; `None` before
     /// one did.
     pub images: Option<bool>,
+    /// Its program's accounts (Claude's), the first one first; `None` for a provider without
+    /// accounts, or a daemon of before.
+    pub accounts: Option<Vec<crate::accounts::Account>>,
 }
 
 /// Every provider, in order, or why the daemon could not list them.
@@ -194,6 +197,9 @@ impl Provider {
             models_outdated: entry["models_outdated"] == true,
             models_learning: entry["models_learning"] == true,
             images: entry["images"].as_bool(),
+            accounts: entry["accounts"]
+                .as_array()
+                .map(|accounts| accounts.iter().map(crate::accounts::Account::of).collect()),
         }
     }
 

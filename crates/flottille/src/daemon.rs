@@ -196,6 +196,8 @@ pub fn run(paths: &Paths) -> Result<()> {
     // Before anything starts an agent: what a daemon that died left running is its own to kill.
     agents::kill_orphans(&store);
     crate::claude::forget_bridges(paths);
+    // The gate guards every account's folder: it reads them from this machine's folders.
+    crate::accounts::init(paths);
     let projects = Projects::open(paths)?;
     // Before anything runs: what a push reads, which every run has read-only, never a folder runs
     // work in.
@@ -1882,6 +1884,7 @@ pub(crate) mod tests {
             led: false,
             detached_from: None,
             titled_by: None,
+            account: None,
         }
     }
 

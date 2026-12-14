@@ -1566,6 +1566,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             }
             Ok(json!({"new_session_mode": mode.as_str()}))
         }
+        "provider.add_account" | "provider.remove_account" | "provider.set_account" => {
+            // The user's choice only: no tool of an agent reaches these methods.
+            crate::accounts::call(&daemon, method, params)
+        }
         "provider.judge_noticed" => {
             if judge_noticed(&daemon.paths)? {
                 let judge = Settings::load(&daemon.paths)
@@ -1756,7 +1760,7 @@ fn judge_table(judge: &Judge) -> toml_edit::Item {
 
 /// Changes `providers.toml` with `edit`, given the settings it held: the file is written when
 /// `edit` says it changed it, after the text is read back as settings. Whether it changed.
-fn edit_judge(
+pub(crate) fn edit_judge(
     paths: &Paths,
     edit: impl FnOnce(&Settings, &mut toml_edit::DocumentMut) -> bool,
 ) -> Result<bool, Failure> {
@@ -2113,6 +2117,10 @@ fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
             entry["models"] = json!(last.map(|(models, _)| models));
             entry["models_learning"] = json!(crate::models::learning(check.provider.name));
             entry["images"] = json!(takes_images(daemon, check.provider.name));
+            entry["accounts"] = match provider::WITH_ACCOUNTS.contains(&check.provider.name) {
+                true => crate::accounts::listed(&settings),
+                false => Value::Null,
+            };
             entry
         })
         .collect();

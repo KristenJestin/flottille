@@ -376,6 +376,9 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `provider.set_new_session` | drive |
 | `provider.set_new_session_mode` | drive |
 | `provider.judge_noticed` | drive |
+| `provider.add_account` | drive |
+| `provider.remove_account` | drive |
+| `provider.set_account` | drive |
 | `signin.list` | read |
 | `signin.start` | drive |
 | `signin.code` | drive |
@@ -2522,6 +2525,7 @@ there. An agent in a result:
   "quiet_turns": 0,
   "waiting_on_answer": false,
   "gate_mode": "auto",
+  "account": "Default",
   "project": "app",
   "workspace": "login",
   "folder": "/work/app-work/login",
@@ -2548,7 +2552,9 @@ released; its `state_reason` says why its last turn failed when that left its se
 `docs/agents.md`, "A failed turn"), or one of the final states: `ended`, `failed` (`state_reason`
 says why). A final state is never left, but for an ended or failed root the user resumes
 (`agent.resume`).
-`provider` is the provider it runs on, for life (`docs/agents.md`, "Providers"). `chosen` is what
+`provider` is the provider it runs on, for life (`docs/agents.md`, "Providers"); `account` the
+Claude account its tree runs on, by its name, for life (`docs/agents.md`, "Accounts"; `null` for
+an agent of before, which runs on the first one). `chosen` is what
 was asked, or the project's default model, `null` for the agent's default; `taken` what the agent reported
 at the last start of its process; `reopens` whether its agent offered to resume or load a session
 when it last opened one, `false` once Flottille forgot an ended root's session; `images` whether
@@ -2902,7 +2908,7 @@ The sessions an agent of the tree leads (`led_by`, its lasting launches) are its
 each after its launcher's own children and followed by its own tree, at any depth (#1537,
 `docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees` while
 its launcher's tree is listed there. `agent` is the agent in short
-(`id`, `provider`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `launched_from`, `depth`, `epoch`, `state`,
+(`id`, `provider`, `account`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `launched_from`, `depth`, `epoch`, `state`,
 `state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `model`: the model it
 took at the last start of its process, else the one asked, `null` for the agent's default before it
 started; `effort`: the same for its effort; `pending`: `{"model", "effort"}` the user changed to and
@@ -3196,7 +3202,11 @@ when they name none:
                  {"id": "opus", "name": "Opus", "efforts": null}],
       "models_outdated": false,
       "models_learning": false,
-      "images": true
+      "images": true,
+      "accounts": [
+        {"name": "Default", "folder": "/home/user/.claude", "signed_in": true, "active": false},
+        {"name": "Work 1", "folder": "/home/user/.claude-work", "signed_in": true, "active": true}
+      ]
     },
     {"name": "opencode", "title": "OpenCode", "enabled": false, "ready": false,
      "why": "is not enabled (`enabled = true` under [opencode] in providers.toml enables it)", "…": "…",
@@ -3223,6 +3233,11 @@ warning is about: `version` (a version other than the one Flottille was checked 
 by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
 knows no kinds keeps working. The window says the `sign_in` warnings under the composer's
 pickers, and the others only where the providers are looked at (Settings, `flottille providers`).
+`accounts` lists Claude's accounts on this machine (`docs/agents.md`, "Accounts"), the first one
+first: its `name`, its `folder`, whether its sign-in file is there (`signed_in`, its presence only;
+a link to nothing is none)
+and whether it is the `active` one, which new sessions start on; `null` for a provider without
+accounts.
 `images` says whether its agents take images in a prompt, as the last of them that started said
 (`null` before one did): the window's composer says "takes no images" for a `false` before a start.
 `login.api_key` is the name of the API key found set, never its value. `override` is the test
@@ -3298,6 +3313,25 @@ affected: they keep the rules of `docs/design.md` §7.1. When this changes the f
 `provider.new_session_mode_changed` (`docs/events.md`). `invalid-params` when the word is none of
 the three; `invalid-config` when `providers.toml` cannot be read. The user's door alone reaches
 it: no tool of an agent chooses it.
+
+### `provider.add_account`, `provider.remove_account`, `provider.set_account`
+
+`{"provider", "name", "folder"}`, `{"provider", "name"}`, `{"provider", "name"}`. Adds an account of
+the provider's program (its name and the full path of the folder it keeps its sign-in in), removes
+one, or chooses the active one, which new sessions start on (`docs/agents.md`, "Accounts"). The
+daemon writes `[[claude.accounts]]` and `account` under `[claude]` in `providers.toml`, keeping the
+rest of the file as `provider.enable` keeps it, and answers `{"accounts"}`, as `provider.list`
+gives them. Removing the active account makes the first one active again; a session running on
+an account keeps it, whatever becomes of it. When this changes the file it emits
+`provider.accounts_changed` (`docs/events.md`). `refused` for a provider without accounts (only
+Claude has them), a name that is empty or taken (`Default` is the first one's), a folder that is
+not a full path (`~/…` is the daemon's home), that another account has, or that is in or holds a
+project, a project's workspaces, a workspace or one of Flottille's own folders (a folder is kept
+where it leads, every link followed), the removal of the first account, and the removal of an
+account a live agent runs on (the sentence names them); a removed account's folder is kept under
+`removed_folders` and still guarded; `not-found` for an account of no such name;
+`invalid-config` when `providers.toml` cannot be read. The user's door alone reaches them: no
+tool of an agent sees or chooses an account.
 
 ### `provider.set_judge`
 
@@ -3720,8 +3754,8 @@ weighted tokens, and the tasks they went to (`docs/usage.md`). `since` and `unti
 milliseconds: the turns that started in `[since, until)` count; `until` is now and `since` 30 days
 before it when left out (`invalid-params` when `since` is after `until`). `project` keeps one
 project's turns, every project's without. `by` splits them: `day` (the default, a day of the
-machine's time zone, `2026-11-30`), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` or
-`session`, or by two joined by a comma (`purpose,effort`), each part of the first split by the
+machine's time zone, `2026-11-30`), `model`, `provider`, `role`, `tuning`, `effort`, `purpose`,
+`account` or `session`, or by two joined by a comma (`purpose,effort`), each part of the first split by the
 second (`invalid-params` for another word, or the same twice); `also` lists other splits of the same turns, answered in one call. It answers:
 
 ```json
@@ -3771,7 +3805,9 @@ review, the cost of one (`per_review`), the agents of one (`agents_per_review`) 
 the cost per merged task (`share_of_task`, `null` with none merged too); `efforts`, the efforts
 its agents ran at, sorted. Each of `groups`, in the order of its `key` (an empty key is a model
 not said, no tuning on, or no effort; `unknown` an effort or a purpose a turn recorded before them
-does not say), has the same parts as `total` and its own `tasks`. Split by `purpose`, a key is one
+does not say), has the same parts as `total` and its own `tasks`. Split by `account`, a key is the
+name of the Claude account the turn ran on, empty for another provider's turn, `unknown` for a turn
+recorded before the account was. Split by `purpose`, a key is one
 of `session`, `review`, `judge`, `compaction`, `routine` and `spec`. Split by `model`, a row of
 Claude recorded with an alias is counted under the model it stood for when its agent's rows say it, and
 a group of an alias whose model is not known has `"alias": true` (`docs/usage.md`, "The

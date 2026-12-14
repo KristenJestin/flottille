@@ -1116,6 +1116,11 @@ fn record(
             review: counted.review.map(str::to_owned),
             // The judge and the compactor are asked one question: no context of their own.
             filled: None,
+            // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts").
+            account: Some(crate::accounts::counted(
+                model.provider,
+                crate::accounts::active_name().as_deref(),
+            )),
         })
         .collect();
     if let Err(error) = daemon.write(|store| Ok((store.record_turn_usage(&rows)?, None))) {
@@ -1248,6 +1253,8 @@ fn as_agent(folder: &Path, instructions: &str) -> Agent {
         led: false,
         detached_from: None,
         titled_by: None,
+        // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts").
+        account: crate::accounts::active_name(),
     }
 }
 

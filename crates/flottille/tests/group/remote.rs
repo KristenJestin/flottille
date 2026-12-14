@@ -25,6 +25,8 @@ mod connections_agent_browser;
 mod connections_system_browser;
 #[path = "../mcp.rs"]
 mod mcp;
+#[path = "../remote_accounts.rs"]
+mod remote_accounts;
 #[path = "../remote_asks.rs"]
 mod remote_asks;
 #[path = "../remote_browser_upload.rs"]

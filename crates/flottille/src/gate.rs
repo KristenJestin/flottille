@@ -2669,6 +2669,12 @@ fn reads_a_login(call: &Call, layers: &[Vec<String>]) -> Option<String> {
                 })
         })
         .collect();
+    // Claude Code's folders wherever the user keeps them: as `~/.claude` (#1772).
+    let mut logins = logins;
+    logins.extend(crate::accounts::login_folders().into_iter().map(|folder| {
+        let name = format!("{}, a folder of Claude Code's sign-in", folder.display());
+        (folder, name)
+    }));
     let (layer, folder, held) = reads_below(call, layers, &logins)?;
     // The places that are there say what would be read; the first names the rule when none is.
     let mut names: Vec<&str> = Vec::new();
@@ -5134,6 +5140,18 @@ fn agent_folder(home: Option<&Path>, path: &Resolved) -> Option<AgentFolder> {
         {
             return Some(AgentFolder::Login(format!("~/{entry}")));
         }
+    }
+    // Claude Code's folder wherever the user keeps it: the daemon's `$CLAUDE_CONFIG_DIR` and each
+    // account's (`docs/agents.md`, "Accounts"), whatever its name, are `~/.claude` (#1772).
+    let accounts = crate::accounts::login_folders();
+    if let Some(folder) = accounts
+        .iter()
+        .find(|folder| seen.iter().any(|path| path.starts_with(folder)))
+    {
+        return Some(AgentFolder::Login(format!(
+            "{}, a folder of Claude Code's sign-in",
+            folder.display()
+        )));
     }
     // Claude keeps copies of `~/.claude.json` beside it (`.backup`, a dated one): each holds what
     // it does.

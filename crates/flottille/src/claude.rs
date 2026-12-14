@@ -207,11 +207,18 @@ fn command() -> Result<Program, String> {
 /// Code's compaction is off; with a compactor chosen, it compacts as late as it allows
 /// (`docs/agents.md`, "Compaction"): its override can only bring its threshold down, and 100 %
 /// leaves it at its default, whatever the user's environment says.
-fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
-    Ok(compaction_env(
+/// The account the agent's tree runs on is read on this machine at each start: another than the
+/// first one runs in its folder here, and one this machine lacks, or that is not signed in here,
+/// starts nothing (`docs/agents.md`, "Accounts").
+fn env(paths: &Paths, agent: &Agent) -> Result<Env, String> {
+    let mut env = compaction_env(
         crate::compaction::hands_off(paths),
         crate::compaction::chosen(paths),
-    ))
+    );
+    if let Some(folder) = crate::accounts::folder(paths, agent.account.as_deref())? {
+        env.push(("CLAUDE_CONFIG_DIR".into(), folder.into_os_string()));
+    }
+    Ok(env)
 }
 
 /// The variables of Claude Code's own compaction: off (`off`), as late as it allows
@@ -233,13 +240,10 @@ const COMPACT_AT: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
 /// The bridge keeps nothing of an agent but its sessions' histories.
 fn forget_agent(_paths: &Paths, _agent: &str) {}
 
-/// Claude's login file: in `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
+/// Claude's login file: the active account's, where Flottille's own questions run too
+/// (`docs/agents.md`, "Accounts"): `$CLAUDE_CONFIG_DIR`, or `~/.claude`, for the first one.
 fn login_file() -> Option<PathBuf> {
-    let dir = match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
-    };
-    Some(dir.join(".credentials.json"))
+    crate::accounts::active_folder().map(|folder| crate::accounts::sign_in_file(&folder))
 }
 
 #[cfg(test)]
