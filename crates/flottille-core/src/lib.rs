@@ -21,6 +21,7 @@ pub mod item;
 pub mod leads;
 pub mod notification;
 pub mod notification_settings;
+pub mod params;
 pub mod pasted;
 pub mod paths;
 pub mod place;

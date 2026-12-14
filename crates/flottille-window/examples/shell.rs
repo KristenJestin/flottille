@@ -349,7 +349,7 @@ fn main() {
                     .update(cx, |_, _, cx| {
                         let page = shell.read(cx).main().read(cx).project_page().cloned()?;
                         let tasks = page.read(cx).tasks().clone();
-                        tasks.update(cx, |t, cx| t.run(&name, None, cx));
+                        tasks.update(cx, |t, cx| t.run_with(&name, None, Default::default(), cx));
                         Some(tasks)
                     })
                     .ok()

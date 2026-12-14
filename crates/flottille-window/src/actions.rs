@@ -591,6 +591,8 @@ pub enum Command {
         project: String,
         name: String,
         from: RunFrom,
+        /// The values of its parameters.
+        params: serde_json::Map<String, Value>,
     },
     /// The task runs of the project, the user's and its agents', and the output of the one whose
     /// panel is open.
@@ -4247,8 +4249,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             name,
             from,
+            params: values,
         } => {
             let mut params = json!({"project": project, "name": name});
+            if !values.is_empty() {
+                params["params"] = Value::Object(values);
+            }
             if let RunFrom::Session {
                 workspace: Some(workspace),
             }

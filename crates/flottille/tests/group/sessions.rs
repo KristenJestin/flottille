@@ -71,6 +71,8 @@ mod session_titles;
 mod task_copy;
 #[path = "../task_history.rs"]
 mod task_history;
+#[path = "../task_params.rs"]
+mod task_params;
 #[path = "../tasks.rs"]
 mod tasks;
 #[path = "../tree.rs"]

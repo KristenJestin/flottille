@@ -227,11 +227,9 @@ const SERVED: [Definition; 35] = [
         title: "The project's tasks",
         description: "The project's tasks: named lines (tests, lint, servers…) that run runs by \
             name; prefer them to a line of your own, they are what the project means. list and \
-            show read them; a root's add, edit and remove change them once the session's judge \
-            or the user allows it, judged as a run of the line (check and read_only are the \
-            user's word: setting them is held for the user): you are answered at once, the \
-            result may come later. {\"action\": \"add\", \"name\": \"test\", \"line\": \
-            \"cargo test\"}.",
+            show read them, each parameter with its bounds: run gives their values in params. \
+            A root's add, edit and remove are judged as a run of the line. {\"action\": \
+            \"list\"}.",
         read_only: false,
         idempotent: false,
         destructive: true,
@@ -253,7 +251,16 @@ const SERVED: [Definition; 35] = [
                 "url": {"description": "add, edit: where a run of it answers: an address (templated, \"https://{workspace}.app.localhost\") or {\"command\": a line that prints it}; null removes it.", "anyOf": [
                     {"type": "string"}, {"type": "null"},
                     {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"], "additionalProperties": false}
-                ]}
+                ]},
+                "params": {"type": "array", "description": "add, edit: its parameters, all of them ([] removes them), each value whole arguments after the line, never through a shell.", "items": {"type": "object", "properties": {
+                    "name": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["string", "boolean", "choice"], "description": "string: with pattern, a regular expression the whole value matches; boolean: a flag present or not; choice: one of values."},
+                    "pattern": {"type": "string"},
+                    "values": {"type": "array", "items": {"type": "string"}},
+                    "position": {"type": "integer", "minimum": 1, "description": "The value is the Nth argument after the line; positions are 1 to N."},
+                    "flag": {"type": "string", "description": "The value follows the flag (--from <value>); a boolean is the flag alone. Exactly one of position and flag; a boolean takes flag."},
+                    "optional": {"type": "boolean", "description": "It may be left out."}
+                }, "required": ["name", "kind"], "additionalProperties": false}}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -276,6 +283,7 @@ const SERVED: [Definition; 35] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "task": {"type": "string", "description": "A task of the project (tasks lists them)."},
+                "params": {"type": "object", "description": "The task's parameters by name, within the bounds tasks lists."},
                 "line": {"type": "string", "description": "One command line, split on spaces, quotes kept whole."},
                 "repository": {"type": "string", "description": "A repository of the project, by its path (\".\" is the project folder itself), never a folder inside one: a program takes its folder as an argument. The place's top by default."},
                 "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
@@ -1045,12 +1053,27 @@ const SERVICES_WHOLE: &str = "The services of the machine: programs every projec
     \"mongo\"}. A root's add, edit and remove are judged as a task's write: \
     {\"action\": \"add\", \"name\": \"redis\", \"line\": \"redis-server\", \
     \"folder\": \"~/tools/redis\"}.";
+/// The whole description of `tasks`, its guide (`docs/tools.md`, "Guides read on demand").
+const TASKS_WHOLE: &str = "The project's tasks: named lines (tests, lint, servers…) that run runs by \
+    name; prefer them to a line of your own, they are what the project means. list and show read \
+    them, each parameter with its bounds and where its value goes. A task with parameters takes \
+    their values in run's params, by name: a string within its pattern, a boolean true or \
+    false, a choice one of its values; each value becomes whole arguments after the line, never \
+    through a shell. A value outside its bounds, an unknown parameter, a required one missing, \
+    or params on a task with none, is refused before anything runs or is asked: {\"task\": \
+    \"db-own\", \"params\": {\"from\": \"app\"}}. A root's add, edit and remove change \
+    them once the session's judge or the user allows it, judged as a run of the line (check and \
+    read_only are the user's word: setting them is held for the user): you are answered at \
+    once, the result may come later. {\"action\": \"add\", \"name\": \"test\", \"line\": \
+    \"cargo test\"}; {\"action\": \"add\", \"name\": \"e2e\", \"line\": \"pnpm e2e\", \
+    \"params\": [{\"name\": \"scenario\", \"kind\": \"choice\", \"values\": [\"login\", \
+    \"checkout\"], \"flag\": \"--scenario\"}]}.";
 /// The whole description of `setup`, its guide (`docs/tools.md`, "Guides read on demand").
 const SETUP_WHOLE: &str = "The steps that prepare each new workspace, in order, by number. list reads \
     them; add (at a number, the last by default), edit, remove and move (to) change them, \
     judged as for tasks, a run step as a run of its line. A step is one of copy (globs), \
-    link, root_entries, run (a line) and task, in a repository, for_each_repository or \
-    the workspace folder. With teardown: true, the same actions change the teardown, the \
+    link, root_entries, run (a line) and task (with params, its parameters' values, as run \
+    takes them), in a repository, for_each_repository or the workspace folder. With teardown: true, the same actions change the teardown, the \
     steps run when a workspace is removed, each chosen at the removal: label, run or task, \
     repository or for_each_repository, time_limit, checked (its default, true), on_failure \
     (warn or block). {\"action\": \"add\", \"step\": {\"copy\": [\".env\"], \
@@ -1159,7 +1182,8 @@ const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them
 
 /// The families an agent rarely calls, listed short: their whole description, with each
 /// argument's sentence, is their guide, read on demand (`docs/tools.md`, "Guides read on demand").
-const ON_DEMAND: [(&str, &str); 8] = [
+const ON_DEMAND: [(&str, &str); 9] = [
+    ("tasks", TASKS_WHOLE),
     ("services", SERVICES_WHOLE),
     ("workspace", WORKSPACE_WHOLE),
     ("setup", SETUP_WHOLE),
@@ -3282,6 +3306,13 @@ pub fn judged(
     if let Some(why) = crate::routine_tool::refuses_a_run(daemon, &grant.agent, tool, args) {
         return (gate::Verdict::Deny(why), Vec::new());
     }
+    // A task is judged as it is declared: a value outside its parameter's bounds is refused
+    // before anything is asked.
+    if tool == "run"
+        && let Some(why) = runs::params_refused(daemon, &grant.place, args)
+    {
+        return (gate::Verdict::Deny(why), Vec::new());
+    }
     let first = match tool {
         "run" | "services" => crate::services::started_first(daemon, &grant.place, tool, args),
         _ => Vec::new(),
@@ -3377,18 +3408,18 @@ fn verdict_of(
     let mut base = Vec::new();
     let mut judge = Vec::new();
     let set = crate::actions::asked("setup");
-    for (at, step) in steps.iter().enumerate() {
+    for (at, (step, frozen)) in steps.iter().enumerate() {
         let said = format!(
             "step {} of the setup, {}",
             at + 1,
-            crate::actions::step_said(step)
+            crate::actions::played_said(step, frozen)
         );
-        let verdict = classified(
-            daemon,
-            grant,
-            "setup",
-            &json!({"action": "add", "step": step}),
-        );
+        // A step played again runs with the arguments its values froze: judged with them.
+        let mut write = json!({"action": "add", "step": step});
+        if !frozen.is_empty() {
+            write["frozen"] = json!(frozen);
+        }
+        let verdict = classified(daemon, grant, "setup", &write);
         let verdict = match step.kind() {
             flottille_core::project::StepKind::Task(task) => {
                 let run = json!({"task": task});
@@ -3406,7 +3437,7 @@ fn verdict_of(
                 let reasons = ask
                     .reasons
                     .into_iter()
-                    .filter(|reason| *reason != set)
+                    .filter(|reason| *reason != set && reason != gate::STEP_VALUES)
                     .map(|reason| format!("{said}: {}", reason.replacen("it sets", "it runs", 1)));
                 match (ask.class, step.kind()) {
                     (
@@ -3536,7 +3567,7 @@ pub(crate) fn classified_in(
             .map(|(name, task)| (name.as_str(), task)),
         (_, None) => None,
     };
-    decided(
+    let verdict = decided(
         daemon,
         grant,
         project,
@@ -3544,7 +3575,129 @@ pub(crate) fn classified_in(
         args,
         (&words, &paths, command),
         sets.is_some(),
-    )
+    );
+    // An edit that keeps the values the step already gives sets none: the user's word on them
+    // was given when they were written.
+    let verdict = match keeps_step_values(project, tool, args) {
+        true => without(verdict, gate::STEP_VALUES),
+        false => verdict,
+    };
+    // A task is judged as it is declared, but what the gate refuses whatever its class (a
+    // launcher, a login's place, a forbidden path) and what the project never allows are read
+    // on the line as it runs, its parameters' values after it: a value never makes a line the
+    // gate would refuse or hold.
+    let values = match (tool, &sets) {
+        ("run", _) => runs::values_of(daemon, &grant.place, args),
+        // A setup or a teardown step that runs a task with values, as an agent writes it or as a
+        // new workspace plays it (`agent_launch`, `workspace create` judge each as a write).
+        // A step a workspace plays again, with the arguments its values froze (`prepare`).
+        ("setup", Some(_)) if args["frozen"].is_array() => args["frozen"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|word| word.as_str().map(str::to_owned))
+            .collect(),
+        (
+            "setup",
+            Some(Sets {
+                name: Some(name),
+                task,
+                ..
+            }),
+        ) => args["step"]["params"]
+            .as_object()
+            .and_then(|params| {
+                flottille_core::params::arguments(name, &task.params, Some(params)).ok()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    if values.is_empty() || matches!(verdict, gate::Verdict::Deny(_)) {
+        return verdict;
+    }
+    let whole = [words.clone(), values].concat();
+    let never = match decided(
+        daemon,
+        grant,
+        project,
+        tool,
+        args,
+        (&whole, &paths, command),
+        false,
+    ) {
+        gate::Verdict::Deny(why) => return gate::Verdict::Deny(why),
+        gate::Verdict::Ask(ask) => ask
+            .reasons
+            .into_iter()
+            .filter(|reason| reason.starts_with(gate::NEVER_HOLDS))
+            .collect::<Vec<_>>(),
+        gate::Verdict::Allow => Vec::new(),
+    };
+    let never: Vec<String> = match &verdict {
+        gate::Verdict::Ask(ask) => never
+            .into_iter()
+            .filter(|reason| !ask.reasons.contains(reason))
+            .collect(),
+        _ => never,
+    };
+    if never.is_empty() {
+        return verdict;
+    }
+    match verdict {
+        gate::Verdict::Ask(mut ask) => {
+            let held = never.len();
+            ask.reasons.splice(0..0, never);
+            ask.base += held;
+            ask.class = gate::Class::Base;
+            gate::Verdict::Ask(ask)
+        }
+        _ => gate::Verdict::Ask(gate::Ask {
+            base: never.len(),
+            reasons: never,
+            class: gate::Class::Base,
+            kind: flottille_core::approval::Kind::Call,
+            pin: None,
+        }),
+    }
+}
+
+/// Whether a `setup` edit gives the step it changes the values that step already gives.
+fn keeps_step_values(project: Option<&Project>, tool: &str, args: &Value) -> bool {
+    if tool != "setup" || args["action"] != "edit" {
+        return false;
+    }
+    let (Some(project), Some(number)) = (project, args["number"].as_u64()) else {
+        return false;
+    };
+    let Some(at) = (number as usize).checked_sub(1) else {
+        return false;
+    };
+    let stored = match args["teardown"].as_bool().unwrap_or(false) {
+        true => project.teardown.get(at).map(|step| &step.params),
+        false => project.setup.get(at).map(|step| &step.params),
+    };
+    stored.is_some_and(|stored| Some(stored) == args["step"]["params"].as_object())
+}
+
+/// The verdict without `reason`: a base reason less, and no ask once none is left.
+fn without(verdict: gate::Verdict, reason: &str) -> gate::Verdict {
+    let gate::Verdict::Ask(mut ask) = verdict else {
+        return verdict;
+    };
+    let Some(at) = ask.reasons.iter().position(|said| said == reason) else {
+        return gate::Verdict::Ask(ask);
+    };
+    ask.reasons.remove(at);
+    if at < ask.base {
+        ask.base -= 1;
+        if ask.base == 0 {
+            ask.class = gate::Class::Judge;
+        }
+    }
+    match ask.reasons.is_empty() {
+        true => gate::Verdict::Allow,
+        false => gate::Verdict::Ask(ask),
+    }
 }
 
 /// The gate's verdict on a call as it was resolved: the words of the line it starts, the folders
@@ -4916,7 +5069,8 @@ mod tests {
         // which gave 2,023 back, and the `propose` action of `vault` (listed short too) took
         // 118. The limits are not raised, and no tool is trimmed. The teardown of a workspace's
         // removal (#1841) brought it to 60,116; `workspace` is listed short since, which made
-        // 58,770 (2026-12-13).
+        // 58,770 (2026-12-13). A task's parameters (#1842) gave `run` its `params` and `tasks` its
+        // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
