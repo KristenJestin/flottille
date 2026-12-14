@@ -942,6 +942,30 @@ And, for every kind but `root_entries`, where it is done:
 A `run` or a `task` step may also say `time_limit = <seconds>` (at least 1): it is stopped after
 that long, in place of the project's `run_time_limit` (30 minutes unless the file says otherwise).
 
+**Each step is chosen at each creation**, as the teardown's are at each removal ("The teardown"):
+
+| Key | |
+|---|---|
+| `label = "<text>"` | What the creation's dialog calls it, and what a creation names it by; no other step's. Left out, the step is named by its kind and its target: `copy .env`, `link node_modules`, `root entries`, `run pnpm install`, `task db-own`. |
+| `checked = true \| false` | Its box when the dialog opens, and whether it runs when a creation names no steps; `true` when left out. |
+
+```toml
+[[setup]]
+task = "db-own"
+params = { from = "app" }
+label = "Own database (a copy of app)"
+checked = false
+```
+
+The workspace creation dialog shows one box per step, its label and what it does, at its default;
+only the steps left checked run. `flottille workspace create … --step "<label>"` (once per step) or
+`--no-steps`, `workspace.create`'s `steps`, the `workspace` tool's `create` and `agent_launch` with
+`new_workspace` choose them the same way; left out, the defaults run. A label the project has no
+step for is refused before anything is made, naming its steps. A step `for_each_repository` is one
+choice for all its repositories. The steps left out are snapshotted as `skipped`: `workspace show`
+lists them so, and `workspace prepare` never runs them. A file written before steps had labels
+keeps working: every step is checked.
+
 Paths are relative to the repository (or to the folder) and stay inside it. The setup is
 snapshotted when a workspace is created, with the variables: editing the file later never
 changes the steps nor the variables of a workspace that exists. This is deliberate: a workspace
@@ -950,7 +974,7 @@ the file cannot alter a preparation under way nor the environment of a piece of 
 started. A workspace that should follow the new file is a new workspace.
 
 The Setup section of the project's Settings adds, edits, removes and reorders the steps: each
-with its kind, where it is done and its time limit (`setup.*`, `docs/protocol.md`). A root agent
+with its label, its box, its kind, where it is done and its time limit (`setup.*`, `docs/protocol.md`). A root agent
 does the same with `setup`, each write judged, a `run` step's line as a run of it
 (`docs/tools.md`).
 
