@@ -852,3 +852,57 @@ fn an_agent_s_edit_that_keeps_a_step_s_values_is_not_held_for_them() {
         "{requests}"
     );
 }
+
+#[test]
+fn an_agent_s_edit_moving_a_step_s_values_to_another_task_is_held_for_them() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    // A second task taking the same values.
+    more_tasks(
+        &user,
+        r#"
+[tasks.db-copy]
+line = "tools/db copy"
+params = [{ name = "from", kind = "string", pattern = "^app(-[a-z0-9-]+)?$", flag = "--from", optional = true }]
+"#,
+    );
+    user.call(
+        "setup.add",
+        json!({"project": "app", "step": {"task": "db-own", "params": {"from": "app"}}}),
+    )
+    .unwrap();
+    user.call(
+        "setup.add",
+        json!({"project": "app", "teardown": true,
+            "step": {"label": "Drop", "task": "db-own", "params": {"from": "app"}}}),
+    )
+    .unwrap();
+    let mcp = root(&user);
+
+    for call in [
+        json!({"action": "edit", "number": 1,
+            "step": {"task": "db-copy", "params": {"from": "app"}}}),
+        json!({"action": "edit", "number": 1, "teardown": true,
+            "step": {"label": "Drop", "task": "db-copy", "params": {"from": "app"}}}),
+    ] {
+        let before = user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .len();
+        let answer = mcp.call("setup", call.clone());
+        assert!(!answer.error, "{call}: {}", answer.text);
+        let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+        let requests = requests.as_array().unwrap();
+        assert_eq!(
+            requests.len(),
+            before + 1,
+            "{call}: not held: {}",
+            answer.text
+        );
+        let asked = requests.last().unwrap();
+        assert!(
+            asked["reasons"].to_string().contains("the user's word"),
+            "{call}: {asked}"
+        );
+    }
+}

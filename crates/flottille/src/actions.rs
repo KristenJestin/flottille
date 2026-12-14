@@ -636,7 +636,8 @@ struct Removal {
     name: String,
     losses: Vec<String>,
     own: Option<Vec<String>>,
-    /// Its teardown steps, each with whether it runs (`TEARDOWN_STEP`).
+    /// Its teardown steps, each with its line and the values it runs with, and whether it runs
+    /// (`TEARDOWN_STEP`).
     teardown: Vec<(String, String, bool)>,
 }
 
@@ -661,7 +662,8 @@ async fn removal_losses(
         .iter()
         .map(|step| {
             let runs = chosen.iter().any(|chosen| chosen.label == step.label);
-            (step.label.clone(), step.line.clone(), runs)
+            let line = flottille_core::params::shown(&step.line, &step.args);
+            (step.label.clone(), line, runs)
         })
         .collect();
     let own = match place.workspace.as_deref() == Some(name.as_str()) {

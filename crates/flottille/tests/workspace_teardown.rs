@@ -696,3 +696,37 @@ fn steps_on_a_request_already_decided_say_it_is_decided() {
     assert_eq!(code, "refused");
     assert!(message.contains("is already decided"), "{message}");
 }
+
+#[test]
+fn the_confirmation_shows_each_teardown_step_with_its_values() {
+    let user = User::with_fake_agent().with_fake_escalation();
+    project(&user);
+    let (fake, _) = recorder(&user);
+    let file = user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(&format!(
+        "\n[tasks.drop]\nline = \"sh {}\"\n\
+         params = [{{ name = \"db\", kind = \"string\", pattern = \"^[a-z -]+$\", flag = \"--db\" }}]\n",
+        fake.display()
+    ));
+    std::fs::write(&file, text).unwrap();
+    teardown(
+        &user,
+        json!({"label": "Drop", "task": "drop", "params": {"db": "app login"}}),
+    );
+    ready(&user, "login");
+    let mcp = root_in_login(&user);
+    let said = format!(
+        "Teardown step, checked: “Drop”: sh {} --db 'app login'",
+        fake.display()
+    );
+
+    // An agent's request card.
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let says = request(&user, number)["says"].to_string();
+    assert!(says.contains(&said), "{says}");
+    // The command line's.
+    let output = user.run(&["approvals"]);
+    let listed = String::from_utf8_lossy(&output.stdout);
+    assert!(listed.contains(&said), "{listed}");
+}
