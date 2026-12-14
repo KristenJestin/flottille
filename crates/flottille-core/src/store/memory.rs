@@ -223,6 +223,28 @@ impl Store {
         Ok(Some((entry, event)))
     }
 
+    /// Gives the entry `id`, whose commits' files were never read, the files read since, and
+    /// `said` as a line of its body: its body as it is then, `None` when it had files already.
+    /// What its commits changed is no change of what it says: no event.
+    pub fn memory_files_found(
+        &self,
+        id: &str,
+        files: &Value,
+        said: Option<&str>,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE memory_entries SET files = ?2, body = CASE \
+                 WHEN ?3 IS NULL THEN body WHEN body = '' THEN ?3 \
+                 ELSE body || char(10) || ?3 END \
+                 WHERE id = ?1 AND files = '{}' RETURNING body",
+                params![id, files.to_string(), said],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The entry recorded of `key` in `project`, if any.
     pub fn recorded_memory(&self, project: &str, key: &str) -> Result<Option<Entry>> {
         let entry = self

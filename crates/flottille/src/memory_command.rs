@@ -89,7 +89,7 @@ fn local(at: &Value) -> String {
 
 fn line(entry: &Value) -> String {
     let mark = match (&entry["stale"]["stale"], &entry["stale"]["gone"]) {
-        (_, Value::Bool(true)) => "  (its commit is gone)",
+        (_, Value::Bool(true)) => "  (its commit is gone or not fetched yet)",
         (Value::Bool(true), _) => "  (stale)",
         _ => "",
     };

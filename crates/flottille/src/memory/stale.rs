@@ -32,11 +32,12 @@ fn is_hash(commit: &str) -> bool {
     commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// The files the commit changed against its first parent, [`FILES_MAX`] at most; none when the
-/// repository does not have it.
-async fn changed_by(folder: &Path, commit: &str) -> Vec<String> {
+/// The files the commit changed against its first parent, [`FILES_MAX`] at most, and how many it
+/// changed; none when the repository does not have it. A rebase merge's commit is the last one
+/// it replayed: its files are that commit's alone.
+async fn changed_by(folder: &Path, commit: &str) -> (Vec<String>, usize) {
     if !is_hash(commit) {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let parent = format!("{commit}^");
     let args = [
@@ -49,17 +50,58 @@ async fn changed_by(folder: &Path, commit: &str) -> Vec<String> {
         &parent,
         commit,
     ];
-    git::output(folder, &args, Class::Read)
+    let listed = git::output(folder, &args, Class::Read)
         .await
-        .map(|listed| {
-            listed
-                .lines()
-                .filter(|line| !line.is_empty())
-                .take(FILES_MAX)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let all: Vec<&str> = listed.lines().filter(|line| !line.is_empty()).collect();
+    let kept = all
+        .iter()
+        .take(FILES_MAX)
+        .map(|f| (*f).to_owned())
+        .collect();
+    (kept, all.len())
+}
+
+/// The line of an entry's body that says how many files its commits changed when the cap left
+/// some out.
+const FILES_LINE: &str = "Files changed: ";
+
+/// The files of each repository of `commits` that has its commit, and the line that says what
+/// the cap left out, if it did.
+async fn files_in(
+    project: &Project,
+    commits: &serde_json::Map<String, Value>,
+) -> (Value, Option<String>) {
+    let mut files = serde_json::Map::new();
+    let mut cut = Vec::new();
+    for (path, commit) in commits {
+        let (Some(folder), Some(commit)) =
+            (crate::projects::checkout_of(project, path), commit.as_str())
+        else {
+            continue;
+        };
+        let (changed, all) = changed_by(&folder, commit).await;
+        if changed.is_empty() {
+            continue;
+        }
+        if all > changed.len() {
+            let place = match path.as_str() {
+                "." => String::new(),
+                path => format!(" in {path}"),
+            };
+            cut.push(format!("{all}{place}, the first {} kept", changed.len()));
+        }
+        files.insert(path.clone(), json!(changed));
+    }
+    let said = (!cut.is_empty()).then(|| format!("{FILES_LINE}{}", cut.join("; ")));
+    (Value::Object(files), said)
+}
+
+/// Whether an entry has commits whose files were never read: a merge its repository had not
+/// fetched when it was recorded.
+fn lacks_files(commits: &Value, files: &Value) -> bool {
+    commits.as_object().is_some_and(|c| !c.is_empty())
+        && files.as_object().is_none_or(|f| f.is_empty())
 }
 
 /// Gives a recorded entry that has commits the files each changed, read from its repository
@@ -72,8 +114,13 @@ pub(super) fn files_of_commits(daemon: &Daemon, recorded: &mut Recorded) {
         .read(|store| store.recorded_memory(&recorded.project, &recorded.key))
         .ok()
         .flatten();
-    if let Some(known) = known.filter(|known| known.commits == recorded.commits) {
+    if let Some(known) = known.filter(|known| {
+        known.commits == recorded.commits && !lacks_files(&known.commits, &known.files)
+    }) {
         recorded.files = known.files;
+        if let Some(line) = known.body.lines().find(|line| line.starts_with(FILES_LINE)) {
+            recorded.body = format!("{}\n{line}", recorded.body);
+        }
         return;
     }
     let Ok(project) = crate::projects::load_project(daemon, &recorded.project) else {
@@ -83,23 +130,11 @@ pub(super) fn files_of_commits(daemon: &Daemon, recorded: &mut Recorded) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    let files = runtime.block_on(async {
-        let mut files = serde_json::Map::new();
-        for (path, commit) in &commits {
-            let (Some(folder), Some(commit)) = (
-                crate::projects::checkout_of(&project, path),
-                commit.as_str(),
-            ) else {
-                continue;
-            };
-            let changed = changed_by(&folder, commit).await;
-            if !changed.is_empty() {
-                files.insert(path.clone(), json!(changed));
-            }
-        }
-        files
-    });
-    recorded.files = Value::Object(files);
+    let (files, said) = runtime.block_on(files_in(&project, &commits));
+    recorded.files = files;
+    if let Some(said) = said {
+        recorded.body = format!("{}\n{said}", recorded.body);
+    }
 }
 
 /// The base of the repository at `folder` as the stale check reads it: the first branch of its
@@ -184,10 +219,26 @@ async fn mark(folder: &Path, commit: &str, files: &[String], tip: &str) -> Optio
     Some(mark)
 }
 
+/// The bases read in one call, by repository folder and the branches looked for.
+type Bases = HashMap<(std::path::PathBuf, Vec<String>), Option<(String, String)>>;
+
+/// The branch a recorded pull request was merged into, as its body says it: read against first.
+fn merged_into(entry: &Value) -> Option<String> {
+    if entry["type"] != "pull" || entry["by"] != "flottille" {
+        return None;
+    }
+    entry["body"]
+        .as_str()?
+        .lines()
+        .find_map(|line| line.strip_prefix("Base: "))
+        .map(|base| base.trim().to_owned())
+        .filter(|base| !base.is_empty() && !base.starts_with('-'))
+}
+
 /// The stale mark of an entry as `memory.list` and `memory.show` give it: none for an entry with
 /// no files and commits, of no project, or whose repositories git cannot read; else whether a
 /// commit of the base after the entry's touched one of its files, per repository.
-async fn stale_of(project: Option<&Project>, entry: &Value) -> Value {
+async fn stale_of(project: Option<&Project>, entry: &Value, bases: &mut Bases) -> Value {
     let (Some(project), Some(commits)) = (project, entry["commits"].as_object()) else {
         return Value::Null;
     };
@@ -213,7 +264,23 @@ async fn stale_of(project: Option<&Project>, entry: &Value) -> Value {
         let Some(folder) = crate::projects::checkout_of(project, path) else {
             continue;
         };
-        let Some((base, tip)) = base_of(&folder, &repository.remote, &repository.base).await else {
+        // A pull request's own base first, then the repository's rule.
+        let mut rule: Vec<String> = merged_into(entry).into_iter().collect();
+        for branch in &repository.base {
+            if !rule.contains(branch) {
+                rule.push(branch.clone());
+            }
+        }
+        let key = (folder.clone(), rule);
+        let based = match bases.get(&key) {
+            Some(based) => based.clone(),
+            None => {
+                let based = base_of(&folder, &repository.remote, &key.1).await;
+                bases.insert(key, based.clone());
+                based
+            }
+        };
+        let Some((base, tip)) = based else {
             continue;
         };
         match mark(&folder, commit, &files, &tip).await {
@@ -234,9 +301,12 @@ async fn stale_of(project: Option<&Project>, entry: &Value) -> Value {
     json!({"stale": stale, "gone": gone, "repositories": repositories})
 }
 
-/// Gives each entry of `entries` its stale mark, each project's file read once.
+/// Gives each entry of `entries` its stale mark, each project's file and each base read once.
+/// An entry whose commits' files were never read has them read now that its repository may have
+/// fetched them, and kept.
 pub(super) async fn mark_all(daemon: &Daemon, entries: &mut [Value]) {
     let mut projects: HashMap<String, Option<Project>> = HashMap::new();
+    let mut bases = Bases::new();
     for entry in entries {
         let project = match entry["project"].as_str() {
             Some(name) => projects
@@ -245,6 +315,24 @@ pub(super) async fn mark_all(daemon: &Daemon, entries: &mut [Value]) {
                 .as_ref(),
             None => None,
         };
-        entry["stale"] = stale_of(project, entry).await;
+        if let Some(project) = project
+            && lacks_files(&entry["commits"], &entry["files"])
+            && let (Some(id), Some(commits)) = (entry["id"].as_str(), entry["commits"].as_object())
+        {
+            let (files, said) = files_in(project, commits).await;
+            if files.as_object().is_some_and(|f| !f.is_empty()) {
+                let kept = daemon.write(|store| {
+                    Ok((
+                        store.memory_files_found(id, &files, said.as_deref())?,
+                        None::<flottille_core::protocol::Event>,
+                    ))
+                });
+                if let Ok(Some(body)) = kept {
+                    entry["files"] = files;
+                    entry["body"] = json!(body);
+                }
+            }
+        }
+        entry["stale"] = stale_of(project, entry, &mut bases).await;
     }
 }
