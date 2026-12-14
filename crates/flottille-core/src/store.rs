@@ -1307,6 +1307,13 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX turn_usage_by_agent ON turn_usage (agent, id);
 ",
     "
+    -- A run a daemon's stop or crash interrupted (#1886), until the next daemon's start told its
+    -- agent and started it again if its task asks: 1 until then. And whether its agent asked to
+    -- be told when it is ready, which a run started again keeps.
+    ALTER TABLE runs ADD COLUMN after_stop INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;
+",
+    "
     -- The Claude account an agent's tree runs on, by its name, and the one each turn ran on
     -- (`docs/agents.md`, \"Accounts\"): NULL for an agent and a turn of before.
     ALTER TABLE agents ADD COLUMN account TEXT;
@@ -2771,7 +2778,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
             "UPDATE runs SET state = ?2, exit_code = ?3, signal = ?4, output = ?5, ended_at = ?6, \
-             ready = CASE ready WHEN 'starting' THEN 'missed' ELSE ready END \
+             ready = CASE ready WHEN 'starting' THEN 'missed' ELSE ready END, \
+             after_stop = (?2 = 'interrupted') \
              WHERE id = ?1 AND state = 'running'",
             params![id, state.as_str(), exit_code, signal, output, now_ms()],
         )?;
@@ -2790,6 +2798,43 @@ impl Store {
             params![id, by],
         )?;
         Ok(())
+    }
+
+    /// The runs a daemon's stop or crash interrupted that the next start has not dealt with yet,
+    /// the oldest started first.
+    pub fn runs_after_stop(&self) -> Result<Vec<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE after_stop = 1 ORDER BY started_at, id"
+        ))?;
+        let rows = statement.query_map([], run_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The start dealt with the run a daemon's stop interrupted: it is not again.
+    pub fn clear_after_stop(&mut self, id: &str) -> Result<()> {
+        self.connection
+            .execute("UPDATE runs SET after_stop = 0 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Keeps that the run's agent asked to be told when it is ready.
+    pub fn set_run_notify(&mut self, id: &str) -> Result<()> {
+        self.connection
+            .execute("UPDATE runs SET notify = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Whether the run's agent asked to be told when it is ready.
+    pub fn run_notify(&self, id: &str) -> Result<bool> {
+        let notify: Option<bool> = self
+            .connection
+            .query_row(
+                "SELECT notify FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(notify.unwrap_or(false))
     }
 
     /// Keeps the values a run of a task was given for its parameters, as a JSON object.
