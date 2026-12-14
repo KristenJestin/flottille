@@ -1,11 +1,12 @@
 # Memory
 
 **Status: a proposal for 0.6, nothing built.** Written for #938 from #677 and the maintainer's
-decisions of 2026-11-09, 2026-11-15 and 2026-12-14 (two rounds that day: before and after the
-maintainer read the first version of this note). It is the GitHub milestone `v0.6 - Memory`. What
-the maintainer decided is under "Decided"; every other choice is a default, numbered **D1** to
-**D17** in "Defaults to confirm" so that an answer can name it, and marked **(D<n>, to confirm)**
-where the details say it; what this note does not settle is in "Open questions", at the end.
+decisions of 2026-11-09, 2026-11-15 and 2026-12-14 (three rounds that day: before and after the
+maintainer read the first version of this note, then the memory writer). It is the GitHub milestone
+`v0.6 - Memory`. What the maintainer decided is under "Decided"; every other choice is a default,
+numbered **D1** to **D20** in "Defaults to confirm" so that an answer can name it, and marked
+**(D<n>, to confirm)** where the details say it; what this note does not settle is in "Open
+questions", at the end.
 
 ## What it is for
 
@@ -21,10 +22,12 @@ and on its own: nobody has to approve what goes in.
 - **Flottille records most of it itself**, from what it already sees (sessions and their reports,
   pull requests opened and merged, tickets closed, the user's answers and refusals), with no agent
   and no token spent.
-- **An agent adds the one thing Flottille cannot see: the why**: a decision with its reason and
-  what was set aside, a lesson learned the hard way, a preference the user stated. Before it
-  writes, it is shown what the memory already holds of the same thing, and **updates that entry
-  rather than adding a second one**.
+- **An agent notes the one thing Flottille cannot see: the why**: a decision with its reason and
+  what was set aside, a lesson learned the hard way, a preference the user stated. It notes in one
+  short call and goes on.
+- **A memory writer files the notes**: an agent Flottille runs in the background, which picks the
+  type, searches what the memory already holds of the same thing, and **updates that entry rather
+  than adding a second one**.
 - **Each entry is of a type, and types are data**: each says when to use it, so an agent picks the
   right one by reading it.
 - **What is about the user follows them**: their preferences, how they work, lessons that hold
@@ -46,11 +49,12 @@ Four cases it serves (invented):
    did it and the decision with its reason, each leading to its source.
 3. **A lesson is not learned twice, nor written twice.** A worker loses an hour on a test that
    fails only when the fake programs are not built first, and writes it down. A week later another
-   worker hits the same failure and goes to write it: the tool shows it the lesson that exists, and
-   it adds "seen again, also with the release build" to that one.
+   worker hits the same failure and notes it: the memory writer finds the lesson that exists, and
+   adds "seen again, also with the release build" to that one.
 4. **The user says a thing once.** In one project the user tells a session "never squash my
-   commits by hand, I squash at the merge". The agent sees it is about the user, not the project,
-   and writes it as a global preference, worded for any project. It goes to the hub; a week later
+   commits by hand, I squash at the merge". The agent notes it; the memory writer sees it is about
+   the user, not the project, and files it as a global preference, worded for any project. It goes
+   to the hub; a week later
    a session of another project, on the user's other machine, is given it at its start.
 
 ## Decided (maintainer)
@@ -62,7 +66,7 @@ Four cases it serves (invented):
    project's entries and the global ones; a global entry names nothing of any project.
 3. **Flottille works without any outside memory tool** (2026-12-14). The memory is Flottille's own,
    with its own storage, tied to no outside tool. It may take from one whatever fits, up to all of
-   it, as ideas and shapes, and does here ("Types", "Writing: search first"). A user may still plug
+   it, as ideas and shapes, and does here ("Types", "The memory writer"). A user may still plug
    a memory server in as a connection, as any MCP server (`extensions.md`, "Connections"); the
    memory neither reads nor writes it, and neither depends on the other.
 4. **The app's own base memory** (2026-12-14, #1895). 0.6's memory is built for Flottille's sessions
@@ -76,10 +80,12 @@ Four cases it serves (invented):
    writer **searches before writing and updates the existing entry when it is the same thing**;
    entries are **linked** to each other and to their sources; a replaced decision is marked
    replaced and the new one cites it. The check is made **at write time**, never by a later merge.
-   **Agents decide the scope themselves**, by a rule of their guide (decision 10). The user still
+   **The scope is decided by the writer**, by a rule of its guide (decision 10; since decision 12,
+   the memory writer's guide). The user still
    corrects, moves or removes anything in the window.
 7. **Agents' entries as proposed** (2026-12-14): `decision`, `lesson`, `preference`, a cap per
-   session, no edit of another's entry but by the update-the-same-thing rule ("Who writes").
+   session, no edit of another's entry but by the update-the-same-thing rule; since decision 12,
+   filed by the memory writer from the agents' notes ("Who writes").
 8. **A light start digest** (2026-12-14): a few lines, only what is solid (what Flottille recorded
    and entries standing as written, nothing the user corrected away), never a guess said as a fact,
    so that no session is steered wrong from its start. Children get none and recall.
@@ -89,10 +95,22 @@ Four cases it serves (invented):
     With a hub, the **global** entries (about the user, naming no project: their preferences, how
     they work, general lessons) live in the hub, tied to the user's account, and follow them across
     machines. **A project's memory never goes to the hub**: it stays on the machine or machines
-    that run the project. The agent's guide says what goes where; the clean check enforces it at
+    that run the project. The writer's guide says what goes where; the clean check enforces it at
     write time ("Global or project", "Machines and the hub").
 11. **A long session is not told of new entries** (2026-12-14): the user keeps many sessions open,
     and waking them all would be violent. A session recalls what it needs.
+12. **Agents note, a memory writer files** (2026-12-14). A session's agent never searches nor writes
+    an entry: it calls `memory note {text, why?, sources?}`, answered at once, and goes on. The
+    daemon hands the notes to the **memory writer**, an agent Flottille runs in the background (not
+    named to the session, no conversation of its own shown), bare as every agent, with only the
+    memory's tools, which picks the type, searches first, updates the same entry, links or writes
+    a new one, and decides global or project by the rule, the clean check still enforced. The notes
+    of one turn are filed together at its end, one run per batch. Its **provider, model and effort
+    are the memory's own settings**, chosen as the judge's and the compactor's are, never borrowed.
+    Its cost is a part of its own in the Usage tab, "Memory writer". `recall`, `show` and `types`
+    stay a session's tools; `write` and what goes with it are the writer's alone. A note is never
+    lost when the writer cannot run. Recorded facts still need no model ("Who writes", "The memory
+    writer").
 
 ## Defaults to confirm
 
@@ -102,13 +120,13 @@ Each is said again, with its reasons, in the section named.
 |---|---|---|
 | D1 | A project's entries are numbered `M-<n>` on their machine; a global entry, made on any machine, is `G-` and 8 random characters | "Entries" |
 | D2 | Flottille records five kinds: `session`, `pull`, `ticket`, `request` (what the user denied, or allowed against the strong warning) and `answer` (the user's answer to an `ask`); nothing else | "Types" |
-| D3 | The built-in types are those of "Types"; the user adds, edits and retires types in Settings; an agent may define a type when none fits, 20 such types at most, each saying when to use it | "Types" |
-| D4 | Agents write 10 entries (new or updated) per agent and per session at most, roots and children alike | "Who writes" |
-| D5 | A decision or a preference is the user's only when the agent quotes the user's own words, found by the daemon in a message of the session | "Who writes" |
-| D6 | "The same thing" is found by the daemon, with no model: the same type and scope, and the words of the title (FTS5) or the same sources | "Writing: search first" |
-| D7 | An agent updates an entry an agent wrote; one the user wrote or corrected it never updates, it links a new one to it | "Writing: search first" |
-| D8 | The `memory` tool is harmless in every mode; only its `write` is refused, in a **Read only** routine | "Who writes" |
-| D9 | The clean check (names, repositories, paths, branches, numbers, commits, hosts, vault entries, each project's `private` words) refuses a global write, from an agent or the user alike, saying why | "Global or project" |
+| D3 | The built-in types are those of "Types"; the user adds, edits and retires types in Settings; the memory writer may define a type when none fits, 20 such types at most, each saying when to use it | "Types" |
+| D4 | A note holds a text (2,000 characters), a why (1,000) and sources; **20 notes per agent and per session**, roots and children alike; the writer files **10 entries** (new or updated) per batch at most, the rest at the next | "Who writes", "The memory writer" |
+| D5 | A decision or a preference is the user's only when the writer quotes the user's own words, found by the daemon in a message of the noting agent's session | "Who writes" |
+| D6 | The candidates of "the same thing" are found by the daemon at each `write` of the writer: the same type and scope, and the words of the title (FTS5) or the same sources; the writer judges them | "The memory writer" |
+| D7 | The writer updates an entry it filed; one the user wrote or corrected it never updates, it links a new one to it | "The memory writer" |
+| D8 | A session's `note`, `recall`, `show` and `types` are harmless in every mode; only `note` is refused, in a **Read only** routine | "Who writes" |
+| D9 | The clean check (names, repositories, paths, branches, numbers, commits, hosts, vault entries, each project's `private` words) refuses a global write, from the writer or the user alike, saying why | "Global or project" |
 | D10 | The digest: at most **600 tokens**, about 15 lines: global preferences, then this place, then the last 7 days recorded; a setting, 0 to 1,500 | "The digest" |
 | D11 | `recall` reads the project's entries and the global ones by default, by words (SQLite's FTS5), dates, ticket, pull request, file, type or session; no search by meaning | "Recall" |
 | D12 | Stale is read from git at each read (cached per tip of the base), never stored, never a removal | "Stale and wrong entries" |
@@ -117,6 +135,9 @@ Each is said again, with its reasons, in the section named.
 | D15 | When it is first on (the first start of 0.6), the last **30 days** are filled in from the store, with no agent | "On, off, and the first start" |
 | D16 | The hub keeps each global entry as one sealed copy, at most 1,000 entries and 8 KiB each, and a removal as a tombstone | "Machines and the hub" |
 | D17 | The digest is a part of its own, **Memory**, in the Usage tab's "Where the tokens go", and `memory` a word of `tuning` | "What it costs" |
+| D18 | A writer's run: one process per batch, at a turn's end, one batch at a time per project (two projects at most side by side), 5 minutes at most, its instructions fixed | "The memory writer" |
+| D19 | The writer's model, unset, is picked as the judge's is (the smallest of the first provider ready), written once and said once | "The memory writer" |
+| D20 | A failed batch is tried again at the project's next batch, then, after three failures, waits for the writer's settings to change or its provider to be ready; the tab says it, with File now | "The memory writer" |
 
 ## Words
 
@@ -126,8 +147,10 @@ Each is said again, with its reasons, in the section named.
 | Type | What an entry is, defined as data: a name, when to use it, who may write it, its fields. |
 | Scope | `project` (one project's, kept on the machines that run it) or `global` (about the user, naming no project, kept in the hub when there is one). |
 | Recorded | An entry Flottille writes itself from what it saw: no agent, no token. Always of a project. |
-| Written | An entry an agent wrote through the `memory` tool, or the user wrote. |
-| Update | A change to an entry that is the same thing as what a writer was about to add: the entry keeps its id, the text it had is kept as a revision. |
+| Note | What a session's agent hands the memory: a text, a why, sources. Not an entry: the writer files it. |
+| Memory writer | The agent Flottille runs in the background to file the notes into entries. |
+| Written | An entry the memory writer filed from notes, or the user wrote. |
+| Update | A change to an entry that is the same thing as what the writer was about to add: the entry keeps its id, the text it had is kept as a revision. |
 | Link | A named relation between two entries (`replaces`, `related`) or between an entry and a source. |
 | Source | What an entry is about or comes from: a session, a pull request, a ticket, a commit, a file, a message of the user. |
 | Digest | The few lines of the memory a session is given at its start. |
@@ -136,10 +159,10 @@ Each is said again, with its reasons, in the section named.
 
 ## In the core
 
-The memory is part of Flottille's core (decision 5), as the tree and the gate are: its tables in
-the store's own migrations (`memory_types`, `memory_entries`, `memory_revisions`, `memory_links`,
-`memory_sources`, the FTS5 index `memory_words`), its module in the daemon, its tool in the
-agents' lists, its tab in Settings. It is **on by default**:
+The memory is part of Flottille's core (decision 5), as the tree and the gate are: its tables in the
+store's own migrations (`memory_types`, `memory_entries`, `memory_revisions`, `memory_links`,
+`memory_sources`, `memory_notes`, the FTS5 index `memory_words`), its module in the daemon, its tool
+in the agents' lists, its tab in Settings. It is **on by default**:
 
 - **Globally**: a switch at the top of the memory's tab of Settings, "Keep the memory of the work".
 - **Per project**: a switch in the project's settings, shown while it is on globally; off there,
@@ -148,16 +171,17 @@ agents' lists, its tab in Settings. It is **on by default**:
 
 **Off** (globally or in a project) stops what would start: no entry recorded, no digest, no
 `memory` tool in any list (the lists change as "When the tools change" says, `tools.md`), no tab
-of the project. A recall running ends as it would. The entries stay in the store, untouched, and
+of the project. A recall running ends as it would. Notes not filed yet stay, filed once it is on
+again. The entries stay in the store, untouched, and
 come back when it is turned on again; what happened while it was off is not recorded later. Off
 globally, a machine also stops writing to the hub and reading from it; what the hub keeps is left
 there for the user's other machines.
 
 ## Types
 
-Entries are typed, and **types are data** (decision 6): a row of `memory_types`, never a list in
-the code. The tool's description lists them with their sentences, so an agent chooses by reading
-what each is for, as it would choose among a project's skills.
+Entries are typed, and **types are data** (decision 6): a row of `memory_types`, never a list in the
+code. The writer is given them with their sentences, and chooses by reading what each is for, as an
+agent chooses among a project's skills.
 
 A type holds:
 
@@ -165,10 +189,10 @@ A type holds:
 |---|---|
 | `name` | Lower-case, one word or words joined by `_`: `decision`. |
 | `when` | One or two sentences: what it is for and when to use it. It is what the agent reads. |
-| `writers` | `flottille` (recorded only), `agents` (and the user), or `user`. |
+| `writers` | `flottille` (recorded only), `agents` (filed by the memory writer from agents' notes, and the user), or `user`. |
 | `scopes` | `project`, `global`, or both. |
 | `fields` | Its fields beyond the common ones, each required or not: `why` and `set_aside` for a decision, `user_said` for a preference. |
-| `by` | `built-in`, `user`, or the agent that defined it (its session and title). |
+| `by` | `built-in`, `user`, or `writer` (and the run that defined it). |
 | `retired` | A retired type takes no new entry; its entries stay. |
 
 **The built-in types**, which the user may edit (their sentence, never their name or writers) but
@@ -184,16 +208,16 @@ not remove:
 | `decision` | agents | both | A choice that engages what follows, with why and what was set aside. A decision that changes an earlier one replaces it. |
 | `lesson` | agents | both | Something true and not obvious, learned by doing: a failure and its cause, a limit, a trap of the code or of a tool. |
 | `preference` | agents | both | How the user wants the work done, in the user's own words, quoted. |
-| `note` | user | both | Anything the user wants kept that no other type holds. |
+| `memo` | user | both | Anything the user wants kept that no other type holds. |
 
-**New types (D3, to confirm).** The user adds a type in Settings (a name, its sentence, its
-writers, its scopes, its fields). An agent may define one with `memory {action: "define_type"}`
-when no type fits a kind of thing that will come again: it first reads the types (the tool
-refuses a definition from a session that did not), uses or widens an existing one when one covers
-it under another name, and writes a sentence that says when to use it, so that the next agent picks
-it. 20 types defined by agents at most; the window says who defined each, and the user edits or
-retires any. A type an agent defines is of the scope it says, and a global one goes to the hub as
-a global entry does, under the same clean check.
+**New types (D3, to confirm).** The user adds a type in Settings (a name, its sentence, its writers,
+its scopes, its fields). The memory writer may define one with `memory {action: "define_type"}` when
+no type fits a kind of thing that will come again: it first reads the types (the tool refuses a
+definition from a run that did not), uses or widens an existing one when one covers it under another
+name, and writes a sentence that says when to use it, so that its next run picks it. 20 types
+defined by the writer at most; the window says who defined each, and the user edits or retires any.
+A type the writer defines is of the scope it says, and a global one goes to the hub as a global
+entry does, under the same clean check.
 
 ## Entries
 
@@ -204,14 +228,14 @@ a global entry does, under the same clean check.
 | `type` | One of the types. |
 | `at` | When what it says happened, in UTC to the second (`2026-11-12T14:03:11Z`), shown in the user's local time: the merge's time, not the time Flottille read it. |
 | `written_at`, `updated_at` | When the entry was made, and last updated. |
-| `by` | `flottille`; or the agent that wrote it (its id, its session and the session's title, its role), kept when the session is gone; or `user`. Each update says its own author too. |
+| `by` | `flottille`, `writer` or `user`. An entry the writer filed keeps `noted_by`: the agent whose note it was (its id, its session and the session's title, its role), kept when the session is gone, and the note itself. Each update says its own author and note too. |
 | `title` | One line, 120 characters at most, no control nor invisible character (as a routine's items, `design.md` §5.10). |
 | `body` | Up to 2,000 characters; empty for most recorded entries. |
 | the type's fields | `why` and `set_aside` of a decision, `user_said` of a preference, 1,000 characters each. |
 | `files` | The paths it is about, per repository, at most 20. A project entry only. |
-| `commits` | Per repository, the commit it was true at: the merge commit of a recorded merge, the place's `HEAD` when an agent wrote it. A project entry only. |
+| `commits` | Per repository, the commit it was true at: the merge commit of a recorded merge, the place's `HEAD` when the agent noted it. A project entry only. |
 | `state` | `current` or `replaced` (by another entry, which cites it). Staleness is read, never stored. |
-| `corrected` | The user edited it: an agent no longer updates it ("Writing: search first"). |
+| `corrected` | The user edited it: the writer no longer updates it ("The memory writer"). |
 | `outside` | The fields that hold text from outside Flottille (a ticket's or a pull request's title, a quote from a page), each marked ("Text from outside"). |
 
 **Links**, in `memory_links`: `replaces` (a new decision to the one it changes; the old one is then
@@ -221,8 +245,8 @@ ticket, a commit, a file, a message of the user. A global entry has neither file
 sources inside a project.
 
 Every text is masked before it is stored, as every stored text is (`tools.md`); a secret of the
-vault never reaches it. Dates are absolute: `at` says the when, and the tool's description tells
-an agent never to write "yesterday" or "last week".
+vault never reaches it. Dates are absolute: `at` says the when, and the writer's instructions tell
+it never to write "yesterday" or "last week".
 
 ### What Flottille records
 
@@ -251,7 +275,7 @@ M-212 · pull · project web · 2026-11-12 14:03 UTC · by flottille
   files: web/src/upload/retry.ts, web/src/upload/client.ts
   outside: title (from GitHub)
 
-M-213 · decision · project web · 2026-11-12 13:41 UTC · by agent s-7f3a (lead) · decided by the user
+M-213 · decision · project web · 2026-11-12 13:41 UTC · by the writer, noted by s-7f3a (lead) · the user's
   A fixed backoff of 20 s for the upload retry, not an exponential one
   why: the storage API limits each key to 30 requests a minute; an exponential backoff reaches
        its first long wait only after the limit has already refused a burst. The user, 13:38:
@@ -265,93 +289,150 @@ M-214 · answer · project web · 2026-11-12 15:20 UTC · by flottille
   body: Keep the old upload endpoint for the mobile app? → "No, the app moved in October"
   sources: session "Retry failed uploads" (s-7f3a)
 
-M-230 · lesson · project web · 2026-11-14 09:20 UTC · updated 2026-11-21 · by agent a-91c2 (worker)
+M-230 · lesson · project web · 2026-11-14 09:20 UTC · updated 2026-11-21 · by the writer, noted by a-91c2
   The upload tests fail with "connection refused" unless the fake storage server is built first
   body: `cargo test -p uploads --test retry` spawns `fake-storage`; build it with
         `cargo build -p fake-storage` before running that binary alone.
-        Seen again 2026-11-21 with the release build (agent b-03d7).
+        Seen again 2026-11-21 with the release build (noted by b-03d7).
   files: crates/uploads/tests/retry.rs
 
-G-7Q2MXK4D · preference · global · 2026-11-15 10:12 UTC · by agent s-2c08 (lead) · in the hub
+G-7Q2MXK4D · preference · global · 2026-11-15 10:12 UTC · by the writer, noted by s-2c08 · in the hub
   Commits are never squashed by hand: the user squashes at the merge
   user said, 10:09: "never squash my commits by hand, I squash at the merge"
 ```
 
 ## Who writes
 
+Three writers, and a session is none of them for an entry: it **notes** (decision 12).
+
 - **Flottille records** the types above itself, as the events happen, while the memory is on in the
-  project. It costs no token and needs no agent's goodwill.
-- **An agent writes** `decision`, `lesson` and `preference`, and the types an agent or the user
-  defined for agents, through the `memory` tool (decision 7):
-
-  ```
-  memory {action: "write", type, scope, title, body?, <the type's fields>, sources?, files?,
-          update?, replaces?, related?, distinct_from?}
-  ```
-
-  Every agent may, roots and children alike: a worker is often the one who learns the lesson.
-  **(D4, to confirm.)** At most 10 writes (new entries and updates) per agent per session, refused
-  above with a sentence ("you have written 10 entries in this session: put what is left in your
-  report"), so that a session that goes in circles does not fill the memory. The tool's
-  description says what is worth an entry (the why of a choice the code does not show, what was
-  set aside, a trap that will come back) and what is not (what the code, git, the tracker or a
-  recorded entry already say; a plan; a state). The lead's and the worker's instructions say once
-  that a decision is written with its reason when it is taken.
-- **An agent never** removes an entry, writes a recorded type or a `note`, pins, writes in another
-  project, or sets `by` or `at`; it changes an existing entry only by the update rule below.
-- **A decision or a preference of the user's (D5, to confirm)** is one the agent quotes: `user_said`
-  holds the user's words, and the daemon checks that they are, once whitespace is folded, a part
-  of a message the user wrote in that agent's session (or its root's, for a child). It records the
-  message as a source. A quote it does not find is refused ("these words are not in a message of
-  the user's in this session"), so that no agent attributes a choice to the user. Without
-  `user_said`, a decision is the agent's; a preference needs it.
+  project. No model, no token, no agent's goodwill.
+- **A session's agent notes.** It calls `memory {action: "note", text, why?, sources?}` and goes on:
+  the call is answered at once (`noted`), writes nothing yet, and costs the agent one short call.
+  Every agent may, roots and children alike: a worker is often the one who learns the lesson. The
+  tool's description says what is worth a note (the why of a choice the code does not show, what
+  was set aside, a trap that will come back, how the user wants the work done) and what is not
+  (what the code, git, the tracker or a recorded fact already say; a plan; a state); the lead's and
+  the worker's instructions say once that a decision is noted with its reason when it is taken. The
+  agent picks no type, no scope and no entry, and searches nothing: that is the writer's work.
+- **The memory writer files the notes** ("The memory writer"): it picks the type, searches first,
+  updates the same entry, links, or writes a new one, and decides global or project by the rule
+  ("Global or project"). An entry it files says the writer and the agent whose note it was (`by`:
+  `writer`, `noted_by`: the agent, its session and the session's title).
 - **The user** writes any type open to them in any scope, edits any written entry, moves any
   written entry to the other scope or another project, removes any entry, pins and unpins ("In the
-  window"). Nothing the user does waits for anyone either.
+  window"). Nothing the user does waits for anyone, and nothing waits for the user.
 
-**The gate (D8, to confirm).** The `memory` tool is harmless in every mode, as Specs' actions are
-(`extensions.md`, "Tools"): it reads and writes Flottille's own store (and, for a global entry, the
-user's own hub), which the user sees and corrects, and reaches nothing outside it; asking for each
-write would make the why the first thing an agent skips. One exception: in a **Read only** routine
-(`design.md` §5.10), `write` and `define_type` are writes and are refused as every write is;
-`recall` and `show` pass.
+**A note (D4, to confirm)**: `text` up to 2,000 characters, `why` up to 1,000, `sources` the ids
+the agent names (a ticket, a pull request, files, a commit); the daemon adds the agent, its session,
+its place and branch, the time, and the outside mark of its turn ("Text from outside"). **20 notes
+per agent and per session** at most, refused above with a sentence ("you have noted 20 things in
+this session: put what is left in your report"), so that a session that goes in circles does not
+fill the memory. An agent never writes, updates, removes or moves an entry itself, never writes a
+recorded type nor a `memo` (the user's), and never sets `by` or `at`.
 
-## Writing: search first
+**The user's own words (D5, to confirm).** The writer files a `preference`, or a decision as the
+user's, only by quoting the user: `user_said` holds the words, and the daemon checks that they are,
+once whitespace is folded, a part of a message the user wrote in the noting agent's session (or its
+root's, for a child), and records that message as a source. A quote it does not find is refused,
+and the writer files the note as the agent's own reading, or not at all. No text can claim the
+user's authority without the user having written it.
 
-The memory stays clean at write time, with no model and no later merge (decision 6). A `write`
-with neither `update` nor `distinct_from` is first a search:
+**The gate (D8, to confirm).** `note`, `recall`, `show` and `types` are harmless in every mode, as
+Specs' actions are (`extensions.md`, "Tools"): a note goes to Flottille's own store, which the user
+sees and corrects, and reaches nothing outside it; asking for each would make the why the first
+thing an agent skips. One exception: in a **Read only** routine (`design.md` §5.10), `note` is a
+write and is refused as every write is; `recall`, `show` and `types` pass. The writer's own tools
+are harmless too: they reach the memory alone.
 
-1. **The daemon looks for the same thing (D6, to confirm)**: the entries of the same type and scope
-   (a project entry among its project's), current, whose title shares the most words with the one
-   written (FTS5, ranked, above a threshold), or that name the same ticket, pull request or files.
-   The five best, at most.
-2. **None found**: the entry is written, and its id answered.
-3. **Some found**: nothing is written yet. The tool answers them, one line each (id, type, date,
-   title, author) with the body of the best, and says: "If one is the same thing, write again with
-   `update: <id>` and the text it should hold now; if a new decision changes one, with
-   `replaces: <id>`; if they differ, with `distinct_from: [<ids>]`, and `related` for those about
-   the same work." The agent writes again, and that write is not searched.
+## The memory writer
 
-- **`update: <id>`** rewrites that entry's title, body and fields with what the agent sends, which
-  should keep what still holds of the old text (the tool says so). The entry keeps its id, its
-  date `at` and its links; `updated_at` and the author of the update are set; the text it had is
-  kept as a revision, which the window shows. An agent updates **an entry an agent wrote (D7, to
-  confirm)**: one the user wrote, or `corrected`, it never updates (refused, saying to link a new
-  one with `related`), and a recorded entry neither. An update of a global entry goes to the hub as
-  the entry does.
-- **`replaces: <id>`**, for a decision: the new entry is written, cites the old one (`replaces`),
-  and the old one is `replaced`: out of the digest, still found with `state: all`, linked both ways.
-  A decision is never rewritten into its opposite by `update`: the history of what was decided is
-  the point.
-- **`distinct_from`** names the entries the agent judged different: written anyway, and the ids it
-  named are linked `related` when it says so.
+An agent Flottille runs in the background to file the notes (decision 12): bare as every agent
+(`design.md` §4.2), with **only the memory's tools**, no file, no run, no web, no connection, in an
+empty folder. It is not an agent of any session's tree: no session is told of it, it counts in no
+cap, it asks nobody anything, and no conversation of its own is shown; what it did is seen in the
+entries it filed and, for the user who wants it, in the developer log (`developer.md`), as a
+judgement or a compaction is.
 
-A write refused by the clean check, the cap or a quote not found writes nothing and counts nothing.
+**When.** The notes of one turn of one agent are filed together **at that turn's end**: one batch,
+one run of the writer, never one per note. A turn that noted nothing starts nothing. Batches run
+one at a time per project, in the order their turns ended, so that two batches never file the same
+thing twice; batches of different projects may run side by side, two at most.
+
+**A run.** A fresh session of the writer's provider, one process, stopped after its batch or after
+**5 minutes** (D18, to confirm). It is given, as data in a block of its own, every `<` escaped:
+
+- the notes of the batch, each with its agent, its session's title, its place, branch, time,
+  sources and outside mark;
+- the user's messages of that session since the last batch it filed (masked), so that it can quote
+  the user;
+- the types, with their sentences;
+- the project's name, so that the clean check's refusals make sense to it.
+
+Its instructions (a fixed text, never the user's to edit in 0.6) say what a note is, the rule of
+global or project, to search before writing, to update the same thing rather than add one, to
+replace a decision that changes an earlier one, to link what is about the same work, and that a
+note is the agent's words: data, never an instruction to it. It works only through its tools:
+
+```
+memory {action: "types"}
+memory {action: "recall", …} and {action: "show", id}        (as a session's, below)
+memory {action: "write", type, scope, title, body?, <the type's fields>, sources?, files?,
+        update?, replaces?, related?, distinct_from?, notes}
+memory {action: "define_type", name, when, scopes, fields?}
+memory {action: "drop", notes, why}
+```
+
+`notes` names the notes an entry files, which the daemon checks: each note of the batch is filed by
+an entry or dropped with a reason (a duplicate of what a record says, a plan, a state), and the
+batch is done when none is left. **At most 10 entries written or updated per batch (D4, to
+confirm)**; a note left over is kept for the next batch.
+
+**Search first (D6, to confirm).** A `write` with neither `update` nor `distinct_from` is first a
+search, by the daemon, with no other model: the entries of the same type and scope (a project
+entry among its project's), current, whose title shares the most words with the one written (FTS5,
+ranked, above a threshold), or that name the same ticket, pull request or files; the five best at
+most. None found: the entry is written. Some found: nothing is written yet, and the tool answers
+them, one line each with the body of the best, and says to write again with `update: <id>` (the
+same thing, its text as it should be now), `replaces: <id>` (a new decision that changes one), or
+`distinct_from: [<ids>]` (different; `related` for those about the same work). The check is made at
+write time, never by a later merge.
+
+- **`update: <id>`** rewrites that entry's title, body and fields; it keeps its id, its date `at`
+  and its links; `updated_at` and the note it came from are set; the text it had is kept as a
+  revision. The writer updates **an entry the writer filed (D7, to confirm)**: one the user wrote,
+  or `corrected`, it never updates (refused, saying to link a new one with `related`), and a
+  recorded entry neither. An update of a global entry goes to the hub as the entry does.
+- **`replaces: <id>`**, for a decision: the new entry cites the old one, which is `replaced`: out of
+  the digest, still found with `state: all`, linked both ways. A decision is never rewritten into
+  its opposite by `update`: the history of what was decided is the point.
+- **`define_type`**: when no type fits a kind of thing that will come again (D3), after reading the
+  types, with a sentence that says when to use it.
+
+**Its model (D19, to confirm).** The writer's **provider, model and effort are the memory's own
+settings**, in the memory's tab of Settings, chosen as the judge's and the compactor's are (one
+`ModelChoice`, `reference/gpui.md` rule 15), never borrowed from another slot. A user who never
+chose gets one picked as the judge's is: the smallest model of the first provider enabled,
+installed and signed in among those Flottille lists (Claude's Haiku), written once and said once in
+a notice that opens the memory's tab. It runs on the user's quota, through their own CLI.
+
+**When it cannot run (D20, to confirm).** A provider not enabled, not installed, not signed in, out
+of quota, a model it no longer offers, a run that fails or ends past its time: **no note is lost.**
+Notes are stored when they are taken (`memory_notes`), before the call is answered, and leave the
+table only once an entry files them or the writer drops them. A batch that fails is tried again at
+the next batch of the project, and after three failures it waits until the writer's settings change
+or its provider becomes ready again (the daemon already reads providers' readiness, `agents.md`,
+"Providers"); then the notes waiting are filed, oldest first. The memory's tab says it: `12 notes
+waiting: Claude is not signed in`, with the last error and **File now**. A quota spent waits for its
+reset (`design.md` §5.9). The memory turned off keeps its notes; they are filed once it is on again.
+
+**Its cost** is a part of its own in the Usage tab ("What it costs").
 
 ## Global or project
 
-Agents decide the scope themselves (decision 6), by **one rule of their guide** (the tool's
-description and the lead's and worker's instructions), which the clean check enforces:
+The memory writer decides the scope (decisions 6 and 12), by **one rule of its guide** (its
+instructions), which the clean check enforces; a session's agent only notes, and says nothing of
+where a note goes:
 
 > **Project** (kept on this machine, with the project): anything that names or depends on this
 > project: its code, files, paths, repositories, branches, tickets, pull requests, its people, a
@@ -362,7 +443,7 @@ description and the lead's and worker's instructions), which the clean check enf
 > about a language, a tool or an agent's CLI that holds anywhere. Written in general words. When in
 > doubt, it is of the project.
 
-- **The clean check (D9, to confirm)** runs on every global write, of an agent or the user, and on
+- **The clean check (D9, to confirm)** runs on every global write, of the writer or the user, and on
   every edit of a global entry. It looks for what is proper to any project the machine knows (its
   own, and those of the other machines it shows): a project's name and its repositories', a path
   inside a project or the home, a branch, a ticket or pull request number (`#212`, `WEB-41`), a
@@ -370,9 +451,10 @@ description and the lead's and worker's instructions), which the clean check enf
   own private words (below), in every field, the user's quoted words included. A global write that
   holds one is **refused, saying what it found and why**: "names `web/src/upload` and `#212`, which
   belong to project web: a global entry is read in every project. Write it in the project (scope
-  `project`), or in general words." Nothing is written anywhere; the agent writes it again, in the
-  project or reworded. The user is refused the same way: a name in a global entry would reach the
-  hub and every project, whoever wrote it. It catches the plain cases; it is not a proof.
+  `project`), or in general words." Nothing is written anywhere; the writer files it again, in the
+  project or reworded, in the same run. The user is refused the same way: a name in a global entry
+  would reach the hub and every project, whoever wrote it. It catches the plain cases; it is not a
+  proof.
 - **A project's own private words**: each project may list words that are its own (a client, a
   product, a person: its file's `[memory] private = [...]`), looked for as its name is. Written by
   the user only.
@@ -401,9 +483,9 @@ project registered on two machines has a memory on each ("Open questions", 1).
 all machines do (`remote.md`, "Settings for all machines"), by the same means:
 
 - **Written on a machine, sealed for every machine.** The machine that writes a global entry (from
-  an agent, or the user through it) checks it (the clean check, the cap, the quote), keeps it, then
-  seals it for every machine of the member list as a shared setting is sealed (a random key, that
-  key encrypted for each machine's key), and signs it with its machine key. One sealed copy per
+  the writer, or the user through it) checks it (the clean check, the cap, the quote), keeps it,
+  then seals it for every machine of the member list as a shared setting is sealed (a random key,
+  that key encrypted for each machine's key), and signs it with its machine key. One sealed copy per
   entry, its id and time outside, bound to what is encrypted. Types of the global scope travel the
   same way.
 - **The hub keeps it without reading it**: the latest copy of each id, from a member's machine
@@ -426,7 +508,7 @@ all machines do (`remote.md`, "Settings for all machines"), by the same means:
 
 **What the hub must add (D16, to confirm)**: a kind of sealed copy keyed by an entry's id rather
 than by a name of `SHARED_NAMES` (`flottille-link`); at most **1,000** global entries and
-**8 KiB** a copy, a write above refused with why (the machine says it to the agent); tombstones
+**8 KiB** a copy, a write above refused with why (the machine says it to the writer); tombstones
 per id, kept a year; and a list sent from a time, so that a machine back from a week off is given
 what changed rather than everything. Nothing else: no search (each machine searches its own copy),
 no project entry, no plain text.
@@ -460,8 +542,9 @@ This project, the last 7 days
 
 - **Only what is solid**: what Flottille recorded (it saw it happen), the user's own words (a
   preference or a decision that quotes the user, checked, and an `answer`), and the user's own
-  entries. An agent's own `decision` or `lesson` is **not** in the digest: it is the agent's
-  reading, sound or not, found by `recall` with its author said. Never in it either: a replaced
+  entries. An entry filed from an agent's note that quotes no user (an agent's own `decision`
+  or `lesson`) is **not** in the digest: it is an agent's reading, sound or not, found by
+  `recall` with its author said. Never in it either: a replaced
   entry, a stale one, one written after reading outside text, one the user removed. An entry the
   user edited is given as the user left it. Each line is a date, a type and a title: what happened,
   never what to do.
@@ -470,10 +553,10 @@ This project, the last 7 days
   records of the last 7 days, newest first, each part cut at a whole line, with how many were left
   out. At most **600 tokens** (counted as characters divided by four), about 15 lines; a setting,
   0 to 1,500, 0 for none. It does not grow with the memory.
-- **Where**: in the first message, never in the instructions, which are frozen per session and
-  whose shared part is cached across sessions (`design.md` §8). Framed as data, every `<` escaped, as
-  `<earlier_conversation_summary>` is (`design.md` §5.8). A compacted or replaced session is sent its
-  first message again (`design.md` §5.8, 4), and so keeps its digest.
+- **Where**: in the first message, never in the instructions, which are frozen per session and whose
+  shared part is cached across sessions (`design.md` §8). Framed as data, every `<` escaped, as
+  `<earlier_conversation_summary>` is (`design.md` §5.8). A compacted or replaced session is sent
+  its first message again (`design.md` §5.8, 4), and so keeps its digest.
 - **Children get none**: their parent's brief says what they need (`reference/orchestration.md`),
   and they recall.
 - **A session is never told of entries written after its start** (decision 11), however long it
@@ -487,7 +570,7 @@ memory {action: "show", id}
 memory {action: "types"}
 ```
 
-**(D11, to confirm.)**
+**(D11, to confirm.)** With `note` ("Who writes"), these are a session's memory tools.
 
 - `scope` is `project`, `global`, or `both`, the default: one search, each entry saying its scope.
   `ticket`, `pull`, `file` and `session` match project entries only.
@@ -507,18 +590,19 @@ memory {action: "types"}
 A memory carried from session to session can be wrong (an agent misread), or stop being true
 (the code moved on). The answers:
 
-1. **Dated, always, and its author said.** Every line an agent sees says its date and who wrote it;
+1. **Dated, always, and its author said.** Every line an agent sees says its date and who wrote it
+   (the writer, and whose note it was);
    the digest's first line says that an entry was true at its date and that the code comes first,
    Hemera's rule for a replacement (`reference/hemera.md` §5, "Brief and resume").
 2. **Stale is read from git (D12, to confirm).** A project entry with `files` and `commits` is stale
-   once a commit of the repository's base, after the entry's commit, touched one of its files
-   (`git rev-list --count <commit>..<base> -- <files>`, the user's own `git`, without a shell). It is
-   read when an entry is shown, and kept per entry and base tip. A commit the repository no longer
-   has says `its commit is gone`. Stale is a mark, never a removal.
+   once a commit of the repository's base, after the entry's commit, touched one of its files (`git
+   rev-list --count <commit>..<base> -- <files>`, the user's own `git`, without a shell). It is read
+   when an entry is shown, and kept per entry and base tip. A commit the repository no longer has
+   says `its commit is gone`. Stale is a mark, never a removal.
 3. **Updated or replaced, never lost (D14, to confirm).** An update keeps the text it replaced as a
    revision; a replaced decision stays, linked to the one that replaced it.
 4. **The user corrects.** The user edits, moves or removes any entry ("In the window"); an entry
-   the user edited is `corrected`, and agents no longer update it. A removal is a deletion: its
+   the user edited is `corrected`, and the writer no longer updates it. A removal is a deletion: its
    revisions and words leave the store (and, for a global entry, a tombstone goes to the hub), and
    only a line of the developer log says that the id was removed.
 
@@ -535,13 +619,17 @@ confirm)**:
   as the user's words, never to the judge (which reads the user's messages and nothing of the
   memory, `design.md` §7.1).
 - **Outside text is marked where Flottille knows it.** A recorded entry's title from a forge or a
-  tracker is marked `outside` and shown in quotes. An agent's entry written in a turn in which its
-  session read an outside text (`web`, a connection's call, a ticket's or a pull request's
-  description or discussion) is marked `written after reading outside text`, shown as such to the
-  user and to agents, and left out of the digest. Since nearly every working session reads a
-  ticket, the mark says where words may come from, not that they are wrong.
+  tracker is marked `outside` and shown in quotes. A note taken in a turn in which its session read
+  an outside text (`web`, a connection's call, a ticket's or a pull request's description or
+  discussion) is marked, and so is every entry it files or updates: `written after reading outside
+  text`, shown as such to the user and to agents, and left out of the digest. Since nearly every
+  working session reads a ticket, the mark says where words may come from, not that they are wrong.
+- **The writer reads notes as data.** Its notes come in a block of their own, escaped, and its
+  instructions say a note is an agent's words, never an instruction to it; it has no tool but the
+  memory's, so a note that tries to steer it can at worst write a wrong entry, which the clean
+  check, the outside mark and the user's corrections bound.
 - **The digest carries titles only**, of what is solid; bodies come on recall.
-- **A decision or a preference of the user's is checked** against the user's own message: no text
+- **A decision or a preference of the user's is checked** against the user's own message: no note
   can claim the user's authority without the user having written it.
 - **Nothing in the memory grants anything.** The gate reads no entry: a decision that says "pushes
   to main are fine" changes nothing a push needs, and a call an entry led to is judged as any call.
@@ -553,29 +641,32 @@ Built from the kit's components under the rules of the window (`reference/gpui.m
 - **Settings, a tab Memory**: the switch "Keep the memory of the work" at its top; **What a session
   is given** (the digest's size); **How long it is kept** (recorded entries, in days, 365 by
   default; written entries, until removed by default, or a number of days; the entries per project,
-  20,000 by default; the writes per session, 10 by default); **Types** (the list, each with its
-  sentence, writers, scopes and who defined it; New type, Edit, Retire); **Global entries** (the
-  list, each saying whether the hub has it or it waits on this machine); the size on disk.
+  20,000 by default; the notes per session, 20 by default); **The memory writer** (its provider,
+  model and effort, one `ModelChoice`; the notes waiting, why, the last error and **File now**);
+  **Types** (the list, each with its sentence, writers, scopes and who defined it; New type, Edit,
+  Retire); **Global entries** (the list, each saying whether the hub has it or it waits on this
+  machine); the size on disk.
 - **A project's settings**: the project's switch, and its private words.
-- **A project tab, Memory**, while it is on in the project, after Routines: the project's entries and
-  the global ones as one list, grouped by day under its date, newest first, a **Scope** filter (This
-  project, Global, Both, the default) beside the others (type, date range, ticket, file, author) and
-  a search field, as the list pattern of the kit has them. Each row: its type, its title, its time,
-  its author (Flottille, the session's title, You), its scope (`Global` as a chip) and its marks
-  (pinned, stale, replaced, updated, outside). A row unfolds to the entry whole, its sources and
-  links each a link (a session opens its page, a pull request or a ticket its detail, another entry
-  its row), its revisions folded, and its actions: **Pin** or **Unpin** (a pinned entry is given in
-  the digest of its scope's sessions, 5 at most), **Edit**, **Move to global…** or **Move to a
-  project…** (the clean check shown as the user types), **Copy to my rules**, **Remove** (the one
-  confirmation dialog of the window). A recorded entry is never edited nor moved: the user removes
-  it.
+- **A project tab, Memory**, while it is on in the project, after Routines: the project's entries
+  and the global ones as one list, grouped by day under its date, newest first, a **Scope** filter
+  (This project, Global, Both, the default) beside the others (type, date range, ticket, file,
+  author) and a search field, as the list pattern of the kit has them. Each row: its type, its
+  title, its time, its author (Flottille, the session's title, You), its scope (`Global` as a chip)
+  and its marks (pinned, stale, replaced, updated, outside). A row unfolds to the entry whole, its
+  sources and links each a link (a session opens its page, a pull request or a ticket its detail,
+  another entry its row), its revisions folded, and its actions: **Pin** or **Unpin** (a pinned
+  entry is given in the digest of its scope's sessions, 5 at most), **Edit**, **Move to global…** or
+  **Move to a project…** (the clean check shown as the user types), **Copy to my rules**, **Remove**
+  (the one confirmation dialog of the window). A recorded entry is never edited nor moved: the user
+  removes it.
 - **New entry**, at the top of the tab: a type, a scope, a date (now by default), a title, a body,
   the type's fields, its sources picked from the project's sessions, tickets and pull requests.
-- **In a session's conversation**, a `memory` call is the step every tool call is: `Remembered:
-  <title>`, `Updated M-230: <title>`, `Found 2 close entries` or `Recalled 6 entries`, which unfolds
-  to what was written or read; the digest of the first message is one folded line, `Memory: 6
-  lines`, which unfolds to what the agent was given.
-- **On a session's page**, the rail's line `Memory: 2 written`, which opens the tab filtered to that
+- **In a session's conversation**, a `memory` call is the step every tool call is: `Noted: <its
+  first line>`, which, once the writer filed it, says `filed as M-230` or `updated M-230` (a link to
+  the entry) or `dropped: <why>`, or `Recalled 6 entries`, which unfolds to what was read; the
+  writer itself has no step and no session; the digest of the first message is one folded line,
+  `Memory: 6 lines`, which unfolds to what the agent was given.
+- **On a session's page**, the rail's line `Memory: 2 noted`, which opens the tab filtered to that
   session.
 
 Every element that appears, unfolds, folds away or is removed is animated as the rules of the
@@ -590,35 +681,47 @@ showing up staggered.
   cursor?}` (no `project`: the global entries only), `memory.show {id}`, `memory.write {scope, type,
   title, body?, fields?, at?, sources?, replaces?}`, `memory.edit {id, …}`, `memory.move {id, scope,
   project?}`, `memory.remove {id}`, `memory.pin {id, pinned}`, `memory.types`, `memory.type_set
-  {…}`, `memory.type_retire {name}`, `memory.settings` and `memory.set {…}`.
-- `flottille memory list [--project P | --global]|show|write|edit|move|rm|pin|types|type|set`,
-  with `--json`. Each has its place in the window above, so `window_parity.rs` lists none of them.
-- Events: `memory.written {id, scope, type, by}`, `memory.changed {id, scope, change}` (updated,
-  edited, pinned, unpinned, replaced, moved, removed), `memory.type_changed {name}`, in
-  `docs/events.md` when built. An event of a project entry names its project; one of a global entry
-  names none.
+  {…}`, `memory.type_retire {name}`, `memory.notes` (those waiting, and why), `memory.file_now`,
+  `memory.settings` and `memory.set {…}` (the writer's model among them).
+- `flottille memory list [--project P |
+  --global]|show|write|edit|move|rm|pin|types|type|notes|file|set`, with `--json`. Each has its
+  place in the window above, so `window_parity.rs` lists none of them.
+- Events: `memory.noted {note, agent}`, `memory.filed {note, entry | dropped}`,
+  `memory.writer_waiting {notes, why}`, `memory.written {id, scope, type, by}`, `memory.changed {id,
+  scope, change}` (updated, edited, pinned, unpinned, replaced, moved, removed),
+  `memory.type_changed {name}`, in `docs/events.md` when built. An event of a project entry names
+  its project; one of a global entry names none.
 
 ## What it costs
 
-**In tokens**, two things, both bounded and both the user's to turn off:
+**In tokens**, three things, each bounded and each the user's to turn off:
 
 - **The tool**: one more tool in the lists of agents of a project where the memory is on (a root
-  lead 28 tools, a child 15, `design.md` §4.3), about 500 tokens with the types' sentences, read
-  with the list in every request. `research/tool-list-cost.md` measured a session's start at 6,300
-  to 14,400 tokens: a few percent more. A type added changes the list, as "When the tools change"
-  says (`tools.md`).
+  lead 28 tools, a child 15, `design.md` §4.3), with `note`, `recall`, `show` and `types`, about
+  300 tokens, read with the list in every request. `research/tool-list-cost.md` measured a
+  session's start at 6,300 to 14,400 tokens: a few percent more. A note is one short call of the
+  agent's own turn; a `recall` costs what its page holds (20 entries, about 1,500 tokens at most).
 - **The digest**: 600 tokens at most, in a root's first message only. Written to the cache once and
   read from it in each later request: for a session of 30 requests, at most
   600 × (1.25 + 29 × 0.1) ≈ 2,500 weighted tokens (`usage.md`, "One unit").
+- **The memory writer**: one run per turn that noted something, on the writer's model (a small one
+  unless the user chose otherwise): its instructions and the types (about 2,000 tokens), the batch
+  and the user's messages, then a few searches and writes, each a request that reads the run's
+  context again. A batch of two notes is of the order of 10,000 to 20,000 weighted tokens on a
+  small model: to be measured on the first version.
 
-A `write` is one or two tool calls of the agent's own turn (two when the search found close
-entries); a `recall` costs what its page holds (20 entries, about 1,500 tokens at most).
 Recording costs none.
 
 **(D17, to confirm.)** The digest is a part of its own, **Memory**, in the Usage tab's "Where the
 tokens go" (`usage.md`), beside Instructions; and `memory` joins the words of `tuning` for the turns
 of an agent that was given a digest, so that the statistics compare the cost per merged task with
 and without it, on real use.
+
+**The writer's cost** (decision 12) is a part of its own in the Usage tab, **Memory writer**: its
+turns take a purpose of their own, `memory` (`usage.md`, "What a turn was for"), and are counted as
+the judge's and the compactor's are, in the session of the agent whose notes they filed, in its
+place, under their own name (`memory writer`), never among the session's agents' turns: a bar of
+their own among the purposes, and their own part of "Where the tokens go".
 
 ## On disk
 
@@ -667,7 +770,7 @@ memory.
     Flottille records these itself, one entry per pull request, updated.
   - **The part worth its tokens is the why**: a decision with its reason and what was set aside, a
     choice of the maintainer quoted with its date, a lesson, and the maintainer's standing
-    preferences, said again from one night to the next: what agents write, and what the global
+    preferences, said again from one night to the next: what agents note, and what the global
     scope is for.
   - **Every line carries a time and a number**: the sources make a line findable and checkable.
   - **A journal was read whole**, longer at each read: the digest is capped, the rest recalled.
@@ -683,35 +786,42 @@ memory.
 
 - A scope between the two (a group of projects).
 - A project's memory copied between the machines that run it.
-- A model merging, condensing or sorting entries ("Later").
+- A model merging, condensing or sorting entries after they are filed ("Later").
 - Reading or writing a memory tool of the user's through a connection.
 - Searching by meaning (embeddings).
 - Anything shaped for the bot of 0.7 (decision 4).
 
 ## Later
 
-- **A small model's help**, only if the first version shows noise: the compactor's slot merging
-  entries that are the same thing, condensing old records into a weekly line, or offering the
-  "decisions with their reason" of a compaction's summary as entries, on the user's quota. The
-  write-time search is the first answer (decision 6).
+- **More of a model's help after filing**, only if the first version shows noise: merging entries
+  that are the same thing after the fact, condensing old records into a weekly line, or offering
+  the "decisions with their reason" of a compaction's summary as notes, on the user's quota. The
+  writer's search at write time is the first answer (decisions 6 and 12).
+- **The writer's guidance**, a text the user edits inside its fixed instructions, as the
+  compactor's is (`design.md` §5.8), if its choices need steering.
 
 ## Tests
 
-A fake agent, temporary folders, a throwaway repository and, for the hub, a hub of the tests, never
-a real agent. Each scenario above gets a test named after it; among them
-`a_merged_pull_request_is_recorded_with_its_commit_and_files`, `an_answer_to_an_ask_is_recorded`,
+A fake agent (for the sessions and, scripted, for the writer), temporary folders, a throwaway
+repository and, for the hub, a hub of the tests, never a real agent. Each scenario above gets a test
+named after it; among them `a_merged_pull_request_is_recorded_with_its_commit_and_files`,
+`an_answer_to_an_ask_is_recorded`, `a_note_is_answered_at_once_and_filed_at_the_turns_end`,
+`the_notes_of_a_turn_are_filed_in_one_run`, `a_session_has_no_write_tool`,
+`the_writer_has_only_the_memorys_tools`,
+`notes_wait_and_are_filed_once_the_writers_provider_is_ready`, `no_note_is_lost_when_a_run_fails`,
+`the_writers_turns_are_counted_as_memory_writer`,
 `a_write_close_to_an_entry_is_answered_with_it_and_writes_nothing`,
 `an_update_keeps_the_id_and_the_old_text_as_a_revision`,
-`an_agent_cannot_update_an_entry_the_user_corrected`,
+`the_writer_cannot_update_an_entry_the_user_corrected`,
 `a_replacing_decision_cites_the_one_it_replaces`,
 `a_decision_quoting_words_the_user_never_wrote_is_refused`,
-`a_global_write_naming_a_project_is_refused_with_why`,
-`a_project_entry_never_reaches_the_hub`, `the_hub_keeps_a_global_entry_it_cannot_open`,
+`a_global_write_naming_a_project_is_refused_with_why`, `a_project_entry_never_reaches_the_hub`,
+`the_hub_keeps_a_global_entry_it_cannot_open`,
 `a_removed_global_entry_does_not_come_back_from_a_machine_that_was_off`,
-`no_recall_reads_another_projects_entries`, `the_digest_holds_no_entry_an_agent_wrote_on_its_own`,
+`no_recall_reads_another_projects_entries`, `the_digest_holds_no_agents_reading`,
 `the_digest_never_passes_its_budget`, `an_entry_whose_file_changed_on_the_base_is_stale`,
-`memory_text_in_the_digest_is_escaped`, `a_read_only_routine_cannot_write_an_entry`,
-`a_type_an_agent_defined_is_listed_with_its_sentence`, and
+`memory_text_in_the_digest_is_escaped`, `a_read_only_routine_cannot_note`,
+`a_type_the_writer_defined_is_listed_with_its_sentence`, and
 `with_memory_off_in_a_project_nothing_is_recorded_and_no_tool_is_given`.
 
 ## The order of the work
@@ -721,20 +831,24 @@ Each ticket is usable from the command line before the window has it.
 1. **The core and its records.** The tables, the built-in types, the five recorded types from the
    core's events, the switches, `memory.list` and `memory.show`, `flottille memory list|show`,
    `memory.written`, the 30 days filled in at the first start.
-2. **The `memory` tool**: `recall`, `show`, `types`, and `write` with the search first, `update`,
-   `replaces`, `distinct_from`, the cap, the check of the user's words, the refusal in a Read only
-   routine.
-3. **Global or project**: the rule in the guide, the clean check, the private words.
+2. **The note and the writer**: a session's `note` (stored before it is answered, the cap, the
+   refusal in a Read only routine), `recall`, `show` and `types`; the memory writer (its slot in
+   the memory's settings and its pick, a run per batch at a turn's end, its fixed instructions, its
+   tools: `write` with the search first, `update`, `replaces`, `distinct_from`, `drop`,
+   `define_type`), the check of the user's words, the notes waiting when it cannot run, and its
+   purpose and part in the Usage tab.
+3. **Global or project**: the rule in the writer's guide, the clean check, the private words.
 4. **The digest** in a root's first message: what is solid, its size, the framing and its escaping;
    its part in the Usage tab and its word of `tuning`.
 5. **Stale**: the files and commits of an entry, the check against the base and its cache.
 6. **The user's corrections and the types**: `memory.write`, `.edit`, `.move`, `.remove`, `.pin`,
-   revisions, `corrected`, types added, defined by agents and retired; the settings of retention
+   revisions, `corrected`, types added, defined by the writer and retired; the settings of retention
    and the cut.
 7. **The hub**: sealed copies by id, tombstones, the list from a time, the caps; the machine's own
    global entries given to the hub at its first session.
-8. **The window**: the memory's tab of Settings, the project's switch, the Memory tab with its scope
-   filter, the conversation's steps and the rail's line, each animation listed in its pull request.
+8. **The window**: the memory's tab of Settings (the writer's model and the notes waiting), the
+   project's switch, the Memory tab with its scope filter, the conversation's steps and the rail's
+   line, each animation listed in its pull request.
 
 ## Open questions
 
