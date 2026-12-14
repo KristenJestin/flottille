@@ -240,6 +240,10 @@ const REASONS: usize = 10;
 /// The longest reason said, in characters: the rest of a long first sentence is left out.
 const REASON_CHARS: usize = 200;
 
+/// The most of an answer, in bytes, read for its first sentence: a failed command's output may be
+/// long, and only its start is kept.
+const REASON_HEAD: usize = 8 * 1024;
+
 /// A reason calls were refused or failed for: their tool and the first sentence of the answer.
 type ReasonKey<'a> = (Option<&'a str>, Option<String>);
 
@@ -326,8 +330,7 @@ fn reason(answer: &Value, secrets: &Secrets) -> Option<String> {
     if texts.is_empty() {
         texts.extend(answer["raw_output"].as_str());
     }
-    // Masked whole, before it is cut: a cut would leave a part of a secret too short to be known.
-    let text = secrets.mask(&texts.join("\n"));
+    let text = masked_head(&texts.join("\n"), secrets);
     let text = text.trim();
     let mut end = text.len();
     let mut chars = text.char_indices().peekable();
@@ -352,6 +355,21 @@ fn reason(answer: &Value, secrets: &Secrets) -> Option<String> {
         false => sentence.to_owned(),
     };
     (!sentence.is_empty()).then_some(sentence)
+}
+
+/// The start of `text`, masked: only its head, not a long output whole, and of the head the part
+/// that masks alone as it does in the whole text (`Secrets::settled`), so that no secret the cut
+/// crosses shows a part of itself.
+fn masked_head(text: &str, secrets: &Secrets) -> String {
+    if text.len() <= REASON_HEAD {
+        return secrets.mask(text);
+    }
+    let mut at = REASON_HEAD;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let window = &text[..at];
+    secrets.mask(&window[..secrets.settled(window)])
 }
 
 /// What a split reads beside the rows: the machine's time zone, the tasks' outcomes, the
@@ -611,11 +629,37 @@ fn tasks(rows: &[&TurnUsage], outcomes: &HashMap<(String, String), Outcome>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1754: a failed run's long output is masked only where it is kept. Its first sentence
+    /// comes out masked whatever follows, and a token across the end of the head shows no part of
+    /// itself.
+    #[test]
+    fn a_reason_is_the_masked_first_sentence_of_an_answer_however_long() {
+        let secrets = Secrets::new(&BTreeMap::new(), &[]);
+        let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        let answer = |text: &str| json!({"content": [{"type": "content", "content": {"type": "text", "text": text}}]});
+        let long = format!(
+            "the call failed: curl sent {token}. {}",
+            "a line of its output\n".repeat(50_000)
+        );
+        assert_eq!(
+            reason(&answer(&long), &secrets).as_deref(),
+            Some("the call failed: curl sent [masked].")
+        );
+        let crossing = format!("{}{token} and more", "word ".repeat(REASON_HEAD / 5 - 2));
+        assert!(crossing.find("ghp_").unwrap() < REASON_HEAD);
+        assert!(crossing.find("ghp_").unwrap() + token.len() > REASON_HEAD);
+        let head = masked_head(&crossing, &secrets);
+        assert!(!head.contains("ghp_") && !head.contains("a1B2"), "{head}");
+        assert!(head.starts_with("word word"), "{head}");
+    }
     use flottille_core::agent::{Agent, Used};
     use flottille_core::protocol::Event;
 
-    /// #1745: a month asked of 10,000 tool calls, a tenth refused or failed, beside the turns of
-    /// 200 sessions. `usage.stats` reads no event's payload and the sessions' titles at once: a
+    /// #1745, #1754: a month asked of 10,000 tool calls, a tenth refused or failed, beside the
+    /// turns of 200 sessions. Each call is followed by its agent's report of it, of a kilobyte,
+    /// but for half of those refused or failed: their reason is looked for among the agent's next
+    /// 50 reports, and not found. The reasons, the calls and the sessions' titles are read in a
     /// bounded number of store accesses (its time is printed, not asserted: a debug build).
     #[test]
     fn usage_stats_over_a_month_of_10000_calls_answers_within_a_bound() {
@@ -632,16 +676,31 @@ mod tests {
                     };
                     store.create_agent(&agent, ("agent.created", json!({})))?;
                 }
+                let output = format!(
+                    "refused: the path is outside the workspace. {}",
+                    "detail ".repeat(150)
+                );
                 let calls: Vec<(String, String, Value, bool)> = (0..10_000)
-                    .map(|n| {
+                    .flat_map(|n| {
                         let outcome = match n % 20 {
                             0 => "refused",
                             1 => "failed",
                             _ => "ok",
                         };
                         let agent = session(n % 200);
-                        let data = json!({"agent": agent, "tool": "fs_read", "outcome": outcome});
-                        (agent, "agent.tool_served".to_owned(), data, false)
+                        let key = format!("k{n}");
+                        let served = json!({"agent": agent, "tool": "fs_read", "call_key": key,
+                            "outcome": outcome});
+                        let report = json!({"agent": agent, "id": key, "update": true,
+                            "status": "completed", "content": [{"type": "content",
+                                "content": {"type": "text", "text": output}}]});
+                        let reported = outcome == "ok" || (n / 20) % 2 == 1;
+                        let mut events =
+                            vec![(agent.clone(), "agent.tool_served".to_owned(), served, false)];
+                        if reported {
+                            events.push((agent, "agent.tool_call".to_owned(), report, false));
+                        }
+                        events
                     })
                     .collect();
                 store.append_agent_events(&calls)?;
@@ -684,6 +743,24 @@ mod tests {
             .map(|week| week["refused"].as_u64().unwrap() + week["failed"].as_u64().unwrap())
             .sum();
         assert_eq!(unserved, 1_000, "{}", answer["calls"]);
+        let reasons: Vec<&Value> = answer["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|week| week["reasons"].as_array().unwrap())
+            .collect();
+        let count = |reason: Value| -> u64 {
+            reasons
+                .iter()
+                .filter(|said| said["reason"] == reason)
+                .map(|said| said["count"].as_u64().unwrap())
+                .sum()
+        };
+        assert_eq!(
+            count(json!("refused: the path is outside the workspace.")),
+            500
+        );
+        assert_eq!(count(Value::Null), 500);
         assert_eq!(
             answer["groups"][0]["title"], "Session 199",
             "{}",
