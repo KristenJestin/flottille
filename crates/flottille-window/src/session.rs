@@ -2991,8 +2991,16 @@ impl SessionPage {
                 Some(_) => (a.id.clone(), name_of(a)),
             })
             .collect();
+        // The runs of the agents under the one shown are listed with its own (#1887).
+        let parents: HashMap<String, String> = tree
+            .iter()
+            .filter_map(|a| Some((a.id.clone(), a.parent.clone()?)))
+            .collect();
         let list = self.commands(cx);
-        list.update(cx, |list, cx| list.set_names(said.clone(), cx));
+        list.update(cx, |list, cx| {
+            list.set_names(said.clone(), cx);
+            list.set_parents(parents, cx);
+        });
         let session = Some(self.opened.title.clone());
         self.command_panel
             .update(cx, |panel, cx| panel.set_names(said, session, cx));
