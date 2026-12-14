@@ -243,6 +243,7 @@ const SERVED: [Definition; 35] = [
                 "check": {"type": "boolean", "description": "Tests, lint."},
                 "read_only": {"type": "boolean", "description": "It changes nothing."},
                 "ask_before_running": {"type": "boolean", "description": "Judged each time it runs."},
+                "restart_after_stop": {"type": "boolean", "description": "add, edit: its runs that Flottille's stop or crash interrupted start again at its next start; setting it is held for the user."},
                 "needs": {"type": "array", "items": {"type": "string"}, "description": "add, edit: the services of the machine (services lists them) it starts and waits for first."},
                 "ready": {"type": ["object", "null"], "description": "add, edit: when a run of it is ready, one of {\"line\": text its output prints}, {\"url\": an address that answers}, {\"command\": a line that exits 0}; templated ({workspace}, {url}…); null removes it.", "properties": {
                     "line": {"type": "string"}, "url": {"type": "string"}, "command": {"type": "string"}
@@ -1074,7 +1075,11 @@ const TASKS_WHOLE: &str = "The project's tasks: named lines (tests, lint, server
     when it starts (its database, an environment file) says which served tasks to restart: \
     {\"action\": \"edit\", \"name\": \"db-own\", \"then\": {\"restart\": [\"api:dev\"]}}; once \
     a run of it exits 0, every run of them in the same place is stopped and started again with \
-    its own line, values and owner (judged when it first ran), and run's answer says it.";
+    its own line, values and owner (judged when it first ran), and run's answer says it. When \
+    Flottille stops or restarts, it stops every run; at its next start you are told of each of \
+    yours, with how to start it again, and a task with restart_after_stop is started again for \
+    you, with its values (setting it is held for the user): {\"action\": \"edit\", \"name\": \
+    \"api:dev\", \"restart_after_stop\": true}.";
 /// The whole description of `setup`, its guide (`docs/tools.md`, "Guides read on demand").
 const SETUP_WHOLE: &str = "The steps that prepare each new workspace, in order, by number. list reads \
     them; add (at a number, the last by default), edit, remove and move (to) change them, \
@@ -5108,7 +5113,9 @@ mod tests {
         // removal (#1841) brought it to 60,116; `workspace` is listed short since, which made
         // 58,770 (2026-12-13). A task's parameters (#1842) gave `run` its `params` and `tasks` its
         // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13). A task's
-        // `then` (#1843) took 131, its sentence in the guide: 58,354, 1,646 left (2026-12-14).
+        // `then` (#1843) took 131, its sentence in the guide: 58,354, 1,646 left (2026-12-14). A
+        // task's `restart_after_stop` (#1886) took 40, its sentence in the guide: 58,394, 1,606
+        // left (2026-12-14).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),

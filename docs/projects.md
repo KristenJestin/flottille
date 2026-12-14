@@ -638,9 +638,10 @@ regular file, not a link nor a FIFO, of 256 KiB at most.
 (tests, lint, servers), and the user with a place's ▶ on the project page, "Run a task here". Each holds `line` (one line, never run by a shell) and, when they apply,
 `repository` (where it runs; the workspace folder when left out), `serve` (it keeps running),
 `check` (tests, lint), `read_only` (it changes nothing), `ask_before_running` (held for
-approval each time an agent runs it), `needs` (the services of the machine it needs, below),
-`params` (the values a run gives it, "Parameters") and `then` (the served tasks it restarts once
-it succeeds, below). A setup step runs one with `task = "<name>"`; a task a step
+approval each time an agent runs it), `restart_after_stop` (a run of it that Flottille's stop
+interrupted starts again at its next start, below), `needs` (the services of the machine it needs,
+below), `params` (the values a run gives it, "Parameters") and `then` (the served tasks it restarts
+once it succeeds, below). A setup step runs one with `task = "<name>"`; a task a step
 runs cannot be removed. The project's Settings, Tasks tab, adds, edits and removes them
 (`task.*`, `docs/protocol.md`), and so does a root agent with `tasks`, each write judged
 (`docs/tools.md`). A task's menu there has "Copy to…", which adds the task to another project
@@ -779,6 +780,30 @@ true`) of the project: anything else is refused when the task is written (the Se
 the file read), naming it, and a served task another restarts can be neither removed nor made
 one that does not keep running while it does. The Tasks tab's form edits it: "Restarts", the
 project's served tasks to pick from.
+
+When Flottille stops (the user quits it, or it restarts to apply an update), it stops every run
+it holds, interrupted; a daemon that crashed has the next one's cleanup end and mark them the same
+way (`docs/tools.md`, "Runs are records"). A task may ask that its runs start again then:
+
+```toml
+[tasks."api:dev"]
+line = "pnpm dev"
+serve = true
+restart_after_stop = true
+```
+
+At its next start, once, the daemon starts again each run of such a task that the previous one
+interrupted (never one that had ended before), as the user's `run.restart` does: in the same
+place, for the same owner, with the same values and `notify`, not judged again (it was judged when
+it first ran). The agent whose run it was is told at once, `command-ended`, urgent: `run <id>:
+api:dev was stopped when Flottille stopped (updated to 0.5.0), at 14:02. It was started again as
+run <new id>…`. A run of a task without the key is not started again, and its agent is told how to
+start it: `… (stopped), at 14:02. Start it again: run {"task": "api:dev", "params": {"mode":
+"slow"}}`. A run that cannot start (its place gone, its task removed or changed so that its values
+no longer fit) is told the same way, with why. An agent that ended or failed is told nothing, and a
+run of the user's tells nobody. An agent's `tasks` write that sets it is the user's word, held for
+the user (a run started again is never judged again). The Tasks tab's form switches it: "Start
+again after Flottille restarts".
 
 In a monorepo, one task per server reads best, each with its own `ready` and `url`:
 

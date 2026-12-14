@@ -145,7 +145,7 @@ pub fn run(paths: &Paths) -> Result<()> {
         }
     }
     // This build is the one that runs now: what ran before it is what is new since.
-    crate::whatsnew::record(paths);
+    let updated = crate::whatsnew::record(paths);
     // What a daemon that died left: the display folders it made, which only a daemon holding the
     // lock makes, so none is this daemon's; it makes its own again.
     crate::display::clean(paths);
@@ -204,7 +204,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?;
-                let served = runtime.block_on(serve(paths, store, projects, machine_key));
+                let served = runtime.block_on(serve(paths, store, projects, machine_key, updated));
                 // Everything it held is let go before another daemon takes its place.
                 drop(runtime);
                 // What failed is only said: its text crosses back to this thread.
@@ -896,6 +896,7 @@ async fn serve(
     store: Store,
     projects: Projects,
     machine_key: Option<flottille_link::MachineKey>,
+    updated: bool,
 ) -> Result<()> {
     let socket = paths.socket();
     // Holding the lock, a socket already there is one a dead daemon left.
@@ -972,6 +973,8 @@ async fn serve(
         tools,
         daemon.stopping.subscribe(),
     ));
+    // Once the tools are served: a run started again is an agent's, which reaches them.
+    tokio::spawn(runs::after_stop_at_start(daemon.clone(), updated));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));
     tokio::spawn(crate::timings::sample(daemon.clone()));
     crate::incidents::resume(&daemon);
