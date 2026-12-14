@@ -373,6 +373,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `memory.show` | read |
 | `memory.settings` | read |
 | `memory.set` | drive |
+| `memory.notes` | read |
+| `memory.file_now` | drive |
 | `provider.list` | read |
 | `provider.enable` | drive |
 | `provider.disable` | drive |
@@ -3898,12 +3900,39 @@ recorded entry. `sources` are `{kind, value}`: `session` (an agent's id), `pull`
   `state` `current` (the default) or `all`. A page holds `limit` entries (50 by default, 200 at
   most), and `cursor` is the next page's, `null` after the last. `not-found` for a project there
   is none of, `invalid-params` for a scope, a state, a date or a cursor that is not one.
-- `memory.show {id}` answers `{"entry"}`, whole; `not-found` when there is no such entry.
+- `memory.show {id}` answers `{"entry", "revisions"}`, whole, `revisions` the texts updates
+  replaced, oldest first (`{at, by, title, body, fields}`); `not-found` when there is no such
+  entry.
 - `memory.settings {project?}` answers `{"on"}`, whether the memory is on on this machine
   (`memory.toml` of the configuration folder, `on = false` when it is off), and with `project`
   `{"project": {"name", "on"}}`, the project's own switch (`[memory] on = false` in its file).
-- `memory.set {on, project?}` turns it on or off on this machine, or in the project, and answers
-  as `memory.settings`. A change emits `memory.settings_changed`.
+- `memory.set {on?, project?, writer?}` turns it on or off on this machine, or in the project,
+  and answers as `memory.settings`. A change emits `memory.settings_changed`. `writer`
+  (`{"provider", "model"?, "effort"?}`, this machine's, never a project's) chooses the memory
+  writer's model, `[writer]` of `memory.toml`; `invalid-params` for a provider there is none of or
+  a model it does not offer.
+- `memory.settings` also answers `"writer"`, the memory writer's `{"provider", "model", "effort",
+  "picked"}` (`picked`: Flottille chose it, the smallest model of the first provider ready, written
+  once while the user chose none; `null` while no provider is ready), and `"notes_waiting"`.
+- `memory.notes {project?}` answers `{"notes": [...], "projects": {<name>: {"failures", "why",
+  "waits_for_settings"}}, "writer"}`: the notes not filed yet, oldest first, each `{"id": "N-3",
+  "project", "agent", "noted_by": {agent, session, title, role, place, branch}, "at", "text",
+  "why", "sources", "outside", "batch"}` (`batch` `null` while the turn it was taken in runs), and
+  why each project's wait (its last error, `the memory is off`).
+- `memory.file_now` files every project's notes waiting now, their failures forgotten, and answers
+  `{"projects"}`, those it files.
+
+**Notes and the memory writer** (`docs/memory.md`, "Who writes", "The memory writer"). A session's
+agent calls `memory {action: "note"}`: the note is kept before the call is answered
+(`memory.noted`), 20 per agent at most. When its turn ends, its notes are one batch, which one run
+of the memory writer files: an ACP session of the writer's model, bare, in an empty folder of the
+state folder (`memory writer`), served Flottille's MCP server with its own `memory` tool alone
+(`types`, `recall`, `show`, `write`, `define_type`, `drop`), 5 minutes at most. Each note is filed
+in an entry or dropped (`memory.filed`); an entry it writes is `by` `"writer"`, its `noted_by` the
+notes it was filed and updated from. A run that fails leaves its notes: tried again at the
+project's next batch, and after three failures once the writer's settings change or its provider
+is ready, or at `memory.file_now` (`memory.writer_waiting`). Its turns are counted under the
+purpose `memory` (`docs/usage.md`).
 
 ### `test.advance`
 

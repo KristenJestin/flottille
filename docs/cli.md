@@ -1664,11 +1664,27 @@ M-205  2026-11-08 10:41  pull     Merged #205 "Upload client keeps one connectio
 One entry whole: its scope, type, date and author, its title and body, its sources and links,
 and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
-### `flottille memory set [--project <project>] (--on | --off) [--json]`
+### `flottille memory set [--project <project>] [--on | --off] [--writer <provider> [--model <model>] [--effort <effort>]] [--json]`
 
 Turns the memory on or off on this machine, or in one project (`[memory] on = false` in its
 file). Off, nothing is recorded; the entries stay, and what happens while it is off is never
-recorded later.
+recorded later. `--writer` chooses the memory writer's provider, model and effort, this
+machine's: until it is chosen, Flottille picks the smallest model of the first provider ready.
+
+### `flottille memory notes [--project <project>] [--json]`
+
+The notes agents took that the memory writer has not filed yet, oldest first: their id, date,
+agent and first line, then why each project's wait, when they do.
+
+```
+$ flottille memory notes
+N-3    2026-11-12 14:41  3f2a9c1b7d4e  Uploads retry with a fixed 20 s backoff
+web: waiting: claude is not signed in
+```
+
+### `flottille memory file [--json]`
+
+Files the notes waiting now, whatever failed before.
 
 ## What reaches you
 

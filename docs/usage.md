@@ -56,6 +56,8 @@ the store, `usage.stats`, `flottille usage` and the window:
 - `routine`: a routine's run; nothing launches one yet, the word is kept for it;
 - `spec`: a session Specs started to write a spec, and its agents (`extensions.md`, "Specs").
   The session Specs launches to develop a spec does a task's work: it is a `session`.
+- `memory`: the memory writer filing the notes of a session's agents (`memory.md`, "The memory
+  writer"), counted as the judge's turns are, under its own name (`memory writer`).
 
 **`role` is not `purpose`.** The role is the kind of agent (`lead`, `worker`, the role a launch
 named), what it is told to be; the purpose is the work it was launched for. A review's passes and
