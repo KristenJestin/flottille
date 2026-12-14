@@ -1270,6 +1270,11 @@ const MIGRATIONS: &[&str] = &[
         ON CONFLICT (project, workspace) DO UPDATE SET branch = excluded.branch;
     END;
 ",
+    "
+    -- The values a run of a task was given for its parameters (#1842), as a JSON object: a
+    -- restart gives them again. NULL for a run with none.
+    ALTER TABLE runs ADD COLUMN params TEXT;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -2746,6 +2751,28 @@ impl Store {
             params![id, by],
         )?;
         Ok(())
+    }
+
+    /// Keeps the values a run of a task was given for its parameters, as a JSON object.
+    pub fn set_run_params(&mut self, id: &str, params: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET params = ?2 WHERE id = ?1",
+            params![id, params],
+        )?;
+        Ok(())
+    }
+
+    /// The values a run of a task was given for its parameters, as a JSON object; none without.
+    pub fn run_params(&self, id: &str) -> Result<Option<String>> {
+        let given = self
+            .connection
+            .query_row(
+                "SELECT params FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(given.flatten())
     }
 
     /// Who stopped the run, when it was stopped.
@@ -8026,6 +8053,8 @@ mod tests {
                     repository: None,
                     action: Action::Run {
                         line: "make".into(),
+                        args: Vec::new(),
+                        refused: None,
                         task: None,
                         time_limit: 1800,
                     },
@@ -8141,6 +8170,8 @@ mod tests {
             3,
             Action::Run {
                 line: "git worktree prune".into(),
+                args: Vec::new(),
+                refused: None,
                 task: Some("worktree".into()),
                 time_limit: 60,
             },
@@ -9380,6 +9411,8 @@ mod tests {
             steps[0].action,
             Action::Run {
                 line: "make".into(),
+                args: Vec::new(),
+                refused: None,
                 task: Some("build".into()),
                 time_limit: 60
             }

@@ -4377,7 +4377,7 @@ fn a_connection_s_browser_idle_time_is_set_in_its_dialog(cx: &mut TestAppContext
     });
     let section = section(&shell, cx);
     let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
-    // Only a browser of Playwright MCP's idles: another program's dialog has no such field.
+    // Only a browser idles: another program's dialog has no such field.
     assert!(!visible(cx, "connection-idle-minutes"));
     type_in(&fields.command, "almanac mcp", cx);
     settle(cx);
@@ -4447,6 +4447,41 @@ fn a_connection_s_browser_idle_time_is_set_in_its_dialog(cx: &mut TestAppContext
         connection(&user, "browser").unwrap()["idle_minutes"],
         Value::Null
     );
+}
+
+#[gpui_kit::test]
+fn an_agent_browser_connection_s_idle_time_is_set_in_its_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    click(cx, "new-connection");
+    until(&shell, cx, "the form opens", |cx| {
+        visible(cx, "connection-modal")
+    });
+    let section = section(&shell, cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    assert!(!visible(cx, "connection-idle-minutes"));
+    // agent-browser's browser idles too (#1865), whether run as its program or its package.
+    type_in(&fields.command, "npx agent-browser@0.43.0 mcp", cx);
+    until(&shell, cx, "the idle time's field unfolds", |cx| {
+        visible(cx, "connection-idle-minutes")
+    });
+    type_in(&fields.command, "agent-browser mcp", cx);
+    settle(cx);
+    assert!(visible(cx, "connection-idle-minutes"));
+    assert_eq!(
+        label(cx, "connection-idle-minutes-field-label").as_deref(),
+        Some("Browser idle time, in minutes")
+    );
+    type_in(&fields.name, "browser", cx);
+    type_in(&fields.about, "The browser of the user.", cx);
+    type_in(&fields.idle_minutes, "15", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the dialog closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    assert_eq!(connection(&user, "browser").unwrap()["idle_minutes"], 15);
 }
 
 /// What `update.show` says of the holds on this machine's update.

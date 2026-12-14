@@ -363,8 +363,11 @@ fun SessionPage(
             val childIds = page?.children?.map { it.agent }.orEmpty().toSet()
             val waitingBelow = view.requests.any { it.machine == key.machine && it.agent in childIds } ||
                 view.asks.any { it.machine == key.machine && it.agent in childIds }
+            val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
             Header(
                 page = page,
+                // Named as the window's header names it (#1661): what it is about, never its key.
+                title = row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
                 key = key,
                 project = project,
                 readOnly = readOnly,
@@ -376,7 +379,6 @@ fun SessionPage(
                 onTree = if (page != null) ({ treeOpen = true }) else null,
             )
             // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
-            val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
             WaitLine(row?.blocked, zone, now())
             if (page != null) RunsSection(page.runs, view.tunnels.filter { it.machine == key.machine }, opening)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -539,7 +541,7 @@ private fun WaitLine(blocked: Blocked?, zone: ZoneId, now: Long) {
 }
 
 /** Why nothing can be sent to a machine that is not linked, and since when. */
-private fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
+internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
     when (machine?.state) {
         MachineState.NeedsUpdate -> "$name needs an update"
         MachineState.Offline -> "$name is offline since ${timeOfDay(machine.since, zone)}"
@@ -562,6 +564,7 @@ private fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.g
 @Composable
 private fun Header(
     page: Conversation?,
+    title: String,
     key: SessionKey,
     project: String?,
     readOnly: Boolean,
@@ -579,12 +582,16 @@ private fun Header(
     ) {
         IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("page-back"))
         Column(Modifier.weight(1f).padding(start = Space.Xs)) {
-            BasicText(
-                page?.title.orEmpty().ifEmpty { "Session" },
-                style = Type.Body.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = palette.text),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // What it is about changes: the words fade to the new ones, as its row's do.
+            Crossfade(title.ifEmpty { "Session" }, animationSpec = Motion.spec(Motion.HOVER), label = "header words") {
+                BasicText(
+                    it,
+                    Modifier.testTag("page-title"),
+                    style = Type.Body.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = palette.text),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             BasicText(
                 listOfNotNull(key.machine, project).joinToString(" · "),
                 style = Type.Small.copy(color = palette.faint),

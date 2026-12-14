@@ -74,6 +74,8 @@ pub struct Kept<T> {
 struct Inner<T> {
     generation: u64,
     entries: HashMap<String, (u64, T)>,
+    /// The reads of a key running now, which a call that comes meanwhile is given (`once`).
+    reading: HashMap<String, Reading<T>>,
 }
 
 impl<T> Default for Kept<T> {
@@ -82,6 +84,7 @@ impl<T> Default for Kept<T> {
             inner: Mutex::new(Inner {
                 generation: 0,
                 entries: HashMap::new(),
+                reading: HashMap::new(),
             }),
         }
     }
@@ -99,6 +102,44 @@ impl<T: Clone> Kept<T> {
             .entries
             .get(key)
             .map(|(at, kept)| (kept.clone(), now.saturating_sub(*at)))
+    }
+
+    /// `read` of `key`, unless a read of it is running: then what that read gives, its failure
+    /// included, so that calls at once ask once. Nothing is kept here: `read` puts what it wants.
+    pub async fn once(
+        &self,
+        key: &str,
+        read: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        // A call reads once at most: when it does, it is given nothing to wait for any more.
+        let mut read = Some(read);
+        loop {
+            let turn = {
+                let mut inner = self.inner.lock().unwrap();
+                match inner.reading.get(key) {
+                    Some(running) => Turn::Wait(running.clone()),
+                    None => {
+                        let (said, running) = tokio::sync::watch::channel(None);
+                        inner.reading.insert(key.to_owned(), running);
+                        Turn::Read(said)
+                    }
+                }
+            };
+            match turn {
+                Turn::Read(said) => {
+                    let _ended = Ended { kept: self, key };
+                    let read = read.take().expect("a call reads once").await;
+                    said.send_replace(Some(read.clone()));
+                    return read;
+                }
+                // A read whose call went away gives nothing: this call reads in its place.
+                Turn::Wait(mut running) => {
+                    if let Ok(read) = running.wait_for(Option::is_some).await {
+                        return read.clone().expect("a read that ended");
+                    }
+                }
+            }
+        }
     }
 
     /// The generation to hand to `put`, taken before the read begins.
@@ -123,6 +164,27 @@ impl<T: Clone> Kept<T> {
     }
 }
 
+/// What a read running now will give, once it ends.
+type Reading<T> = tokio::sync::watch::Receiver<Option<Result<T, String>>>;
+
+/// Whether a call reads, saying what it read, or waits for the read running.
+enum Turn<T> {
+    Read(tokio::sync::watch::Sender<Option<Result<T, String>>>),
+    Wait(Reading<T>),
+}
+
+/// Ends the read of `key` when its call ends, given or dropped.
+struct Ended<'a, T> {
+    kept: &'a Kept<T>,
+    key: &'a str,
+}
+
+impl<T> Drop for Ended<'_, T> {
+    fn drop(&mut self) {
+        self.kept.inner.lock().unwrap().reading.remove(self.key);
+    }
+}
+
 /// The age of a cached read, as the result says it.
 pub fn age_text(age_ms: u64) -> String {
     format!("as read {} s ago", age_ms / 1000)
@@ -144,5 +206,36 @@ mod tests {
         assert!(kept.get("acme/api#12").is_none());
         kept.put("acme/api#12".into(), 2, kept.generation());
         assert_eq!(kept.get("acme/api#12").map(|(value, _)| value), Some(2));
+    }
+
+    #[tokio::test]
+    async fn calls_at_once_are_given_one_read_its_failure_included() {
+        let kept: Kept<u8> = Kept::default();
+        let first = kept.once("acme/api#12", async {
+            tokio::task::yield_now().await;
+            Err("timed out".to_owned())
+        });
+        let second = kept.once("acme/api#12", async { panic!("read a second time") });
+
+        let (first, second) = futures::join!(first, second);
+
+        assert_eq!(first, Err("timed out".to_owned()));
+        assert_eq!(second, first);
+        // Nothing failed is kept, and the read ended: the next call reads.
+        assert!(kept.get("acme/api#12").is_none());
+        assert_eq!(kept.once("acme/api#12", async { Ok(3) }).await, Ok(3));
+    }
+
+    #[tokio::test]
+    async fn a_call_waiting_on_a_read_whose_call_went_away_reads_itself() {
+        let kept: Kept<u8> = Kept::default();
+        let mut first = Box::pin(kept.once("acme/api#12", std::future::pending()));
+        let mut second = Box::pin(kept.once("acme/api#12", async { Ok(2) }));
+        assert!(futures::poll!(&mut first).is_pending(), "the first reads");
+        assert!(futures::poll!(&mut second).is_pending(), "the second waits");
+
+        drop(first);
+
+        assert_eq!(second.await, Ok(2));
     }
 }

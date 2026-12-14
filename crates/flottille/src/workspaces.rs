@@ -26,6 +26,7 @@ use flottille_core::workspace::{
     Action, Base, Failure as StepFailure, Fetch, FetchOutcome, State, Step, StepState, Teardown,
     Workspace, Worktree,
 };
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
@@ -197,38 +198,21 @@ fn find(daemon: &Daemon, asked: &WorkspaceName) -> Result<Workspace, Failure> {
 async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
     let (workspace, _) = follow(daemon, find(daemon, &asked)?).await;
     let mut shown = workspace.to_json();
+    // A few repositories read at once, each with its git calls together: a workspace of several
+    // waits for its slowest, and one of twenty does not start eighty gits.
+    let mut read = Vec::new();
+    for worktree in &workspace.repositories {
+        read.push(repository_read(&workspace, worktree));
+    }
+    let read: Vec<Value> = futures::stream::iter(read)
+        .buffered(READ_AT_ONCE)
+        .collect()
+        .await;
     if let Some(repositories) = shown["repositories"].as_array_mut() {
-        for (repository, worktree) in repositories.iter_mut().zip(&workspace.repositories) {
-            let folder = workspace.folder_of(&worktree.path);
-            let setup = copied_by_setup(&workspace, &worktree.path).await;
-            repository["changes"] = changes(&folder, &worktree.base.commit, &setup)
-                .await
-                .unwrap_or(Value::Null);
-            // Read only where the worktree is made: git would answer for the one around it.
-            let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
-            let read = async |args: &[&str]| match made {
-                true => git::output(&folder, args, Class::Read).await.ok(),
-                false => None,
-            };
-            repository["branch"] = read(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-                .await
-                .map_or(Value::Null, |branch| branch.trim().into());
-            let since = format!("{}..HEAD", worktree.base.commit);
-            repository["ahead"] = read(&["rev-list", "--count", "--end-of-options", &since])
-                .await
-                .and_then(|count| count.trim().parse::<u64>().ok())
-                .map_or(Value::Null, Value::from);
-            // Without the index's refresh: `status` would write it, as `diff` would.
-            let status = [
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-            ];
-            repository["uncommitted"] = read(&status).await.map_or(Value::Null, |status| {
-                uncommitted(&workspace, &folder, &status, &setup).into()
-            });
+        for (repository, read) in repositories.iter_mut().zip(read) {
+            if let (Value::Object(repository), Value::Object(read)) = (repository, read) {
+                repository.extend(read);
+            }
         }
     }
     let ready_at = match shown["state"] == "ready" {
@@ -242,6 +226,42 @@ async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
         at.saturating_sub(workspace.created_at).into()
     });
     Ok(shown)
+}
+
+/// What `workspace.show` says of one repository: its lines changed, its branch, its commits ahead
+/// of its base and its files not committed, its git calls run together.
+async fn repository_read(workspace: &Workspace, worktree: &Worktree) -> Value {
+    let folder = workspace.folder_of(&worktree.path);
+    let setup = copied_by_setup(workspace, &worktree.path).await;
+    // Read only where the worktree is made: git would answer for the one around it.
+    let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
+    let read = async |args: &[&str]| match made {
+        true => git::output(&folder, args, Class::Read).await.ok(),
+        false => None,
+    };
+    let since = format!("{}..HEAD", worktree.base.commit);
+    let ahead = ["rev-list", "--count", "--end-of-options", &since];
+    // Without the index's refresh: `status` would write it, as `diff` would.
+    let status = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+    ];
+    let (changes, branch, ahead, status) = futures::join!(
+        changes(&folder, &worktree.base.commit, &setup),
+        read(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        read(&ahead),
+        read(&status),
+    );
+    json!({
+        "changes": changes,
+        "branch": branch.map(|branch| branch.trim().to_owned()),
+        "ahead": ahead.and_then(|count| count.trim().parse::<u64>().ok()),
+        "uncommitted": status
+            .map(|status| uncommitted(workspace, &folder, &status, &setup)),
+    })
 }
 
 /// How many files of a worktree's `git status` hold work: the links Flottille made, the files
@@ -317,6 +337,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// A new file larger than this is not read to count its lines.
 const COUNTED_FILE: u64 = 8 * 1024 * 1024;
+/// How many repositories `workspace.show` reads at once at most.
+const READ_AT_ONCE: usize = 4;
 /// How many new files, and how many of their bytes, are read at most: past them the count stops
 /// and says so (`capped`), rather than reading a dependency folder git does not ignore.
 const COUNTED_FILES: usize = 1000;
@@ -1625,6 +1647,10 @@ fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
                 StepKind::Run(line) => (line.to_owned(), None),
                 _ => unreachable!("a teardown step runs a line or a task"),
             };
+            let (args, refused) = match task_args(project, task.as_deref(), &step.params) {
+                Ok(args) => (args, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
             let places = if step.for_each_repository {
                 in_order.iter().cloned().map(Some).collect()
             } else {
@@ -1639,6 +1665,8 @@ fn teardown_snapshot(project: &Project, taken: &[String]) -> Vec<Teardown> {
                 checked: step.checked,
                 places,
                 line,
+                args,
+                refused,
                 task,
                 time_limit: step.time_limit.unwrap_or(project.run_time_limit),
                 on_failure: step.on_failure,
@@ -1664,14 +1692,40 @@ fn action_of(project: &Project, step: &SetupStep) -> Action {
         },
         StepKind::Run(line) => Action::Run {
             line: line.into(),
+            args: Vec::new(),
+            refused: None,
             task: None,
             time_limit,
         },
-        StepKind::Task(name) => Action::Run {
-            line: project.tasks[name].line.clone(),
-            task: Some(name.into()),
-            time_limit,
-        },
+        StepKind::Task(name) => {
+            let (args, refused) = match task_args(project, Some(name), &step.params) {
+                Ok(args) => (args, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
+            Action::Run {
+                line: project.tasks[name].line.clone(),
+                args,
+                refused,
+                task: Some(name.into()),
+                time_limit,
+            }
+        }
+    }
+}
+
+/// The arguments a step's values put after its task's line, as they are now, or why they do not fit:
+/// a checked project's step gives values within its task's bounds, and one that does not fails
+/// rather than run the line without them.
+fn task_args(
+    project: &Project,
+    task: Option<&str>,
+    params: &serde_json::Map<String, Value>,
+) -> Result<Vec<String>, String> {
+    match task {
+        Some(name) => {
+            flottille_core::params::arguments(name, &project.tasks[name].params, Some(params))
+        }
+        None => Ok(Vec::new()),
     }
 }
 
@@ -1961,10 +2015,25 @@ async fn run_step(
             .map_err(fail)?
         }
         Action::Run {
-            line, time_limit, ..
-        } => run_line(daemon, workspace, &place, line, &target, *time_limit, live)
-            .await
-            .map_err(fail)?,
+            refused: Some(why), ..
+        } => return Err(fail(why.clone())),
+        Action::Run {
+            line,
+            args,
+            time_limit,
+            ..
+        } => run_line(
+            daemon,
+            workspace,
+            &place,
+            line,
+            args,
+            &target,
+            *time_limit,
+            live,
+        )
+        .await
+        .map_err(fail)?,
     }
     Ok(StepState::Done)
 }
@@ -2259,11 +2328,13 @@ fn root_entries(folder: &Path, root: &Path, except: &[String]) -> Result<Vec<Str
 /// Runs one line in `dir`, in the environment of a run in the workspace and kept from what a run
 /// is kept from (an agent may have written what it runs), for at most `time_limit` seconds. The
 /// error is the last lines of its output, masked.
+#[allow(clippy::too_many_arguments)]
 async fn run_line(
     daemon: &Daemon,
     workspace: &Workspace,
     repository: &str,
     line: &str,
+    args: &[String],
     dir: &Path,
     time_limit: u64,
     live: &StepLive,
@@ -2279,6 +2350,8 @@ async fn run_line(
     for word in split_line(line)? {
         words.push(variables::fill(&word, &names)?);
     }
+    // A parameter's value is a whole argument as it was given: never split nor templated.
+    words.extend_from_slice(args);
     let place = Place::of_workspace(workspace, workspace.folder.clone());
     let env = crate::runs::environment(daemon, &place, repository)?;
     live.env.lock().unwrap().clone_from(&env);
@@ -3340,6 +3413,10 @@ async fn tear_down(
                 continue;
             }
             reached = true;
+            if let Some(why) = &step.refused {
+                failure = Some(why.clone());
+                break;
+            }
             let id = format!("teardown-{}-{}", workspace.id, now_ms());
             let live = StepLive::default();
             let ran = match guard_line(daemon, workspace, &id).await {
@@ -3350,6 +3427,7 @@ async fn tear_down(
                         workspace,
                         place,
                         &step.line,
+                        &step.args,
                         &dir,
                         step.time_limit,
                         &live,
@@ -3988,6 +4066,48 @@ fn depth(path: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project whose setup and teardown give the task `own` a value its bounds no longer take,
+    /// as no checked file would: written by hand, past the check.
+    fn unfitting() -> Project {
+        let data = std::env::temp_dir();
+        let mut project = Project::new("app", data.join("app"), vec![".".into()], &data);
+        let task: flottille_core::project::Task = serde_json::from_value(json!({
+            "line": "tools/db own",
+            "params": [{"name": "from", "kind": "string", "pattern": "app", "flag": "--from"}],
+        }))
+        .unwrap();
+        project.tasks.insert("own".into(), task);
+        let params = json!({"from": "prod"}).as_object().unwrap().clone();
+        project.setup.push(SetupStep {
+            task: Some("own".into()),
+            params: params.clone(),
+            ..SetupStep::default()
+        });
+        let mut teardown = flottille_core::project::TeardownStep::run("Drop", "x");
+        teardown.run = None;
+        teardown.task = Some("own".into());
+        teardown.params = params;
+        project.teardown.push(teardown);
+        project
+    }
+
+    #[test]
+    fn a_step_whose_values_no_longer_fit_its_task_fails_rather_than_run_the_bare_line() {
+        let project = unfitting();
+        let steps = snapshot(&project, &[".".into()]);
+        match &steps[1].action {
+            Action::Run { refused, args, .. } => {
+                assert!(args.is_empty());
+                let refused = refused.as_deref().unwrap_or_default();
+                assert!(refused.contains("from must match app"), "{refused}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let teardown = teardown_snapshot(&project, &[".".into()]);
+        let refused = teardown[0].refused.as_deref().unwrap_or_default();
+        assert!(refused.contains("from must match app"), "{refused}");
+    }
 
     /// Gives a few bytes, then fails.
     struct Failing(bool);

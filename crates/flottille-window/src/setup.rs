@@ -655,7 +655,17 @@ impl SetupSection {
         };
         let value = fields.value.read(cx).value().to_string();
         let step = match step_from(form.kind, &value, &form.place, form.limit) {
-            Ok(step) => step,
+            // The values a step gives its task's parameters stay while it runs the same task.
+            Ok(mut step) => {
+                let was = form.number.and_then(|n| self.listed.as_ref()?.get(n - 1));
+                if let Some(was) = was
+                    && was.task.is_some()
+                    && was.task == step.task
+                {
+                    step.params = was.params.clone();
+                }
+                step
+            }
             Err(why) => {
                 self.form_error = Some(why.into());
                 cx.notify();

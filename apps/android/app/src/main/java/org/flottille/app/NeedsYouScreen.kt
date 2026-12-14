@@ -2,6 +2,7 @@ package org.flottille.app
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -110,7 +111,8 @@ fun NeedsYouScreen(
     val refused = remember { mutableStateMapOf<String, Pair<Waiting, String>>() }
     val folded = remember { mutableStateListOf<String>() }
     val answering = remember { mutableStateListOf<String>() }
-    val titles = view.projects.flatMap { it.sessions }.associate { (it.machine to it.agent) to it.title }
+    // A session is named as its page's header names it, as the window's (#1661): never by its key.
+    val titles = view.projects.flatMap { it.sessions }.associate { (it.machine to it.agent) to it.headerLine(view.leads(it)) }
 
     // Read again only when what waits changed: a view that says the same of it rebuilds no card.
     val live = remember(view.requests, view.asks) { view.requests.map { Waiting.OfRequest(it) } + view.asks.map { Waiting.OfAsk(it) } }
@@ -247,7 +249,10 @@ private fun WaitingCard(item: Waiting, title: String, onOpen: () -> Unit, card: 
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Label(title, style = Type.Label, color = palette.mute, modifier = Modifier.weight(1f).testTag("needs-title:${item.key}"))
+            // What the session is about changes: its name fades to the new one.
+            Crossfade(title, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "card title") {
+                Label(it, style = Type.Label, color = palette.mute, modifier = Modifier.testTag("needs-title:${item.key}"))
+            }
             Tag(item.sessionMachine, Modifier.testTag("needs-machine:${item.key}"))
         }
         card()

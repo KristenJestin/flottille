@@ -481,10 +481,21 @@ async fn read_or_kept(
         return (Ok(ticket), Some(age));
     }
     let generation = daemon.kept_tickets.generation();
-    let read = read_known(daemon, project, key).await;
-    if let Ok(ticket) = &read {
-        daemon.kept_tickets.put(kept, ticket.clone(), generation);
-    }
+    let read = async {
+        let read = read_known(daemon, project, key).await;
+        if let Ok(ticket) = &read {
+            daemon
+                .kept_tickets
+                .put(kept.clone(), ticket.clone(), generation);
+        }
+        read
+    };
+    // Asked again, it reads now. Else the window, asking from several places at once, asks the
+    // tracker once: a call that comes during a read is given it, a failure included.
+    let read = match again {
+        true => read.await,
+        false => daemon.kept_tickets.once(&kept, read).await,
+    };
     (read, None)
 }
 
@@ -876,7 +887,8 @@ pub(crate) async fn acli(args: &[&str]) -> Result<(bool, String, String), Gh> {
         std::io::ErrorKind::NotFound => Gh::Missing,
         _ => Gh::Failed(error.to_string()),
     })?;
-    match tokio::time::timeout(ACLI_TIME, child.wait_with_output()).await {
+    let waited = tokio::time::timeout(ACLI_TIME, child.wait_with_output());
+    match crate::timings::waiting(crate::timings::Part::Forge, waited).await {
         // Killed from outside: it said nothing, which is not a refusal.
         Ok(Ok(output)) if output.status.signal().is_some() => Err(Gh::Failed(format!(
             "acli {} was killed",

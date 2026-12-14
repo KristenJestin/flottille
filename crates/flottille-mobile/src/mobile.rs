@@ -26,6 +26,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::join::pair;
 use crate::keys::{Sealed, Sealer, endpoint_key, write_private};
+use crate::start::StartChoices;
 use crate::tunnel::Opened;
 use crate::view::{NoticeView, View, ViewState};
 use crate::{MobileError, link};
@@ -213,6 +214,8 @@ pub(crate) enum Note {
         machine: String,
         agents: Value,
         requests: Value,
+        /// None when the runner would not list them: its last list stays.
+        projects: Option<Value>,
     },
     Changed,
 }
@@ -662,6 +665,104 @@ impl Core {
         self.inner.close_tunnel(&tunnel)
     }
 
+    /// What the New session sheet offers for `project` of `machine`, with the window's defaults:
+    /// the agents a session can start on, the mode, and the workspaces (#1768).
+    pub async fn start_choices(
+        &self,
+        machine: String,
+        project: String,
+    ) -> Result<StartChoices, MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let asked = json!({"project": project});
+                let providers = inner.call(&machine, "provider.list", asked.clone()).await?;
+                let workspaces = inner.call(&machine, "workspace.list", asked).await?;
+                // What a new workspace's bases propose: no list leaves the form without them.
+                let repositories = inner
+                    .call(&machine, "project.repositories", json!({"name": project}))
+                    .await
+                    .unwrap_or_default();
+                let listed = inner.state().view.listed_project(&machine, &project);
+                Ok(crate::start::choices(
+                    &providers,
+                    &workspaces,
+                    &repositories,
+                    &listed["default_repositories"],
+                ))
+            })
+            .await
+    }
+
+    /// Makes the workspace `name` of `project` on `machine` as the window's New workspace form
+    /// does (`workspace.create`, its parameters): the project's repositories, `branch` none for
+    /// the machine's own (`<prefix>/<name>`), each repository's base as typed in `bases` (by
+    /// path; the others keep their rule). It is in the view at once, preparing, until its events
+    /// say it is ready.
+    pub async fn create_workspace(
+        &self,
+        machine: String,
+        project: String,
+        name: String,
+        branch: Option<String>,
+        bases: HashMap<String, String>,
+    ) -> Result<String, MobileError> {
+        let params = crate::start::workspace_params(&project, &name, branch.as_deref(), &bases)?;
+        let name = name.trim().to_owned();
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                inner.call(&machine, "workspace.create", params).await?;
+                inner.state().view.workspace_made(&machine, &project, &name);
+                inner.note(Note::Changed);
+                Ok(name)
+            })
+            .await
+    }
+
+    /// Starts a session in `project` of `machine` as the window's composer does: `agent.start`,
+    /// with its parameters, on that machine (`workspace` none for the project's folder, `agent`,
+    /// `model` and `effort` none for the machine's defaults). Its id; the session is under its
+    /// project in the view at once.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start(
+        &self,
+        machine: String,
+        project: String,
+        workspace: Option<String>,
+        agent: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: String,
+        message: String,
+    ) -> Result<String, MobileError> {
+        let params = crate::start::params(
+            &project,
+            workspace.as_deref(),
+            agent.as_deref(),
+            model.as_deref(),
+            effort.as_deref(),
+            &mode,
+            &message,
+        )?;
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let started = inner.call(&machine, "agent.start", params).await?;
+                let agent = started["agent"]["id"].as_str().ok_or_else(|| {
+                    MobileError::new("Flottille did not say which agent it started")
+                })?;
+                let title = crate::start::title(&started, &message);
+                inner
+                    .state()
+                    .view
+                    .started(&machine, agent, &project, &title);
+                inner.note(Note::Changed);
+                Ok(agent.to_owned())
+            })
+            .await
+    }
+
     /// The view state as it is now.
     pub fn view(&self) -> ViewState {
         self.inner.state().view.state()
@@ -983,16 +1084,24 @@ impl Inner {
         }
     }
 
-    /// What the runner lists when it links: its sessions and the requests that wait.
+    /// What the runner lists when it links: its sessions, the requests that wait and its
+    /// projects.
     async fn load(&self, machine: &str, link: &Link) -> Result<(), MobileError> {
         let agents = self.call_on(machine, link, "agent.list", json!({})).await?;
         let requests = self
             .call_on(machine, link, "approval.list", json!({}))
             .await?;
+        // The sheet's list only: a machine that will not list its projects still shows its
+        // sessions, and the projects it listed last.
+        let projects = self
+            .call_on(machine, link, "project.list", json!({}))
+            .await
+            .ok();
         self.note(Note::Loaded {
             machine: machine.to_owned(),
             agents,
             requests,
+            projects,
         });
         Ok(())
     }
@@ -1503,7 +1612,13 @@ async fn pump(
                         machine,
                         agents,
                         requests,
-                    } => state.view.load(&machine, &agents, &requests),
+                        projects,
+                    } => {
+                        state.view.load(&machine, &agents, &requests);
+                        if let Some(projects) = &projects {
+                            state.view.projects(&machine, projects);
+                        }
+                    }
                     Note::Changed => {}
                 }
             }

@@ -204,7 +204,7 @@ The daemon writes:
   subcommand of the client's program, or `remote` for another machine's); `hop` (below);
   `lock_wait_ms` and `lock_held_ms` (the store's lock); `store_ms` and `store_accesses` (each read
   or write of the store, which may run several queries); `machine_ms` (waiting on another
-  machine); `forge_ms` (`gh`, `bkt`); `bytes` (the answer's); `total_ms`; `failed`. What a request
+  machine); `forge_ms` (`gh`, `bkt`, `acli`); `bytes` (the answer's); `total_ms`; `failed`. What a request
   does in a task it spawned, or on a thread of its own, is not added to its parts: it counts as
   "at work in the daemon".
 - `event`, per event sent to a client: `name`, `bytes`.

@@ -330,6 +330,20 @@ fn table_of(step: &SetupStep) -> toml_edit::Table {
         }
         StepKind::Task(name) => {
             table.insert("task", toml_edit::value(name));
+            // `params = { from = "app" }`, as the user writes it. A checked step's values are a
+            // parameter's: a string or a boolean.
+            if !step.params.is_empty() {
+                let mut params = toml_edit::InlineTable::new();
+                for (key, value) in &step.params {
+                    let value: toml_edit::Value = match value {
+                        serde_json::Value::Bool(set) => (*set).into(),
+                        serde_json::Value::String(text) => text.as_str().into(),
+                        other => other.to_string().into(),
+                    };
+                    params.insert(key, value);
+                }
+                table.insert("params", toml_edit::value(params));
+            }
         }
     }
     if let Some(repository) = &step.repository {

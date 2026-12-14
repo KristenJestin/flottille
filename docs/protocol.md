@@ -2031,7 +2031,8 @@ fetched (…): started from origin/develop as last fetched`, `…: started from 
 `fetched_at` (milliseconds since the Unix epoch) is when its tracking ref was last updated, `null`
 when unknown. A step's `kind` is `worktree`, `copy` (`globs`), `link` (`path`), `root_entries`
 (`except`: the top-level names of the project's repositories) or `run` (`line`, `time_limit` in
-seconds, and `task` when it is one of the project's tasks); its `state` is `pending`, `running`, `done`, `skipped` or
+seconds, and `task` when it is one of the project's tasks, with `args` when the step gave values to
+its parameters: the whole arguments they put after the line); its `state` is `pending`, `running`, `done`, `skipped` or
 `failed`, and `failure` is there only on a failed step. `repository` is `null` for a step done in
 the workspace folder. A step that ended says how long it took: `duration_ms`, from a monotonic
 clock, beside `started_at` and `ended_at` (the wall clock's); a step that never ended, or ended
@@ -2313,7 +2314,7 @@ matter's or the first line of its text).
 
 A project's tasks (`docs/projects.md`, "Tasks"), as its Settings edit them. A task in a result is
 `{"name", "line", "repository", "serve", "check", "read_only", "ask_before_running", "ready",
-"down", "url", "needs"}`, `repository` `null` for the place's top, `needs` the services it needs (none: `[]`), `ready` `null` or `{"line"}`, `{"url"}` or
+"down", "url", "needs", "params"}`, `repository` `null` for the place's top, `needs` the services it needs (none: `[]`), `params` its parameters as the file declares them (none: `[]`, `docs/projects.md`, "Parameters"), `ready` `null` or `{"line"}`, `{"url"}` or
 `{"command"}`, `down` `null` or `{"line"}` (kept by an edit that does not give it, dropped with `ready`), `url` `null`, an address or `{"command"}` (`docs/projects.md`, "Tasks"). Each write is checked as the file is, and written under
 `[tasks.<name>]` where it stands, what is around it kept, a flag that is off left out.
 `not-found` for a project or a task that does not exist, `refused` for a task the file would
@@ -2330,13 +2331,14 @@ refuse, `invalid-config` when the project's file cannot be used.
 #### `task.add`
 
 `{"project", "name", "line", "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?}`: the task. `refused` when the project has one of that
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?}`: the task. `refused` when the project has one of that
 name, or `needs` names a service `services.toml` does not hold.
 
 #### `task.edit`
 
 `{"project", "name", "line"?, "repository"?, "serve"?, "check"?, "read_only"?,
-"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?}`: what is given replaces what the task had
+"ask_before_running"?, "ready"?, "down"?, "url"?, "needs"?, "params"?}`: what is given replaces what the task had
+(`params` the whole list, `[]` removing them)
 (`repository: null` puts it back at the top; `ready`, `down` or `url` `null` or `""` removes it, and removing `ready` removes `down`). Answers
 the task.
 
@@ -2354,7 +2356,11 @@ project or a task that does not exist.
 
 #### `task.run`
 
-`{"project", "name", "workspace"?}`: `{"project", "name", "run"}`, at once. The user runs the task
+`{"project", "name", "workspace"?, "params"?}`: `{"project", "name", "run"}`, at once. `params`
+gives the values of the task's parameters by name (`docs/projects.md`, "Parameters"): a value
+outside its bounds, an unknown or a missing required one, or any on a task with none, is
+`refused` naming the parameter and its bounds, before anything starts; `run.restart` gives the
+same values again. The user runs the task
 in the project folder with the project's variables, or with `workspace` in that workspace with its
 own (a session's rail runs it in the session's workspace), as a run of no agent: no gate, no
 delivery (`docs/tools.md`, "Tasks and runs"). A task that keeps running (`serve`) and already runs

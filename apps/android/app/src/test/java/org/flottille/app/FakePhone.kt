@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.flottille.core.Conversation
 import org.flottille.core.HubCard
+import org.flottille.core.NewSession
 import org.flottille.core.OpenedTunnel
 import org.flottille.core.Tunnel
 import org.flottille.core.TunnelEnd
@@ -11,7 +12,11 @@ import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.Picture
 import org.flottille.core.PhoneView
+import org.flottille.core.Project
 import org.flottille.core.Reply
+import org.flottille.core.SessionRow
+import org.flottille.core.StartAgent
+import org.flottille.core.StartChoices
 
 /**
  * The core the screens see, played: what the tests give it is what the screens draw, and what the
@@ -68,6 +73,29 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** For each of [opened]: whether it was for the user's browser. */
     val openedForBrowser = mutableListOf<Boolean>()
     val closedTunnels = mutableListOf<String>()
+
+    /** What a new session in a project offers, by `machine:project`; [startChoicesDefault] otherwise. */
+    val choices = mutableMapOf<String, StartChoices>()
+    var startChoicesDefault = StartChoices(listOf(StartAgent("claude", "Claude")), agent = "claude", mode = "auto")
+
+    /** The projects whose choices were asked, as `machine:project`. */
+    val choicesAsked = mutableListOf<String>()
+
+    /** A workspace asked for: where, its name, its branch and its bases. */
+    data class Made(val machine: String, val project: String, val name: String, val branch: String?, val bases: Map<String, String>)
+
+    val made = mutableListOf<Made>()
+
+    /** The answers for [startChoices] that wait until [answerChoices] lets them go, by `machine:project`. */
+    val held = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
+
+    /** Lets the held answer of `machine:project` go. */
+    fun answerChoices(key: String) {
+        held.getValue(key).complete(Unit)
+    }
+
+    /** The sessions started, in order; each is `new<n>`, under its project at once, as the core puts it. */
+    val started = mutableListOf<NewSession>()
 
     /** How many holds of the connection are on (`keepConnected`). */
     var holds = 0
@@ -129,6 +157,49 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     override suspend fun setMode(machine: String, agent: String, mode: String) {
         refuse("setMode")
         modes += Triple(machine, agent, mode)
+    }
+
+    override suspend fun startChoices(machine: String, project: String): StartChoices {
+        choicesAsked += "$machine:$project"
+        held["$machine:$project"]?.await()
+        refuse("startChoices")
+        return choices["$machine:$project"] ?: startChoicesDefault
+    }
+
+    override suspend fun start(session: NewSession): String {
+        refuse("start")
+        started += session
+        val agent = "new${started.size}"
+        val row = SessionRow(
+            session.machine, agent, session.message.lines().first(), "starting", 0,
+            created = Long.MAX_VALUE - started.size,
+        )
+        val projects = state.value.projects
+        state.value = state.value.copy(
+            projects = if (projects.any { it.name == session.project }) {
+                projects.map { if (it.name == session.project) it.copy(sessions = listOf(row) + it.sessions) else it }
+            } else {
+                (projects + Project(session.project, listOf(row))).sortedBy { it.name }
+            },
+        )
+        return agent
+    }
+
+    override suspend fun createWorkspace(machine: String, project: String, name: String, branch: String?, bases: Map<String, String>): String {
+        refuse("createWorkspace")
+        made += Made(machine, project, name.trim(), branch, bases)
+        state.value = state.value.copy(
+            workspaces = state.value.workspaces + org.flottille.core.WorkspaceState(machine, project, name.trim(), "preparing"),
+        )
+        return name.trim()
+    }
+
+    /** The machine says the workspace is ready. */
+    fun workspaceReady(machine: String, project: String, name: String) {
+        state.value = state.value.copy(
+            workspaces = state.value.workspaces.filterNot { it.machine == machine && it.project == project && it.name == name } +
+                org.flottille.core.WorkspaceState(machine, project, name, "ready"),
+        )
     }
 
     override suspend fun stop(machine: String, agent: String) {
