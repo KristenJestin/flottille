@@ -760,3 +760,32 @@ fn a_reason_links_to_an_example_session(cx: &mut TestAppContext) {
         Some(Selection::Session("s2".to_owned()))
     );
 }
+
+#[gpui_kit::test]
+fn a_week_that_leaves_the_period_comes_back_folded(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    // Three weeks ago: in the last 30 days, not in the last 7.
+    let (week, at) = week_ago(3);
+    refused_with(&user, "s1", "run", "k0", SHELL, at);
+    let (shell, cx) = on_usage(&user, cx);
+    let fold = format!("usage-calls-{week}-reasons");
+    cx.update(|window, cx| window.click(fold.clone(), cx));
+    settle(cx);
+    assert!(present(cx, &format!("{fold}-body")), "its reasons are open");
+
+    cx.update(|window, cx| window.click("usage-period-7", cx));
+    until(&shell, cx, "the week leaves", |cx| !present(cx, &fold));
+    cx.update(|window, cx| window.click("usage-period-30", cx));
+    until(&shell, cx, "the week comes back", |cx| present(cx, &fold));
+    settle(cx);
+
+    assert!(
+        !present(cx, &format!("{fold}-body")),
+        "the week came back with its reasons open"
+    );
+    assert_eq!(
+        label(cx, &format!("{fold}-summary")).as_deref(),
+        Some("1 reason")
+    );
+}

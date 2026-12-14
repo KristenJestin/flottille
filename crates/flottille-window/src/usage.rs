@@ -599,6 +599,12 @@ impl UsageSection {
             .rows()
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
             .collect();
+        // A week gone from the period, once it has folded away, leaves nothing behind: back in a
+        // later period, it comes folded, its reasons unfolding anew.
+        self.open_weeks
+            .retain(|week| drawn.iter().any(|(drawn, ..)| drawn == week));
+        self.reasons
+            .retain(|week, _| drawn.iter().any(|(drawn, ..)| drawn == week));
         let mut list = ListCard::new("usage-calls-list");
         for (week, placement, counts) in drawn {
             let id = format!("usage-calls-{week}");
