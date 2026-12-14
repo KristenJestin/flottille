@@ -16,7 +16,7 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TeardownBox {
     pub label: String,
-    /// What it runs.
+    /// What it runs, with the values its task's parameters give.
     pub line: String,
     /// Its box when the confirmation opens.
     pub checked: bool,
@@ -29,7 +29,7 @@ impl TeardownBox {
             .iter()
             .map(|step| TeardownBox {
                 label: step.label.clone(),
-                line: step.line.clone(),
+                line: flottille_core::params::shown(&step.line, &step.args),
                 checked: step.checked,
             })
             .collect()
@@ -172,5 +172,18 @@ mod tests {
             Some("“Port” failed: no such port")
         );
         assert_eq!(failed_said(&json!({"teardown": []})), None);
+    }
+
+    #[test]
+    fn a_workspace_s_step_is_shown_with_its_values() {
+        let step: flottille_core::workspace::Teardown = serde_json::from_value(json!({
+            "label": "Drop", "checked": true, "places": [null], "line": "tools/db drop",
+            "args": ["--db", "app login"], "time_limit": 60, "on_failure": "warn",
+        }))
+        .unwrap();
+        assert_eq!(
+            TeardownBox::of(&[step])[0].line,
+            "tools/db drop --db 'app login'"
+        );
     }
 }
