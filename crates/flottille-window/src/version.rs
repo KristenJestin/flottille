@@ -66,7 +66,8 @@ pub struct Shown {
     /// Why the last check failed.
     pub failed: Option<String>,
     pub checking: bool,
-    /// The build downloaded, waiting for the next start.
+    /// The build a restart applies: downloaded, or installed over the daemon's binary while it
+    /// ran (`installed`).
     pub staged: Option<String>,
     /// The bytes downloaded, and of how many when known.
     pub downloading: Option<(u64, Option<u64>)>,
@@ -95,7 +96,7 @@ impl Shown {
             ahead_of: text("ahead_of"),
             failed: text("failed"),
             checking: value["checking"] == true,
-            staged: text("staged"),
+            staged: text("staged").or_else(|| text("installed")),
             downloading: value["downloading"]
                 .as_object()
                 .map(|at| (at["done"].as_u64().unwrap_or(0), at["total"].as_u64())),

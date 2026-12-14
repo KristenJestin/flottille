@@ -973,14 +973,16 @@ in Flottille's configuration folder is `"automatically"` (the default, Check onl
 asked; with `"install"` it downloads each new build as soon as it sees it and restarts once idle.
 
 - `update.show` answers `{"version", "full", "build_channel", "commit", "channel", "branch",
-  "check", "latest", "failed", "checking", "staged", "downloading", "download_failed", "restart",
+  "check", "latest", "failed", "checking", "staged", "installed", "downloading", "download_failed", "restart",
   "holds", "refused", "stops"}`: this build's version alone, its `--version` whole, the channel it was built on and
   its commit; the channel checked (and an alpha's branch); `"automatically"`, `"install"` or
   `"never"` (an `updates.toml` that cannot be read is `"never"`, and `failed` says why); the
   channel's latest build when it is newer than this one; why the last check failed; whether a
-  check runs; the version staged beside the binary; the download's `{"done", "total"}` in bytes
+  check runs; the version staged beside the binary; the version of a newer build installed at the
+  daemon's path while it ran from the file it replaced (null otherwise), which a restart applies
+  as it does a staged one; the download's `{"done", "total"}` in bytes
   (`total` null when the server does not say it); why the last download failed; `"idle"` while a
-  restart waits for Flottille to be idle (asked once, or by `"install"`); what this daemon's start refused of a staged build; and the
+  restart waits for Flottille to be idle (asked once, or by `"install"`); what this daemon's start refused of a staged build, or why the restart before it could not start the daemon again; and the
   sessions a restart stops, `[{"id", "title", "project"}]` (each root whose agent or one of its
   sub-agents has a process, whatever its state), oldest first. The download's progress is told at
   most once a second.
@@ -1002,7 +1004,7 @@ asked; with `"install"` it downloads each new build as soon as it sees it and re
   included: a stop marks it interrupted; a service of the machine stops with the daemon and does
   not count), no review starting or running, no setup step or workspace being made, no download,
   no hold; a session that only waits for its user does not hold it back. `nothing-staged` when no
-  build is staged. A restart Install when idle asked is cancelled by `update.set` of another
+  build is staged and none newer is installed at the daemon's path. A restart Install when idle asked is cancelled by `update.set` of another
   `check`; one the user asked stays.
 - `update.hold` holds the update back for as long as the connection it is asked on stays open, or
   until `update.release` on it: a window takes one, on a connection of its own, while any of its
