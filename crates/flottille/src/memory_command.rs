@@ -40,6 +40,9 @@ pub enum MemoryAction {
         ticket: Option<String>,
         #[arg(long)]
         pull: Option<String>,
+        /// Only those about this path or folder
+        #[arg(long)]
+        file: Option<String>,
         /// Only those of this session (an agent's id)
         #[arg(long)]
         session: Option<String>,
@@ -177,6 +180,7 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             until,
             ticket,
             pull,
+            file,
             session,
             all,
             limit,
@@ -192,6 +196,7 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                 ("until", until),
                 ("ticket", ticket),
                 ("pull", pull),
+                ("file", file),
                 ("session", session),
                 ("cursor", cursor),
             ];

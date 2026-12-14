@@ -376,18 +376,39 @@ impl Store {
         Ok(())
     }
 
-    /// Every event of `names` from the instant `since` on, oldest first: what the memory's first
-    /// start fills in.
-    pub fn events_named_since(&self, names: &[&str], since: u64) -> Result<Vec<Event>> {
+    /// The first event of `names` from the instant `since` on: where the memory's first start
+    /// fills in from.
+    pub fn first_event_since(&self, names: &[&str], since: u64) -> Result<Option<u64>> {
         let marks = vec!["?"; names.len()].join(", ");
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT seq, at, name, data FROM events INDEXED BY events_by_name_at \
-             WHERE name IN ({marks}) AND at >= ? ORDER BY seq"
-        ))?;
         let values = names
             .iter()
             .map(|name| Sql::Text((*name).to_owned()))
             .chain(std::iter::once(Sql::Integer(since as i64)));
+        Ok(self.connection.query_row(
+            &format!(
+                "SELECT min(seq) FROM events INDEXED BY events_by_name_at \
+                 WHERE name IN ({marks}) AND at >= ?"
+            ),
+            params_from_iter(values),
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The first `limit` events of `names` numbered after `after`, oldest first.
+    pub fn events_named_page(
+        &self,
+        names: &[&str],
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>> {
+        let marks = vec!["?"; names.len()].join(", ");
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT seq, at, name, data FROM events INDEXED BY events_by_name \
+             WHERE seq > ? AND name IN ({marks}) ORDER BY seq LIMIT ?"
+        ))?;
+        let values = std::iter::once(Sql::Integer(after as i64))
+            .chain(names.iter().map(|name| Sql::Text((*name).to_owned())))
+            .chain(std::iter::once(Sql::Integer(limit as i64)));
         let rows = statement.query_map(params_from_iter(values), event_row)?;
         rows.map(|row| row?).collect()
     }
@@ -557,5 +578,32 @@ mod tests {
             .unwrap();
         assert!(search(&store, "uploads").is_empty());
         assert_eq!(search(&store, "downloads"), ["Retry the downloads"]);
+    }
+
+    #[test]
+    fn the_events_are_read_a_bounded_page_at_a_time() {
+        let (_dir, store) = store();
+        for n in 0..5 {
+            store
+                .append_event("agent.created", json!({"agent": format!("a-{n}")}))
+                .unwrap();
+            store.append_event("agent.message", json!({})).unwrap();
+        }
+        let first = store.events_named_page(&["agent.created"], 0, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        let next = store
+            .events_named_page(&["agent.created"], first[1].seq, 2)
+            .unwrap();
+        assert_eq!(next[0].data["agent"], "a-2");
+        assert_eq!(
+            store.first_event_since(&["agent.created"], 0).unwrap(),
+            Some(first[0].seq)
+        );
+        assert_eq!(
+            store
+                .first_event_since(&["agent.created"], u64::MAX >> 2)
+                .unwrap(),
+            None
+        );
     }
 }

@@ -15,6 +15,8 @@ const DAY: u64 = 24 * 3_600_000;
 const OLD: &str = "2020-01-01T00:00:00Z";
 /// A time ahead of any cursor: what changed since the last round.
 const NEW: &str = "2999-01-01T00:00:00Z";
+/// A token shaped as GitHub's: what the masking knows for a secret wherever it stands.
+const SECRET: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 fn script() -> Value {
     json!({"turns": [
@@ -30,6 +32,25 @@ fn script() -> Value {
         {"when": "ASK-FILE", "do": [
             {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
             {"say": "waiting for the user's answer"}]},
+        {"when": "REPORT-SECRET", "do": [
+            {"mcp": {"tool": "report", "arguments": {"text":
+                "Done; the token was ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789, rotate it."}}}]},
+        {"when": "ASK-SECRET-FILE", "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {
+                "path": ".env.ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}}},
+            {"say": "waiting for the user's answer"}]},
+        {"when": "SET-ABOUT", "do": [
+            {"mcp": {"tool": "project", "arguments": {"action": "set_about",
+                "notes": "Answer in French."}}},
+            {"say": "asked"}]},
+        {"when": "LAUNCH-LED", "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "led", "title": "Login page",
+                "brief": "GREET"}}},
+            {"say": "launched"}]},
+        {"when": "LAUNCH-HANDED", "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "handed", "title": "Docs pass",
+                "brief": "GREET"}}},
+            {"say": "launched"}]},
         {"when": "DIE", "do": [{"die": 4}]},
         {"when": "your last turn was cut", "do": [{"die": 4}]},
         {"when": "GREET", "do": [{"say": "hello from the fake"}]}
@@ -100,18 +121,18 @@ fn of_type(user: &User, kind: &str) -> Vec<Value> {
 
 /// The one entry of `kind` once `check` holds of it.
 fn entry_once(user: &User, kind: &str, check: impl Fn(&Value) -> bool) -> Value {
-    let mut found = Value::Null;
-    eventually(&format!("an entry {kind}"), || {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
         let listed = of_type(user, kind);
-        match listed.iter().find(|entry| check(entry)) {
-            Some(entry) => {
-                found = entry.clone();
-                true
-            }
-            None => false,
+        if let Some(entry) = listed.iter().find(|entry| check(entry)) {
+            return entry.clone();
         }
-    });
-    found
+        assert!(
+            Instant::now() < deadline,
+            "no such entry {kind} among {listed:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn sources_of(entry: &Value) -> Vec<Value> {
@@ -435,6 +456,84 @@ fn a_merged_pull_request_is_recorded_with_its_base_and_branch() {
 }
 
 #[test]
+fn a_pull_request_closed_unmerged_is_recorded() {
+    let user = forge_user();
+    user.gh_script(json!({"pulls": {"acme/app": {}}}));
+    declare_github(&user, Value::Null);
+    refresh(&user);
+    user.gh_script(json!({"pulls": {"acme/app": {
+        "spike/cache": pull(214, "spike/cache", "Try a cache", "OPEN", NEW)}}}));
+    refresh(&user);
+    entry_once(&user, "pull", |_| true);
+
+    user.gh_script(json!({"pulls": {"acme/app": {
+        "spike/cache": pull(214, "spike/cache", "Try a cache", "CLOSED", NEW)}}}));
+    user.call("test.advance", json!({"ms": 1000})).unwrap();
+    refresh(&user);
+
+    let closed = entry_once(&user, "pull", |entry| {
+        entry["title"]
+            .as_str()
+            .is_some_and(|title| title.starts_with("Closed"))
+    });
+    assert_eq!(
+        closed["title"], "Closed #214 \"Try a cache\" unmerged",
+        "{closed}"
+    );
+    assert_eq!(of_type(&user, "pull").len(), 1);
+}
+
+#[test]
+fn a_pull_request_first_seen_merged_is_recorded_as_merged() {
+    let user = forge_user();
+    user.gh_script(json!({"pulls": {"acme/app": {}}}));
+    declare_github(&user, Value::Null);
+    refresh(&user);
+
+    user.gh_script(json!({"pulls": {"acme/app": {
+        "fix/208-retry": pull(212, "fix/208-retry", "Retry failed uploads", "MERGED", NEW)}}}));
+    refresh(&user);
+
+    let merged = entry_once(&user, "pull", |_| true);
+    assert_eq!(
+        merged["title"], "Merged #212 \"Retry failed uploads\" into main",
+        "{merged}"
+    );
+}
+
+#[test]
+fn a_secret_in_a_pull_request_title_is_masked_in_its_entry() {
+    let user = forge_user();
+    user.gh_script(json!({"pulls": {"acme/app": {}}}));
+    declare_github(&user, Value::Null);
+    refresh(&user);
+
+    user.gh_script(json!({"pulls": {"acme/app": {
+        "fix/keys": pull(215, "fix/keys", &format!("Drop the key {SECRET}"), "OPEN", NEW)}}}));
+    refresh(&user);
+
+    let opened = entry_once(&user, "pull", |_| true);
+    no_secret_in(&opened);
+}
+
+#[test]
+fn a_secret_in_a_ticket_title_is_masked_in_its_entry() {
+    let user = forge_user();
+    let title = format!("The key {SECRET} leaked");
+    user.gh_script(json!({"pulls": {"acme/app": {}},
+        "issues": {"acme/app": {"209": issue(209, &title, "OPEN", OLD)}}}));
+    declare_github(&user, json!({"kind": "github", "repository": "."}));
+    refresh(&user);
+
+    user.gh_script(json!({"pulls": {"acme/app": {}},
+        "issues": {"acme/app": {"209": issue(209, &title, "CLOSED", NEW)}}}));
+    refresh(&user);
+
+    let closed = entry_once(&user, "ticket", |_| true);
+    no_secret_in(&closed);
+}
+
+#[test]
 fn a_pull_request_names_the_session_of_its_branch() {
     let user = forge_user();
     user.gh_script(json!({"pulls": {"acme/app": {}}}));
@@ -681,6 +780,23 @@ fn the_command_line_lists_and_shows_the_memory() {
     assert!(text.contains("by flottille"), "{text}");
     assert!(text.contains("Started"), "{text}");
 
+    let by_file = user.run(&[
+        "memory",
+        "list",
+        "--project",
+        "app",
+        "--file",
+        "src/upload",
+        "--json",
+    ]);
+    assert!(by_file.status.success(), "{by_file:?}");
+    let parsed: Value = serde_json::from_slice(&by_file.stdout).unwrap();
+    assert_eq!(
+        parsed["entries"],
+        json!([]),
+        "no entry is about that folder"
+    );
+
     let off = user.run(&["memory", "set", "--project", "app", "--off"]);
     assert!(off.status.success(), "{off:?}");
     assert_eq!(
@@ -729,9 +845,207 @@ fn the_last_30_days_are_filled_in_at_the_first_start() {
         1,
         "nothing older than 30 days: {sessions:?}"
     );
-    // Filled once: a restart fills nothing again.
+    // Filled once: a restart fills nothing again, and writes nothing of what it filled.
+    let written = events_named(&user, "memory.written").len();
     assert!(user.run(&["daemon", "stop"]).status.success());
+    let (filled_upto, before) = memory_rows(&user);
     user.status();
     std::thread::sleep(Duration::from_millis(500));
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let (filled_upto_after, after) = memory_rows(&user);
+    assert_eq!(filled_upto_after, filled_upto, "the fill's end is kept");
+    assert_eq!(after, before, "no entry made nor changed");
+    user.status();
+    assert_eq!(events_named(&user, "memory.written").len(), written);
     assert_eq!(of_type(&user, "session").len(), 1);
+}
+
+/// The end of the first start's fill, and every entry as `(id, updated_at, title)`, read from the
+/// store of a stopped daemon.
+fn memory_rows(user: &User) -> (u64, Vec<(String, u64, String)>) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    let filled_upto = store
+        .query_row("SELECT filled_upto FROM memory_cursor", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let mut statement = store
+        .prepare("SELECT id, updated_at, title FROM memory_entries ORDER BY n")
+        .unwrap();
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    (filled_upto, rows)
+}
+
+/// The whole entry as text: what a secret must never be in.
+fn no_secret_in(entry: &Value) {
+    let text = entry.to_string();
+    assert!(!text.contains(SECRET), "{text}");
+    assert!(text.contains("[masked]"), "{text}");
+}
+
+#[test]
+fn a_secret_in_a_report_is_masked_in_its_entry() {
+    let user = user();
+    project(&user, "app");
+    let id = root(&user, "app", "Rotate the keys");
+    send(&user, &id, "REPORT-SECRET");
+
+    let reported = entry_once(&user, "session", |entry| {
+        entry["title"] == "\"Rotate the keys\" reported"
+    });
+    no_secret_in(&reported);
+}
+
+#[test]
+fn a_secret_in_a_session_s_place_is_masked_in_its_entry() {
+    let user = user();
+    project(&user, "app");
+    user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "keys", "branch": format!("fix/{SECRET}"),
+            "offline": true}),
+    )
+    .unwrap();
+    user.call(
+        "agent.run",
+        json!({"project": "app", "workspace": "keys", "message": "GREET"}),
+    )
+    .unwrap();
+
+    let started = entry_once(&user, "session", |_| true);
+    no_secret_in(&started);
+}
+
+#[test]
+fn a_secret_in_an_answer_is_masked_in_its_entry() {
+    let user = user();
+    project(&user, "app");
+    let id = root(&user, "app", "ASK-USER now");
+    eventually("the question", || question_of(&user, &id).is_some());
+    let asked = question_of(&user, &id).unwrap();
+
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": asked,
+            "answers": [{"text": format!("Keep it, the key is {SECRET}")}]}),
+    )
+    .unwrap();
+
+    let answer = entry_once(&user, "answer", |_| true);
+    no_secret_in(&answer);
+}
+
+#[test]
+fn a_secret_in_a_message_that_answers_is_masked_in_its_entry() {
+    let user = user();
+    project(&user, "app");
+    let id = root(&user, "app", "ASK-USER now");
+    eventually("the question", || question_of(&user, &id).is_some());
+
+    send(&user, &id, &format!("Keep it, the key is {SECRET}"));
+
+    let answer = entry_once(&user, "answer", |_| true);
+    no_secret_in(&answer);
+}
+
+#[test]
+fn a_secret_in_a_request_s_reasons_is_masked_in_its_entry() {
+    let user = user();
+    project(&user, "app");
+    root(&user, "app", "ASK-SECRET-FILE please");
+    let number = pending_request(&user);
+
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+
+    let denied = entry_once(&user, "request", |_| true);
+    no_secret_in(&denied);
+}
+
+/// The number of the first request waiting for the user, once there is one.
+fn pending_request(user: &User) -> u64 {
+    let mut number = 0;
+    eventually("the request", || {
+        let listed = user.call("approval.list", json!({})).unwrap();
+        match listed["requests"].as_array().unwrap().first() {
+            Some(request) => {
+                number = request["number"].as_u64().unwrap();
+                true
+            }
+            None => false,
+        }
+    });
+    number
+}
+
+#[test]
+fn a_request_allowed_against_the_strong_warning_is_recorded() {
+    let user = user();
+    project(&user, "app");
+    root(&user, "app", "SET-ABOUT please");
+    let number = pending_request(&user);
+    let listed = user.call("approval.list", json!({})).unwrap();
+    assert_eq!(listed["requests"][0]["class"], "base", "{listed}");
+
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let allowed = entry_once(&user, "request", |_| true);
+    let title = allowed["title"].as_str().unwrap();
+    assert!(
+        title.starts_with("Allowed against the strong warning: "),
+        "{allowed}"
+    );
+}
+
+#[test]
+fn a_led_session_is_recorded_as_a_root_with_its_launcher_among_its_sources() {
+    let user = user();
+    project(&user, "app");
+    let lead = root(&user, "app", "LAUNCH-LED now");
+    // A led session is judged: with no judge, the user allows it.
+    let number = pending_request(&user);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let led = entry_once(&user, "session", |entry| {
+        entry["title"] == "\"Login page\" started"
+    });
+    let sources = sources_of(&led);
+    assert!(
+        sources
+            .iter()
+            .any(|source| source["kind"] == "session" && source["value"] == lead.as_str()),
+        "{led}"
+    );
+    assert!(
+        sources
+            .iter()
+            .any(|source| source["kind"] == "session" && source["value"] != lead.as_str()),
+        "its own session: {led}"
+    );
+}
+
+#[test]
+fn a_handed_session_is_recorded_as_a_root_with_its_launcher_among_its_sources() {
+    let user = user();
+    project(&user, "app");
+    let launcher = root(&user, "app", "LAUNCH-HANDED now");
+    let number = pending_request(&user);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let handed = entry_once(&user, "session", |entry| {
+        entry["title"] == "\"Docs pass\" started"
+    });
+    assert!(
+        sources_of(&handed)
+            .iter()
+            .any(|source| source["kind"] == "session" && source["value"] == launcher.as_str()),
+        "{handed}"
+    );
 }

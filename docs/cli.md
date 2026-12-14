@@ -1644,7 +1644,7 @@ Forgets the routine and its history; the sessions of its runs stay, as any sessi
 The memory of the work (`docs/memory.md`): what Flottille records of each project's sessions,
 pull requests, tickets, requests and answers, dated, with no agent and no token.
 
-### `flottille memory list [--project <project>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
+### `flottille memory list [--project <project>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
 
 The entries, newest first (best matched first with `--words`), each on a line: its id, its date
 in local time, its type and its title. With `--project`, the project's entries and the global

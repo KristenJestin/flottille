@@ -179,43 +179,60 @@ impl Switches {
     }
 }
 
-/// Records what the events since the last it saw are made of. At its first start, with no
-/// cursor, the last 30 days of the store, each entry marked as filled in. Called when an event
-/// that matters comes: one at a time.
+/// The most events one batch of the recorder reads: a long backlog, or the first start's 30
+/// days, is read and recorded a batch at a time, never whole.
+const BATCH: usize = 500;
+
+/// Records what the events since the last it saw are made of, a batch at a time. At its first
+/// start, with no cursor, it starts 30 days back, each entry of an event up to then marked as
+/// filled in. Called when an event that matters comes.
 pub fn keep(daemon: &Arc<Daemon>) {
+    while keep_batch(daemon) == Some(true) {}
+}
+
+/// Records one batch; whether more are waiting.
+fn keep_batch(daemon: &Arc<Daemon>) -> Option<bool> {
     let _keeping = KEEPING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Ok((cursor, upto)) = daemon.read(|store| Ok((store.memory_cursor()?, store.last_seq()?)))
-    else {
-        return;
-    };
-    let (after, filling) = match cursor {
-        Some((seq, _)) => (seq, false),
-        None => (0, true),
-    };
-    let events = match filling {
-        true => {
+    let (cursor, upto) = daemon
+        .read(|store| Ok((store.memory_cursor()?, store.last_seq()?)))
+        .ok()?;
+    let (after, filled_upto) = match cursor {
+        Some(cursor) => cursor,
+        None => {
             let since = now_ms().saturating_sub(FILLED_DAYS * DAY);
-            daemon.read(|store| store.events_named_since(EVENTS, since))
+            let first = daemon
+                .read(|store| store.first_event_since(EVENTS, since))
+                .ok()?;
+            let after = first.map_or(upto, |seq| seq.saturating_sub(1));
+            daemon
+                .read(|store| store.set_memory_cursor(after, upto))
+                .ok()?;
+            (after, upto)
         }
-        false => daemon.read(|store| store.events_named(EVENTS, after)),
     };
-    let Ok(events) = events else {
-        return;
+    let batch = daemon
+        .read(|store| store.events_named_page(EVENTS, after, BATCH))
+        .ok()?;
+    let more = batch.len() == BATCH && batch.last().is_some_and(|last| last.seq < upto);
+    // The switches as they were at the cursor: the first change after it says what they were.
+    let changes = daemon
+        .read(|store| store.events_named(&[SETTINGS_CHANGED], after))
+        .ok()?;
+    let mut switches = Switches::at_start(daemon, &changes);
+    let mut done = match more {
+        true => batch.last().map_or(upto, |last| last.seq),
+        false => upto,
     };
-    let events: Vec<Event> = events.into_iter().filter(|e| e.seq <= upto).collect();
-    let mut switches = Switches::at_start(daemon, &events);
     // An entry the store failed to write stops the recorder at its event: the next keep tries
     // again.
-    let mut done = upto;
-    for event in &events {
+    'events: for event in batch.iter().filter(|event| event.seq <= upto) {
         if event.name == SETTINGS_CHANGED {
             switches.follow(event);
             continue;
         }
-        let recorded = daemon.read(|store| Ok(recorded_of(daemon, store, event)));
-        let Ok(recorded) = recorded else {
+        let Ok(recorded) = daemon.read(|store| Ok(recorded_of(store, event))) else {
             done = event.seq - 1;
             break;
         };
@@ -223,29 +240,29 @@ pub fn keep(daemon: &Arc<Daemon>) {
             if !switches.on_in(daemon, &recorded.project) {
                 continue;
             }
-            recorded.filled = filling;
-            if let Err(error) = daemon
-                .write(|store| Ok(((), store.record_memory(&recorded)?.map(|(_, event)| event))))
-            {
+            recorded.filled = event.seq <= filled_upto;
+            let written = daemon
+                .write(|store| Ok(((), store.record_memory(&recorded)?.map(|(_, event)| event))));
+            if let Err(error) = written {
                 eprintln!(
                     "flottille daemon: the memory of event {}: {error}",
                     event.seq
                 );
                 done = event.seq - 1;
-                break;
+                break 'events;
             }
         }
-        if done < upto {
-            break;
-        }
     }
-    let _ = daemon.read(|store| store.set_memory_cursor(done.max(after), upto));
+    daemon
+        .read(|store| store.set_memory_cursor(done.max(after), filled_upto))
+        .ok()?;
+    Some(more && done > after)
 }
 
 /// What `event` makes of the memory: nothing for most, one entry, or several (one ask answered
 /// by a message answers each question waiting).
-fn recorded_of(daemon: &Daemon, store: &Store, event: &Event) -> Vec<Recorded> {
-    let recorded = match event.name.as_str() {
+fn recorded_of(store: &Store, event: &Event) -> Vec<Recorded> {
+    match event.name.as_str() {
         "agent.created" | "agent.titled" | "agent.reported" | "agent.ended" | "agent.failed" => {
             session(store, event).into_iter().collect()
         }
@@ -255,9 +272,7 @@ fn recorded_of(daemon: &Daemon, store: &Store, event: &Event) -> Vec<Recorded> {
         "approval.decided" => request(store, event).into_iter().collect(),
         "agent.answered" => answers(store, event),
         _ => Vec::new(),
-    };
-    let _ = daemon;
-    recorded
+    }
 }
 
 /// Masked of the daemon's secrets and every token shaped like one: every text is, before it is
@@ -344,7 +359,7 @@ fn session(store: &Store, event: &Event) -> Option<Recorded> {
             set(
                 &mut lines,
                 "Started: ",
-                format!("{} {place}", day(event.at)),
+                masked(&format!("{} {place}", day(event.at))),
             );
         }
         "agent.reported" => {
@@ -435,8 +450,12 @@ fn item(store: &Store, event: &Event) -> Option<Recorded> {
     let reopened = event.name == "item.changed"
         && data["changes"]["state"]["from"] == "closed"
         && data["changes"]["state"]["to"] == "open";
+    // An item first seen already merged or closed is recorded as it is now.
     let what = match (kind, event.name.as_str()) {
+        ("pull", "item.opened") if data["state"] == "merged" => "Merged",
+        ("pull", "item.opened") if data["state"] == "closed" => "Closed",
         ("pull", "item.opened") => "Opened",
+        ("ticket", "item.opened") if data["state"] == "closed" => "Closed",
         ("pull", "item.merged") => "Merged",
         ("pull", "item.closed") => "Closed",
         ("ticket", "item.closed") => "Closed",
