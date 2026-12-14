@@ -2476,12 +2476,14 @@ impl Shell {
         // Shown, the composer is on Auto: a mode chosen for one session never reaches the next.
         forms.0.update(cx, |composer, cx| composer.reset_mode(cx));
         if let Some(project) = self.pages().projects.iter().find(|p| &p.name == name) {
-            let (repositories, default_set) = (
+            let (repositories, default_set, setup) = (
                 project.repositories.clone(),
                 project.default_repositories.clone(),
+                project.setup.clone(),
             );
             forms.1.update(cx, |form, cx| {
-                form.set_repositories(repositories, default_set, cx)
+                form.set_repositories(repositories, default_set, cx);
+                form.set_setup(&setup, cx);
             });
         }
         Some(forms)

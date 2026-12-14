@@ -932,7 +932,7 @@ const PREVIEW_AFTER: std::time::Duration = std::time::Duration::from_millis(300)
 
 /// The new-workspace modal, which the header's New workspace and the composer's place open:
 /// its name, its ticket (read as it is typed), the repositories it takes and their bases, its
-/// branch, and a button that creates it, as `flottille workspace create` does (the command line
+/// branch, a box per setup step, and a button that creates it, as `flottille workspace create` does (the command line
 /// keeps `--offline`; the window always fetches).
 pub struct NewWorkspace {
     shell: crate::commands::ShellOf,
@@ -951,6 +951,10 @@ pub struct NewWorkspace {
     default_set: Option<Vec<String>>,
     /// The repositories chosen; the project's default set until one is changed.
     chosen: Vec<String>,
+    /// The project's setup steps, each a box at its default, and the boxes as they are: only
+    /// the steps left checked run (`docs/projects.md`, "The setup").
+    steps: Vec<crate::teardown::TeardownBox>,
+    steps_checked: Vec<bool>,
     /// Each repository's base rule, once the daemon said: what its base field proposes.
     rules: HashMap<String, Vec<String>>,
     /// The base branch typed for each repository, made when its row is first drawn: the rule
@@ -1027,6 +1031,8 @@ impl NewWorkspace {
             repositories: Vec::new(),
             default_set: None,
             chosen: Vec::new(),
+            steps: Vec::new(),
+            steps_checked: Vec::new(),
             rules: HashMap::new(),
             bases: HashMap::new(),
             branch,
@@ -1122,6 +1128,39 @@ impl NewWorkspace {
         self.repositories = repositories;
         self.default_set = default_set;
         cx.notify();
+    }
+
+    /// The project's setup, as the daemon last listed it: each step's box at its default.
+    pub fn set_setup(
+        &mut self,
+        setup: &[flottille_core::project::SetupStep],
+        cx: &mut Context<Self>,
+    ) {
+        let steps = crate::teardown::TeardownBox::of_setup(setup);
+        if self.steps == steps {
+            return;
+        }
+        self.steps_checked = steps.iter().map(|step| step.checked).collect();
+        self.steps = steps;
+        cx.notify();
+    }
+
+    /// The setup steps the dialog offers.
+    pub fn steps(&self) -> &[crate::teardown::TeardownBox] {
+        &self.steps
+    }
+
+    /// Whether each setup step's box is checked.
+    pub fn steps_checked(&self) -> &[bool] {
+        &self.steps_checked
+    }
+
+    /// A setup step's box clicked.
+    pub fn toggle_step(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(checked) = self.steps_checked.get_mut(index) {
+            *checked = !*checked;
+            cx.notify();
+        }
     }
 
     /// Takes the repository, or leaves it out; at least one is taken.
@@ -1250,6 +1289,9 @@ impl NewWorkspace {
                 .then(|| self.chosen.clone()),
             branch: (!branch.is_empty()).then_some(branch),
             bases,
+            // The steps left checked, named: the defaults when the project has none.
+            steps: (!self.steps.is_empty())
+                .then(|| crate::teardown::chosen(&self.steps, &self.steps_checked)),
         };
         self.shell.perform(command, cx);
         cx.notify();
@@ -1290,6 +1332,7 @@ impl NewWorkspace {
                     .default_set
                     .clone()
                     .unwrap_or_else(|| self.repositories.clone());
+                self.steps_checked = self.steps.iter().map(|step| step.checked).collect();
             }
             Some(why) => self.error = Some(SharedString::from(why.to_owned())),
         }
@@ -1470,6 +1513,26 @@ impl Render for NewWorkspace {
                 .optional()
                 .hint("To resume a branch, name it."),
             )
+            // One box per setup step at its default, unfolding with the dialog.
+            .when(!self.steps.is_empty(), |modal| {
+                let form = cx.entity().downgrade();
+                modal.child(
+                    div()
+                        .id("new-workspace-steps")
+                        .child(crate::teardown::boxes_of(
+                            crate::teardown::Part::Setup,
+                            "new-workspace",
+                            &self.steps,
+                            &self.steps_checked,
+                            0,
+                            move |index, _, cx| {
+                                form.update(cx, |form, cx| form.toggle_step(index, cx)).ok();
+                            },
+                            cx,
+                        ))
+                        .test_support(),
+                )
+            })
             .action(
                 Button::primary(
                     "create-workspace",

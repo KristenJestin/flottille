@@ -2,6 +2,10 @@
 //! box per step, with its label and its line, set to its default; only the steps left checked
 //! run. The user's dialog of a removal and the card of an agent's request draw them the same way,
 //! each box unfolding and fading in with the dialog, its mark drawn in as it changes.
+//!
+//! A project's setup in a creation is chosen the same way (`docs/projects.md`, "The setup"): the
+//! new-workspace dialog and the card of an agent's creation draw its steps with the same boxes,
+//! [`Part::Setup`] saying which.
 
 use std::rc::Rc;
 
@@ -12,7 +16,33 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
-/// One step of a workspace's teardown, as its confirmation shows it.
+/// The steps a box chooses: a creation's setup, or a removal's teardown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Setup,
+    Teardown,
+}
+
+impl Part {
+    /// The word of its element ids.
+    fn word(self) -> &'static str {
+        match self {
+            Part::Setup => "setup",
+            Part::Teardown => "teardown",
+        }
+    }
+
+    /// The line above its boxes.
+    fn heading(self) -> &'static str {
+        match self {
+            Part::Setup => "Setup: the steps left checked run once the worktrees are made",
+            Part::Teardown => "Teardown: the steps left checked run before anything is removed",
+        }
+    }
+}
+
+/// One step of a workspace's teardown, as its confirmation shows it, or of a project's setup, as
+/// a creation shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TeardownBox {
     pub label: String,
@@ -35,25 +65,55 @@ impl TeardownBox {
             .collect()
     }
 
+    /// The steps of a project's setup, as a creation offers them: each by the name a creation
+    /// names it by, with what it does.
+    pub fn of_setup(steps: &[flottille_core::project::SetupStep]) -> Vec<TeardownBox> {
+        steps
+            .iter()
+            .map(|step| TeardownBox {
+                label: step.name(),
+                line: crate::setup::said(step),
+                checked: step.checked,
+            })
+            .collect()
+    }
+
     /// A line of an agent's removal card naming a step (`Teardown step, checked: “<label>”:
     /// <line>`), or none for any other line.
     pub fn of_said(said: &str) -> Option<TeardownBox> {
-        let (checked, rest) = match said.strip_prefix(CHECKED) {
-            Some(rest) => (true, rest),
-            None => (false, said.strip_prefix(UNCHECKED)?),
+        Self::of_card(said).and_then(|(part, step)| (part == Part::Teardown).then_some(step))
+    }
+
+    /// A line of an agent's card naming a step of either part (`Setup step, checked: “<label>”:
+    /// <what it does>` on a creation's), with its part; none for any other line.
+    pub fn of_card(said: &str) -> Option<(Part, TeardownBox)> {
+        let (part, checked, rest) = if let Some(rest) = said.strip_prefix(CHECKED) {
+            (Part::Teardown, true, rest)
+        } else if let Some(rest) = said.strip_prefix(UNCHECKED) {
+            (Part::Teardown, false, rest)
+        } else if let Some(rest) = said.strip_prefix(SETUP_CHECKED) {
+            (Part::Setup, true, rest)
+        } else {
+            (Part::Setup, false, said.strip_prefix(SETUP_UNCHECKED)?)
         };
         let (label, line) = rest.strip_prefix('“')?.split_once("”: ")?;
-        Some(TeardownBox {
-            label: label.to_owned(),
-            line: line.to_owned(),
-            checked,
-        })
+        Some((
+            part,
+            TeardownBox {
+                label: label.to_owned(),
+                line: line.to_owned(),
+                checked,
+            },
+        ))
     }
 }
 
 /// The daemon's words for a step of an agent's removal card (`actions::TEARDOWN_CHECKED`).
 const CHECKED: &str = "Teardown step, checked: ";
 const UNCHECKED: &str = "Teardown step, unchecked: ";
+/// And of a creation's (`actions::SETUP_CHECKED`).
+const SETUP_CHECKED: &str = "Setup step, checked: ";
+const SETUP_UNCHECKED: &str = "Setup step, unchecked: ";
 
 /// The labels of the steps left checked, in order: what the removal is asked to run.
 pub fn chosen(steps: &[TeardownBox], checked: &[bool]) -> Vec<String> {
@@ -84,10 +144,24 @@ pub fn failed_said(removed: &Value) -> Option<String> {
     (!failed.is_empty()).then(|| failed.join("; "))
 }
 
-/// The boxes of `steps`, `checked` saying each one's state; `toggle` is told the step whose box
-/// was clicked. They come in after the dialog's words, one after the other (`first` being the
-/// place of the first in the dialog's entrance).
+/// The boxes of a removal's teardown `steps`, `checked` saying each one's state; `toggle` is told
+/// the step whose box was clicked. They come in after the dialog's words, one after the other
+/// (`first` being the place of the first in the dialog's entrance).
 pub fn boxes(
+    key: &str,
+    steps: &[TeardownBox],
+    checked: &[bool],
+    first: usize,
+    toggle: impl Fn(usize, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    boxes_of(Part::Teardown, key, steps, checked, first, toggle, cx)
+}
+
+/// The boxes of the steps of `part`, as [`boxes`] draws a teardown's: a creation's setup steps
+/// are `<key>-setup-<index>`.
+pub fn boxes_of(
+    part: Part,
     key: &str,
     steps: &[TeardownBox],
     checked: &[bool],
@@ -105,12 +179,12 @@ pub fn boxes(
             div()
                 .text_size(gpui_kit::px(12.))
                 .text_color(p.faint)
-                .child("Teardown: the steps left checked run before anything is removed"),
+                .child(part.heading()),
         )
         .children(steps.iter().enumerate().map(|(index, step)| {
             let on = checked.get(index).copied().unwrap_or(step.checked);
             let toggle = toggle.clone();
-            let id = format!("{key}-teardown-{index}");
+            let id = format!("{key}-{}-{index}", part.word());
             enter(
                 ElementId::Name(format!("{id}-enter").into()),
                 first + index,
@@ -159,6 +233,13 @@ mod tests {
             })
         );
         assert!(TeardownBox::of_said("Nothing would be lost").is_none());
+        let (part, step) =
+            TeardownBox::of_card("Setup step, unchecked: “Own database”: run the task db-own")
+                .unwrap();
+        assert_eq!(part, Part::Setup);
+        assert_eq!(step.label, "Own database");
+        assert!(!step.checked);
+        assert!(TeardownBox::of_said("Setup step, checked: “x”: y").is_none());
     }
 
     #[test]

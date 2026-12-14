@@ -2628,8 +2628,8 @@ impl SessionPage {
 
     /// The user answers a request from its card in the rail: Allow or Deny. The daemon's answer
     /// comes back to [`SessionPage::answered`].
-    /// `steps`: for a workspace's removal, the teardown steps the user left checked; those the
-    /// request checked when none.
+    /// `steps`: for a workspace's removal, the teardown steps the user left checked, and for its
+    /// creation, the setup steps; those the request checked when none.
     pub fn answer(
         &mut self,
         key: RequestKey,

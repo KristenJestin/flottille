@@ -375,6 +375,8 @@ pub enum Command {
         branch: Option<String>,
         /// The base branch chosen for a repository, by path; its rule for the others.
         bases: std::collections::BTreeMap<String, String>,
+        /// The setup steps to run, by name; those checked by default when none.
+        steps: Option<Vec<String>>,
     },
     /// The project's repositories as their checkouts stand (`project.repositories`), or one
     /// added or removed (`project.add_repository`, `project.remove_repository`): each answers
@@ -3487,12 +3489,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             repositories,
             branch,
             bases,
+            steps,
         } => workspace_outcome(
             ask_alone(
                 connect,
                 "workspace.create",
                 json!({"project": project, "name": name, "ticket": ticket,
-                    "repositories": repositories, "branch": branch, "bases": bases}),
+                    "repositories": repositories, "branch": branch, "bases": bases,
+                    "steps": steps}),
                 bounds.slow,
             ),
             project,
