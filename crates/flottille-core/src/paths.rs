@@ -80,6 +80,12 @@ impl Paths {
         self.runtime.join("daemon.updating")
     }
 
+    /// Why a restart to update could not start the daemon again: the next daemon says it in the
+    /// update's place, then removes it.
+    pub fn restart_failed(&self) -> PathBuf {
+        self.runtime.join("daemon.restart-failed")
+    }
+
     /// The sessions the daemon started, one a line (`<pid> <start time>`): those of its runs,
     /// setup steps and probes, which `daemon stop` ends with it, and no other session it was
     /// handed as their subreaper.

@@ -33,6 +33,10 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// What the start of this daemon refused of a staged build, said in the update's place.
 static REFUSED: OnceLock<String> = OnceLock::new();
 
+/// The build installed over the daemon's binary while it ran, when newer: read once, the first
+/// time the binary is found replaced (`update::installed_over`).
+static INSTALLED: OnceLock<Option<String>> = OnceLock::new();
+
 /// The daemon is asked to start again from its binary once it stopped (`daemon::run`).
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -177,6 +181,20 @@ fn binary() -> Option<PathBuf> {
     update::binary().ok()
 }
 
+/// The newer build installed at the daemon's path while it ran, which a restart applies: none
+/// while the binary is the one it runs from.
+fn installed() -> Option<String> {
+    update::replaced()?;
+    INSTALLED.get_or_init(update::installed_over).clone()
+}
+
+/// What a restart applies: the build staged, else a newer one installed over the daemon's binary.
+fn waiting() -> Option<String> {
+    binary()
+        .and_then(|binary| update::staged(&binary))
+        .or_else(installed)
+}
+
 /// This build's commit, as `--version` says it.
 fn commit() -> Option<&'static str> {
     crate::VERSION
@@ -187,6 +205,8 @@ fn commit() -> Option<&'static str> {
 /// What `update.show` answers.
 fn shown(daemon: &Daemon) -> Value {
     let paths = &daemon.paths;
+    // Read before the state is locked: the first time, it runs the installed binary.
+    let installed = installed();
     let state = daemon.updates.state.lock().unwrap();
     let staged = binary().and_then(|binary| update::staged(&binary));
     let (channel, branch) = update::followed_now(paths);
@@ -205,6 +225,7 @@ fn shown(daemon: &Daemon) -> Value {
         "failed": check.err().or_else(|| state.failed.clone()),
         "checking": state.checking,
         "staged": staged,
+        "installed": installed,
         "downloading": state.downloading.map(|(done, total)| json!({"done": done, "total": total})),
         "download_failed": state.download_failed,
         "restart": state.when_idle.then_some("idle"),
@@ -338,7 +359,7 @@ fn install_if_asked(daemon: &Arc<Daemon>) {
     if check_of(&daemon.paths) != Ok(Check::Install) {
         return;
     }
-    let staged = binary().and_then(|binary| update::staged(&binary));
+    let staged = waiting();
     let latest = daemon.updates.state.lock().unwrap().latest.clone();
     match (staged, latest) {
         (Some(staged), latest) if latest.as_ref().is_none_or(|latest| *latest == staged) => {
@@ -564,10 +585,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
         }
         "update.restart" => {
             let Restart { when } = serde_json::from_value(params)?;
-            if binary()
-                .and_then(|binary| update::staged(&binary))
-                .is_none()
-            {
+            if waiting().is_none() {
                 return Err(Failure::new(
                     "nothing-staged",
                     "no build is staged: Download it first",

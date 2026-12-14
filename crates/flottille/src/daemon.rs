@@ -126,6 +126,18 @@ pub fn run(paths: &Paths) -> Result<()> {
     ensure_private_dir(&paths.runtime)?;
     ensure_private_dir(&paths.state)?;
     let _lock = take_lock(paths)?;
+    // A start whose program was read from the file an update has since replaced (a client
+    // started it while a restart applied the build) would serve the old version from a file
+    // that is gone: it starts again from the file at its path, which is the new one (#1782).
+    if let Some(installed) = crate::update::replaced() {
+        drop(_lock);
+        return Err(start_again(paths, &installed));
+    }
+    // What the restart that stopped the daemon before could not start, said in the update's place.
+    if let Ok(why) = std::fs::read_to_string(paths.restart_failed()) {
+        let _ = std::fs::remove_file(paths.restart_failed());
+        crate::updates::refused_at_start(why.trim().to_owned());
+    }
     // Before anything else, holding the lock: no other daemon runs from the binary it replaces.
     match crate::update::apply_staged(paths) {
         crate::update::Staged::Nothing => {}
@@ -141,7 +153,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 binary.display()
             );
             drop(_lock);
-            return Err(start_again(&binary));
+            return Err(start_again(paths, &binary));
         }
     }
     // This build is the one that runs now: what ran before it is what is new since.
@@ -221,7 +233,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     if served.is_ok() && crate::updates::restart_asked() {
         drop(_store_lock);
         drop(_lock);
-        return Err(start_again(&crate::update::binary()?));
+        return Err(start_again(paths, &crate::update::binary()?));
     }
     served
 }
@@ -265,15 +277,19 @@ pub fn work_folders(projects: &Projects, store: Option<&Store>) -> Vec<std::path
     work
 }
 
-/// Becomes `<binary> daemon`, in this process: it never returns but with why it could not.
-fn start_again(binary: &std::path::Path) -> Box<dyn std::error::Error> {
+/// Becomes `<binary> daemon`, in this process: it never returns but with why it could not, which
+/// is also left for the next daemon to say (`Paths::restart_failed`).
+fn start_again(paths: &Paths, binary: &std::path::Path) -> Box<dyn std::error::Error> {
     use std::os::unix::process::CommandExt;
     let error = std::process::Command::new(binary).arg("daemon").exec();
-    format!(
-        "cannot start the daemon again from {}: {error}",
+    let why = format!(
+        "the restart to update did not start again from {}: {error}",
         binary.display()
-    )
-    .into()
+    );
+    if let Err(error) = std::fs::write(paths.restart_failed(), format!("{why}\n")) {
+        eprintln!("flottille daemon: cannot keep why the restart failed: {error}");
+    }
+    why.into()
 }
 
 /// The lock is held for the daemon's whole life: the kernel lets go of it when the process ends,

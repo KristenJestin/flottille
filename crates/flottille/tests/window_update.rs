@@ -590,6 +590,30 @@ fn a_finished_download_folds_the_bar_and_offers_restart(cx: &mut TestAppContext)
     assert!(visible(cx, "version-restart-button"));
 }
 
+/// #1782: the daemon runs on while a newer build was installed at its path: the section offers
+/// the restart that applies it, not a download the daemon would refuse.
+#[gpui_kit::test]
+fn a_daemon_older_than_its_installed_binary_offers_a_restart_not_a_download(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    let (shell, cx) = version_open(&user, cx);
+
+    say(
+        &shell,
+        flottille_window::version::Shown::of(&json!({"latest": NEWER, "installed": NEWER})),
+        cx,
+    );
+    settle(cx);
+
+    assert_eq!(
+        label(cx, "version-state-text").as_deref(),
+        Some(flottille_window::version::READY)
+    );
+    assert!(visible(cx, "version-restart-button"));
+    assert!(!visible(cx, "version-download"));
+}
+
 #[gpui_kit::test]
 fn a_failed_download_folds_the_bar_and_says_why(cx: &mut TestAppContext) {
     let user = User::new();
