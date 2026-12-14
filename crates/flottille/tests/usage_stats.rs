@@ -43,6 +43,11 @@ struct Row<'a> {
     purpose: Option<&'a str>,
     /// The pilot of the review a row of `review` is of.
     review: Option<&'a str>,
+    /// When the turn started: an hour ago unless a test says another time.
+    at: Option<u64>,
+    /// What filled the agent's context, in estimated tokens: instructions, files read, tool
+    /// outputs, its own replies, compactions; `None` for a row recorded before it was.
+    filled: Option<[u64; 5]>,
 }
 
 impl Default for Row<'_> {
@@ -65,6 +70,8 @@ impl Default for Row<'_> {
             effort: None,
             purpose: None,
             review: None,
+            at: None,
+            filled: None,
         }
     }
 }
@@ -76,15 +83,18 @@ fn write(user: &User, rows: &[Row]) {
     user.call("daemon.status", json!({})).unwrap();
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(10)).unwrap();
-    let at = now() - HOUR;
     for row in rows {
+        let at = row.at.unwrap_or(now() - HOUR);
+        let filled = |at: usize| row.filled.map(|filled| filled[at]);
         store
             .execute(
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
-                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review) \
+                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review, \
+                 filled_instructions, filled_files, filled_tools, filled_replies, \
+                 filled_compaction) \
                  VALUES (?1, ?15, ?2, ?3, ?4, ?19, ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
-                 ?11, ?12, ?13, 0.5, ?14, ?16, ?17, ?18)",
+                 ?11, ?12, ?13, 0.5, ?14, ?16, ?17, ?18, ?20, ?21, ?22, ?23, ?24)",
                 rusqlite::params![
                     row.agent,
                     row.session,
@@ -104,7 +114,12 @@ fn write(user: &User, rows: &[Row]) {
                     row.effort,
                     row.purpose,
                     row.review,
-                    row.provider
+                    row.provider,
+                    filled(0),
+                    filled(1),
+                    filled(2),
+                    filled(3),
+                    filled(4)
                 ],
             )
             .unwrap();
@@ -1053,10 +1068,22 @@ fn served_call(
     key: Option<&str>,
     outcome: &str,
 ) {
+    served_call_at(user, id, parent, tool, key, outcome, now() - HOUR);
+}
+
+/// [`served_call`], answered at `at`.
+fn served_call_at(
+    user: &User,
+    id: &str,
+    parent: Option<&str>,
+    tool: &str,
+    key: Option<&str>,
+    outcome: &str,
+    at: u64,
+) {
     user.call("daemon.status", json!({})).unwrap();
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(10)).unwrap();
-    let at = now() - HOUR;
     store
         .execute(
             "INSERT OR IGNORE INTO agents (id, provider, role, project, folder, state, created_at, \
@@ -1065,11 +1092,12 @@ fn served_call(
             rusqlite::params![id, at, parent],
         )
         .unwrap();
-    agent_event(
+    agent_event_at(
         &store,
         id,
         "agent.tool_served",
         json!({"agent": id, "tool": tool, "call_key": key, "outcome": outcome}),
+        at,
     );
 }
 
@@ -1088,10 +1116,15 @@ fn report(user: &User, id: &str, key: &str, answer: &str) {
 
 /// An event of the agent `id`, an hour ago, as the daemon appends one.
 fn agent_event(store: &rusqlite::Connection, id: &str, name: &str, data: Value) {
+    agent_event_at(store, id, name, data, now() - HOUR);
+}
+
+/// An event of the agent `id` at `at`, as the daemon appends one.
+fn agent_event_at(store: &rusqlite::Connection, id: &str, name: &str, data: Value, at: u64) {
     store
         .execute(
             "INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)",
-            rusqlite::params![now() - HOUR, name, data.to_string()],
+            rusqlite::params![at, name, data.to_string()],
         )
         .unwrap();
     store
@@ -1294,4 +1327,310 @@ fn a_report_of_another_call_or_past_the_next_fifty_is_not_the_reason() {
         [(Value::Null, 2), (json!("refused: read in time."), 1)],
         "{reasons:?}"
     );
+}
+
+const DAY: u64 = 24 * HOUR;
+
+/// `usage.stats` over the last `days` days, of every project, split by day.
+fn stats_over(user: &User, days: u64) -> Value {
+    let until = now() + HOUR;
+    user.call(
+        "usage.stats",
+        json!({"since": until - days * DAY, "until": until, "by": "day"}),
+    )
+    .unwrap()
+}
+
+/// The weeks of the trend that had turns, the oldest first.
+fn worked_weeks(stats: &Value) -> Vec<Value> {
+    stats["weeks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|week| week["weighted"].as_f64().unwrap() > 0.0)
+        .cloned()
+        .collect()
+}
+
+fn close(value: &Value, expected: f64) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|value| (value - expected).abs() < 1e-9)
+}
+
+/// #1770: three weeks of the tasks of `app`. Two weeks ago, `login` (merged) and `search`
+/// (removed, failed) cost 1,000 each and a call was refused; last week `login` cost 600 of input
+/// and 4,000 read from the cache, two calls refused; this week `login` cost 500.
+#[test]
+fn the_weekly_trend_shows_each_week_s_cost_per_merged_task_cache_share_failure_share_and_refusals()
+{
+    let user = forge_user();
+    three_tasks(&user);
+    let (now, week) = (now(), 7 * DAY);
+    write(
+        &user,
+        &[
+            Row {
+                at: Some(now - 2 * week - HOUR),
+                ..spent("app", Some("login"), "s1", "s1", 1000)
+            },
+            Row {
+                at: Some(now - 2 * week - HOUR),
+                ..spent("app", Some("search"), "s2", "s2", 1000)
+            },
+            Row {
+                at: Some(now - week - HOUR),
+                cache_read: Some(4000),
+                ..spent("app", Some("login"), "s1", "s1", 600)
+            },
+            Row {
+                at: Some(now - HOUR),
+                ..spent("app", Some("login"), "s1", "s1", 500)
+            },
+        ],
+    );
+    served_call_at(
+        &user,
+        "s2",
+        None,
+        "run",
+        None,
+        "refused",
+        now - 2 * week - HOUR,
+    );
+    served_call_at(&user, "s1", None, "run", None, "refused", now - week - HOUR);
+    served_call_at(&user, "s1", None, "run", None, "refused", now - week - HOUR);
+    served_call_at(&user, "s1", None, "run", None, "failed", now - week - HOUR);
+
+    let stats = stats_over(&user, 22);
+
+    let all = stats["weeks"].as_array().unwrap();
+    // Every week of the period is there, the oldest first, each named by its Monday.
+    assert!(all.len() >= 4, "{stats}");
+    assert!(
+        all.windows(2)
+            .all(|two| two[0]["week"].as_str() < two[1]["week"].as_str()),
+        "{stats}"
+    );
+    let weeks = worked_weeks(&stats);
+    assert_eq!(weeks.len(), 3, "{stats}");
+    let (first, second, third) = (&weeks[0], &weeks[1], &weeks[2]);
+    assert!(close(&first["cost_per_merged_task"], 2000.0), "{first}");
+    assert_eq!((&first["merged"], &first["failed"]), (&json!(1), &json!(1)));
+    assert!(close(&first["failed_share"], 0.5), "{first}");
+    assert!(close(&first["cache_read_share"], 0.0), "{first}");
+    assert_eq!(first["refused"], 1, "{first}");
+
+    assert!(close(&second["cost_per_merged_task"], 1000.0), "{second}");
+    assert!(close(&second["failed_share"], 0.0), "{second}");
+    assert!(close(&second["cache_read_share"], 0.4), "{second}");
+    // A failed call is not a refused one.
+    assert_eq!(second["refused"], 2, "{second}");
+    // The change from the week before: the cost as a ratio, the shares in points, the refusals
+    // as a count.
+    let change = &second["change"];
+    assert!(close(&change["cost_per_merged_task"], -0.5), "{change}");
+    assert!(close(&change["failed_share"], -0.5), "{change}");
+    assert!(close(&change["cache_read_share"], 0.4), "{change}");
+    assert_eq!(change["refused"], 1, "{change}");
+
+    assert!(close(&third["cost_per_merged_task"], 500.0), "{third}");
+    assert_eq!(third["refused"], 0, "{third}");
+    assert!(
+        close(&third["change"]["cost_per_merged_task"], -0.5),
+        "{third}"
+    );
+    assert_eq!(third["change"]["refused"], -2, "{third}");
+}
+
+#[test]
+fn a_week_with_another_tuning_is_marked() {
+    let user = User::new();
+    let (now, week) = (now(), 7 * DAY);
+    write(
+        &user,
+        &[
+            Row {
+                at: Some(now - 2 * week - HOUR),
+                tuning: "filters",
+                ..spent("app", Some("a"), "s1", "s1", 100)
+            },
+            Row {
+                at: Some(now - week - HOUR),
+                tuning: "filters",
+                ..spent("app", Some("a"), "s1", "s1", 100)
+            },
+            Row {
+                at: Some(now - HOUR),
+                tuning: "filters,outline",
+                ..spent("app", Some("a"), "s1", "s1", 100)
+            },
+            Row {
+                at: Some(now - HOUR),
+                tuning: "filters",
+                ..spent("app", Some("a"), "s1", "s1", 100)
+            },
+        ],
+    );
+
+    let stats = stats_over(&user, 22);
+
+    let weeks = worked_weeks(&stats);
+    assert_eq!(weeks.len(), 3, "{stats}");
+    // The first week has none before it to differ from; the second ran the same sets.
+    assert_eq!(weeks[0]["tuning_changed"], false, "{stats}");
+    assert_eq!(weeks[1]["tuning_changed"], false, "{stats}");
+    assert_eq!(weeks[1]["tunings"], json!(["filters"]), "{stats}");
+    assert_eq!(weeks[2]["tuning_changed"], true, "{stats}");
+    assert_eq!(
+        weeks[2]["tunings"],
+        json!(["filters", "filters,outline"]),
+        "{stats}"
+    );
+}
+
+/// What filled each turn's context splits its weighted tokens: its output is the agent's own
+/// replies, the rest is shared by what its context held. A compaction's turn is a compaction's
+/// cost, the judge's is the calls' it judged, and a row recorded before is not recorded.
+#[test]
+fn a_task_s_tokens_are_split_by_what_filled_its_context() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            // 1,000 input and 100 output: 1,500 weighted, the 1,000 shared 1:2:1:1:0.
+            Row {
+                output: Some(100),
+                purpose: Some("session"),
+                filled: Some([100, 200, 100, 100, 0]),
+                ..spent("app", Some("login"), "s1", "s1", 1000)
+            },
+            Row {
+                purpose: Some("compaction"),
+                filled: None,
+                ..spent("app", Some("login"), "s1", "s1", 300)
+            },
+            Row {
+                purpose: Some("judge"),
+                ..spent("app", Some("login"), "s1", "s1", 70)
+            },
+            spent("app", Some("search"), "s2", "s2", 50),
+        ],
+    );
+
+    let stats = stats(&user, None, "day");
+
+    let filled = &stats["filled"];
+    for (part, expected) in [
+        ("instructions", 200.0),
+        ("files", 400.0),
+        ("tools", 270.0),
+        ("replies", 700.0),
+        ("compaction", 300.0),
+        ("unknown", 50.0),
+    ] {
+        assert!(close(&filled[part], expected), "{part}: {filled}");
+    }
+    let task = |name: &str| {
+        stats["costliest"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["workspace"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let login = task("login");
+    assert!(close(&login["filled"]["files"], 400.0), "{login}");
+    assert!(close(&login["filled"]["compaction"], 300.0), "{login}");
+    assert!(close(&task("search")["filled"]["unknown"], 50.0), "{stats}");
+}
+
+/// The ten costliest tasks of the period, the costliest first, each with what explains its cost:
+/// its turns, its refused calls, its compactions, the share of its tokens that tool outputs
+/// filled, how it ended, and the session that cost it the most.
+#[test]
+fn the_costliest_tasks_list_their_causes_and_open_their_session() {
+    let user = forge_user();
+    three_tasks(&user);
+    let at = now() - 2 * HOUR;
+    let mut rows = vec![
+        // `search`: 3 turns, one of them a compaction, the most of it in `s2`.
+        Row {
+            at: Some(at),
+            filled: Some([0, 1, 1, 0, 0]),
+            purpose: Some("session"),
+            ..spent("app", Some("search"), "s2", "s2", 4000)
+        },
+        Row {
+            at: Some(at + 1),
+            purpose: Some("session"),
+            filled: Some([1, 0, 0, 0, 0]),
+            ..spent("app", Some("search"), "s3", "s3", 1000)
+        },
+        Row {
+            at: Some(at + 2),
+            purpose: Some("compaction"),
+            ..spent("app", Some("search"), "s2", "s2", 1000)
+        },
+        // `login`: one turn, its two models two rows.
+        Row {
+            at: Some(at),
+            ..spent("app", Some("login"), "s1", "s1", 2000)
+        },
+        Row {
+            at: Some(at),
+            model: "haiku",
+            ..spent("app", Some("login"), "s1", "s1", 1000)
+        },
+        spent("app", None, "m", "m", 9000),
+    ];
+    // Eleven tasks of a project with no forge, each cheaper than those of `app`.
+    let names: Vec<String> = (0..11).map(|n| format!("t{n:02}")).collect();
+    for (n, name) in names.iter().enumerate() {
+        rows.push(spent("web", Some(name), "w", "w", 100 + n as u64));
+    }
+    write(&user, &rows);
+    served_call(&user, "s2", None, "run", None, "refused");
+    served_call(&user, "s3", None, "run", None, "refused");
+    served_call(&user, "s3", None, "run", None, "failed");
+
+    let stats = stats(&user, None, "day");
+
+    let costliest = stats["costliest"].as_array().unwrap();
+    assert_eq!(costliest.len(), 10, "{stats}");
+    let search = &costliest[0];
+    assert_eq!(
+        (&search["project"], &search["workspace"]),
+        (&json!("app"), &json!("search"))
+    );
+    assert!(close(&search["weighted"], 6000.0), "{search}");
+    assert_eq!(search["outcome"], "failed", "{search}");
+    assert_eq!(search["turns"], 3, "{search}");
+    assert_eq!(search["refused"], 2, "{search}");
+    assert_eq!(search["compactions"], 1, "{search}");
+    // 2,000 of the first turn's 4,000 was a file read; 2,000 a tool's output; of 6,000.
+    assert!(
+        close(&search["tool_output_share"], 4000.0 / 6000.0),
+        "{search}"
+    );
+    assert_eq!(search["session"], "s2", "{search}");
+    let login = &costliest[1];
+    assert_eq!(login["workspace"], "login", "{login}");
+    assert_eq!(login["outcome"], "merged", "{login}");
+    assert_eq!(login["turns"], 1, "{login}");
+    assert_eq!(login["refused"], 0, "{login}");
+    assert_eq!(login["compactions"], 0, "{login}");
+    // Nothing of it is known of what filled its context.
+    assert_eq!(login["tool_output_share"], Value::Null, "{login}");
+    assert_eq!(login["session"], "s1", "{login}");
+    // `main` is no task; the cheapest of `web` are past the ten.
+    assert!(
+        costliest
+            .iter()
+            .all(|task| task["workspace"] != Value::Null)
+    );
+    assert_eq!(costliest[2]["workspace"], "t10", "{stats}");
+    assert_eq!(costliest[2]["outcome"], "unknown", "{stats}");
+    assert_eq!(costliest[9]["workspace"], "t03", "{stats}");
 }

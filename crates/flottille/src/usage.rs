@@ -225,6 +225,9 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         "weights": {"input": INPUT, "cache_write": CACHE_WRITE, "cache_read": CACHE_READ,
             "output": OUTPUT},
         "total": sum(&all),
+        "filled": filled(&all),
+        "weeks": weeks(&all, &unserved, (since, until), &read),
+        "costliest": costliest(&all, &unserved, &read),
         "reviews": reviews(&all, tasks["cost_per_merged_task"].as_f64()),
         "tasks": tasks,
         "groups": groups(&all, asked.by, &read),
@@ -267,13 +270,9 @@ fn calls(
     let secrets = Secrets::new(&std::env::vars_os().collect(), &[]);
     let mut weeks: BTreeMap<String, Week> = BTreeMap::new();
     for call in unserved {
-        let Ok(at) = Timestamp::from_millisecond(call.at as i64) else {
+        let Some(monday) = monday(call.at, zone) else {
             continue;
         };
-        let day = at.to_zoned(zone.clone()).date();
-        let monday = day
-            .checked_sub(jiff::Span::new().days(day.weekday().to_monday_zero_offset()))
-            .unwrap_or(day);
         let week = weeks.entry(monday.to_string()).or_default();
         match call.outcome.as_str() {
             "refused" => week.refused += 1,
@@ -315,6 +314,226 @@ fn calls(
                 "reasons": reasons})
         })
         .collect()
+}
+
+/// The Monday of the week `at` is in, in the machine's time zone.
+fn monday(at: u64, zone: &TimeZone) -> Option<jiff::civil::Date> {
+    let day = Timestamp::from_millisecond(at as i64)
+        .ok()?
+        .to_zoned(zone.clone())
+        .date();
+    Some(
+        day.checked_sub(jiff::Span::new().days(day.weekday().to_monday_zero_offset()))
+            .unwrap_or(day),
+    )
+}
+
+/// The weighted tokens of `rows` by what filled their context (`usage::FILLED`).
+fn filled(rows: &[&TurnUsage]) -> Value {
+    let mut parts = [0.0; 6];
+    for row in rows {
+        let split = usage::split(&row.used, row.purpose.as_deref(), row.filled.as_ref());
+        for (part, more) in parts.iter_mut().zip(split) {
+            *part += more;
+        }
+    }
+    usage::FILLED
+        .iter()
+        .zip(parts)
+        .map(|(name, part)| ((*name).to_owned(), json!(part)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The weekly trend (`docs/usage.md`, "The weekly trend"): each week of the period, the oldest
+/// first, named by its Monday, with the cost per merged task, the share of the finished tasks that
+/// failed, the cache reads' share of the cost and the calls refused; the sets of optimisations
+/// on, marked when they are not those of the last week with turns before; and the change from
+/// the week before when it had turns: the cost as a ratio, the shares as differences, the
+/// refusals as a count.
+fn weeks(
+    rows: &[&TurnUsage],
+    unserved: &[UnservedCall],
+    (since, until): (u64, u64),
+    read: &Read,
+) -> Vec<Value> {
+    let mut weeks: BTreeMap<jiff::civil::Date, (Vec<&TurnUsage>, u64)> = BTreeMap::new();
+    if let (Some(first), Some(last)) = (
+        monday(since, &read.zone),
+        monday(until.saturating_sub(1).max(since), &read.zone),
+    ) {
+        let mut week = first;
+        while week <= last {
+            weeks.insert(week, Default::default());
+            let Ok(next) = week.checked_add(jiff::Span::new().days(7)) else {
+                break;
+            };
+            week = next;
+        }
+    }
+    for row in rows {
+        if let Some(week) = monday(row.started_at, &read.zone) {
+            weeks.entry(week).or_default().0.push(row);
+        }
+    }
+    for call in unserved.iter().filter(|call| call.outcome == "refused") {
+        if let Some(week) = monday(call.at, &read.zone) {
+            weeks.entry(week).or_default().1 += 1;
+        }
+    }
+    let mut said: Vec<Value> = Vec::new();
+    let mut tuned_before: Option<BTreeSet<&str>> = None;
+    for (week, (rows, refused)) in &weeks {
+        let sums = sum(rows);
+        let tasks = tasks(rows, &read.outcomes);
+        let (merged, failed) = (
+            tasks["merged"].as_u64().unwrap_or_default(),
+            tasks["failed"].as_u64().unwrap_or_default(),
+        );
+        let tunings: BTreeSet<&str> = rows.iter().map(|row| row.tuning.as_str()).collect();
+        let worked = !rows.is_empty();
+        let changed = worked
+            && tuned_before
+                .as_ref()
+                .is_some_and(|before| *before != tunings);
+        let mut one = json!({
+            "week": week.to_string(),
+            "weighted": sums["weighted"],
+            "merged": merged,
+            "failed": failed,
+            "cost_per_merged_task": tasks["cost_per_merged_task"],
+            "failed_share": (merged + failed > 0).then(|| failed as f64 / (merged + failed) as f64),
+            "cache_read_share": sums["cache_read_share"],
+            "refused": refused,
+            "tunings": tunings,
+            "tuning_changed": changed,
+            "change": Value::Null,
+        });
+        if let Some(before) = said.last().filter(|before| {
+            before["weighted"]
+                .as_f64()
+                .is_some_and(|weighted| weighted > 0.0)
+        }) {
+            let ratio = |now: &Value, then: &Value| {
+                now.as_f64()
+                    .zip(then.as_f64().filter(|then| *then > 0.0))
+                    .map(|(now, then)| now / then - 1.0)
+            };
+            let difference = |key: &str| {
+                one[key]
+                    .as_f64()
+                    .zip(before[key].as_f64())
+                    .map(|(now, then)| now - then)
+            };
+            one["change"] = json!({
+                "cost_per_merged_task": ratio(&one["cost_per_merged_task"],
+                    &before["cost_per_merged_task"]),
+                "failed_share": difference("failed_share"),
+                "cache_read_share": difference("cache_read_share"),
+                "refused": *refused as i64 - before["refused"].as_i64().unwrap_or_default(),
+            });
+        }
+        if worked {
+            tuned_before = Some(tunings);
+        }
+        said.push(one);
+    }
+    said
+}
+
+/// The costliest tasks listed.
+const COSTLIEST: usize = 10;
+
+/// The [`COSTLIEST`] tasks that cost the most in the period, the costliest first, each with what
+/// explains its cost: its turns, the calls of its agents refused, its compactions, the share of
+/// its weighted tokens that tool outputs and files read filled (`null` when nothing of its context
+/// was recorded), how it ended, its weighted tokens by what filled its context, and the session
+/// that cost it the most.
+fn costliest(rows: &[&TurnUsage], unserved: &[UnservedCall], read: &Read) -> Vec<Value> {
+    #[derive(Default)]
+    struct Task<'a> {
+        rows: Vec<&'a TurnUsage>,
+        turns: HashSet<(&'a str, u64)>,
+        compactions: HashSet<(&'a str, u64)>,
+        sessions: BTreeMap<&'a str, f64>,
+        refused: u64,
+    }
+    let mut tasks: HashMap<(&str, &str), Task> = HashMap::new();
+    let mut of_agent: HashMap<&str, (&str, &str)> = HashMap::new();
+    for row in rows {
+        let Some(workspace) = row.workspace.as_deref() else {
+            continue;
+        };
+        let key = (row.project.as_str(), workspace);
+        let task = tasks.entry(key).or_default();
+        task.rows.push(row);
+        task.turns.insert((row.agent.as_str(), row.started_at));
+        if row.purpose.as_deref() == Some(usage::Purpose::Compaction.as_str()) {
+            task.compactions
+                .insert((row.agent.as_str(), row.started_at));
+        }
+        *task.sessions.entry(row.session.as_str()).or_default() += usage::weighted(&row.used);
+        of_agent.entry(row.agent.as_str()).or_insert(key);
+    }
+    for call in unserved.iter().filter(|call| call.outcome == "refused") {
+        if let Some(task) = call
+            .agent
+            .as_deref()
+            .and_then(|agent| of_agent.get(agent))
+            .and_then(|key| tasks.get_mut(key))
+        {
+            task.refused += 1;
+        }
+    }
+    let mut tasks: Vec<((&str, &str), Task, f64)> = tasks
+        .into_iter()
+        .map(|(key, task)| {
+            let cost = task.rows.iter().map(|row| usage::weighted(&row.used)).sum();
+            (key, task, cost)
+        })
+        .collect();
+    tasks.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+    tasks
+        .into_iter()
+        .take(COSTLIEST)
+        .map(|((project, workspace), task, cost)| {
+            let filled = filled(&task.rows);
+            let known = filled[UNKNOWN].as_f64().unwrap_or_default() < cost;
+            let outputs = filled["files"].as_f64().unwrap_or_default()
+                + filled["tools"].as_f64().unwrap_or_default();
+            let outcome = read
+                .outcomes
+                .get(&(project.to_owned(), workspace.to_owned()))
+                .copied()
+                .unwrap_or(Outcome::Unknown);
+            let session = task
+                .sessions
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(session, _)| *session);
+            json!({
+                "project": project,
+                "workspace": workspace,
+                "weighted": cost,
+                "outcome": outcome_name(outcome),
+                "turns": task.turns.len(),
+                "refused": task.refused,
+                "compactions": task.compactions.len(),
+                "tool_output_share": (known && cost > 0.0).then(|| outputs / cost),
+                "filled": filled,
+                "session": session,
+            })
+        })
+        .collect()
+}
+
+fn outcome_name(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Merged => "merged",
+        Outcome::Failed => "failed",
+        Outcome::InProgress => "in_progress",
+        Outcome::Unknown => "unknown",
+    }
 }
 
 /// What the agent was told of a call, as its report holds it (the text of its content, else its
