@@ -207,7 +207,8 @@ pub(crate) async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Resul
 /// agent-browser's Chromes `past` of the connection `name` (by session), each with no call for its
 /// idle time of `minutes` (#1865), closed through the server that runs (`agent_browser_close`, the
 /// one command that starts no Chrome): their cards fold away, and the next call to each is told.
-/// One that no longer runs is only forgotten; one whose socket cannot be told is looked at again
+/// One that no longer runs is only forgotten (one whose window the user closed, its daemon
+/// closed, is not told either); one whose socket cannot be told is looked at again
 /// at the next look, and one whose close the server did not answer after another idle time.
 pub(super) async fn idled(
     daemon: &Arc<Daemon>,
@@ -229,7 +230,9 @@ pub(super) async fn idled(
             .map(|(_, state)| *state);
         match state {
             Some(Session::Unknown) => continue,
-            Some(Session::Open | Session::Closed) => {
+            // A window the user closed leaves agent-browser's daemon: it is closed too, but its
+            // Chrome was not stopped for its idle time, and no call is told it was.
+            Some(state @ (Session::Open | Session::Closed)) => {
                 let mut arguments = json!({});
                 if session != SERVER_SESSION {
                     arguments["session"] = json!(session);
@@ -249,11 +252,13 @@ pub(super) async fn idled(
                         .insert(session.clone(), std::time::Instant::now());
                     continue;
                 }
-                server
-                    .chromes_idled
-                    .lock()
-                    .unwrap()
-                    .insert(session.clone(), minutes);
+                if state == Session::Open {
+                    server
+                        .chromes_idled
+                        .lock()
+                        .unwrap()
+                        .insert(session.clone(), minutes);
+                }
             }
             None | Some(Session::Gone) => {}
         }

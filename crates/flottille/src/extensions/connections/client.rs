@@ -146,6 +146,17 @@ impl Drop for Using {
     }
 }
 
+/// agent-browser's Chrome of a login (its connection, its session or the server's own for
+/// `None`), used once the login lets it go: its idle time counts from then, as a call's does from
+/// its end (`Using`), and the next call is not told it was stopped (#1865).
+pub(super) struct LoginUsing<'a>(pub &'a Daemon, pub String, pub Option<String>);
+
+impl Drop for LoginUsing<'_> {
+    fn drop(&mut self) {
+        chrome_used(self.0, &self.1, self.2.as_deref());
+    }
+}
+
 /// agent-browser's Chrome `session` (the server's own for `None`) of the connection `name` used
 /// by something other than a call (a show, a login): its idle time counts from now, and the next
 /// call is not told it was stopped (#1865).
@@ -1614,6 +1625,8 @@ fn keep(
                 .as_ref()
                 .is_some_and(|running| running.display.is_some());
             let mut idled = None;
+            // Every Chrome of agent-browser's idled out (#1865): nothing of its browser is left.
+            let mut chromes_gone = false;
             let stop = match state {
                 // Turned off or removed, declared again or cut off: no call may reach it.
                 None
@@ -1656,7 +1669,9 @@ fn keep(
                     if let Some(called) = *server.last_call.lock().unwrap() {
                         *since = (*since).max(called);
                     }
-                    server.used.lock().unwrap().is_empty() && since.elapsed() >= idle
+                    chromes_gone =
+                        server.used.lock().unwrap().is_empty() && since.elapsed() >= idle;
+                    chromes_gone
                 }
                 Some((_, _, _, Some(Idle::Browser(minutes)))) => {
                     let idle = minute().saturating_mul(minutes as u32);
@@ -1682,6 +1697,13 @@ fn keep(
                     stop_running(running).await;
                     // Its browser ended with it, but agent-browser's, which outlives it.
                     ended_with_server(&daemon, &server).await;
+                }
+                // agent-browser's, whose every Chrome idled out, is closed whole as one whose
+                // every tab closed is: its network with it, its watch, what it used.
+                if chromes_gone {
+                    browser_closed(&daemon, &server).await;
+                    server.used.lock().unwrap().clear();
+                    unwatched(&server);
                 }
                 // Stopped for its idle time, its browser ended: its card folds away. The watch
                 // cannot tell, as no server is left to find its Chrome under.

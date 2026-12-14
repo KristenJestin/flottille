@@ -6827,3 +6827,96 @@ fn the_idle_time_set_on_the_agent_browser_connection_is_the_one_used() {
         "the time said is the one set"
     );
 }
+
+#[test]
+fn an_agent_browser_whose_every_chrome_idled_closes_its_browser_and_its_network() {
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", MINUTE_MS);
+    let (_, mcp) = browser_ready_to_close(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    let record = vault_folder(&user).join("network");
+    assert!(record.exists(), "no network");
+    eventually("its server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    // Closed whole, as a browser whose every tab closed is: through agent-browser's command line,
+    // its network ended with it.
+    eventually("the browser is closed", || {
+        !logged(&user, "browser", "close").is_empty()
+    });
+    eventually("its network ends", || !record.exists());
+}
+
+#[test]
+fn a_session_the_user_closed_is_not_said_stopped_for_its_idle_time() {
+    // Ten minutes are three seconds.
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", "300");
+    let (_, mcp) = tabs_ready_on(&user, &agent_browser_tabbed());
+    work_tab(&mcp);
+    // The user closes the session's window: its Chrome ends, agent-browser's daemon answers on.
+    let file = socket_folder(&user).unwrap().join("session-work.json");
+    let mut held: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    held["closed"] = json!(true);
+    std::fs::write(&file, held.to_string()).unwrap();
+    let opened = Instant::now();
+    while logged(&user, "browser", "session_closed").is_empty() {
+        assert!(
+            opened.elapsed() < Duration::from_secs(20),
+            "the idle session's daemon was never closed"
+        );
+        click_buy(&mcp);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "agent_browser_tab_new",
+            "arguments": {"url": "https://shop.example.com/help", "session": "work"}}),
+    ));
+    assert!(!said.contains("was stopped after"), "{said}");
+}
+
+#[test]
+fn an_agent_browser_login_s_chrome_counts_its_idle_time_from_the_login_s_end() {
+    let user = user().with_env("FLOTTILLE_CONNECTION_MINUTE_MS", MINUTE_MS);
+    let until = user.path("login-done");
+    browser(
+        &user,
+        &agent_browser_viewed(),
+        json!({"hold": until.to_str().unwrap()}),
+    );
+    let (_, mcp) = signed_up(&user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"agent_browser_click": "passes",
+            "agent_browser_open": "passes", "agent_browser_close": "passes"}}),
+    )
+    .unwrap();
+    restart(&user, "browser");
+    open_page(&mcp, None);
+    // The login lasts more than twice the idle time.
+    let started = PathBuf::from(format!("{}.started", until.display()));
+    let releasing = until.clone();
+    let release = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !started.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(2_500));
+        std::fs::write(releasing, "").unwrap();
+    });
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    let ended = Instant::now();
+    release.join().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        browser_running(&user).is_some(),
+        "closed {:?} after the login ended",
+        ended.elapsed()
+    );
+    eventually("the idle browser closes", || {
+        browser_running(&user).is_none()
+    });
+    assert!(ended.elapsed() >= Duration::from_millis(900));
+}
