@@ -540,26 +540,49 @@ fn the_reads_of_an_agent_s_events_by_name_use_an_index() {
 }
 
 /// `usage.stats` (#1745): the workspaces' branches and the refused and failed calls of a period
-/// are read from tables of their own, by index, never from the events' payloads.
+/// are read from tables of their own, by index. The events a call's reasons need (#1754), the
+/// call's own and the agent's report of it, are reached by their key and by the agent's index of
+/// its events, never by a scan of the log.
 #[test]
-fn usage_stats_reads_no_event_payload() {
+fn usage_stats_reads_events_by_key_alone() {
     let mut store = Store::open_in_memory().unwrap();
+    store
+        .append_event(
+            "agent.tool_served",
+            json!({"agent": "a1", "tool": "run", "call_key": "k1", "outcome": "refused"}),
+        )
+        .unwrap();
     let plans = plans_of(&mut store, |store| {
         store.workspace_branches(None)?;
         store.workspace_branches(Some("app"))?;
-        store.unserved_calls_between(None, 1, 2)?;
-        store.unserved_calls_between(Some("app"), 1, 2)?;
+        store.unserved_calls_between(None, 0, i64::MAX as u64)?;
+        store.unserved_calls_between(Some("app"), 0, i64::MAX as u64)?;
         Ok(())
     });
-    for (sql, plan) in &plans {
-        assert!(!sql.contains("events"), "{sql}\n{plan}");
+    let of = |table: &str| -> Vec<(String, String)> {
+        plans
+            .iter()
+            .filter(|(sql, _)| sql.contains(table))
+            .cloned()
+            .collect()
+    };
+    assert!(
+        of("workspace_branches")
+            .iter()
+            .all(|(sql, _)| !sql.contains("events")),
+        "{plans:#?}"
+    );
+    assert_indexed(&of("unserved_calls"), 2);
+    for (sql, plan) in of("unserved_calls") {
+        assert!(plan.contains("INTEGER PRIMARY KEY"), "{sql}\n{plan}");
     }
-    let calls: Vec<_> = plans
-        .iter()
-        .filter(|(sql, _)| sql.contains("unserved_calls"))
-        .cloned()
-        .collect();
-    assert_indexed(&calls, 2);
+    // The report of the one call of every agent: the agent `a1` is no agent of `app`'s.
+    let reports = of("agent_events");
+    assert_eq!(reports.len(), 1, "{plans:#?}");
+    for (sql, plan) in &reports {
+        assert!(plan.contains("agent_events_by_name"), "{sql}\n{plan}");
+        assert!(!scans_the_log(plan), "{sql}\n{plan}");
+    }
 }
 
 #[test]

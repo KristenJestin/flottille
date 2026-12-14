@@ -3,22 +3,26 @@
 //! 30 or 90 days) and the project (all or one) are chosen at the top; the cost per merged task
 //! with its counts and the cost of a review, then the weighted tokens by day, by model, by tuning
 //! and by purpose, each a row with a meter, the costliest sessions, each opening its session, and
-//! the tool calls refused and failed each week (#998), so that a rule's effect can be seen.
+//! the tool calls refused and failed each week (#998), so that a rule's effect can be seen, each
+//! week's most frequent reasons folded under it, each opening a session it happened in (#1754).
 //! The window computes nothing: each number is the daemon's (`usage.stats`), read, in one call,
 //! when the tab is first shown, when the period or the project changes, and on Check again.
 //!
 //! What moves: the sections enter staggered; each part waits for its read behind its skeleton
 //! (`awaiting`); the period's highlight slides (`Segmented`); the rows of a split unfold
 //! staggered, fold away and slide as the period changes (`Listing`), a week's row of the calls
-//! too; a number or a meter whose
+//! and a row of its reasons too; a week's reasons unfold and fold away under it, their chevron
+//! turning and their count fading (`Disclosure`); a number or a meter whose
 //! reading changed fades back in (`changing`), the meters growing in as they are drawn; the line
 //! about projects with no forge and the line of a period with no refused call unfold and fold away
 //! (`presence_of`); the buttons, the select
-//! and a session's row are the kit's (their hover and press fade).
+//! and a session's or a reason's row are the kit's (their hover and press fade).
+
+use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::{
-    Button, Field, ListCard, ListRow, Listing, Progress, Section, Segmented, Select, SelectOption,
-    Skeleton, awaiting, changing, enter, palette, presence, presence_of, space,
+    Button, Disclosure, Field, ListCard, ListRow, Listing, Progress, Section, Segmented, Select,
+    SelectOption, Skeleton, awaiting, changing, enter, palette, presence, presence_of, space,
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
@@ -89,6 +93,35 @@ struct Part {
 struct Week {
     refused: u64,
     failed: u64,
+    /// Its most frequent reasons, the most frequent first, each by its key (`reason_key`).
+    reasons: Vec<(String, Reason)>,
+}
+
+/// A reason calls of a week were refused or failed for, as the daemon said it.
+#[derive(Clone, Debug, PartialEq)]
+struct Reason {
+    tool: String,
+    /// The first sentence of what the agent was told; none when its agent did not report it.
+    reason: Option<String>,
+    count: u64,
+    /// The session of the last call refused for it, which its row opens.
+    session: Option<String>,
+}
+
+/// The id of the row of a week's reason: the same for the same tool and reason from one reading
+/// to the next, so that a row that moves slides rather than leaving and coming back.
+pub fn reason_id(week: &str, tool: &str, reason: Option<&str>) -> String {
+    format!("usage-calls-{week}-reason-{}", reason_key(tool, reason))
+}
+
+/// A reason's key: a hash of its tool and its text (FNV-1a, stable across runs).
+fn reason_key(tool: &str, reason: Option<&str>) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let text = format!("{tool}\u{1f}{}", reason.unwrap_or("\u{0}"));
+    for byte in text.bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 pub struct UsageSection {
@@ -105,6 +138,10 @@ pub struct UsageSection {
     rows: [Listing<Part>; 5],
     /// The weeks of refused and failed calls, the newest first.
     weeks: Listing<Week>,
+    /// The weeks whose reasons are unfolded.
+    open_weeks: HashSet<String>,
+    /// The reasons of each week, as they are drawn.
+    reasons: HashMap<String, Listing<Reason>>,
 }
 
 impl UsageSection {
@@ -118,6 +155,8 @@ impl UsageSection {
             read: None,
             rows: Default::default(),
             weeks: Listing::default(),
+            open_weeks: HashSet::new(),
+            reasons: HashMap::new(),
         }
     }
 
@@ -535,6 +574,20 @@ impl UsageSection {
                     Week {
                         refused: week["refused"].as_u64().unwrap_or_default(),
                         failed: week["failed"].as_u64().unwrap_or_default(),
+                        reasons: week["reasons"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|said| {
+                                let reason = Reason {
+                                    tool: said["tool"].as_str().unwrap_or_default().to_owned(),
+                                    reason: said["reason"].as_str().map(str::to_owned),
+                                    count: said["count"].as_u64().unwrap_or_default(),
+                                    session: said["session"].as_str().map(str::to_owned),
+                                };
+                                (reason_key(&reason.tool, reason.reason.as_deref()), reason)
+                            })
+                            .collect(),
                     },
                 )
             })
@@ -546,6 +599,12 @@ impl UsageSection {
             .rows()
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
             .collect();
+        // A week gone from the period, once it has folded away, leaves nothing behind: back in a
+        // later period, it comes folded, its reasons unfolding anew.
+        self.open_weeks
+            .retain(|week| drawn.iter().any(|(drawn, ..)| drawn == week));
+        self.reasons
+            .retain(|week, _| drawn.iter().any(|(drawn, ..)| drawn == week));
         let mut list = ListCard::new("usage-calls-list");
         for (week, placement, counts) in drawn {
             let id = format!("usage-calls-{week}");
@@ -568,6 +627,7 @@ impl UsageSection {
                     },
                 )
             };
+            let reasons = self.week_reasons(&week, &counts, cx);
             let row = ListRow::new(
                 ElementId::Name(id.clone().into()),
                 format!("Week of {week}"),
@@ -576,7 +636,8 @@ impl UsageSection {
                 "{} refused, {} failed",
                 counts.refused, counts.failed
             ))
-            .trailing(amount);
+            .trailing(amount)
+            .below(div().pt(space::SM).child(reasons));
             list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
         }
         let empty = self.weeks.is_empty();
@@ -584,8 +645,8 @@ impl UsageSection {
             .count(weeks.len().to_string())
             .sentence(
                 "Tool calls of the agents that were refused or failed, each week, the newest \
-                 first: the effect of a project's rule shows here. The first and the last week \
-                 count only their days in the period.",
+                 first, with their most frequent reasons: the effect of a project's rule shows \
+                 here. The first and the last week count only their days in the period.",
             )
             .child(awaiting(
                 "usage-calls-awaiting",
@@ -613,6 +674,95 @@ impl UsageSection {
                     .child(presence("usage-calls-list-presence", !empty, list)),
             ))
             .into_any_element()
+    }
+
+    /// A week's most frequent reasons, folded under its row: each with its tool and its count,
+    /// opening the session of its last call.
+    fn week_reasons(&mut self, week: &str, counts: &Week, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let listing = self.reasons.entry(week.to_owned()).or_default();
+        listing.sync(counts.reasons.clone(), now, reduce);
+        let drawn: Vec<_> = listing
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let mut list = ListCard::new(ElementId::Name(
+            format!("usage-calls-{week}-reasons-list").into(),
+        ));
+        for (_, placement, said) in drawn {
+            let id = reason_id(week, &said.tool, said.reason.as_deref());
+            let amount = {
+                let id = format!("{id}-value");
+                changing(
+                    ElementId::Name(format!("{id}-change").into()),
+                    said.count.to_string(),
+                    move |text| {
+                        div()
+                            .id(ElementId::Name(id.into()))
+                            .aria_label(text.clone())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(text)
+                            .test_support()
+                            .into_any_element()
+                    },
+                )
+            };
+            let mut row = ListRow::new(
+                ElementId::Name(id.clone().into()),
+                said.reason
+                    .clone()
+                    .unwrap_or_else(|| "No reason recorded".to_owned()),
+            )
+            .line(format!("Tool: {}", said.tool))
+            .trailing(amount);
+            // The row opens the session of one of its calls, on the machine whose usage this is.
+            if let Some(session) = said.session {
+                let (shell, machine) = (
+                    (*self.shell).clone(),
+                    self.shell.machine().map(str::to_owned),
+                );
+                row = row.on_click(move |_, window, cx| {
+                    let (machine, session) = (machine.clone(), session.clone());
+                    shell
+                        .update(cx, |shell, cx| match machine {
+                            Some(machine) => shell.open_elsewhere(machine, session, window, cx),
+                            None => shell.open_here(session, window, cx),
+                        })
+                        .ok();
+                });
+            }
+            list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
+        }
+        let count = counts.reasons.len();
+        let this = cx.entity().downgrade();
+        let week = week.to_owned();
+        Disclosure::new(
+            ElementId::Name(format!("usage-calls-{week}-reasons").into()),
+            "Most frequent reasons",
+            self.open_weeks.contains(&week),
+        )
+        .summary(match count {
+            1 => "1 reason".to_owned(),
+            n => format!("{n} reasons"),
+        })
+        .body(list)
+        .on_toggle(move |open, _, cx| {
+            let week = week.clone();
+            this.update(cx, |this, cx| {
+                match open {
+                    true => this.open_weeks.insert(week),
+                    false => this.open_weeks.remove(&week),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .into_any_element()
     }
 
     fn period(&self, cx: &mut Context<Self>) -> AnyElement {
