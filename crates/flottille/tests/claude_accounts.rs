@@ -1,0 +1,305 @@
+//! Several Claude accounts, the user choosing the active one (#1772, `docs/agents.md`, "Accounts"):
+//! each account is a folder Claude Code keeps its sign-in in (`CLAUDE_CONFIG_DIR`), checked for the
+//! presence of its sign-in only. The daemon drives Flottille's Claude bridge in front of the fake
+//! `claude`, which records the environment it was started with. No real agent runs, and no
+//! folder is the user's: each is a temporary one.
+
+use crate::common;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use common::User;
+use serde_json::{Value, json};
+
+/// A project `app` over a throwaway repository with one commit.
+fn project(user: &User) {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+}
+
+fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A folder of Claude Code's, signed in: its sign-in file is there (what it holds is never read).
+fn signed_in(user: &User, name: &str) -> PathBuf {
+    let folder = user.path(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".credentials.json"), "not even JSON").unwrap();
+    folder
+}
+
+fn add(user: &User, name: &str, folder: &std::path::Path) {
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": name, "folder": folder}),
+    )
+    .unwrap();
+}
+
+fn activate(user: &User, name: &str) {
+    user.call(
+        "provider.set_account",
+        json!({"provider": "claude", "name": name}),
+    )
+    .unwrap();
+}
+
+/// Claude's accounts, as `provider.list` gives them.
+fn accounts(user: &User) -> Value {
+    let listed = user.call("provider.list", json!({})).unwrap();
+    listed["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|provider| provider["name"] == "claude")
+        .unwrap()["accounts"]
+        .clone()
+}
+
+fn agent(user: &User, id: &str) -> Value {
+    user.call("agent.show", json!({"agent": id})).unwrap()["agent"].clone()
+}
+
+/// A session started with `message`, its first turn ended: its id.
+fn session(user: &User, message: &str) -> String {
+    let started = user
+        .call("agent.run", json!({"project": "app", "message": message}))
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("the first turn", || agent(user, &id)["state"] == "idle");
+    id
+}
+
+/// The `CLAUDE_CONFIG_DIR` each start of the fake `claude` had, in order: `None` where it had
+/// none, Claude Code's own default.
+fn folders(user: &User) -> Vec<Option<String>> {
+    user.claude_starts()
+        .iter()
+        .map(|start| {
+            start["env"]["CLAUDE_CONFIG_DIR"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+#[test]
+fn an_account_added_with_its_folder_is_listed_with_its_sign_in_state() {
+    let user = User::with_fake_claude();
+    let work = user.path("claude-work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    add(&user, "Work 1", &work);
+
+    // The first account is the folder Claude Code uses by default, active while none is chosen.
+    let default = user.path("home/.claude");
+    assert_eq!(
+        accounts(&user),
+        json!([
+            {"name": "Default", "folder": default, "signed_in": true, "active": true},
+            {"name": "Work 1", "folder": work, "signed_in": false, "active": false},
+        ])
+    );
+    // Signed in in a terminal: its sign-in file is there, never opened.
+    std::fs::write(work.join(".credentials.json"), "not even JSON").unwrap();
+    assert_eq!(accounts(&user)[1]["signed_in"], true);
+
+    // Two accounts of one name, a folder that is not absolute, another program: refused, and
+    // nothing changes.
+    for (asked, said) in [
+        (
+            json!({"provider": "claude", "name": "Work 1", "folder": user.path("elsewhere")}),
+            "there is an account named Work 1 already",
+        ),
+        (
+            json!({"provider": "claude", "name": "Default", "folder": user.path("elsewhere")}),
+            "there is an account named Default already",
+        ),
+        (
+            json!({"provider": "claude", "name": "Work 2", "folder": "claude-work"}),
+            "the folder of an account is a full path",
+        ),
+        (
+            json!({"provider": "claude", "name": "  ", "folder": user.path("elsewhere")}),
+            "an account has a name",
+        ),
+        (
+            json!({"provider": "codex", "name": "Work 2", "folder": user.path("elsewhere")}),
+            "only Claude has accounts",
+        ),
+    ] {
+        let (_, message) = user.call("provider.add_account", asked).unwrap_err();
+        assert!(message.contains(said), "{message}");
+    }
+    assert_eq!(accounts(&user).as_array().unwrap().len(), 2);
+
+    // Removed, it is no longer listed; the first one cannot be.
+    user.call(
+        "provider.remove_account",
+        json!({"provider": "claude", "name": "Work 1"}),
+    )
+    .unwrap();
+    assert_eq!(accounts(&user).as_array().unwrap().len(), 1);
+    let (_, message) = user
+        .call(
+            "provider.remove_account",
+            json!({"provider": "claude", "name": "Default"}),
+        )
+        .unwrap_err();
+    assert!(message.contains("the first account stays"), "{message}");
+}
+
+#[test]
+fn the_active_account_chosen_by_the_user_is_the_one_new_sessions_start_on() {
+    let user = User::with_fake_claude();
+    project(&user);
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+    let before = session(&user, "hello");
+
+    activate(&user, "Work 1");
+    let after = session(&user, "hello");
+
+    assert_eq!(accounts(&user)[1]["active"], true);
+    assert_eq!(accounts(&user)[0]["active"], false);
+    // The first account is Claude Code's own folder: nothing is set for it.
+    assert_eq!(
+        folders(&user),
+        [None, Some(work.to_str().unwrap().to_owned())]
+    );
+    assert_eq!(agent(&user, &before)["account"], "Default");
+    assert_eq!(agent(&user, &after)["account"], "Work 1");
+    // The choice is the user's, kept by the machine.
+    let text = std::fs::read_to_string(user.path("config/flottille/providers.toml")).unwrap();
+    assert!(text.contains("account = \"Work 1\""), "{text}");
+}
+
+#[test]
+fn a_running_session_keeps_its_account_when_the_active_one_changes() {
+    let user = User::with_fake_claude().with_env("FLOTTILLE_IDLE_RELEASE_MS", "300");
+    project(&user);
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+    activate(&user, "Work 1");
+    let id = session(&user, "hello");
+    let released = || {
+        let events = user.call("agent.show", json!({"agent": id})).unwrap()["events"].clone();
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["name"] == "agent.released")
+    };
+    eventually("the process released", released);
+
+    activate(&user, "Default");
+    user.call("agent.send", json!({"agent": id, "message": "again"}))
+        .unwrap();
+
+    eventually("its second process", || user.claude_starts().len() == 2);
+    let work = Some(work.to_str().unwrap().to_owned());
+    assert_eq!(folders(&user), [work.clone(), work]);
+    assert_eq!(agent(&user, &id)["account"], "Work 1");
+}
+
+#[test]
+fn a_child_session_takes_its_root_s_account() {
+    let user = User::with_fake_claude();
+    user.claude_script(json!({"turns": [
+        {"when": "LEAD", "do": [{"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+            "title": "tests", "brief": "CHILD write the tests"}}}]}
+    ]}));
+    project(&user);
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+    activate(&user, "Work 1");
+    let root = session(&user, "hello");
+
+    // The active account changes before the root launches its child.
+    activate(&user, "Default");
+    user.call("agent.send", json!({"agent": root, "message": "LEAD go"}))
+        .unwrap();
+
+    let child = || {
+        user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["parent"] == root.as_str())
+            .cloned()
+    };
+    eventually("the child", || child().is_some());
+    let child = child().unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(agent(&user, &child)["account"], "Work 1");
+    eventually("the child's process", || user.claude_starts().len() == 2);
+    let work = Some(work.to_str().unwrap().to_owned());
+    assert_eq!(folders(&user), [work.clone(), work]);
+}
+
+#[test]
+fn the_usage_page_splits_by_account() {
+    let user = User::with_fake_claude();
+    project(&user);
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+    session(&user, "hello");
+    activate(&user, "Work 1");
+    session(&user, "hello");
+    session(&user, "hello");
+
+    let stats = user.call("usage.stats", json!({"by": "account"})).unwrap();
+
+    assert_eq!(stats["by"], "account", "{stats}");
+    let input: Vec<(String, u64)> = stats["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| {
+            (
+                group["key"].as_str().unwrap().to_owned(),
+                group["input"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    // Each turn of the fake used 100 input tokens: one on the first account, two on the other.
+    assert_eq!(input, [("Default".into(), 100), ("Work 1".into(), 200)]);
+}
+
+#[test]
+fn a_session_whose_account_is_not_signed_in_here_says_so_instead_of_starting() {
+    let user = User::with_fake_claude();
+    project(&user);
+    let work = user.path("claude-work");
+    std::fs::create_dir_all(&work).unwrap();
+    add(&user, "Work 1", &work);
+    activate(&user, "Work 1");
+
+    let started = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("the session failed", || {
+        agent(&user, &id)["state"] == "failed"
+    });
+    let why = agent(&user, &id)["state_reason"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        why.contains("this machine's Claude account Work 1 is not signed in"),
+        "{why}"
+    );
+    assert!(user.claude_starts().is_empty());
+}

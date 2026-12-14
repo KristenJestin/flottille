@@ -21,6 +21,8 @@ mod approvals;
 mod bridge;
 #[path = "../claude.rs"]
 mod claude;
+#[path = "../claude_accounts.rs"]
+mod claude_accounts;
 #[path = "../claude_import.rs"]
 mod claude_import;
 #[path = "../codex.rs"]

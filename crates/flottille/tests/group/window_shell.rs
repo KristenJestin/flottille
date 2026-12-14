@@ -11,6 +11,8 @@ mod guard;
 #[path = "../remote/mod.rs"]
 mod remote;
 
+#[path = "../window_accounts.rs"]
+mod window_accounts;
 #[path = "../window_all_machines.rs"]
 mod window_all_machines;
 #[path = "../window_all_machines_settings.rs"]

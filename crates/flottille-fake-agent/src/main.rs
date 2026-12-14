@@ -12,8 +12,8 @@
 //!   it received (`{"pid", "received": <the JSON-RPC message as it came>}`), and for what it did
 //!   that a test checks (`{"pid", "started": true, "env": {…}}`, `{"pid", "permission": <the
 //!   client's answer>}`, `{"pid", "mcp": {"status", "body"}}`); `env` holds the variables it was
-//!   started with whose names start with `OPENCODE_` or `XDG_`, a password's value as `set` (or
-//!   empty, when it is);
+//!   started with whose names start with `OPENCODE_` or `XDG_`, and `CLAUDE_CONFIG_DIR` (the
+//!   account it runs on), a password's value as `set` (or empty, when it is);
 //! - `sessions/<id>.jsonl`, the history of each session, so that a new process can load it;
 //! - `played.json`, how many times each turn with `times` was played, across processes;
 //! - `kept.json`, the values `keep` kept, across processes.
@@ -175,7 +175,9 @@ fn main() {
         options: HashMap::new(),
     };
     let env: Map<String, Value> = std::env::vars()
-        .filter(|(name, _)| name.starts_with("OPENCODE_") || name.starts_with("XDG_"))
+        .filter(|(name, _)| {
+            name.starts_with("OPENCODE_") || name.starts_with("XDG_") || name == "CLAUDE_CONFIG_DIR"
+        })
         .map(|(name, value)| {
             let value = if name.ends_with("_PASSWORD") {
                 // Never written down; an empty one shows.
