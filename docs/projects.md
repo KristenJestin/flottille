@@ -764,8 +764,12 @@ then = { restart = ["api:dev"] }
 When a run of `db-own` exits with 0, every run of `api:dev` still running in the same place (the
 workspace, or `main`), whoever started it, is restarted as the user's `run.restart` does: stopped,
 started again with its own line, values, environment and owner, its `notify` kept, so that its
-starter is told when it is ready again, and told it was restarted as `db-own` asks. A restarted
-run is not judged again: its line and its values were judged when it first ran. A run that fails,
+starter is told when it is ready again, and told it was restarted as `db-own` asks; the run
+stopped says it was stopped to be restarted (`stopped_by` `restart`). A restarted run is not
+judged again: its line and its values were judged when it first ran. Since a restart stops runs
+that are not the writer's own (the user's, another session's), an agent's `tasks` write that sets
+a `restart` is the user's word, held for the user, as `params` is. A run whose process already
+ended is not running: two tasks that restart each other and end at once never wait on each other. A run that fails,
 or a task named that does not run there, restarts nothing. The run's output ends with what was
 done, which `run`'s answer and the `command-ended` delivery hold: `flottille: Restarted api:dev
 (run <id>), as db-own asks`, or `flottille: api:dev was not running here: nothing restarted`. A

@@ -127,6 +127,9 @@ struct Going {
     /// The user stopped it to start it again (`run.restart`), which tells the agent once, with
     /// the new run's id, and not by its end.
     restarted: AtomicBool,
+    /// Its process ended: it is ending, not running, and no restart waits on it (two tasks that
+    /// restart each other, ending at once, would wait on each other's end).
+    exited: AtomicBool,
     /// Its end is not delivered: its turn was stopped by the user with it, or the agent it would
     /// be told to is the one that stopped it (#1548).
     untold: AtomicBool,
@@ -217,6 +220,8 @@ enum StoppedBy {
     Agent,
     /// The user (`run.stop`, a restart, a removal, the Stop on the turn that waits on it).
     User,
+    /// A task's run that succeeded, to start it again (`then.restart`).
+    Restart,
     /// Its session ended.
     Session,
     /// Its workspace was removed by an agent of its tree (`workspace` `remove`).
@@ -230,6 +235,7 @@ impl StoppedBy {
         match self {
             StoppedBy::Agent => "agent",
             StoppedBy::User => "user",
+            StoppedBy::Restart => "restart",
             StoppedBy::Session => "session",
             StoppedBy::Workspace => "workspace",
             StoppedBy::Daemon => "daemon",
@@ -240,6 +246,7 @@ impl StoppedBy {
         [
             StoppedBy::Agent,
             StoppedBy::User,
+            StoppedBy::Restart,
             StoppedBy::Session,
             StoppedBy::Workspace,
             StoppedBy::Daemon,
@@ -1535,6 +1542,7 @@ fn start(
         pid,
         phase: Mutex::new(phase),
         restarted: AtomicBool::new(false),
+        exited: AtomicBool::new(false),
         untold: AtomicBool::new(false),
         readiness: Mutex::new(run_ready),
         ready_line: match &readying.probe {
@@ -1959,6 +1967,7 @@ async fn follow(
             }
         }
     };
+    going.exited.store(true, Ordering::SeqCst);
     // What it left in the background holds the pipe and would keep running unseen: it ends with
     // the run, even in a group of its own, and what is already in the pipe is read without
     // waiting for it.
@@ -2200,6 +2209,9 @@ fn state_text(end: Option<End>) -> String {
             "was stopped by the agent that started it".to_owned()
         }
         (RunState::Stopped, _, _, Some(StoppedBy::User)) => "was stopped by the user".to_owned(),
+        (RunState::Stopped, _, _, Some(StoppedBy::Restart)) => {
+            "was stopped to be restarted, as a task that succeeded asks".to_owned()
+        }
         (RunState::Stopped, _, _, Some(StoppedBy::Session)) => {
             "was stopped because its session ended".to_owned()
         }
@@ -2515,7 +2527,11 @@ async fn restart(
     let stopped = going.is_some();
     if let Some(going) = &going {
         going.restarted.store(true, Ordering::SeqCst);
-        stop_by_user(daemon, &old.id).await;
+        let by = match asked {
+            Some(_) => StoppedBy::Restart,
+            None => StoppedBy::User,
+        };
+        stop(daemon, &old.id, by).await;
     }
     let owner = alive.map(|agent| agent.id.clone());
     let run = Run {
@@ -2657,6 +2673,11 @@ pub(crate) async fn restart_served(
             .iter()
             .filter(|run| run.name.as_deref() == Some(name) && Some(run.id.as_str()) != own)
             .filter(|run| told(daemon, (*run).clone()).workspace.as_deref() == workspace)
+            // One whose process already ended is ending, not running: never waited on.
+            .filter(|run| {
+                let going = daemon.mcp.runs.runs.lock().unwrap().get(&run.id).cloned();
+                going.is_some_and(|going| !going.exited.load(Ordering::SeqCst))
+            })
             // The list holds what says a task's runs; a restart needs the whole run.
             .filter_map(|run| daemon.read(|store| store.run(&run.id)).ok().flatten())
             .collect();
