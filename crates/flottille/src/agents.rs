@@ -987,6 +987,7 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
             launched_by: None,
             led: false,
             launched: None,
+            account: None,
         },
     )
     .inspect_err(|_| deliveries::forget_images(&daemon.paths, &id))?;
@@ -1036,6 +1037,9 @@ pub struct New {
     /// An extension launches it (`docs/extensions.md`, "Agents an extension launches"): its
     /// instructions and tools are the extension's, never the workspace's files.
     pub launched: Option<Launched>,
+    /// The Claude account it runs on, when its launch names one (a launch of another machine);
+    /// else its parent's or its launcher's, and a root the user starts the active one.
+    pub account: Option<String>,
 }
 
 /// What an extension says of an agent it launches.
@@ -1146,6 +1150,12 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
             effort: new.effort,
         },
     )?;
+    let account = match new.account.clone() {
+        Some(account) => account,
+        None => tree_account(daemon, new.parent.as_ref().map(|(parent, _)| parent))
+            .or_else(|| tree_account(daemon, new.launched_by.as_ref()))
+            .map_or_else(|| crate::accounts::active(&daemon.paths), Ok)?,
+    };
     let now = now_ms();
     let depth = new.parent.as_ref().map_or(0, |(_, depth)| depth + 1);
     let at_depth_limit = depth >= DEPTH_LIMIT;
@@ -1257,8 +1267,22 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         led: new.led,
         detached_from: None,
         titled_by: None,
+        account: Some(account),
     };
     Ok(agent)
+}
+
+/// The Claude account of the tree of the agent `id`, a child's parent or a session's launcher: its
+/// own, which it took from its tree, and the first account for one of before, which ran on it.
+/// None for an agent of another machine stood in for here, whose launch names the account.
+fn tree_account(daemon: &Daemon, id: Option<&String>) -> Option<String> {
+    let id = id.filter(|id| !crate::across::is_stand_in(id))?;
+    let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
+    Some(
+        agent
+            .account
+            .unwrap_or_else(|| flottille_core::provider::DEFAULT_ACCOUNT.to_owned()),
+    )
 }
 
 /// Starts the ended `agent` again on its own session: the write of `agent.resume`. The room of
@@ -2581,6 +2605,10 @@ impl Recorder {
                 purpose: Some(purpose.as_str().to_owned()),
                 review: review.clone(),
                 filled: Some(filled),
+                account: Some(crate::accounts::counted(
+                    &agent.provider,
+                    agent.account.as_deref(),
+                )),
             })
             .collect();
         if let Err(error) = self

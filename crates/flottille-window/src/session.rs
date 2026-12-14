@@ -2958,7 +2958,11 @@ impl SessionPage {
                     name: name_of(agent),
                     provider: agent.provider.clone(),
                     model: agent.model.clone(),
-                    runs_on: runs_on(&self.providers, &agent.provider, agent.model.as_deref()),
+                    runs_on: match agent.depth {
+                        // The root's row says what the session runs on, its account with it.
+                        0 => root_runs_on(&self.providers, agent),
+                        _ => runs_on(&self.providers, &agent.provider, agent.model.as_deref()),
+                    },
                     model_effort: agent.runs_on.clone(),
                     depth: agent.depth,
                     parent: agent.parent.clone(),
@@ -2991,8 +2995,16 @@ impl SessionPage {
                 Some(_) => (a.id.clone(), name_of(a)),
             })
             .collect();
+        // The runs of the agents under the one shown are listed with its own (#1887).
+        let parents: HashMap<String, String> = tree
+            .iter()
+            .filter_map(|a| Some((a.id.clone(), a.parent.clone()?)))
+            .collect();
         let list = self.commands(cx);
-        list.update(cx, |list, cx| list.set_names(said.clone(), cx));
+        list.update(cx, |list, cx| {
+            list.set_names(said.clone(), cx);
+            list.set_parents(parents, cx);
+        });
         let session = Some(self.opened.title.clone());
         self.command_panel
             .update(cx, |panel, cx| panel.set_names(said, session, cx));
@@ -13872,6 +13884,26 @@ pub fn runs_on(providers: &Providers, provider: &str, model: Option<&str>) -> St
     format!("{provider} · {}", providers.model_line(provider, model))
 }
 
+/// What a session runs on, as its root's line: its provider and its model, then the Claude account
+/// it keeps (`docs/agents.md`, "Accounts") once there is one to tell apart: it is not the first, or
+/// the machine has several.
+pub fn root_runs_on(providers: &Providers, root: &TreeAgent) -> String {
+    let line = runs_on(providers, &root.provider, root.model.as_deref());
+    let several = providers
+        .get(&root.provider)
+        .and_then(|provider| provider.accounts.as_ref())
+        .is_some_and(|accounts| accounts.len() > 1);
+    match root.account.as_deref() {
+        Some(account)
+            if root.provider == "claude"
+                && (several || account != flottille_core::provider::DEFAULT_ACCOUNT) =>
+        {
+            format!("{line} · {account}")
+        }
+        _ => line,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14006,6 +14038,7 @@ mod tests {
             state: state.into(),
             state_reason: None,
             provider: "claude".into(),
+            account: None,
             model: None,
             effort: None,
             runs_on: String::new(),

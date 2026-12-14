@@ -2131,22 +2131,27 @@ fn a_run_the_user_started_unfolds_into_the_runs(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_runs_section_shows_only_the_root_s_runs(cx: &mut TestAppContext) {
+fn the_root_s_runs_section_lists_its_child_s_runs_after_its_own(cx: &mut TestAppContext) {
     let user = user();
     let (lead, child, shell, cx) = with_a_child(&user, cx);
     list_runs(
         &shell,
         vec![
-            run_of("r-root", &lead, Some("server"), true, 1),
-            run_of("r-child", &child, Some("listener"), true, 2),
+            run_of("r-child", &child, Some("listener"), true, 1),
+            run_of("r-root", &lead, Some("server"), true, 2),
         ],
         cx,
     );
 
-    assert!(has(cx, "command-r-root"));
-    assert!(
-        !has(cx, "command-r-child"),
-        "a child's run is read where the child is"
+    let (root, kid) = (
+        bounds_of(cx, "command-r-root").expect("the root's run"),
+        bounds_of(cx, "command-r-child").expect("a child's run is listed under its parent (#1887)"),
+    );
+    assert!(root.origin.y < kid.origin.y, "the root's own run first");
+    assert_eq!(
+        label(cx, "command-who-r-child").as_deref(),
+        Some("task listener · builder"),
+        "it says whose it is"
     );
 }
 
@@ -2262,7 +2267,10 @@ fn a_child_with_running_runs_says_so_in_the_agents_list(cx: &mut TestAppContext)
         "its task runs still going, counted"
     );
     assert!(has(cx, "command-r-root"), "the root's own runs are listed");
-    assert!(!has(cx, "command-r-a"));
+    assert!(
+        has(cx, "command-r-a"),
+        "and its child's, under them (#1887)"
+    );
 
     cx.update(|window, cx| window.click(format!("rail-runs-count-{child}"), cx));
     settle(cx);

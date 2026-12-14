@@ -1804,14 +1804,26 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   (Routines' global settings are its section **Routines**, with 0.5). Nothing is typed on a page:
   a section says the state and holds the buttons, and every edit is a dialog of the window's
   host.
-  **Agents** holds five sections. **Providers** (a count; "The agent programs Flottille can
+  **Agents** holds six sections. **Providers** (a count; "The agent programs Flottille can
   start. Each signs in with its own login."): one row per provider, its switch labelled with its
   name (`Claude`), its version as a tag (the path of its program in the version's tooltip), and
   one line saying its state once: `Ready · signed in` (or `signed in with an API key`), `Not
   signed in: run claude login` (the command in a block to copy), `Not found on this machine` with
   a link to how to install it, `Off: sessions that run keep running`; a warning is one faint line
   with its icon; Check again, secondary, in the section's header. It names no file of the
-  configuration, no path of a login file, no environment variable. **New sessions** ("What a
+  configuration, no path of a login file, no environment variable. **Claude accounts** (a count;
+  "Each account is a folder where Claude Code keeps its sign-in. New sessions start on the one you
+  choose; a running session keeps its own.", `docs/agents.md`, "Accounts"; #1772): New account,
+  secondary, in the header, opens a dialog (Name, Folder, Add); one row per account, its name, its
+  folder from `~` as a tag and one line, `Signed in` or `Not signed in: run this in a terminal,
+  then /login` with the command that signs it in (`CLAUDE_CONFIG_DIR=<folder> claude`) in a block to
+  copy, which unfolds while it is not signed in and folds away once it is; a row's "⋯" holds
+  Remove… (a confirmation), the first account has none; once there are two, **New sessions start
+  on**, a select of the accounts, unfolds above the rows. While a sign-in variable is set where
+  Flottille runs, one line above them says that every session signs in with it, whichever account
+  it starts on (its name, never its value). A session's root line in the rail says
+  the account it keeps after its model (`claude · Fable · Work 1`) once there is one to tell apart.
+  **New sessions** ("What a
   session starts on when its project says nothing and you pick nothing: left alone, the provider's
   own recommendation."): one `ModelChoice` (rule 15), the provider and its model in one select and
   the effort beside it, opening on the provider's recommended model and effort, selected and
@@ -2117,7 +2129,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   a child shows its conversation read-only;
 - the runs of the agents (`docs/tools.md`, "Tasks and runs"): the rail's **Runs** section lists
   the **task** runs of the agent shown (the root by default, the child once the user opens it from
-  the Agents list; a run belongs to the agent that started it), and the tasks the user ran in the
+  the Agents list; a run belongs to the agent that started it), then those of the agents under it,
+  its children and the sessions it leads at any depth, each row naming whose it is (the child's or
+  the led session's title, #1887), and the tasks the user ran in the
   session's place, whichever agent is shown (it is not called "Commands", which
   are the project's `/name` instructions), running first, each with its line, who started it (the
   agent, and the task), how long, its last output line and Stop, then the last five that ended,
@@ -2345,6 +2359,8 @@ The plan is cut into GitHub milestones; each ends on something the user can use.
 Flottille's own features beyond its core (the Auto judge, the compaction, the agent's own handoff
 included, built in today (§7.1, §5.8), later specs, review and a handbook) are proposed to become extensions, declared and turned on by the user: a proposal,
 nothing built, in [`extensions.md`](extensions.md).
+The memory of the work (what was done in a project, when and why), part of the core and not an
+extension, is proposed in [`memory.md`](memory.md).
 
 ## 14. Defaults taken, to confirm
 

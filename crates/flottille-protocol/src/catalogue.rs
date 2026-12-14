@@ -312,6 +312,10 @@ pub const METHODS: &[(&str, Class)] = &[
     ("provider.set_new_session", Drive),
     ("provider.set_new_session_mode", Drive),
     ("provider.judge_noticed", Drive),
+    // The user's accounts of a provider's program (#1772): no tool of an agent reaches them.
+    ("provider.add_account", Drive),
+    ("provider.remove_account", Drive),
+    ("provider.set_account", Drive),
     // A program's own sign-in (#1185): the list is a read, every step of a sign-in the user's.
     ("signin.list", Read),
     ("signin.start", Drive),

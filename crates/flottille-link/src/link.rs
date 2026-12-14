@@ -276,6 +276,11 @@ pub struct LaunchAsk {
     /// child or the pilot of the session, has them all. Left out by a machine of before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    /// The Claude account of the caller's tree, by its name (`docs/agents.md`, "Accounts"): the
+    /// session runs on the account of that name of the receiver. Left out by a machine of before,
+    /// whose launch runs on the receiver's active account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 fn is_zero(depth: &u32) -> bool {

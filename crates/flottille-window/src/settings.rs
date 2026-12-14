@@ -515,6 +515,8 @@ pub struct SettingsPage {
     appearance_unread: Option<String>,
     /// The programs' sign-ins: the forges' section, and what each provider's row offers.
     sign_in: Entity<crate::sign_in::SignInSection>,
+    /// Claude's accounts, and the one new sessions start on.
+    accounts: Entity<crate::accounts::AccountsSection>,
     /// The projects this machine hides: this machine's own, whichever machine's page this is.
     hidden: Entity<crate::hidden_projects::HiddenProjects>,
     /// The tab chosen: the index of its section in [`SECTIONS`].
@@ -597,6 +599,7 @@ impl SettingsPage {
         machines: Entity<crate::machines_page::MachinesSection>,
         version: Entity<crate::version::VersionSection>,
         sign_in: Entity<crate::sign_in::SignInSection>,
+        accounts: Entity<crate::accounts::AccountsSection>,
         hidden: Entity<crate::hidden_projects::HiddenProjects>,
         filing: Entity<crate::findings::Filing>,
         check: Entity<crate::check::CheckSection>,
@@ -607,6 +610,7 @@ impl SettingsPage {
             all_settings,
             of: None,
             sign_in,
+            accounts,
             hidden,
             check,
             usage,
@@ -1405,6 +1409,10 @@ impl SettingsPage {
         &self.travelled
     }
 
+    pub fn accounts(&self) -> &Entity<crate::accounts::AccountsSection> {
+        &self.accounts
+    }
+
     pub fn sign_in(&self) -> &Entity<crate::sign_in::SignInSection> {
         &self.sign_in
     }
@@ -1469,6 +1477,11 @@ impl SettingsPage {
         if self.judge_turning == Some(providers.judge.is_some()) {
             self.judge_turning = None;
         }
+        let claude = providers.get("claude");
+        let accounts = claude.and_then(|claude| claude.accounts.clone());
+        let api_key = claude.and_then(|claude| claude.api_key.clone());
+        self.accounts
+            .update(cx, |section, cx| section.set(accounts, api_key, cx));
         if self.providers != *providers {
             self.providers = providers.clone();
             cx.notify();
@@ -3628,20 +3641,27 @@ impl Render for SettingsPage {
                 }));
                 blocks
             }
-            "agents" => vec![
-                ("providers", self.providers_section(window, cx)),
-                ("forges", self.sign_in.clone().into_any_element()),
-                (
-                    "new-sessions",
-                    self.new_sessions_section(cx).into_any_element(),
-                ),
-                ("rules", self.rules.clone().into_any_element()),
-                (
-                    "tool-results",
-                    self.tool_results_section(cx).into_any_element(),
-                ),
-                ("sessions", self.sessions_section(cx).into_any_element()),
-            ],
+            "agents" => {
+                let mut blocks = vec![("providers", self.providers_section(window, cx))];
+                // A daemon of before lists no accounts: the section is not drawn for it.
+                if self.accounts.read(cx).accounts().is_some() {
+                    blocks.push(("accounts", self.accounts.clone().into_any_element()));
+                }
+                blocks.extend([
+                    ("forges", self.sign_in.clone().into_any_element()),
+                    (
+                        "new-sessions",
+                        self.new_sessions_section(cx).into_any_element(),
+                    ),
+                    ("rules", self.rules.clone().into_any_element()),
+                    (
+                        "tool-results",
+                        self.tool_results_section(cx).into_any_element(),
+                    ),
+                    ("sessions", self.sessions_section(cx).into_any_element()),
+                ]);
+                blocks
+            }
             "approvals" => vec![
                 ("judge", self.judge_section(cx).into_any_element()),
                 ("guidance", self.judge_guidance.clone().into_any_element()),
