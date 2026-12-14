@@ -938,25 +938,24 @@ impl UsageSection {
                 "usage-weeks-awaiting",
                 self.read.is_none(),
                 Skeleton::new("usage-weeks-skeleton").h(px(160.)),
+                // The space under the chart is the chart's own, and folds away with it: what
+                // follows is then at the top.
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
-                    .child(
-                        presence_of(
-                            "usage-weeks-chart-presence",
-                            curve.map(|curve| SharedString::from(curve.text())),
-                            move |_| {
-                                div()
-                                    .children(
-                                        drawn_curve
-                                            .map(|curve| Chart::line("usage-weeks-chart", curve)),
-                                    )
-                                    .into_any_element()
-                            },
-                        )
-                        .gap(space::MD),
-                    )
+                    .child(presence_of(
+                        "usage-weeks-chart-presence",
+                        curve.map(|curve| SharedString::from(curve.text())),
+                        move |_| {
+                            div()
+                                .pb(space::MD)
+                                .children(
+                                    drawn_curve
+                                        .map(|curve| Chart::line("usage-weeks-chart", curve)),
+                                )
+                                .into_any_element()
+                        },
+                    ))
                     .child(presence_of(
                         "usage-weeks-empty-presence",
                         empty.then(|| SharedString::from("No agent worked in this period.")),
