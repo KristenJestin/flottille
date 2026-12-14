@@ -35,7 +35,9 @@ impl Part {
     /// The line above its boxes.
     fn heading(self) -> &'static str {
         match self {
-            Part::Setup => "Setup: the steps left checked run once its copies of the repositories are made",
+            Part::Setup => {
+                "Setup: the steps left checked run once its copies of the repositories are made"
+            }
             Part::Teardown => "Teardown: the steps left checked run before anything is removed",
         }
     }
