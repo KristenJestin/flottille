@@ -3668,7 +3668,8 @@ pub(crate) fn classified_in(
     }
 }
 
-/// Whether a `setup` edit gives the step it changes the values that step already gives.
+/// Whether a `setup` edit gives the step it changes the values that step already gives, to the
+/// same task: the user chose them for that task, not another.
 fn keeps_step_values(project: Option<&Project>, tool: &str, args: &Value) -> bool {
     if tool != "setup" || args["action"] != "edit" {
         return false;
@@ -3680,10 +3681,21 @@ fn keeps_step_values(project: Option<&Project>, tool: &str, args: &Value) -> boo
         return false;
     };
     let stored = match args["teardown"].as_bool().unwrap_or(false) {
-        true => project.teardown.get(at).map(|step| &step.params),
-        false => project.setup.get(at).map(|step| &step.params),
+        true => project
+            .teardown
+            .get(at)
+            .map(|step| (&step.task, &step.run, &step.params)),
+        false => project
+            .setup
+            .get(at)
+            .map(|step| (&step.task, &step.run, &step.params)),
     };
-    stored.is_some_and(|stored| Some(stored) == args["step"]["params"].as_object())
+    let step = &args["step"];
+    stored.is_some_and(|(task, run, params)| {
+        task.as_deref() == step["task"].as_str()
+            && run.as_deref() == step["run"].as_str()
+            && Some(params) == step["params"].as_object()
+    })
 }
 
 /// The verdict without `reason`: a base reason less, and no ask once none is left.
