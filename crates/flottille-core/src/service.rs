@@ -70,6 +70,7 @@ impl Service {
             url: self.url.clone(),
             needs: self.needs.clone().into(),
             added_by: None,
+            then: None,
             params: Box::default(),
             down: None,
         }

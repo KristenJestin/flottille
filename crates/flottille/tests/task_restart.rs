@@ -1,0 +1,428 @@
+//! The scenarios of a task that restarts the served tasks depending on it (`docs/projects.md`,
+//! "Tasks", `then`): once a run of it exits with 0, every run of each served task it names that
+//! still runs in the same place (a workspace, or `main`) is stopped and started again, as the
+//! user's `run.restart` does. The agent's runs go through the fake agent's MCP session, the user's
+//! through `task.run`, on a throwaway repository and temporary XDG folders. The fake `tools/api`
+//! is a server that says when it listens; the fake `tools/db` exits 0, or 1 when told to fail.
+
+use crate::common;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Answer, Mcp, server_of};
+use serde_json::{Value, json};
+
+const TASKS: &str = r#"
+[tasks."api:dev"]
+line = "tools/api"
+serve = true
+ready = { line = "listening" }
+params = [{ name = "mode", kind = "choice", values = ["fast", "slow"], flag = "--mode", optional = true }]
+
+[tasks.db-own]
+line = "tools/db own"
+then = { restart = ["api:dev"] }
+
+[tasks.db-fail]
+line = "tools/db fail"
+then = { restart = ["api:dev"] }
+
+[tasks.db-slow]
+line = "tools/db slow"
+then = { restart = ["api:dev"] }
+
+[tasks.seed]
+line = "tools/db seed"
+"#;
+
+/// A project `app`, one repository holding the fakes, with the tasks of `TASKS`: its folder.
+fn project(user: &User) -> PathBuf {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    for (name, script) in [
+        (
+            "tools/api",
+            "#!/bin/sh\necho \"listening $*\"\nexec sleep 300\n",
+        ),
+        (
+            "tools/db",
+            "#!/bin/sh\ncase \"$1\" in fail) exit 1 ;; slow) sleep 2 ;; esac\necho \"db $1\"\n",
+        ),
+    ] {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path("remotes/app.git");
+    user.git(
+        &user.path(""),
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    user.git(
+        &folder,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    user.git(&folder, &["push", "--quiet", "origin", "main"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let file = user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(TASKS);
+    std::fs::write(&file, text).unwrap();
+    folder
+}
+
+fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn workspace_of(user: &User, name: &str) -> Value {
+    user.call("workspace.show", json!({"project": "app", "name": name}))
+        .unwrap()
+}
+
+/// The workspace `name`, its setup done.
+fn ready(user: &User, name: &str) {
+    user.call("workspace.create", json!({"project": "app", "name": name}))
+        .unwrap();
+    eventually("the setup's end", || {
+        workspace_of(user, name)["state"] != "preparing"
+    });
+    let workspace = workspace_of(user, name);
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+}
+
+/// An agent working in the workspace `w`: its MCP session.
+fn agent(user: &User) -> Mcp {
+    ready(user, "w");
+    let opened = user.received_requests("session/new").len();
+    user.call(
+        "agent.run",
+        json!({"project": "app", "message": "hello", "workspace": "w"}),
+    )
+    .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    Mcp::initialize(&url, &authorization)
+}
+
+fn done(answer: Answer) -> String {
+    assert!(!answer.error, "an error: {}", answer.text);
+    answer.text
+}
+
+/// The id of the run an answer of `run` names.
+fn run_id(text: &str) -> String {
+    text.strip_prefix("run ")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap_or_else(|| panic!("no run in {text}"))
+        .to_owned()
+}
+
+/// The runs of the project, every agent's and the user's, those that ended too.
+fn runs(user: &User) -> Vec<Value> {
+    user.call("run.list", json!({"project": "app", "ended": true}))
+        .unwrap()["commands"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn run_of(user: &User, id: &str) -> Value {
+    runs(user)
+        .into_iter()
+        .find(|run| run["run"] == id)
+        .unwrap_or_else(|| panic!("{id} is not listed"))
+}
+
+/// The runs of `api:dev` going on.
+fn servers(user: &User) -> Vec<Value> {
+    runs(user)
+        .into_iter()
+        .filter(|run| run["name"] == "api:dev" && run["state"] == "running")
+        .collect()
+}
+
+/// The first prompt the fake agent was sent holding every one of `parts`, once one was.
+fn prompted(user: &User, parts: &[&str]) -> String {
+    let mut found = None;
+    eventually(&format!("a prompt with {parts:?}"), || {
+        found = user
+            .received_requests("session/prompt")
+            .iter()
+            .filter_map(|p| p["params"]["prompt"][0]["text"].as_str().map(str::to_owned))
+            .find(|p| parts.iter().all(|part| p.contains(part)));
+        found.is_some()
+    });
+    found.unwrap()
+}
+
+/// The user's run of a task, in a workspace or in `main`: its id.
+fn user_runs(user: &User, task: &str, workspace: Option<&str>) -> String {
+    let mut asked = json!({"project": "app", "name": task});
+    if let Some(workspace) = workspace {
+        asked["workspace"] = workspace.into();
+    }
+    user.call("task.run", asked).unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The restarted run an answer names: `Restarted api:dev (run <id>), as db-own asks`.
+fn restarted_in(text: &str) -> String {
+    let (_, after) = text
+        .split_once("Restarted api:dev (run ")
+        .unwrap_or_else(|| panic!("no restart in {text}"));
+    after.split(')').next().unwrap().to_owned()
+}
+
+#[test]
+fn a_task_that_exits_0_restarts_the_served_task_running_in_its_workspace() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let mcp = agent(&user);
+    let first = run_id(&done(
+        mcp.call("run", json!({"task": "api:dev", "notify": "ready"})),
+    ));
+    prompted(&user, &["[flottille:command-ready]", &first]);
+
+    let answer = done(mcp.call("run", json!({"task": "db-own"})));
+
+    assert!(answer.contains("exited with code 0"), "{answer}");
+    let second = restarted_in(&answer);
+    assert!(
+        answer.contains(&format!("Restarted api:dev (run {second}), as db-own asks")),
+        "{answer}"
+    );
+    assert_ne!(second, first);
+    assert_eq!(run_of(&user, &first)["state"], "stopped");
+    let new = run_of(&user, &second);
+    assert_eq!(new["state"], "running", "{new}");
+    assert_eq!(new["name"], "api:dev");
+    // Its starter still hears when it is ready, and that the task restarted it.
+    prompted(&user, &["[flottille:command-ready]", &second]);
+    let told = prompted(&user, &[&format!("now runs as run {second}")]);
+    assert!(told.contains("as db-own asks"), "{told}");
+    assert!(!told.contains("by the user"), "{told}");
+}
+
+#[test]
+fn a_restarted_server_runs_with_its_own_values() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let mcp = agent(&user);
+    let first = run_id(&done(mcp.call(
+        "run",
+        json!({"task": "api:dev", "params": {"mode": "slow"}}),
+    )));
+
+    let answer = done(mcp.call("run", json!({"task": "db-own"})));
+
+    let second = restarted_in(&answer);
+    assert_ne!(second, first);
+    assert_eq!(run_of(&user, &second)["line"], "tools/api --mode slow");
+}
+
+#[test]
+fn a_task_that_fails_restarts_nothing() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let mcp = agent(&user);
+    let first = run_id(&done(mcp.call("run", json!({"task": "api:dev"}))));
+
+    let answer = done(mcp.call("run", json!({"task": "db-fail"})));
+
+    assert!(answer.contains("exited with code 1"), "{answer}");
+    assert!(!answer.contains("Restarted"), "{answer}");
+    assert!(!answer.contains("nothing restarted"), "{answer}");
+    let going = servers(&user);
+    assert_eq!(going.len(), 1, "{going:?}");
+    assert_eq!(going[0]["run"], first);
+}
+
+#[test]
+fn a_served_task_running_in_another_workspace_only_is_not_restarted() {
+    let user = User::with_fake_agent();
+    project(&user);
+    ready(&user, "other");
+    let elsewhere = user_runs(&user, "api:dev", Some("other"));
+    let mcp = agent(&user);
+
+    let answer = done(mcp.call("run", json!({"task": "db-own"})));
+
+    assert!(
+        answer.contains("api:dev was not running here: nothing restarted"),
+        "{answer}"
+    );
+    assert!(!answer.contains("Restarted"), "{answer}");
+    let going = servers(&user);
+    assert_eq!(going.len(), 1, "{going:?}");
+    assert_eq!(going[0]["run"], elsewhere);
+}
+
+#[test]
+fn the_command_ended_delivery_says_the_restart() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let mcp = agent(&user);
+    let first = run_id(&done(mcp.call("run", json!({"task": "api:dev"}))));
+    let slow = run_id(&done(
+        mcp.call("run", json!({"task": "db-slow", "timeout": 1})),
+    ));
+
+    let told = prompted(&user, &["[flottille:command-ended]", &slow]);
+
+    assert!(told.contains("exited with code 0"), "{told}");
+    let second = restarted_in(&told);
+    assert!(told.contains("as db-slow asks"), "{told}");
+    assert_ne!(second, first);
+    assert_eq!(run_of(&user, &second)["state"], "running");
+}
+
+#[test]
+fn the_user_s_task_in_main_restarts_the_server_running_in_main() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let first = user_runs(&user, "api:dev", None);
+
+    let own = user_runs(&user, "db-own", None);
+
+    eventually("db-own's end", || run_of(&user, &own)["state"] != "running");
+    let output = user.call("run.output", json!({"run": own})).unwrap()["output"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second = restarted_in(&output);
+    assert_ne!(second, first);
+    assert_eq!(run_of(&user, &first)["state"], "stopped");
+    let going = servers(&user);
+    assert_eq!(going.len(), 1, "{going:?}");
+    assert_eq!(going[0]["run"], second);
+}
+
+#[test]
+fn a_setup_step_running_such_a_task_restarts_nothing_the_new_workspace_does_not_run() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let main = user_runs(&user, "api:dev", None);
+    user.call(
+        "setup.add",
+        json!({"project": "app", "step": {"task": "db-own"}}),
+    )
+    .unwrap();
+
+    ready(&user, "fresh");
+
+    let going = servers(&user);
+    assert_eq!(going.len(), 1, "{going:?}");
+    assert_eq!(going[0]["run"], main);
+}
+
+#[test]
+fn a_restart_naming_an_unknown_or_non_served_task_is_refused_at_write() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    // Settings: the task methods.
+    let unknown = user
+        .call(
+            "task.add",
+            json!({"project": "app", "name": "db-reset", "line": "tools/db reset",
+                "then": {"restart": ["api:prod"]}}),
+        )
+        .unwrap_err();
+    assert!(unknown.1.contains("no task \"api:prod\""), "{unknown:?}");
+    let unserved = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "db-own", "then": {"restart": ["seed"]}}),
+        )
+        .unwrap_err();
+    assert!(
+        unserved.1.contains("the task \"seed\" is not a server"),
+        "{unserved:?}"
+    );
+    // What is allowed is written as the user writes it, and shown.
+    let added = user
+        .call(
+            "task.add",
+            json!({"project": "app", "name": "db-reset", "line": "tools/db reset",
+                "then": {"restart": ["api:dev"]}}),
+        )
+        .unwrap();
+    assert_eq!(added["then"], json!({"restart": ["api:dev"]}));
+    let file = std::fs::read_to_string(user.project_file("app")).unwrap();
+    assert!(
+        file.contains("then = { restart = [\"api:dev\"] }"),
+        "{file}"
+    );
+    let edited = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "db-reset", "then": null}),
+        )
+        .unwrap();
+    assert_eq!(edited["then"], Value::Null);
+    // A served task that another restarts cannot stop being one, nor be removed.
+    let unserving = user
+        .call(
+            "task.edit",
+            json!({"project": "app", "name": "api:dev", "serve": false}),
+        )
+        .unwrap_err();
+    assert!(
+        unserving.1.contains("the task \"api:dev\" is not a server"),
+        "{unserving:?}"
+    );
+    let removal = user
+        .call("task.remove", json!({"project": "app", "name": "api:dev"}))
+        .unwrap_err();
+    assert!(
+        removal.1.contains("restarts api:dev: change it first"),
+        "{removal:?}"
+    );
+
+    // The `tasks` tool of a root agent.
+    let opened = user.received_requests("session/new").len();
+    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let answer = mcp.call(
+        "tasks",
+        json!({"action": "add", "name": "db-wipe", "line": "tools/db wipe",
+            "then": {"restart": ["seed"]}}),
+    );
+    assert!(answer.error, "not refused: {}", answer.text);
+    assert!(
+        answer.text.contains("the task \"seed\" is not a server"),
+        "{}",
+        answer.text
+    );
+
+    // The file read.
+    let path = user.project_file("app");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(
+        "\n[tasks.db-drop]\nline = \"tools/db drop\"\nthen = { restart = [\"web:dev\"] }\n",
+    );
+    std::fs::write(&path, text).unwrap();
+    let read = user
+        .call("task.list", json!({"project": "app"}))
+        .unwrap_err();
+    assert!(
+        read.1
+            .contains("tasks.db-drop.then.restart: the project has no task \"web:dev\""),
+        "{read:?}"
+    );
+}

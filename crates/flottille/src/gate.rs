@@ -5407,6 +5407,7 @@ mod tests {
                 read_only: false,
                 ask_before_running: false,
                 added_by: None,
+                then: None,
                 params: Box::default(),
                 down: None,
                 needs: Box::default(),

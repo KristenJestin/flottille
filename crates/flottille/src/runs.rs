@@ -2016,6 +2016,26 @@ async fn follow(
             }
         }
     };
+    // A task that changes what its servers read when they start restarts them once it succeeded,
+    // before its end is told: its answer and its delivery say it.
+    if end.state == RunState::Exited
+        && end.exit_code == Some(0)
+        && let Some(task) = &going.run.name
+    {
+        let workspace = told(&daemon, going.run.clone()).workspace;
+        let said = restart_served(
+            &daemon,
+            &going.run.project,
+            task,
+            workspace.as_deref(),
+            Some(&going.run.id),
+        )
+        .await;
+        for line in said {
+            let line = format!("\nflottille: {line}\n");
+            going.output.lock().unwrap().push(line.as_bytes());
+        }
+    }
     let output = masked_output(&going);
     let missed = {
         let mut readiness = going.readiness.lock().unwrap();
@@ -2349,6 +2369,17 @@ pub async fn restart_by_user(
     daemon: &Arc<Daemon>,
     old: &Run,
 ) -> Result<(Run, Option<String>), String> {
+    restart(daemon, old, None).await
+}
+
+/// Restarts the run as `restart_by_user` does; `asked` is the task whose run asked for it
+/// (`then.restart`), which the agent is told in place of the user. Its line is not judged again:
+/// it, and its values, were judged when it first ran.
+async fn restart(
+    daemon: &Arc<Daemon>,
+    old: &Run,
+    asked: Option<&str>,
+) -> Result<(Run, Option<String>), String> {
     let _restarting = Restarting::begin(&daemon.mcp.runs, &old.id)?;
     // All is read before the run is stopped: a refusal leaves it running.
     let project = projects::load_project(daemon, &old.project).map_err(|f| f.message)?;
@@ -2547,9 +2578,13 @@ pub async fn restart_by_user(
     }) {
         // The stop was the user's and its end was not told: the agent hears of both.
         if stopped && let Some(agent) = &owner {
+            let who = match asked {
+                Some(task) => format!("was stopped to be restarted, as {task} asks"),
+                None => "was stopped by the user, who restarted it".to_owned(),
+            };
             let body = format!(
-                "Your command `{}` (run {}) was stopped by the user, who restarted it, but it \
-                 could not start again: {why}. Nothing runs it now.",
+                "Your command `{}` (run {}) {who}, but it could not start again: {why}. Nothing \
+                 runs it now.",
                 old.line, old.id
             );
             deliveries::deliver(
@@ -2565,9 +2600,13 @@ pub async fn restart_by_user(
     }
     keep_params(daemon, &id, &params);
     if let Some(agent) = &owner {
+        let who = match asked {
+            Some(task) => format!("as {task} asks"),
+            None => "by the user".to_owned(),
+        };
         let body = format!(
-            "Your command `{}` (run {}) was restarted by the user: it now runs as run {id}, \
-             still yours (read it with run_status {{\"run\": \"{id}\"}}).",
+            "Your command `{}` (run {}) was restarted {who}: it now runs as run {id}, still \
+             yours (read it with run_status {{\"run\": \"{id}\"}}).",
             old.line, old.id
         );
         // Its own id: the first run's end may already have been delivered, or a second restart
@@ -2584,6 +2623,54 @@ pub async fn restart_by_user(
     view(daemon, &id)
         .map(|view| (view.run, notice))
         .ok_or_else(|| "the run ended at once".to_owned())
+}
+
+/// Once a run of the task `by` exited with 0, restarts every run of each served task its
+/// `then.restart` names that runs in the same place, `workspace` (`None`: `main`), but `own`, the
+/// run that asks: a server that reads what `by` changed only when it starts (`docs/projects.md`,
+/// "Tasks"). Each is restarted as the user's `run.restart` does, its owner, its values and its
+/// `notify` kept. What it did, a sentence for each task named; none for a task with no `then`.
+pub(crate) async fn restart_served(
+    daemon: &Arc<Daemon>,
+    project: &str,
+    by: &str,
+    workspace: Option<&str>,
+    own: Option<&str>,
+) -> Vec<String> {
+    let Ok(loaded) = projects::load_project(daemon, project) else {
+        return Vec::new();
+    };
+    let Some(task) = loaded.tasks.get(by) else {
+        return Vec::new();
+    };
+    let running = match daemon.read(|store| store.running_task_runs(project)) {
+        Ok(running) => running,
+        Err(error) => {
+            return vec![format!(
+                "The runs to restart cannot be read: {error}. Nothing restarted"
+            )];
+        }
+    };
+    let mut said = Vec::new();
+    for name in task.restarts() {
+        let here: Vec<Run> = running
+            .iter()
+            .filter(|run| run.name.as_deref() == Some(name) && Some(run.id.as_str()) != own)
+            .filter(|run| told(daemon, (*run).clone()).workspace.as_deref() == workspace)
+            // The list holds what says a task's runs; a restart needs the whole run.
+            .filter_map(|run| daemon.read(|store| store.run(&run.id)).ok().flatten())
+            .collect();
+        if here.is_empty() {
+            said.push(format!("{name} was not running here: nothing restarted"));
+        }
+        for run in here {
+            said.push(match restart(daemon, &run, Some(by)).await {
+                Ok((new, _)) => format!("Restarted {name} (run {}), as {by} asks", new.id),
+                Err(why) => format!("{name} (run {}) could not be restarted: {why}", run.id),
+            });
+        }
+    }
+    said
 }
 
 // Reading and stopping.
