@@ -353,21 +353,17 @@ const SERVED: [Definition; 36] = [
     Definition {
         name: "forge",
         title: "Pull requests",
-        description: "PRs and CI via the user's \
-            gh/bkt (no forge sign-in here: never run them). list: by state and branch, \
-            as last read. show: a branch's or number's \
-            with checks (the log's end of each failed job), review state, comment count; \
-            detail full: texts, threads (file, line). Writes, judged, answered at \
-            once, the result maybe later: create, merge \
-            (squash by default; refused with no check, while checks fail or a review asks for changes unless waive gives the \
-            user's words) and checks on a workspace's branch; edit, comment, reply, \
-            resolve (threads), review (approve, request_changes wait for the user), \
-            close (comment first), reopen on number. \
-            subscribe: events wake you till merge/close (maybe already); unsubscribe. CI: pipelines lists what can \
-            be run; run starts one by name (custom: <name>) with its variables, follows it unless \
-            follow: false; follow_run one you did not start; runs, run_view, \
-            run_logs read; run, stop, step judged. {\"action\": \"create\", \"repository\": \
-            \"api\", \"title\": \"fix\", \"body\": \"...\"}",
+        description: "PRs and CI via the user's gh/bkt (no forge sign-in here: never \
+            run them). list and show (checks, review state; detail full: texts, threads) and \
+            people (who can review) read. Writes, judged, answered at once, the result maybe \
+            later: create (push the branch first; fill the project's pull request template in \
+            body), merge (squash by default; refused with no check, while checks fail or a review \
+            asks for changes unless waive gives the user's words), checks, edit (body replaces \
+            the description), comment, reply, resolve, review (approve, request_changes wait for \
+            the user in every mode), close (comment first), reopen. \
+            subscribe: events wake you till merge/close; unsubscribe. CI: pipelines, runs, \
+            run_view, run_logs read; run, follow_run, stop, step. {\"action\": \"create\", \
+            \"repository\": \"api\", \"title\": \"fix\", \"body\": \"...\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -426,20 +422,17 @@ const SERVED: [Definition; 36] = [
     Definition {
         name: "tickets",
         title: "Tickets",
-        description: "The tracker's tickets (GitHub #123, Jira ABC-123), via the user's gh/acli \
-            (never run them). list: by state (default open), label, assignee, updated_within; search (query), \
-            on Jira also in_comments, jql, limit; me: the user's account; show: a workspace's ticket (in \
-            main, name workspace) or ticket, with links; detail full adds comments, \
-            with ids; Jira images and files are named, not shown; \
-            types: a Jira project's work item types; fields: a type's (kind); link_types; \
-            worklogs (Jira: a day's or range's time). \
-            Writes, judged, answered at once, the result maybe later: create, comment, reply, edit, close, \
-            reopen, status, link, unlink, comment_edit, \
-            comment_delete; log_time, worklog_edit, worklog_delete (Jira), \
-            time_spent (this session's, to propose). \
-            Assign only if asked. Jira create: parent, sprint (see sprints), fields. \
-            Milestones (Jira: versions): milestones, progress; GitHub: milestone_create/_edit. \
-            subscribe: a ticket's events wake you until it closes (maybe already); unsubscribe.",
+        description: "The tracker's tickets (GitHub #123, Jira ABC-123), via the user's \
+            gh/acli (never run them). list, search, show (detail full: comments), people, me, \
+            types, fields, link_types, sprints, milestones, progress, worklogs read. Writes, \
+            judged, answered at once, the result maybe later: create (Jira: parent, sprint, \
+            fields), comment, reply, edit (body replaces the description; append, replace and \
+            section change a part; on Jira, milestone replaces every fix version), close, reopen, \
+            status, link, unlink, comment_edit, comment_delete (an agent's comments only), \
+            milestone_create/_edit, log_time, worklog_edit, worklog_delete, \
+            time_spent. Assign only if asked. A Jira mention: [@Display Name](mention:<accountId>) \
+            (people gives the ids). subscribe: a ticket's events wake you until it closes; \
+            unsubscribe. {\"action\": \"show\", \"ticket\": \"ABC-123\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -1301,9 +1294,43 @@ const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them
     git: the workspace follows the branch its worktrees are on. {\"action\": \"create\", \
     \"name\": \"login\"}";
 
+/// The whole description of `forge`, its guide (`docs/tools.md`, "Guides read on demand").
+const FORGE_WHOLE: &str = "PRs and CI via the user's \
+    gh/bkt (no forge sign-in here: never run them). list: by state and branch, \
+    as last read. show: a branch's or number's \
+    with checks (the log's end of each failed job), review state, comment count; \
+    detail full: texts, threads (file, line). Writes, judged, answered at \
+    once, the result maybe later: create, merge \
+    (squash by default; refused with no check, while checks fail or a review asks for changes unless waive gives the \
+    user's words) and checks on a workspace's branch; edit, comment, reply, \
+    resolve (threads), review (approve, request_changes wait for the user), \
+    close (comment first), reopen on number. \
+    subscribe: events wake you till merge/close (maybe already); unsubscribe. CI: pipelines lists what can \
+    be run; run starts one by name (custom: <name>) with its variables, follows it unless \
+    follow: false; follow_run one you did not start; runs, run_view, \
+    run_logs read; run, stop, step judged. {\"action\": \"create\", \"repository\": \
+    \"api\", \"title\": \"fix\", \"body\": \"...\"}";
+
+/// The whole description of `tickets`, its guide (`docs/tools.md`, "Guides read on demand").
+const TICKETS_WHOLE: &str = "The tracker's tickets (GitHub #123, Jira ABC-123), via the user's gh/acli \
+    (never run them). list: by state (default open), label, assignee, updated_within; search (query), \
+    on Jira also in_comments, jql, limit; me: the user's account; show: a workspace's ticket (in \
+    main, name workspace) or ticket, with links; detail full adds comments, \
+    with ids; Jira images and files are named, not shown; \
+    types: a Jira project's work item types; fields: a type's (kind); link_types; \
+    worklogs (Jira: a day's or range's time). \
+    Writes, judged, answered at once, the result maybe later: create, comment, reply, edit, close, \
+    reopen, status, link, unlink, comment_edit, \
+    comment_delete; log_time, worklog_edit, worklog_delete (Jira), \
+    time_spent (this session's, to propose). \
+    Assign only if asked. Jira create: parent, sprint (see sprints), fields. \
+    Milestones (Jira: versions): milestones, progress; GitHub: milestone_create/_edit. \
+    subscribe: a ticket's events wake you until it closes (maybe already); unsubscribe. \
+    {\"action\": \"show\", \"ticket\": \"ABC-123\"}";
+
 /// The families an agent rarely calls, listed short: their whole description, with each
 /// argument's sentence, is their guide, read on demand (`docs/tools.md`, "Guides read on demand").
-const ON_DEMAND: [(&str, &str); 10] = [
+const ON_DEMAND: [(&str, &str); 12] = [
     ("tasks", TASKS_WHOLE),
     ("services", SERVICES_WHOLE),
     ("workspace", WORKSPACE_WHOLE),
@@ -1314,6 +1341,8 @@ const ON_DEMAND: [(&str, &str); 10] = [
     ("agent_launch", AGENT_LAUNCH_WHOLE),
     ("routine", ROUTINE_WHOLE),
     ("memory", MEMORY_WHOLE),
+    ("forge", FORGE_WHOLE),
+    ("tickets", TICKETS_WHOLE),
 ];
 
 /// What a family read on demand says of its guide, after its short description.
@@ -4641,13 +4670,8 @@ mod tests {
 
     #[test]
     fn the_tickets_description_says_images_and_files_are_named_not_shown() {
-        let tickets = SERVED.iter().find(|d| d.name == "tickets").unwrap();
-
-        assert!(
-            tickets
-                .description
-                .contains("Jira images and files are named, not shown")
-        );
+        // Listed short: its whole text is its guide's.
+        assert!(TICKETS_WHOLE.contains("Jira images and files are named, not shown"));
     }
 
     #[test]
@@ -4924,7 +4948,12 @@ mod tests {
     fn text_of(tool: &str, parameter: Option<&str>) -> String {
         let definition = definition(tool).unwrap();
         match parameter {
-            None => definition.description.to_owned(),
+            // A family read on demand says it whole in its guide.
+            None => ON_DEMAND
+                .iter()
+                .find(|(family, _)| *family == tool)
+                .map_or(definition.description, |(_, whole)| whole)
+                .to_owned(),
             Some(name) => (definition.schema)()["properties"][name]["description"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{tool} has no described parameter {name}"))
@@ -4975,7 +5004,8 @@ mod tests {
 
     #[test]
     fn the_forge_description_says_what_the_ci_actions_do() {
-        let forge = definition("forge").unwrap().description;
+        // Listed short: its whole text is its guide's.
+        let forge = FORGE_WHOLE;
         for said in [
             "pipelines lists what can be run",
             "run starts one by name (custom: <name>) with its variables",
@@ -5166,7 +5196,7 @@ mod tests {
             }
             assert!(guide_of(definition).is_some() && !guide.contains("[flottille:"));
         }
-        assert!(guide_of(definition("forge").unwrap()).is_none());
+        assert!(guide_of(definition("run").unwrap()).is_none());
     }
 
     #[test]
@@ -5287,6 +5317,9 @@ mod tests {
         // `agent_launch` their `steps`, the words in their guides: 58,445, 1,555 left (2026-12-14).
         // The memory's tool (#1900), which every agent has while the memory is on, listed short,
         // its sentences in its guide, took 1,427: 59,872, 128 left (2026-12-15).
+        // The maintainer chose more families read on demand over a higher limit (#1917): `forge`
+        // (8,565) and `tickets` (9,695), the two that took a tenth of the list alone, are listed
+        // short since, which made 48,355, 11,645 left (2026-12-15).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
@@ -5306,7 +5339,15 @@ mod tests {
                 .into_iter()
                 .map(|name| {
                     let tool = serde_json::to_string(&tool_of(definition(name).unwrap(), true));
-                    tool.unwrap().len()
+                    let chars = tool.unwrap().len();
+                    // A family that takes a tenth of the list alone is read on demand.
+                    assert!(
+                        chars <= TOKENS * CHARS_A_TOKEN / 10,
+                        "{name} is listed in {chars} characters, at most {}: list it short, \
+                         its guide read on demand (docs/tools.md, \"Guides read on demand\")",
+                        TOKENS * CHARS_A_TOKEN / 10
+                    );
+                    chars
                 })
                 .sum::<usize>();
             biggest = biggest.max(chars);

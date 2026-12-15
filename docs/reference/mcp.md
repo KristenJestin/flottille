@@ -200,8 +200,10 @@ and the 2026 practice around it:
    that keeps every argument's name, type, enum and bound but not its sentence; their whole text
    (the full description, then each argument's sentence) is their guide, given with the agent's
    first call of the family or by `{"action": "guide"}` (`docs/tools.md`, "Guides read on
-   demand"). Nothing is shortened: a tool's text moves to the moment it is needed. The families
-   every session uses (`forge`, `tickets`, `run`, the files, the tree's tools) stay whole. A
+   demand"). Nothing is shortened: a tool's text moves to the moment it is needed. Since #1917,
+   `forge` and `tickets` are read on demand too: each took a tenth of the list alone, mostly
+   its arguments' sentences, and the guard now says so of any family past 6,000 characters. The
+   families every session uses (`run`, the files, the tree's tools) stay whole. A
    repeated text says it once (`fs_list`, `fs_write` and `fs_edit` name `fs_read`'s
    `repository`, `session_read` `session_send`'s `project`). **Tool search is not a way out for
    the agent door**: Claude Code finds a deferred tool through its own `ToolSearch` tool and
@@ -222,6 +224,7 @@ and the 2026 practice around it:
    | After #1292 (five families read on demand, repeats said once; `routine` counted whole) | 30 + 1 | 55,557 + 2,915 = 58,472 |
    | After #1292, round 3 (`workspace`'s `machine` argument, #1371, +190; `agent_launch` read on demand too; `vault`, with its `propose`, and `routine` whole counted) | 30 + 1 | 58,155 |
 | After #1289, round 6 (`routine` in the list, listed short, read on demand; no longer counted a second time by an allowance; whole it is 58,399) | 31 | 57,291 |
+   | After #1917 (`forge` and `tickets` listed short, read on demand; 59,872 before, with the `memory` tool of #1900) | 32 | 48,355 |
 
    By role before #1292: a root 59,565, a child 50,331, a child at the depth limit 41,958; after
    it 55,557, 47,668 and 39,295 (the size test's count: the definitions as listed, title and
