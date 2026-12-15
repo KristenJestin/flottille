@@ -3885,6 +3885,7 @@ fn settings_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
     cx.update(|window, _| {
         [
             "providers",
+            "accounts",
             "rules",
             "tool-results",
             "sessions",
@@ -3907,6 +3908,54 @@ fn settings_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
         })
         .collect()
     })
+}
+
+/// The sections of Settings' Agents tab, in order: Claude's accounts after the providers (#1772).
+const AGENTS_SECTIONS: [&str; 5] = ["providers", "accounts", "rules", "tool-results", "sessions"];
+
+/// Scrolls Settings' page, up or down, until the element `id` is in view, as the user scrolls
+/// to it: the Agents tab is taller than the window.
+fn scroll_settings_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    until(shell, cx, &format!("{id} is drawn"), |cx| {
+        cx.update(|window, _| window.try_find(id.to_owned()).is_some())
+    });
+    for _ in 0..40 {
+        let (page, title) = cx.update(|window, _| {
+            (
+                window.find("settings-page").bounds(),
+                window.find(id.to_owned()).bounds(),
+            )
+        });
+        let delta = if title.bottom() > page.bottom() {
+            -200.
+        } else if title.top() < page.top() {
+            200.
+        } else {
+            break;
+        };
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: page.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        settle(cx);
+    }
+    until(shell, cx, &format!("{id} scrolled into view"), |cx| {
+        cx.update(|window, _| window.find(id.to_owned()).visible())
+    });
+}
+
+/// Settings shows its Agents tab alone: scrolled through, each of its sections comes into view
+/// in turn, and nothing of another tab ever does.
+fn assert_agents_alone(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for key in AGENTS_SECTIONS {
+        scroll_settings_to(shell, cx, &format!("{key}-title"));
+        let shown = settings_shown(cx);
+        assert!(
+            shown.iter().all(|key| AGENTS_SECTIONS.contains(key)),
+            "{shown:?}"
+        );
+    }
 }
 
 /// Clicks the tab of the section `key` in Settings and lets its section arrive.
@@ -3949,10 +3998,8 @@ fn opening_settings_shows_the_agents_tab_alone(cx: &mut TestAppContext) {
     });
     settle(cx);
     assert_eq!(page.read_with(cx, |p, _| p.tab()), 0);
-    assert_eq!(
-        settings_shown(cx),
-        ["providers", "rules", "tool-results", "sessions"]
-    );
+    assert_eq!(settings_shown(cx)[0], "providers", "it opens at its top");
+    assert_agents_alone(&shell, cx);
     cx.update(|window, _| {
         assert_eq!(
             window.find("settings-tabs-agents").selected(),
@@ -4370,7 +4417,12 @@ fn choosing_each_settings_tab_shows_its_section_alone(cx: &mut TestAppContext) {
         choose_settings_tab(key, cx);
         assert_eq!(page.read_with(cx, |p, _| p.tab()), at, "{key}");
         let wanted: &[&str] = match *key {
-            "agents" => &["providers", "rules", "tool-results", "sessions"],
+            // Taller than the window: scrolled through from its top.
+            "agents" => {
+                assert_eq!(settings_shown(cx)[0], "providers", "agents at its top");
+                assert_agents_alone(&shell, cx);
+                continue;
+            }
             "approvals" => &["judge", "guidance"],
             // Machines, remote off: a notice and a button, no section title (`window_machines.rs`).
             "features" | "machines" => &[],
@@ -4522,10 +4574,8 @@ fn settings_keep_the_chosen_tab_while_open_and_open_afresh_on_the_first(cx: &mut
     cx.update(|window, cx| window.click("settings", cx));
     settle(cx);
     assert_eq!(page.read_with(cx, |p, _| p.tab()), 0);
-    assert_eq!(
-        settings_shown(cx),
-        ["providers", "rules", "tool-results", "sessions"]
-    );
+    assert_eq!(settings_shown(cx)[0], "providers", "it opens at its top");
+    assert_agents_alone(&shell, cx);
 }
 
 /// What the settings page says of a provider, line by line.
@@ -11278,12 +11328,12 @@ fn a_project_s_settings_show_the_global_rules_folded_above_its_editor(cx: &mut T
     assert_eq!(pending_frames(cx), 0, "nothing is redrawn at rest");
     cx.update(|window, cx| window.click("rules-global-edit-atlas", cx));
     settle(cx);
-    assert_eq!(
-        settings_shown(cx),
-        ["providers", "rules", "tool-results", "sessions"],
+    assert!(
+        settings_shown(cx).contains(&"rules"),
         "Agents, scrolled to the rules"
     );
     cx.update(|window, _| assert!(window.find("rules-text-").visible()));
+    assert_agents_alone(&shell, cx);
 }
 
 #[gpui_kit::test]
@@ -13421,6 +13471,7 @@ fn the_switch_that_filters_command_output_is_on_until_it_is_turned_off(cx: &mut 
         Some(true)
     );
 
+    scroll_settings_to(&shell, cx, "tool-results-filters-switch");
     cx.update(|window, cx| window.click("tool-results-filters-switch", cx));
     until(&shell, cx, "the daemon says it is off", |cx| {
         page.read_with(cx, |page, _| page.filters_said() == Some(false))

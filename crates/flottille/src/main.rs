@@ -67,6 +67,8 @@ mod leaves;
 mod link;
 mod locks;
 mod mcp;
+mod memory;
+mod memory_command;
 mod message_checks;
 mod models;
 mod mounts;
@@ -257,6 +259,11 @@ enum Command {
     Routine {
         #[command(subcommand)]
         action: Box<routine_command::RoutineAction>,
+    },
+    /// The memory of the work: what Flottille recorded of each project, and its switches
+    Memory {
+        #[command(subcommand)]
+        action: Box<memory_command::MemoryAction>,
     },
     /// The services of the machine, shared by every project: listed, written, started, stopped
     Service {
@@ -826,6 +833,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Tunnel { action } => tunnel_command::run(&paths, action, machine)?,
         Command::Service { action } => service_command::run(&paths, action)?,
         Command::Routine { action } => routine_command::run(&paths, *action)?,
+        Command::Memory { action } => memory_command::run(&paths, *action)?,
         Command::Approvals { json } => approval_command::approvals(&paths, json)?,
         Command::Approve {
             number,

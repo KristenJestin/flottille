@@ -19,6 +19,7 @@ pub mod glob;
 pub mod images;
 pub mod item;
 pub mod leads;
+pub mod memory;
 pub mod notification;
 pub mod notification_settings;
 pub mod params;

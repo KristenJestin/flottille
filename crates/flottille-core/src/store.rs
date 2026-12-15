@@ -56,6 +56,7 @@ fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
 }
 
 /// The code of one repository that travelled for a launch (`travels`).
+mod memory;
 mod routines;
 pub use routines::{Listed, NewRun};
 
@@ -1318,6 +1319,126 @@ const MIGRATIONS: &[&str] = &[
     -- (`docs/agents.md`, \"Accounts\"): NULL for an agent and a turn of before.
     ALTER TABLE agents ADD COLUMN account TEXT;
     ALTER TABLE turn_usage ADD COLUMN account TEXT;
+",
+    "
+    -- The memory of the work (`docs/memory.md`, #1899): its types, data each saying when to use
+    -- it; its entries, each of a project or global (`project` NULL), dated, tied to their sources
+    -- and linked to each other; the texts an update replaced; the words of each, for a search.
+    CREATE TABLE memory_types (
+        name     TEXT PRIMARY KEY,
+        use_when TEXT NOT NULL,
+        -- `flottille` (recorded only), `agents` (filed by the memory writer from agents' notes,
+        -- and the user), or `user`.
+        writers  TEXT NOT NULL,
+        -- `project`, `global` or `both`.
+        scopes   TEXT NOT NULL,
+        -- Its fields beyond the common ones, as JSON: [{name, required}].
+        fields   TEXT NOT NULL DEFAULT '[]',
+        -- `built-in`, `user`, or `writer` (the memory writer, and the run that defined it).
+        made_by  TEXT NOT NULL DEFAULT 'built-in',
+        retired  INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    INSERT INTO memory_types (name, use_when, writers, scopes, fields) VALUES
+        ('session', 'A root session started, reported, ended or failed.',
+            'flottille', 'project', '[]'),
+        ('pull', 'A pull request of the project was opened, merged or closed unmerged.',
+            'flottille', 'project', '[]'),
+        ('ticket', 'A ticket of the project was closed or reopened.',
+            'flottille', 'project', '[]'),
+        ('request', 'The user denied a call of the gate, or allowed one against the strong warning.',
+            'flottille', 'project', '[]'),
+        ('answer', 'The user answered an `ask`.', 'flottille', 'project', '[]'),
+        ('decision', 'A choice that engages what follows, with why and what was set aside. A '
+            || 'decision that changes an earlier one replaces it.', 'agents', 'both',
+            '[{\"name\": \"why\", \"required\": true}, {\"name\": \"set_aside\", \"required\": false}]'),
+        ('lesson', 'Something true and not obvious, learned by doing: a failure and its cause, a '
+            || 'limit, a trap of the code or of a tool.', 'agents', 'both', '[]'),
+        ('preference', 'How the user wants the work done, in the user''s own words, quoted.',
+            'agents', 'both', '[{\"name\": \"user_said\", \"required\": true}]'),
+        ('memo', 'Anything the user wants kept that no other type holds.', 'user', 'both', '[]');
+    CREATE TABLE memory_entries (
+        n          INTEGER PRIMARY KEY AUTOINCREMENT,
+        -- `M-<n>` for a project entry, `G-` and 8 characters for a global one.
+        id         TEXT NOT NULL UNIQUE,
+        project    TEXT,
+        type       TEXT NOT NULL REFERENCES memory_types (name),
+        -- When what it says happened, then when it was made and last updated, in ms.
+        at         INTEGER NOT NULL,
+        written_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        -- JSON: `\"flottille\"`, `\"user\"`, or the agent that wrote it.
+        by         TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        body       TEXT NOT NULL DEFAULT '',
+        fields     TEXT NOT NULL DEFAULT '{}',
+        files      TEXT NOT NULL DEFAULT '{}',
+        commits    TEXT NOT NULL DEFAULT '{}',
+        -- `current` or `replaced`.
+        state      TEXT NOT NULL DEFAULT 'current',
+        corrected  INTEGER NOT NULL DEFAULT 0,
+        -- The fields that hold text from outside Flottille, as JSON.
+        outside    TEXT NOT NULL DEFAULT '[]',
+        -- Filled in from the store at the memory's first start.
+        filled     INTEGER NOT NULL DEFAULT 0,
+        pinned     INTEGER NOT NULL DEFAULT 0,
+        -- What a recorded entry is of (`session:<agent>`…): one entry each, updated as it goes.
+        recorded   TEXT
+    ) STRICT;
+    CREATE UNIQUE INDEX memory_entries_recorded ON memory_entries (project, recorded)
+        WHERE recorded IS NOT NULL;
+    CREATE INDEX memory_entries_by_at ON memory_entries (project, at, n);
+    CREATE INDEX memory_entries_by_type ON memory_entries (project, type, at);
+    CREATE TABLE memory_revisions (
+        id     INTEGER PRIMARY KEY AUTOINCREMENT,
+        entry  INTEGER NOT NULL REFERENCES memory_entries (n) ON DELETE CASCADE,
+        at     INTEGER NOT NULL,
+        by     TEXT NOT NULL,
+        title  TEXT NOT NULL,
+        body   TEXT NOT NULL,
+        fields TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX memory_revisions_by_entry ON memory_revisions (entry);
+    -- `replaces` (a new decision to the one it changes) or `related`.
+    CREATE TABLE memory_links (
+        from_entry INTEGER NOT NULL REFERENCES memory_entries (n) ON DELETE CASCADE,
+        to_entry   INTEGER NOT NULL REFERENCES memory_entries (n) ON DELETE CASCADE,
+        kind       TEXT NOT NULL,
+        PRIMARY KEY (from_entry, to_entry, kind)
+    ) STRICT;
+    CREATE INDEX memory_links_to ON memory_links (to_entry);
+    -- A session, a pull request, a ticket, a request, a commit, a file, a message of the user.
+    CREATE TABLE memory_sources (
+        entry INTEGER NOT NULL REFERENCES memory_entries (n) ON DELETE CASCADE,
+        kind  TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (entry, kind, value)
+    ) STRICT;
+    CREATE INDEX memory_sources_by_value ON memory_sources (kind, value);
+    CREATE VIRTUAL TABLE memory_words USING fts5 (
+        title, body, fields, content = 'memory_entries', content_rowid = 'n'
+    );
+    CREATE TRIGGER memory_entries_words_in AFTER INSERT ON memory_entries BEGIN
+        INSERT INTO memory_words (rowid, title, body, fields)
+            VALUES (NEW.n, NEW.title, NEW.body, NEW.fields);
+    END;
+    CREATE TRIGGER memory_entries_words_out AFTER DELETE ON memory_entries BEGIN
+        INSERT INTO memory_words (memory_words, rowid, title, body, fields)
+            VALUES ('delete', OLD.n, OLD.title, OLD.body, OLD.fields);
+    END;
+    CREATE TRIGGER memory_entries_words_changed
+        AFTER UPDATE OF title, body, fields ON memory_entries BEGIN
+        INSERT INTO memory_words (memory_words, rowid, title, body, fields)
+            VALUES ('delete', OLD.n, OLD.title, OLD.body, OLD.fields);
+        INSERT INTO memory_words (rowid, title, body, fields)
+            VALUES (NEW.n, NEW.title, NEW.body, NEW.fields);
+    END;
+    -- The last event the memory recorded, and the last one its first start filled in: no row
+    -- before that start, which fills the last 30 days in.
+    CREATE TABLE memory_cursor (
+        id          INTEGER PRIMARY KEY CHECK (id = 1),
+        seq         INTEGER NOT NULL,
+        filled_upto INTEGER NOT NULL
+    ) STRICT;
 ",
 ];
 

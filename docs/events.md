@@ -522,6 +522,39 @@ last that rang (`0` for none), which the toast says (`3 new while quiet`). A not
 rings with no window focused is sent to the desktop and says
 no event. Its sound is played by the daemon in either case.
 
+### `memory.written`
+
+Flottille recorded a new entry of the memory (`docs/protocol.md`, "The memory methods").
+
+| Field | |
+|---|---|
+| `id` | The entry's id (`M-212`). |
+| `project` | Its project; `null` for a global entry. |
+| `scope` | `project` or `global`. |
+| `type` | Its type (`session`, `pull`, `ticket`, `request`, `answer`). |
+| `by` | Who wrote it: `"flottille"` for a recorded entry. |
+
+### `memory.changed`
+
+An entry of the memory changed: a recorded entry is updated as what it records goes on (a
+session that reported, a pull request merged).
+
+| Field | |
+|---|---|
+| `id`, `project`, `scope` | As in `memory.written`. |
+| `change` | `updated`. |
+
+### `memory.settings_changed`
+
+The memory was turned on or off, on this machine or in a project (`memory.set`): what is recorded
+follows from the events after it.
+
+| Field | |
+|---|---|
+| `project` | The project whose switch changed; `null` for this machine's. |
+| `on` | Whether it is on now. |
+| `was` | Whether it was on before. |
+
 ### `routine.changed`
 
 A routine was added, edited, paused, resumed, delayed or removed, or a run of it started

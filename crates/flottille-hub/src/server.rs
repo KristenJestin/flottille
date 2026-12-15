@@ -25,6 +25,11 @@
 //! sent them whole, then again whenever one changes. A copy a member's machine found void
 //! (`Ask::Unshare`) is dropped.
 //!
+//! The user's global memory (`Ask::Remember`, `Ask::Forget`, `docs/memory.md`, "Machines and the
+//! hub") is kept the same way, the latest copy of each id and a tombstone for each removal, never
+//! read. A session that asks for it from a mark (`Ask::Memory`) is sent what the hub kept after
+//! it, in pages, once even when nothing, then what it keeps next.
+//!
 //! A device that is no member yet may pair (`flottille_link::Pairing`) while pair mode is open:
 //! its proof is checked against the pair mode's secret, the device is paired, and its session is
 //! sent the list and may declare its machine, `PAIR_IDLE` at most.
@@ -495,6 +500,9 @@ async fn run<C: Clock + Send + 'static>(
     let mut notices_from = 0;
     // Whether this session asked for the values of all machines (`Ask::Shared`).
     let mut takes_shared = false;
+    // Once this session asked for the global memory (`Ask::Memory`): the hub's mark it was sent
+    // up to, and whether it was sent a page since it asked.
+    let mut memory: Option<(u64, String, bool)> = None;
     // Every session is told when this one closes, once it is no longer open to the links: this is
     // let go after `opened`.
     struct SayClosed<'a>(&'a watch::Sender<u64>);
@@ -524,6 +532,31 @@ async fn run<C: Clock + Send + 'static>(
                     if takes_shared && sent.shared.as_deref() != Some(hub.shared()) {
                         frames.push(ToDevice::Shared(hub.shared().to_vec()));
                         sent.shared = Some(hub.shared().to_vec());
+                    }
+                    if let Some((mark, epoch, told)) = &mut memory {
+                        let pages = hub.memory_pages(*mark, epoch);
+                        // Told once, even of nothing: the machine knows the hub has nothing new.
+                        if pages.is_empty() && !*told {
+                            *epoch = hub.memory_epoch();
+                            frames.push(ToDevice::Memory {
+                                epoch: epoch.clone(),
+                                since: *mark,
+                                until: *mark,
+                                entries: Vec::new(),
+                                removed: Vec::new(),
+                            });
+                        }
+                        for page in pages {
+                            if let ToDevice::Memory {
+                                until, epoch: of, ..
+                            } = &page
+                            {
+                                *mark = *until;
+                                epoch.clone_from(of);
+                            }
+                            frames.push(page);
+                        }
+                        *told = true;
                     }
                     let member = is_member(&hub, &device);
                     if member && opened.is_none() {
@@ -605,6 +638,10 @@ async fn run<C: Clock + Send + 'static>(
                 };
                 let asks_notices = matches!(asked.ask, Ask::About { notices: true, .. });
                 let asks_shared = matches!(asked.ask, Ask::Shared {});
+                let asks_memory = match &asked.ask {
+                    Ask::Memory { since, epoch } => Some((*since, epoch.clone())),
+                    _ => None,
+                };
                 let refused = handle(shared, &device, pinned, paired.as_ref(), asked.ask)
                     .err()
                     .map(|error| error.to_string());
@@ -613,6 +650,10 @@ async fn run<C: Clock + Send + 'static>(
                 takes_notices |= starts_notices;
                 if asks_shared && refused.is_none() && !takes_shared {
                     takes_shared = true;
+                    stale = true;
+                }
+                if let Some((since, epoch)) = asks_memory.filter(|_| refused.is_none()) {
+                    memory = Some((since, epoch, false));
                     stale = true;
                 }
                 let answer = ToDevice::Answer { id: asked.id, refused };
@@ -808,6 +849,25 @@ fn handle<C: Clock>(
             Some(_) => return Ok(()),
             None => Err(not_member()),
         },
+        // The user's global memory: as the values of all machines, only from a member's machine,
+        // and only a member's device or machine hears it.
+        Ask::Remember { .. } | Ask::Forget { .. } if writes_memory(&hub, member).is_err() => {
+            writes_memory(&hub, member)
+        }
+        Ask::Remember { sealed } => match hub.remember(sealed) {
+            Ok(true) => Ok(()),
+            Ok(false) => return Ok(()),
+            Err(error) => Err(error),
+        },
+        Ask::Forget { removed } => match hub.forget(removed) {
+            Ok(true) => Ok(()),
+            Ok(false) => return Ok(()),
+            Err(error) => Err(error),
+        },
+        Ask::Memory { .. } => match member {
+            Some(_) => return Ok(()),
+            None => Err(not_member()),
+        },
         Ask::Presence { active, last_input } => match member {
             Some(member) => hub.tell_presence(&member, Presence { active, last_input }),
             None => Err(not_member()),
@@ -840,6 +900,18 @@ fn handle<C: Clock>(
         shared.tell();
     }
     done
+}
+
+/// Whether the member of a session may write the user's memory: a runner or a controller, as the
+/// machine that signs a copy must be, whoever signed what it gives.
+fn writes_memory<C: Clock>(hub: &Hub<C>, member: Option<PublicKey>) -> Result<(), HubError> {
+    let member = member
+        .and_then(|key| hub.members()?.get(&key).cloned())
+        .ok_or_else(|| HubError("this device is not a member".to_owned()))?;
+    match member.role {
+        Role::Viewer => Err(HubError(format!("{} may only view", member.name))),
+        _ => Ok(()),
+    }
 }
 
 /// One command of the hub's host, on its socket, until it is answered; a pair mode until it

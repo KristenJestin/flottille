@@ -369,6 +369,10 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `routine.remove` | drive |
 | `routine.open` | drive |
 | `usage.stats` | read |
+| `memory.list` | read |
+| `memory.show` | read |
+| `memory.settings` | read |
+| `memory.set` | drive |
 | `provider.list` | read |
 | `provider.enable` | drive |
 | `provider.disable` | drive |
@@ -3851,6 +3855,61 @@ compactor's turns in it), `tool_output_share` (the part of `weighted` that files
 outputs filled, `null` when none of its turns recorded what filled its context), `filled` (as
 above), and `session`, the session that cost it the most, which a client opens. The cost in US
 dollars is never in it.
+
+### The memory methods
+
+The memory of the work (`docs/memory.md`): dated entries Flottille records itself, from the
+events of the core, with no agent and no token, each of one project (`scope` `project`) or of the
+user (`global`). Recorded, always of the project the event happened in:
+
+| Type | From | Its title |
+|---|---|---|
+| `session` | `agent.created` of a root, `agent.titled`, `agent.reported`, `agent.ended`, `agent.failed` | `"<its title>" started`, `reported`, `ended` or `failed`; its body a line each: `Started:` (when, and its workspace and branch), `Reported:` (the report's first 600 characters), `Ended:` or `Failed:` (the reason). A child is not recorded: its parent read its report. |
+| `pull` | `item.opened`, `item.merged`, `item.closed` of a pull request | `Opened #212 "<title>"`, `Merged #212 "<title>" into <base>`, `Closed #212 "<title>" unmerged` (`api#212` in a project of several repositories); its body the base, the branch, the head commit and the link. One first seen merged or closed is recorded so. The sessions that worked in a workspace of that branch are among its sources. |
+| `ticket` | `item.closed` of a ticket, and its reopening (`item.changed`, `state` from `closed` to `open`) | `Closed #208 "<title>"`, `Reopened …` (a Jira key for a Jira work item) |
+| `request` | `approval.decided` by the user: a denial, or an allowed request of the class `base` | `Denied: <what it asked>`, `Allowed against the strong warning: <what it asked>`; its body why it was held |
+| `answer` | `agent.answered`: the answers given from the ask's card, or a message of the user that answered the questions waiting | The first line of its first question; its body each question with its answer |
+
+One entry per session, pull request, ticket, request and ask, updated as it goes. A pull request's
+or a ticket's title is text from outside Flottille: the entry's `outside` names `title`. Every text
+is masked before it is stored. The first start of the version with the memory fills the last 30
+days in once, from the events the store holds, each such entry `filled`; what happens while the
+memory is off, on the machine or in a project, is never recorded later. The entries stay while it
+is off.
+
+An entry:
+
+```json
+{"id": "M-212", "scope": "project", "project": "web", "type": "pull", "at": 1794931391000,
+ "written_at": 1794931392000, "updated_at": 1794931392000, "by": "flottille",
+ "title": "Merged #212 \"Retry failed uploads\" into main",
+ "body": "Base: main\nBranch: fix/208-retry\nHead commit: 4e1c9a0…", "fields": {}, "files": {},
+ "commits": {}, "state": "current", "corrected": false, "outside": ["title"], "filled": false,
+ "pinned": false, "sources": [{"kind": "pull", "value": "#212"}, {"kind": "session", "value": "3f2a9c1b7d4e"}],
+ "links": []}
+```
+
+`id` is `M-<n>` for a project entry, `G-` and 8 characters for a global one. `at` is when what it
+says happened (a merge's time as the forge says it), in milliseconds; `by` is `"flottille"` for a
+recorded entry. `sources` are `{kind, value}`: `session` (an agent's id), `pull` and `ticket`
+(`#212`, `api#212`, `ABC-41`), `request` (its number). `links` are `{kind, entry, way}`.
+
+- `memory.list {project?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?,
+  state?, limit?, cursor?}` answers `{"entries": [...], "cursor"}`: newest first, or best matched
+  first with `words` (searched in titles, bodies and fields, each word a prefix). With `project`,
+  the project's entries and the global ones (`scope`: `both`, the default, `project` or `global`);
+  without, the global ones only. `since` and `until` are a day (`2026-11-01`, in UTC; `until`
+  takes the whole day) or an instant (`2026-11-12T13:00Z`); `ticket` and `pull` a number
+  (`212`, `#212`, `api#212`) or a key; `file` a path or a folder; `session` an agent's id;
+  `state` `current` (the default) or `all`. A page holds `limit` entries (50 by default, 200 at
+  most), and `cursor` is the next page's, `null` after the last. `not-found` for a project there
+  is none of, `invalid-params` for a scope, a state, a date or a cursor that is not one.
+- `memory.show {id}` answers `{"entry"}`, whole; `not-found` when there is no such entry.
+- `memory.settings {project?}` answers `{"on"}`, whether the memory is on on this machine
+  (`memory.toml` of the configuration folder, `on = false` when it is off), and with `project`
+  `{"project": {"name", "on"}}`, the project's own switch (`[memory] on = false` in its file).
+- `memory.set {on, project?}` turns it on or off on this machine, or in the project, and answers
+  as `memory.settings`. A change emits `memory.settings_changed`.
 
 ### `test.advance`
 

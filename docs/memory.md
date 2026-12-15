@@ -1,6 +1,6 @@
 # Memory
 
-**Status: a proposal for 0.6, nothing built.** Written for #938 from #677 and the maintainer's
+Written for #938 from #677 and the maintainer's
 decisions of 2026-11-09, 2026-11-15 and 2026-12-14 (three rounds that day: before and after the
 maintainer read the first version of this note, then the memory writer). It is the GitHub milestone
 `v0.6 - Memory`. What the maintainer decided is under "Decided"; every other choice is a default,

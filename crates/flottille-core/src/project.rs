@@ -636,6 +636,9 @@ pub struct Project {
     /// agent's call sets it. Off by default.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub windows: bool,
+    /// The project's part of the memory (`docs/memory.md`): `[memory]`, on by default.
+    #[serde(skip_serializing_if = "ProjectMemory::is_default")]
+    pub memory: ProjectMemory,
     /// Keys of the file that are no longer read, each with what replaces it: said, never
     /// followed nor refused.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -645,6 +648,30 @@ pub struct Project {
     /// travels"). None for a project the user registered, whose settings are the user's alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_machine: Option<String>,
+}
+
+/// A project's `[memory]` (`docs/memory.md`): its switch, the memory on in it by default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectMemory {
+    #[serde(default = "memory_on")]
+    pub on: bool,
+}
+
+fn memory_on() -> bool {
+    true
+}
+
+impl Default for ProjectMemory {
+    fn default() -> ProjectMemory {
+        ProjectMemory { on: true }
+    }
+}
+
+impl ProjectMemory {
+    fn is_default(&self) -> bool {
+        *self == ProjectMemory::default()
+    }
 }
 
 /// What is said of a `[forges]` table, which named Bitbucket Data Center hosts before each
@@ -713,6 +740,8 @@ struct File {
     rules_alone: bool,
     #[serde(default)]
     windows: bool,
+    #[serde(default)]
+    memory: ProjectMemory,
     /// Obsolete: read as nothing, and said (`OBSOLETE_FORGES`).
     forges: Option<toml::Value>,
     from_machine: Option<String>,
@@ -802,6 +831,7 @@ impl Project {
             extensions: BTreeMap::new(),
             rules_alone: false,
             windows: false,
+            memory: ProjectMemory::default(),
             obsolete: Vec::new(),
             from_machine: None,
         }
@@ -1195,6 +1225,7 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
         extensions: file.extensions,
         rules_alone: file.rules_alone,
         windows: file.windows,
+        memory: file.memory,
         obsolete,
         from_machine: file.from_machine,
     })

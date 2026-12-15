@@ -19,6 +19,11 @@
 //!  "shared": [/* `Sealed`: the values of all machines, opaque */]}
 //! ```
 //!
+//! Beside it, `memory.json` (600) holds the user's global memory, sealed by the machines for each
+//! other (`docs/memory.md`, "Machines and the hub"): the latest copy of each id, and a tombstone
+//! for each removal, kept a year, each with the hub's mark of when it was kept. Written whole in
+//! the same way, apart from `hub.json`, so that a device's facts do not write the memory again.
+//!
 //! A `hub.json` of before pair mode may hold a `setup_code`: it is read, and dropped at the next
 //! write. The pair mode, the asks taken and the presence are kept in memory: they last minutes, or
 //! are told again when a device connects.
@@ -30,8 +35,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use flottille_link::{
-    Action, Change, Facts, HubKey, ListError, MOST_VALUES, Member, MemberList, Members, PairCode,
-    PairSecret, Proposed, PublicKey, REQUEST_WINDOW, Role, Sealed,
+    Action, Change, Facts, Forgotten, HubKey, ListError, MEMORY_PAGE, MOST_ENTRIES, MOST_VALUES,
+    Member, MemberList, Members, PairCode, PairSecret, Proposed, PublicKey, REMOVAL_KEPT_FOR,
+    REQUEST_WINDOW, Remembered, Role, Sealed, ToDevice,
 };
 
 mod qr;
@@ -60,6 +66,9 @@ pub const STATE_FILE: &str = "hub.json";
 
 /// The file whose lock one process holds while it uses the state folder.
 pub const LOCK_FILE: &str = "hub.lock";
+
+/// The file of the user's global memory, sealed, in the hub's state folder.
+pub const MEMORY_FILE: &str = "memory.json";
 
 const VERSION: u32 = 1;
 
@@ -178,6 +187,57 @@ pub struct Hub<C: Clock = SystemClock> {
     /// The only values of all machines kept, as a hub of a version before the others did, which
     /// names none in its welcome: the tests of a machine that meets one.
     before: Option<&'static [&'static str]>,
+    /// The user's global memory, sealed (`memory.json`).
+    memory: Memory,
+}
+
+/// What `memory.json` holds: the user's global memory, sealed by the machines for each other
+/// (`docs/memory.md`, "Machines and the hub"). Each copy and tombstone carries the hub's mark of
+/// when it was kept, which a machine asks from: a time in the hub's milliseconds, each later than
+/// the one before.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Memory {
+    version: u32,
+    /// Made at random when the file is, and again when the hub is reset: a mark of another epoch
+    /// was not given by this memory.
+    epoch: String,
+    /// The last mark given.
+    last: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entries: Vec<KeptEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<KeptRemoval>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptEntry {
+    mark: u64,
+    copy: Remembered,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptRemoval {
+    mark: u64,
+    removal: Forgotten,
+}
+
+impl Memory {
+    /// The mark of what is kept now (`now` in seconds): the hub's time, or one more than the last
+    /// when its clock went back.
+    fn next_mark(&mut self, now: u64) -> u64 {
+        self.last = now.saturating_mul(1000).max(self.last + 1);
+        self.last
+    }
+}
+
+impl KeptRemoval {
+    /// Whether its year passed at `now`, in seconds.
+    fn expired(&self, now: u64) -> bool {
+        now.saturating_mul(1000).saturating_sub(self.mark) >= REMOVAL_KEPT_FOR * 1000
+    }
 }
 
 impl<C: Clock> Hub<C> {
@@ -204,6 +264,25 @@ impl<C: Clock> Hub<C> {
             })?),
             None => None,
         };
+        let memory = match read_text(&folder.join(MEMORY_FILE))? {
+            Some((shown, text)) => {
+                let memory: Memory = serde_json::from_str(&text).map_err(|error| {
+                    HubError(format!("{shown} is not the hub's memory: {error}"))
+                })?;
+                if memory.version != VERSION {
+                    return Err(HubError(format!(
+                        "{shown} is the memory of another version of flottille-hub (version {})",
+                        memory.version
+                    )));
+                }
+                memory
+            }
+            None => Memory {
+                version: VERSION,
+                epoch: epoch()?,
+                ..Memory::default()
+            },
+        };
         Ok(Hub {
             _lock: lock,
             file,
@@ -217,6 +296,7 @@ impl<C: Clock> Hub<C> {
             presence: Vec::new(),
             recent: Vec::new(),
             before: None,
+            memory,
         })
     }
 
@@ -635,7 +715,7 @@ impl<C: Clock> Hub<C> {
         }
         self.stored.dropped.retain(|(kept, _)| *kept != name);
         self.stored.setup_code = None;
-        write(&self.file, &self.stored)?;
+        write(&self.file, &self.stored, true)?;
         Ok(true)
     }
 
@@ -665,13 +745,193 @@ impl<C: Clock> Hub<C> {
         dropped.retain(|(kept, _)| kept != name);
         dropped.push((name.to_owned(), at));
         self.stored.setup_code = None;
-        write(&self.file, &self.stored)?;
+        write(&self.file, &self.stored, true)?;
         Ok(true)
     }
 
     /// The values of all machines, as the machines sealed them.
     pub fn shared(&self) -> &[Sealed] {
         &self.stored.shared
+    }
+
+    /// A global entry of the user's memory, or a global type, sealed by a member's machine
+    /// (`docs/memory.md`, "Machines and the hub"): kept when it checks (`Remembered::check`: a
+    /// global id, [`ENTRY_LIMIT`](flottille_link::ENTRY_LIMIT) bytes, a runner's or a controller's
+    /// machine), is no later than the hub's clock allows, is later than a removal of its id, and
+    /// wins over the copy kept (`Remembered::wins_over`); a new id while the hub keeps
+    /// [`MOST_ENTRIES`] is refused. The hub reads its id, its time and its signature, never the
+    /// entry. Whether it was kept.
+    pub fn remember(&mut self, sealed: Remembered) -> Result<bool, HubError> {
+        let members = self
+            .checked
+            .as_ref()
+            .ok_or_else(|| refused("the hub has no member yet"))?;
+        sealed.check(members).map_err(refused)?;
+        self.not_ahead(sealed.at)?;
+        let mut memory = self.memory_now();
+        if memory
+            .removed
+            .iter()
+            .any(|gone| gone.removal.id == sealed.id && gone.removal.at >= sealed.at)
+        {
+            return Err(refused(format!(
+                "{} was removed after this change: change it again to keep it",
+                sealed.id
+            )));
+        }
+        let mark = memory.next_mark(self.clock.now());
+        let id = sealed.id.clone();
+        match memory.entries.iter().position(|kept| kept.copy.id == id) {
+            Some(at) if !sealed.wins_over(&memory.entries[at].copy) => return Ok(false),
+            Some(at) => memory.entries[at] = KeptEntry { mark, copy: sealed },
+            None if memory.entries.len() >= MOST_ENTRIES => {
+                return Err(refused(format!(
+                    "the hub keeps {MOST_ENTRIES} global entries at most: remove some first"
+                )));
+            }
+            None => memory.entries.push(KeptEntry { mark, copy: sealed }),
+        }
+        memory.removed.retain(|gone| gone.removal.id != id);
+        self.keep_memory(memory)?;
+        Ok(true)
+    }
+
+    /// A global entry, or type, removed by a member's machine: its copy dropped, unless the copy
+    /// kept is later, and its tombstone kept [`REMOVAL_KEPT_FOR`], so that a machine that was off
+    /// does not bring it back. Whether anything changed.
+    pub fn forget(&mut self, removed: Forgotten) -> Result<bool, HubError> {
+        let members = self
+            .checked
+            .as_ref()
+            .ok_or_else(|| refused("the hub has no member yet"))?;
+        removed.check(members).map_err(refused)?;
+        self.not_ahead(removed.at)?;
+        let mut memory = self.memory_now();
+        let later = memory
+            .entries
+            .iter()
+            .any(|kept| kept.copy.id == removed.id && kept.copy.at > removed.at)
+            || memory
+                .removed
+                .iter()
+                .any(|gone| gone.removal.id == removed.id && gone.removal.at >= removed.at);
+        if later {
+            return Ok(false);
+        }
+        let mark = memory.next_mark(self.clock.now());
+        memory.entries.retain(|kept| kept.copy.id != removed.id);
+        memory.removed.retain(|gone| gone.removal.id != removed.id);
+        if memory.removed.len() >= MOST_ENTRIES {
+            return Err(refused(format!(
+                "the hub keeps {MOST_ENTRIES} removals at most, each a year: try again later"
+            )));
+        }
+        memory.removed.push(KeptRemoval {
+            mark,
+            removal: removed,
+        });
+        self.keep_memory(memory)?;
+        Ok(true)
+    }
+
+    /// What the hub kept of the global memory after its mark `since` of its `epoch`, oldest
+    /// first, in pages of [`MEMORY_PAGE`]: each page goes from the mark the one before it reached.
+    /// None when nothing changed since. A mark of another epoch (the hub was reset since, and its
+    /// marks may have passed it) is answered from the start, a first page from `0` saying so, even
+    /// empty.
+    pub fn memory_pages(&self, since: u64, epoch: &str) -> Vec<ToDevice> {
+        let from = match epoch == self.memory.epoch && since <= self.memory.last {
+            true => since,
+            false => 0,
+        };
+        let now = self.clock.now();
+        let mut changed: Vec<(u64, Result<&Remembered, &Forgotten>)> = self
+            .memory
+            .entries
+            .iter()
+            .filter(|kept| kept.mark > from)
+            .map(|kept| (kept.mark, Ok(&kept.copy)))
+            .chain(
+                self.memory
+                    .removed
+                    .iter()
+                    .filter(|gone| gone.mark > from && !gone.expired(now))
+                    .map(|gone| (gone.mark, Err(&gone.removal))),
+            )
+            .collect();
+        changed.sort_by_key(|(mark, _)| *mark);
+        if changed.is_empty() && from == since {
+            return Vec::new();
+        }
+        let mut pages = Vec::new();
+        let mut mark = from;
+        for page in changed.chunks(MEMORY_PAGE) {
+            let since = mark;
+            mark = page.last().map_or(mark, |(mark, _)| *mark);
+            pages.push(ToDevice::Memory {
+                epoch: self.memory.epoch.clone(),
+                since,
+                until: mark,
+                entries: page
+                    .iter()
+                    .filter_map(|(_, change)| change.ok().cloned())
+                    .collect(),
+                removed: page
+                    .iter()
+                    .filter_map(|(_, change)| change.err().cloned())
+                    .collect(),
+            });
+        }
+        if pages.is_empty() {
+            pages.push(ToDevice::Memory {
+                epoch: self.memory.epoch.clone(),
+                since: 0,
+                until: 0,
+                entries: Vec::new(),
+                removed: Vec::new(),
+            });
+        }
+        pages
+    }
+
+    /// The epoch of the global memory, which each page says.
+    pub fn memory_epoch(&self) -> String {
+        self.memory.epoch.clone()
+    }
+
+    /// Refuses a time past the hub's clock, which would hold its id for ever: a machine's clock
+    /// may be ahead by the window a signed request is taken in, no more.
+    fn not_ahead(&self, at: u64) -> Result<(), HubError> {
+        let latest = self
+            .clock
+            .now()
+            .saturating_mul(1000)
+            .saturating_add(REQUEST_WINDOW.as_millis() as u64);
+        match at > latest {
+            true => Err(refused(
+                "this change is dated later than the hub's clock allows",
+            )),
+            false => Ok(()),
+        }
+    }
+
+    /// The global memory, its tombstones past their year dropped.
+    fn memory_now(&self) -> Memory {
+        let now = self.clock.now();
+        let mut memory = self.memory.clone();
+        memory.removed.retain(|gone| !gone.expired(now));
+        memory
+    }
+
+    /// Writes `memory`, then holds it: what could not be written is not taken.
+    fn keep_memory(&mut self, memory: Memory) -> Result<(), HubError> {
+        write(&self.folder().join(MEMORY_FILE), &memory, false)?;
+        self.memory = memory;
+        Ok(())
+    }
+
+    fn folder(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new("."))
     }
 
     /// What the hub knows of each member's device.
@@ -722,7 +982,7 @@ impl<C: Clock> Hub<C> {
             dropped: self.stored.dropped.clone(),
             members,
         };
-        write(&self.file, &stored)?;
+        write(&self.file, &stored, true)?;
         self.presence.retain(|(key, _)| member(key));
         self.stored = stored;
         self.checked = Some(checked);
@@ -731,7 +991,7 @@ impl<C: Clock> Hub<C> {
 
     fn write_facts(&mut self) -> Result<(), HubError> {
         self.stored.setup_code = None;
-        write(&self.file, &self.stored)
+        write(&self.file, &self.stored, true)
     }
 
     fn facts_mut(&mut self, key: &PublicKey) -> &mut Facts {
@@ -785,6 +1045,14 @@ impl<C: Clock> Hub<C> {
     }
 }
 
+/// A new epoch of the global memory: 16 random bytes, in hex.
+fn epoch() -> Result<String, HubError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| HubError(format!("no random bytes for the memory: {error}")))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// `flottille-hub reset` (`docs/remote.md`, "Recovery"): empties the member list of the state
 /// `folder`, and what the hub knew of the devices. It reads nothing of the state, so that a list
 /// that does not check, or a damaged file, is no obstacle; the hub's key stays. The folder's lock
@@ -796,7 +1064,14 @@ pub fn reset(folder: &Path) -> Result<(), HubError> {
         version: VERSION,
         ..Stored::default()
     };
-    write(&folder.join(STATE_FILE), &stored)
+    write(&folder.join(STATE_FILE), &stored, true)?;
+    match std::fs::remove_file(folder.join(MEMORY_FILE)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(HubError(format!(
+            "{} cannot be removed: {error}",
+            folder.join(MEMORY_FILE).display()
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// The lock of the state `folder`, taken without waiting: held until the file is closed.
@@ -864,7 +1139,24 @@ fn keep<T>(entries: &mut Vec<(PublicKey, T)>, key: &PublicKey, value: T) {
 /// The state in `file`, `None` when there is none. A link, or a file others may read or write, is
 /// refused: what is in it is the user's, and the hub trusts nothing else wrote it.
 fn read(file: &Path) -> Result<Option<Stored>, HubError> {
-    let shown = file.display();
+    let Some((shown, text)) = read_text(file)? else {
+        return Ok(None);
+    };
+    let stored: Stored = serde_json::from_str(&text)
+        .map_err(|error| HubError(format!("{shown} is not the hub's state: {error}")))?;
+    if stored.version != VERSION {
+        return Err(HubError(format!(
+            "{shown} is the state of another version of flottille-hub (version {})",
+            stored.version
+        )));
+    }
+    Ok(Some(stored))
+}
+
+/// The text of `file`, a file of the hub's state, with its path as shown; `None` when there is
+/// none. A link, or a file others may read or write, is refused.
+fn read_text(file: &Path) -> Result<Option<(String, String)>, HubError> {
+    let shown = file.display().to_string();
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
@@ -900,27 +1192,24 @@ fn read(file: &Path) -> Result<Option<Stored>, HubError> {
     opened
         .read_to_string(&mut text)
         .map_err(|error| HubError(format!("{shown} cannot be read: {error}")))?;
-    let stored: Stored = serde_json::from_str(&text)
-        .map_err(|error| HubError(format!("{shown} is not the hub's state: {error}")))?;
-    if stored.version != VERSION {
-        return Err(HubError(format!(
-            "{shown} is the state of another version of flottille-hub (version {})",
-            stored.version
-        )));
-    }
-    Ok(Some(stored))
+    Ok(Some((shown, text)))
 }
 
-/// Writes `stored` to `file` whole: a temporary file made 600, synced, then renamed over the old
-/// one, so that a crash leaves the old state or the new one.
-fn write(file: &Path, stored: &Stored) -> Result<(), HubError> {
+/// Writes `stored` to `file` whole (`pretty` for a file a user may read): a temporary file made
+/// 600, synced, then renamed over the old one, so that a crash leaves the old state or the new one.
+fn write(file: &Path, stored: &impl Serialize, pretty: bool) -> Result<(), HubError> {
     let failed =
         |error: std::io::Error| HubError(format!("{} cannot be written: {error}", file.display()));
     let folder = file.parent().unwrap_or(Path::new("."));
-    let temporary = folder.join(format!(".{STATE_FILE}.{}.new", std::process::id()));
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = folder.join(format!(".{name}.{}.new", std::process::id()));
     // One a crash of a process of the same id left.
     let _ = std::fs::remove_file(&temporary);
-    let text = serde_json::to_vec_pretty(stored).expect("the state serializes");
+    let text = match pretty {
+        true => serde_json::to_vec_pretty(stored),
+        false => serde_json::to_vec(stored),
+    }
+    .expect("the state serializes");
     let written = OpenOptions::new()
         .write(true)
         .create_new(true)

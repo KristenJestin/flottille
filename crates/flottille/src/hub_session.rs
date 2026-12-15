@@ -1106,6 +1106,9 @@ async fn keep_session(
                     }
                     // Told to the phones only.
                     Pushed::Notice { .. } => continue,
+                    // The user's global memory: this machine asks for none until its memory keeps
+                    // global entries (`docs/memory.md`, "Machines and the hub").
+                    Pushed::Memory { .. } => continue,
                     Pushed::Facts(facts) => {
                         control.told_facts(facts);
                         continue;
