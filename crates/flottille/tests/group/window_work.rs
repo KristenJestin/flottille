@@ -45,6 +45,8 @@ mod window_rail_sections;
 mod window_review;
 #[path = "../window_routines.rs"]
 mod window_routines;
+#[path = "../window_setup_choice.rs"]
+mod window_setup_choice;
 #[path = "../window_skeletons.rs"]
 mod window_skeletons;
 #[path = "../window_specs.rs"]

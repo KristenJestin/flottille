@@ -18,6 +18,7 @@ use gpui_design_system::{
     Menu, Modal, Section, Select, SelectOption, Toast, Type, icon, palette, presence, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -36,6 +37,7 @@ use crate::project::repository_label;
 pub fn step_of(value: &Value) -> Option<SetupStep> {
     let mut value = value.clone();
     value.as_object_mut()?.remove("number");
+    value.as_object_mut()?.remove("name");
     serde_json::from_value(value).ok()
 }
 
@@ -558,9 +560,15 @@ impl SetupSection {
                     ..Default::default()
                 },
             });
-        let extra = number
-            .and_then(|n| self.extras.get(n - 1).cloned())
-            .filter(|_| self.teardown);
+        // A setup step holds its label and its box itself.
+        let extra = match self.teardown {
+            true => number.and_then(|n| self.extras.get(n - 1).cloned()),
+            false => Some(Extra {
+                label: step.label.clone().unwrap_or_default(),
+                checked: step.checked,
+                on_failure: OnFailure::Warn,
+            }),
+        };
         let kind = kind_of(&step).unwrap_or(Kind::Copy);
         let value = match kind {
             Kind::Copy => step.copy.clone().unwrap_or_default().join(" "),
@@ -576,7 +584,14 @@ impl SetupSection {
             f.set_value(value, window, cx);
         });
         let label = extra.as_ref().map(|e| e.label.clone()).unwrap_or_default();
-        label_field.update(cx, |f, cx| f.set_value(label, window, cx));
+        let example = match self.teardown {
+            true => "Drop the database",
+            false => "Own database",
+        };
+        label_field.update(cx, |f, cx| {
+            f.set_placeholder(example, window, cx);
+            f.set_value(label, window, cx);
+        });
         self.form = Some(Form {
             number,
             kind,
@@ -687,10 +702,16 @@ impl SetupSection {
                     format!("Removals: {}", words.to_lowercase()),
                 )
             }
-            false => (
-                serde_json::to_value(&step).expect("a step is JSON"),
-                format!("New workspaces: {}", words.to_lowercase()),
-            ),
+            false => {
+                let mut step = step;
+                let label = fields.label.read(cx).value().trim().to_owned();
+                step.label = (!label.is_empty()).then_some(label);
+                step.checked = form.checked;
+                (
+                    serde_json::to_value(&step).expect("a step is JSON"),
+                    format!("New workspaces: {}", words.to_lowercase()),
+                )
+            }
         };
         match form.number {
             Some(number) => self.write(
@@ -825,9 +846,10 @@ impl SetupSection {
         let p = palette(cx);
         let menu = self.menu(number, cx);
         let extra = self.extras.get(number - 1).filter(|_| self.teardown);
-        let words = SharedString::from(match extra {
-            Some(extra) => extra.label.clone(),
-            None => what(step),
+        let words = SharedString::from(match (extra, &step.label) {
+            (Some(extra), _) => extra.label.clone(),
+            (None, Some(label)) => label.clone(),
+            (None, None) => what(step),
         });
         let line = match extra {
             Some(extra) => {
@@ -840,7 +862,18 @@ impl SetupSection {
                 }
                 parts.join(" · ")
             }
-            None => where_said(step),
+            // A setup step: what it does when its label is its title, and its default.
+            None => {
+                let mut parts = Vec::new();
+                if step.label.is_some() {
+                    parts.push(what(step));
+                }
+                parts.push(where_said(step));
+                if !step.checked {
+                    parts.push("unchecked by default".into());
+                }
+                parts.join(" · ")
+            }
         };
         let dragged = Dragged {
             number,
@@ -965,7 +998,10 @@ impl SetupSection {
                 true => CheckState::Checked,
                 false => CheckState::Empty,
             },
-            "Checked when a removal asks",
+            match teardown {
+                true => "Checked when a removal asks",
+                false => "Checked when a workspace is made",
+            },
         )
         .labelled()
         .on_change(move |state, _, cx| {
@@ -1067,40 +1103,35 @@ impl SetupSection {
         });
         let (label, _, hint) = form.kind.field();
         let one = matches!(form.place, Where::Repository(_));
-        let label_field = match teardown {
-            true => Some(
-                div().pb(space::LG).child(
-                    Field::new(
-                        n("setup-label-field"),
-                        "Label",
-                        boxed(n("setup-label"), Input::new(&fields.label), cx),
-                    )
-                    .hint("What the removal's confirmation calls it."),
-                ),
-            ),
-            false => None,
-        };
-        let teardown_fields = match teardown {
-            true => Some(
-                div()
-                    .pt(space::LG)
-                    .flex()
-                    .flex_col()
-                    .gap(space::LG)
-                    .child(Field::new(
-                        n("setup-failure-field"),
-                        "When it fails",
-                        failure,
-                    ))
-                    .child(checked),
-            ),
-            false => None,
-        };
+        let named = Field::new(
+            n("setup-label-field"),
+            "Label",
+            boxed(n("setup-label"), Input::new(&fields.label), cx),
+        );
+        let label_field = div().pb(space::LG).child(match teardown {
+            true => named.hint("What the removal's confirmation calls it."),
+            false => named
+                .optional()
+                .hint("What the creation's dialog calls it; what it does when left empty."),
+        });
+        let teardown_fields = div()
+            .pt(space::LG)
+            .flex()
+            .flex_col()
+            .gap(space::LG)
+            .when(teardown, |fields| {
+                fields.child(Field::new(
+                    n("setup-failure-field"),
+                    "When it fails",
+                    failure,
+                ))
+            })
+            .child(checked);
         let body = div()
             .id(n("setup-form"))
             .flex()
             .flex_col()
-            .children(label_field)
+            .child(label_field)
             .child(Field::new(n("setup-kind-field"), "What it does", kind))
             // What the kind needs unfolds as it is chosen and the rest folds away.
             .child(
@@ -1157,7 +1188,7 @@ impl SetupSection {
                 )
                 .space(space::LG),
             )
-            .children(teardown_fields)
+            .child(teardown_fields)
             .child(problem_line(
                 match teardown {
                     true => "teardown-error",

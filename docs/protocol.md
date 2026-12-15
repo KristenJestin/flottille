@@ -2055,7 +2055,7 @@ cannot be used.
 
 #### `workspace.create`
 
-`{"project", "name", "repositories"?, "branch"?, "bases"?, "offline"?, "ticket"?}`. Fetches the
+`{"project", "name", "repositories"?, "branch"?, "bases"?, "offline"?, "ticket"?, "steps"?}`. Fetches the
 base of each repository, writes the workspace, makes the worktrees and answers the workspace; the
 rest of the setup goes on in the background. `repositories` is the project's default set when left
 out, `branch` is `<branch prefix>/<name>` when left out (the name alone when the project's prefix is empty), and a branch that exists already is checked
@@ -2064,7 +2064,10 @@ the branch it starts from in place of its base rule, `offline: true` fetches not
 or a Jira key) links the workspace to a ticket (`tickets.md`); the workspace's `ticket` says it, in
 every answer that shows a workspace, `null` when it has none. A branch outside the project's
 branch format is `refused`, naming the pattern, unless every repository resumes it
-(`docs/projects.md`, "Branch format"); so is `workspace.rename_branch` to one.
+(`docs/projects.md`, "Branch format"); so is `workspace.rename_branch` to one. `steps`, the labels
+(or names) of the setup steps to run (`docs/projects.md`, "The setup"): those checked by default
+when left out, none when empty, the others snapshotted `skipped`; a label the project has no step
+for is `refused`, nothing made, naming its steps.
 
 `refused`, with nothing written nor made, when the name is not one, the ticket is not one, a
 repository is not the project's, a base is chosen for a repository it does not take or is not a
@@ -2475,7 +2478,10 @@ as `[[setup]]` tables, in order. A step in a result is the step's keys as the fi
 where they stand: a step keeps the comments above it, and moves with them. Each answers
 `{"project", "steps": [...]}`, the whole setup after it. `not-found` for a project or a number it
 does not have, `refused` for a step the file would refuse, `invalid-config` when the file's setup
-is not `[[setup]]` tables.
+is not `[[setup]]` tables. A setup step may hold `label` and `checked` (`docs/projects.md`, "The
+setup"); a label is no other step's name. Each listed step says `checked` and its `name`, its
+label or, without one, its kind, target and repository (`copy .env`, `run make in api`, a second
+alike numbered), what a creation names it by.
 
 Each method but `setup.list` takes `"teardown": true` to change the teardown instead, the
 `[[teardown]]` steps run when a workspace is removed (`docs/projects.md`, "The teardown"): a step
@@ -3973,9 +3979,10 @@ launched to last (a led session), at any depth, are of it (#1696).
 
 `{"number", "discard"?, "steps"?}`. Allows the request, once: nothing it answers allows a later call.
 `discard`, `true` for a workspace's removal only (`refused` for any other request), removes it
-even with what would be lost (`docs/workspaces.md`, "Removal"). `steps`, for a workspace's removal
-only, the labels of the teardown steps to run in place of those its card checked; a label the
-workspace has no step for is `refused` and the request still waits. Answered `{"request"}` once it
+even with what would be lost (`docs/workspaces.md`, "Removal"). `steps`, for a workspace's removal,
+the labels of the teardown steps to run in place of those its card checked, and for a workspace's
+creation (`workspace` `create`, `agent_launch` with `new_workspace`), of its setup steps; a label
+with no step is `refused` and the request still waits; `refused` for any other request. Answered `{"request"}` once it
 is decided; the call is then checked again, performed in the background, and its answer stored for
 the agent (`approval.settled`), except a `connections` write, which the call waits for (the user's
 own Save does the same, up to 30 seconds for a server's tools) and whose answer then also says what

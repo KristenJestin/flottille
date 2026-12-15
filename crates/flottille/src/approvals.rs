@@ -306,9 +306,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     }
 }
 
-/// The user's approval, `steps` choosing the teardown steps of a workspace's removal: refused
-/// for any other request, and for a label the workspace has no step for, before anything is
-/// decided.
+/// The user's approval, `steps` choosing the teardown steps of a workspace's removal, or the
+/// setup steps of a workspace's creation: refused for any other request, and for a label with no
+/// step, before anything is decided.
 async fn decide_steps(
     daemon: &Arc<Daemon>,
     number: u64,
@@ -324,16 +324,27 @@ async fn decide_steps(
     if request.state != RequestState::Pending {
         return Err(already(&request));
     }
-    if !removes_a_workspace(&request) {
+    let creates = creates_a_workspace(&request);
+    if !creates && !removes_a_workspace(&request) {
         return Err(Failure::refused(format!(
-            "steps answer only a request that removes a workspace, and request #{number} ({}) \
-             removes none: approve it without steps",
+            "steps answer only a request that creates or removes a workspace, and request \
+             #{number} ({}) does neither: approve it without steps",
             request.tool
         )));
     }
     let agent = daemon
         .read(|store| store.agent(&request.agent))?
         .ok_or_else(|| Failure::new("not-found", "the agent that asked no longer exists"))?;
+    if creates {
+        // The setup of the project the workspace is made in, the caller's own or the one named.
+        let project = request.arguments["project"]
+            .as_str()
+            .filter(|project| !project.trim().is_empty())
+            .unwrap_or(&agent.project);
+        let project = crate::projects::load_project(daemon, project)?;
+        crate::workspaces::chosen_setup(&project, Some(&steps))?;
+        return decide(daemon, number, Decision::Once, discard, Some(steps)).await;
+    }
     let name = request.arguments["name"]
         .as_str()
         .map(str::to_owned)
@@ -395,7 +406,8 @@ async fn decide(
             .unwrap_or(request);
         return Err(already(&request));
     };
-    // The steps the user chose are those the removal runs, whatever the agent asked.
+    // The steps the user chose are those the removal or the creation runs, whatever the agent
+    // asked.
     let request = match steps {
         Some(steps) => {
             let mut request = request;
@@ -452,6 +464,49 @@ async fn decide(
 
 fn removes_a_workspace(request: &Request) -> bool {
     request.tool == "workspace" && request.arguments["action"] == "remove"
+}
+
+/// The numbers of the setup steps of a creation the user's answer checked and the agent's call
+/// did not, as the gate numbers them (their place in the setup): none for any other request, and
+/// when the answer chose none.
+fn added_steps(daemon: &Daemon, agent: &Agent, request: &Request) -> Vec<usize> {
+    if !creates_a_workspace(request) {
+        return Vec::new();
+    }
+    let Ok(Some(asked)) = daemon.read(|store| store.request(request.number)) else {
+        return Vec::new();
+    };
+    let project = request.arguments["project"]
+        .as_str()
+        .filter(|project| !project.trim().is_empty())
+        .unwrap_or(&agent.project);
+    let Ok(project) = crate::projects::load_project(daemon, project) else {
+        return Vec::new();
+    };
+    let chosen = |arguments: &Value| {
+        let steps: Option<Vec<String>> =
+            serde_json::from_value(arguments["steps"].clone()).unwrap_or_default();
+        crate::workspaces::chosen_setup(&project, steps.as_deref()).unwrap_or_default()
+    };
+    let (theirs, ours) = (chosen(&asked.arguments), chosen(&request.arguments));
+    ours.iter()
+        .zip(theirs.iter().chain(std::iter::repeat(&false)))
+        .enumerate()
+        .filter(|(_, (ours, theirs))| **ours && !**theirs)
+        .map(|(at, _)| at + 1)
+        .collect()
+}
+
+/// A request that makes a workspace, and plays the setup steps the user's answer may choose.
+fn creates_a_workspace(request: &Request) -> bool {
+    match request.tool.as_str() {
+        "workspace" => request.arguments["action"] == "create",
+        "agent_launch" => {
+            request.arguments["new_workspace"].is_string()
+                && request.arguments["workspace"].is_null()
+        }
+        _ => false,
+    }
 }
 
 fn already(request: &Request) -> Failure {
@@ -547,8 +602,10 @@ async fn performed(
         request.digest.as_deref(),
         number,
     );
-    // The situation may have changed since the request was made.
+    // The situation may have changed since the request was made. A creation is judged with the
+    // setup steps the user's answer chose: a line refused outright is still refused.
     let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &request.arguments).await;
+    let added = added_steps(daemon, &agent, request);
     // A connection's write compares once more, where it writes, what it does with what the user
     // read: the words go with it.
     let first = match tool {
@@ -563,6 +620,11 @@ async fn performed(
                 .iter()
                 .map(|reason| mcp::masked(reason, &grant.place))
                 .filter(|reason| !request.reasons.contains(reason))
+                // A setup step the user's answer added asks for what the user just gave, the
+                // step read on the card, which `prepared` below holds to.
+                .filter(|reason| {
+                    !crate::actions::setup_reason_of(reason).is_some_and(|n| added.contains(&n))
+                })
                 .collect();
             (!new.is_empty()).then(|| {
                 format!(
