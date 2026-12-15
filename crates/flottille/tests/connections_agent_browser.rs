@@ -6922,3 +6922,115 @@ fn an_agent_browser_login_s_chrome_counts_its_idle_time_from_the_login_s_end() {
     });
     assert!(ended.elapsed() >= Duration::from_millis(900));
 }
+
+// ── The page's network, read without its secrets (#1911) ─────────────────────────────────────
+
+/// A token in a response's body, shaped as a forge's.
+const BODY_TOKEN: &str = "ghp_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2";
+
+/// agent-browser's answer, as its MCP server gives it: the command line's JSON as
+/// `structuredContent.response`, and a text of its own.
+fn ab_answer(text: &str, data: Value) -> Value {
+    json!({"text": text, "structured": {"exitCode": 0, "stderr": "",
+        "response": {"success": true, "data": data}}})
+}
+
+/// `script` whose page made two requests, as agent-browser lists them and details each: an API's
+/// JSON sent with the page's token and cookie, which sets a cookie, and a token endpoint.
+fn with_traffic(mut script: Value) -> Value {
+    let items = "https://app.example.com/api/items?page=2&access_token=QUERY-TOKEN-1";
+    script["answers"]["agent_browser_network_requests"] = ab_answer(
+        "[1] GET https://app.example.com/api/items (Fetch) 200",
+        json!({"requests": [
+            {"requestId": "1", "method": "GET", "url": items, "resourceType": "Fetch",
+                "status": 200},
+            {"requestId": "2", "method": "POST", "url": "https://app.example.com/oauth/token",
+                "resourceType": "Fetch", "status": 200}
+        ]}),
+    );
+    let mut first = ab_answer(
+        "GET https://app.example.com/api/items",
+        json!({"requestId": "1", "method": "GET", "url": items, "resourceType": "Fetch",
+            "status": 200, "mimeType": "application/json",
+            "headers": {"Authorization": "Bearer AUTH-OF-THE-PAGE", "cookie": "sid=COOKIE-SENT"},
+            "responseHeaders": {"Set-Cookie": "sid=COOKIE-SET", "content-type": "application/json"},
+            "postData": "{\"password\":\"POSTED-PASSWORD\"}",
+            "responseBody": format!("{{\"items\":[{{\"name\":\"Invented lamp\"}}],\"owner\":\"{BODY_TOKEN}\"}}")}),
+    );
+    first["when"] = json!({"requestId": "1"});
+    let mut second = ab_answer(
+        "POST https://app.example.com/oauth/token",
+        json!({"requestId": "2", "method": "POST", "url": "https://app.example.com/oauth/token",
+            "status": 200, "mimeType": "application/json",
+            "responseBody": "{\"access\":\"OAUTH-BODY-NEVER-SHOWN\"}"}),
+    );
+    second["when"] = json!({"requestId": "2"});
+    script["answers"]["agent_browser_network_request"] = json!({"cases": [first, second]});
+    script
+}
+
+#[test]
+fn an_agent_s_edit_turning_on_agent_browser_network_requests_is_refused_at_once() {
+    let user = user();
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    let (_, mcp) = signed_up(&user);
+    let said = refused(mcp.call(
+        "connections",
+        json!({"action": "set", "name": "browser",
+            "settings": {"agent_browser_network_request": "judged"}}),
+    ));
+    assert!(said.contains("stays off"), "{said}");
+    assert!(
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "no request is held for the user"
+    );
+}
+
+#[test]
+fn agent_browser_s_network_read_gives_bodies_and_statuses_and_no_header() {
+    let user = user();
+    browser(&user, &with_traffic(agent_browser("0.43.0")), json!({}));
+    let (_, mcp) = signed_up(&user);
+    // Off by default: not listed until the user turns it on.
+    user.call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    user.call("connection.accept", json!({"name": "browser"}))
+        .unwrap();
+    let said = refused(mcp.call("conn_browser", json!({"action": "responses"})));
+    assert!(said.contains("has not turned it on"), "{said}");
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"responses": "judged"}}),
+    )
+    .unwrap();
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "responses", "arguments": {}}),
+    ));
+    assert!(
+        said.contains("GET https://app.example.com/api/items?page=2"),
+        "{said}"
+    );
+    assert!(said.contains("200"), "{said}");
+    assert!(said.contains("application/json"), "{said}");
+    assert!(said.contains("Invented lamp"), "{said}");
+    for never in [
+        BODY_TOKEN,
+        "QUERY-TOKEN-1",
+        "AUTH-OF-THE-PAGE",
+        "COOKIE-SENT",
+        "COOKIE-SET",
+        "POSTED-PASSWORD",
+        "OAUTH-BODY-NEVER-SHOWN",
+    ] {
+        assert!(!said.contains(never), "{never}: {said}");
+    }
+    assert!(!said.to_lowercase().contains("set-cookie"), "{said}");
+    assert!(
+        said.contains("POST https://app.example.com/oauth/token"),
+        "{said}"
+    );
+}

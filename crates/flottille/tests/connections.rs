@@ -5074,7 +5074,11 @@ fn an_adapter_applies_to_its_server_by_name_and_version() {
     let adapter = &review["adapter"];
     assert_eq!(adapter["applies"], true, "{review}");
     assert_eq!(adapter["name"], "Playwright", "{review}");
-    assert_eq!(adapter["actions"], json!(["login"]), "{review}");
+    assert_eq!(
+        adapter["actions"],
+        json!(["login", "responses"]),
+        "{review}"
+    );
     let said = adapter["changed"].to_string();
     for word in [
         "browser_evaluate",
@@ -5187,7 +5191,11 @@ fn a_playwright_server_at_a_newer_version_gets_the_adapter() {
         .unwrap();
     let adapter = &review["adapter"];
     assert_eq!(adapter["applies"], true, "{review}");
-    assert_eq!(adapter["actions"], json!(["login"]), "{review}");
+    assert_eq!(
+        adapter["actions"],
+        json!(["login", "responses"]),
+        "{review}"
+    );
     let said = adapter["said"].as_str().unwrap();
     assert!(said.contains(NEWER), "{said}");
     assert!(said.contains("newer than"), "{said}");
@@ -10658,4 +10666,228 @@ fn the_idle_time_set_on_the_connection_is_the_one_used() {
         String::from_utf8_lossy(&edited.stderr)
     );
     assert_eq!(connection(&user, "browser")["idle_minutes"], 45);
+}
+
+// ── The page's network, read without its secrets (#1911) ─────────────────────────────────────
+
+/// A token in a response's body, shaped as a forge's.
+const BODY_TOKEN: &str = "ghp_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2";
+
+/// `script` whose page made three requests, as Playwright 0.0.86 lists them and details each part:
+/// an API's JSON that sets a cookie, a sign-in, and a picture.
+fn with_traffic(mut script: Value) -> Value {
+    script["answers"]["browser_network_requests"] = json!({"text": "### Result\n\
+        1. [GET] https://app.example.com/api/items?page=2&api_key=k-1234-invented => [200] OK\n\
+        2. [POST] https://app.example.com/api/login => [200] OK\n\
+        3. [GET] https://app.example.com/logo.png => [404] Not Found\n\
+        ### Page\n- Page URL: https://app.example.com/"});
+    script["answers"]["browser_network_request"] = json!({"cases": [
+        {"when": {"index": 1, "part": "response-headers"}, "text": "### Result\n\
+            content-type: application/json; charset=utf-8\n\
+            set-cookie: sid=COOKIE-OF-THE-VISIT; HttpOnly"},
+        {"when": {"index": 1, "part": "response-body"}, "text": format!("### Result\n\
+            {{\"items\":[{{\"id\":7,\"name\":\"Invented lamp\"}}],\"owner\":\"{BODY_TOKEN}\"}}")},
+        {"when": {"index": 2, "part": "response-headers"}, "text": "### Result\n\
+            content-type: application/json\nset-cookie: session=SESSION-OF-THE-LOGIN"},
+        {"when": {"index": 2, "part": "response-body"},
+            "text": "### Result\n{\"access\":\"LOGIN-BODY-NEVER-SHOWN\"}"},
+        {"when": {"index": 3, "part": "response-headers"},
+            "text": "### Result\ncontent-type: image/png"},
+        {"text": "### Result\nNOT-ASKED-FOR"}
+    ]});
+    script
+}
+
+/// The user reviews the connection `browser` and turns its network read on.
+fn responses_on(user: &User) {
+    user.call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"responses": "judged"}}),
+    )
+    .unwrap();
+}
+
+/// The agent reads the page's responses.
+fn responses(mcp: &Mcp) -> Answer {
+    mcp.call(
+        "conn_browser",
+        json!({"action": "responses", "arguments": {}}),
+    )
+}
+
+#[test]
+fn an_agent_s_edit_turning_on_network_requests_is_refused_at_once() {
+    let user = user();
+    browser(&user, &playwright(PLAYWRIGHT_VERSION), json!({}));
+    let (_, mcp) = signed_up(&user);
+    let said = refused(mcp.call(
+        "connections",
+        json!({"action": "set", "name": "browser",
+            "settings": {"browser_network_requests": "passes"}}),
+    ));
+    assert!(said.contains("stays off"), "{said}");
+    assert!(said.contains("headers"), "{said}");
+    assert!(
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "no request is held for the user"
+    );
+}
+
+#[test]
+fn the_network_read_is_off_by_default_and_not_listed() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    user.call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    user.call("connection.accept", json!({"name": "browser"}))
+        .unwrap();
+    let (_, mcp) = signed_up(&user);
+    let tool = mcp
+        .tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "conn_browser")
+        .unwrap();
+    assert!(
+        !tool["description"].as_str().unwrap().contains("responses"),
+        "{tool}"
+    );
+    let help = done(mcp.call("conn_browser", json!({"action": "help"})));
+    assert!(!help.contains("- responses"), "{help}");
+    let said = refused(responses(&mcp));
+    assert!(said.contains("has not turned it on"), "{said}");
+    assert!(logged(&user, "browser", "call").iter().all(|call| {
+        !call["tool"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("network")
+    }));
+    // The review shows its switch, off.
+    let review = user
+        .call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    let switch = review["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["name"] == "responses")
+        .cloned()
+        .unwrap_or_else(|| panic!("no switch: {review}"));
+    assert_eq!(switch["setting"], "off", "{switch}");
+    assert_eq!(setting(&user, "responses"), "off");
+}
+
+#[test]
+fn the_user_turns_the_network_read_on_and_it_is_listed() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    assert_eq!(setting(&user, "responses"), "judged");
+    let (_, mcp) = signed_up(&user);
+    let tool = mcp
+        .tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "conn_browser")
+        .unwrap();
+    assert!(
+        tool["description"].as_str().unwrap().contains("responses"),
+        "{tool}"
+    );
+    let help = done(mcp.call(
+        "conn_browser",
+        json!({"action": "help", "for": "responses"}),
+    ));
+    // It says what it never gives.
+    assert!(help.contains("never"), "{help}");
+    assert!(help.contains("headers"), "{help}");
+    assert!(help.contains("cookies"), "{help}");
+}
+
+#[test]
+fn with_the_network_read_on_the_agent_reads_a_json_body_and_its_status_and_no_header() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(
+        said.contains("GET https://app.example.com/api/items?page=2"),
+        "{said}"
+    );
+    assert!(said.contains("200"), "{said}");
+    assert!(said.contains("application/json"), "{said}");
+    assert!(said.contains("Invented lamp"), "{said}");
+    // A token in the body is masked, as every result is.
+    assert!(!said.contains(BODY_TOKEN), "{said}");
+    assert!(!said.contains("content-type:"), "{said}");
+    // A picture's body is not read.
+    assert!(!said.contains("NOT-ASKED-FOR"), "{said}");
+    assert!(logged(&user, "browser", "call").iter().all(|call| {
+        call["tool"] != "browser_network_request" || call["arguments"]["part"] != "request-body"
+    }));
+}
+
+#[test]
+fn a_secret_query_value_is_masked_in_the_url() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(!said.contains("k-1234-invented"), "{said}");
+    assert!(said.contains("page=2"), "{said}");
+}
+
+#[test]
+fn a_response_that_sets_a_cookie_gives_no_set_cookie() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(!said.to_lowercase().contains("set-cookie"), "{said}");
+    assert!(!said.contains("COOKIE-OF-THE-VISIT"), "{said}");
+    assert!(!said.contains("SESSION-OF-THE-LOGIN"), "{said}");
+}
+
+#[test]
+fn a_sign_in_endpoint_shows_no_body() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(
+        said.contains("POST https://app.example.com/api/login"),
+        "{said}"
+    );
+    assert!(!said.contains("LOGIN-BODY-NEVER-SHOWN"), "{said}");
 }

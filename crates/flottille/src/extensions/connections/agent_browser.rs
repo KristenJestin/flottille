@@ -294,9 +294,10 @@ pub static AGENT_BROWSER: Adapter = Adapter {
                  dashboard_start open a local port that drives the browser with no gate; \
                  stream_enable changes nothing, agent-browser 0.43 streams always, and what \
                  protects the port stream_status hands out is the browser's network namespace",
-    actions: &[Own {
-        name: LOGIN,
-        description: "Signs in to a site in the browser with a vault entry of the user's: \
+    actions: &[
+        Own {
+            name: LOGIN,
+            description: "Signs in to a site in the browser with a vault entry of the user's: \
                       Flottille has agent-browser type the entry's username and secret into the \
                       page's login form, and you never see the secret. entry is the name of a \
                       vault entry bound to this connection, with the URL of its site: login \
@@ -304,8 +305,11 @@ pub static AGENT_BROWSER: Adapter = Adapter {
                       cannot be used. session is the name of a session of agent-browser's open \
                       in this browser, which login signs in; left out, the server's own \
                       session.",
-        schema: login_schema,
-    }],
+            schema: login_schema,
+            switched: false,
+        },
+        super::adapters::RESPONSES_OWN,
+    ],
     line: "To sign in to a site, use the action login with the name of a vault entry; \
            agent-browser's own logins are off. The browser is headless: agent_browser_open takes \
            headed, true to show it on the user's screen, only when the user must act in the page \

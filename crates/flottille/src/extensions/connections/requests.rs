@@ -682,8 +682,42 @@ fn proposal(daemon: &Daemon, args: &Value) -> Result<Proposal, String> {
                         SETTINGS.join(", ")
                     ));
                 }
+                // The server of the pin, or of the review the user has yet to accept.
+                let adapter = pin
+                    .or(row.seen.as_ref())
+                    .and_then(super::adapters::applying);
+                // Refused here, before anything is held: the user would accept what then does
+                // nothing.
+                if let Some(adapter) = adapter
+                    && setting.as_str() != Some("off")
+                    && let Some(why) = adapter.locked_reason(action)
+                {
+                    let instead = match super::responses::reads_through(adapter.kind)
+                        .contains(&action.as_str())
+                    {
+                        true => format!(
+                            "; its action {} reads the page's requests without their headers, \
+                             once the user turns it on",
+                            super::responses::RESPONSES
+                        ),
+                        false => String::new(),
+                    };
+                    return Err(format!(
+                        "settings.{action}: it stays off while Flottille's adapter for {} \
+                         applies, whatever is set: {why}{instead}",
+                        adapter.server
+                    ));
+                }
+                let own = super::switched(adapter).find(|(_, own)| own.name == action);
+                if let Some((adapter, own)) = own
+                    && setting.as_str() != Some("off")
+                    && let Some(why) = pin.and_then(|pin| super::unserved(pin, adapter, own))
+                {
+                    return Err(format!("settings.{action}: {why}"));
+                }
                 if let Some(pin) = pin
                     && pin.action(action).is_none()
+                    && own.is_none()
                 {
                     let names: Vec<&str> = pin.actions.iter().map(|a| a.name.as_str()).collect();
                     return Err(format!(

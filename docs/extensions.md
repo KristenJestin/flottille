@@ -1536,8 +1536,9 @@ else:
    refuses one, saying why);
 2. **actions of Flottille's own** added to the connection's tool, served by Flottille, named
    first in its pinned description and in `help`, described by `help` like the server's (not as a
-   third party's text), and judged as any action is (the user sets no setting on them); a server's
-   action of the same name is not offered;
+   third party's text), and judged as any action is (the user sets no setting on them, but on
+   `responses`, below, off until they turn it on); a server's action of the same name is not
+   offered;
 3. **options of the server's start**: a trusted file Flottille writes in the connection's folder,
    passed with the server's own flag. The adapter is known once the server said what it is, so
    the start takes the adapter of the pin, and a server that turns out to be another (its first
@@ -1653,6 +1654,26 @@ the browser itself.
   `ms-playwright` in its cache folder). The connection's `env` sets none of these, nor `HOME`.
   The profile is one per connection: Playwright refuses a second server on a profile in use, and
   several browsers are several connections, each with its card.
+- **A page's API answers, without their secrets** (#1911). Both adapters add `responses`,
+  Flottille's own read of the page's network, **off by default**: the user turns it on per
+  connection, a switch in its review as a server's action is, and it is not listed until then.
+  For each request the page made (the latest 20, `filter` keeping the URLs that hold a text), it
+  gives the method, the URL (a query or fragment value whose name says a secret, `token`, `key`,
+  `auth`, `session`…, masked), the status, the content type and the response's body when it is
+  text (the bodies sharing the result's limit), masked as every result is. **No header** of the
+  request or the response, so no `Cookie`, `Set-Cookie` nor `Authorization`; **no request body**
+  (a form's password); and no body of a sign-in or token endpoint (an address whose host or path
+  says `login`, `signin`, `auth`, `token`, `session`, `password`…). The daemon reads them through
+  the server's own `network_request(s)`, which stay locked: Playwright's `browser_network_requests`
+  and `browser_network_request` (the content type from `part: "response-headers"`, of which it
+  keeps that alone, the body from `part: "response-body"`), agent-browser's
+  `agent_browser_network_requests` and `agent_browser_network_request` (their JSON, of which it
+  keeps those fields alone), which agent-browser serves only with `--tools core,network` (or
+  `all`) on its command: without it the switch is disabled, saying so. It runs as any action, in
+  every mode, on the machine of the connection.
+- **Refused before it is asked.** A `connections` write (`set`) that turns on an action an
+  adapter keeps off is refused at once, with the reason, and never held for the user, who would
+  accept what does nothing; the agent is pointed to `responses` for the network's.
 - **The tools the agent sees** keep today's locks, by Playwright's names and by what a name
   says: `browser_evaluate` and `browser_run_code_unsafe` (a script in the page or in the server: masking replaces a secret's
   literal value alone, and its base64 came back, measured), `browser_network_requests` and
