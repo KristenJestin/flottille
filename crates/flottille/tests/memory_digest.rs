@@ -21,7 +21,7 @@ fn script() -> Value {
     json!({"turns": [
         {"when": "LEAD-CHILD", "answer_usage": used(), "do": [
             {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "title": "worker",
-                "brief": "CHILD-BRIEF", "workspace": "w"}}},
+                "brief": "CHILD-BRIEF"}}},
             {"say": "launched"}]},
         {"when": "LEAD-LED", "answer_usage": used(), "do": [
             {"mcp": {"tool": "agent_launch", "arguments": {"kind": "led", "title": "Docs",
@@ -157,13 +157,19 @@ fn a_led_session_is_given_the_digest_and_a_child_none() {
     root(&user, "FIRST-TASK");
     sessions_recorded(&user, 1);
 
-    root(&user, "LEAD-LED");
+    // A lead in Full launches without asking the user.
+    let lead = root(&user, "LEAD-READY");
+    let full = user.run(&["agent", "mode", &lead, "full", "--json"]);
+    assert!(full.status.success(), "{full:?}");
+    user.call("agent.send", json!({"agent": lead, "message": "LEAD-LED"}))
+        .unwrap();
     let led = prompt_with(&user, "LED-BRIEF");
-    assert!(
-        led.contains("<flottille_memory project=\"app\""),
-        "{led}"
-    );
-    root(&user, "LEAD-CHILD");
+    assert!(led.contains("<flottille_memory project=\"app\""), "{led}");
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "LEAD-CHILD"}),
+    )
+    .unwrap();
     let child = prompt_with(&user, "CHILD-BRIEF");
     assert!(!child.contains("flottille_memory"), "{child}");
 }

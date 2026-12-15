@@ -3780,7 +3780,7 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
   "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
             "cost_per_merged_task": 1250.0},
   "filled": {"instructions": 300.0, "files": 450.0, "tools": 350.0, "replies": 100.0,
-             "compaction": 100.0, "unknown": 50.0},
+             "compaction": 100.0, "memory": 0.0, "unknown": 50.0},
   "weeks": [{"week": "2026-11-23", "weighted": 900.0, "merged": 1, "failed": 1,
              "cost_per_merged_task": 900.0, "failed_share": 0.5, "cache_read_share": 0.05,
              "refused": 4, "tunings": ["filters,outline"], "tuning_changed": false,
@@ -3932,14 +3932,17 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
 - `memory.settings {project?}` answers `{"on"}`, whether the memory is on on this machine
   (`memory.toml` of the configuration folder, `on = false` when it is off), and with `project`
   `{"project": {"name", "on"}}`, the project's own switch (`[memory] on = false` in its file).
-- `memory.set {on?, project?, writer?}` turns it on or off on this machine, or in the project,
-  and answers as `memory.settings`. A change emits `memory.settings_changed`. `writer`
+- `memory.set {on?, project?, writer?, digest?}` turns it on or off on this machine, or in the
+  project, and answers as `memory.settings`. A change emits `memory.settings_changed`. `writer`
   (`{"provider", "model"?, "effort"?}`, this machine's, never a project's) chooses the memory
   writer's model, `[writer]` of `memory.toml`; `invalid-params` for a provider there is none of or
-  a model it does not offer.
+  a model it does not offer. `digest` (this machine's, never a project's) is the size of the
+  digest a root session starts with, in tokens, 0 to 1500, 0 for none (`digest` of `memory.toml`,
+  600 when it says none; `docs/memory.md`, "The digest").
 - `memory.settings` also answers `"writer"`, the memory writer's `{"provider", "model", "effort",
   "picked"}` (`picked`: Flottille chose it, the smallest model of the first provider ready, written
-  once while the user chose none; `null` while no provider is ready), and `"notes_waiting"`.
+  once while the user chose none; `null` while no provider is ready), `"notes_waiting"`, and
+  `"digest"`, the digest's size in tokens.
 - `memory.notes {project?}` answers `{"notes": [...], "projects": {<name>: {"failures", "why",
   "waits_for_settings"}}, "writer"}`: the notes not filed yet, oldest first, each `{"id": "N-3",
   "project", "agent", "noted_by": {agent, session, title, role, place, branch}, "at", "text",

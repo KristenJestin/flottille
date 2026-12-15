@@ -554,7 +554,9 @@ This project, the last 7 days
   out. At most **600 tokens** (counted as characters divided by four), about 15 lines; a setting,
   0 to 1,500, 0 for none. It does not grow with the memory.
 - **Where**: in the first message, never in the instructions, which are frozen per session and whose
-  shared part is cached across sessions (`design.md` §8). Framed as data, every `<` escaped, as
+  shared part is cached across sessions (`design.md` §8): a delivery of its own,
+  `[flottille:memory]`, sent in the same prompt just before the user's words, which stay the user's
+  alone. Framed as data, every `<` escaped, as
   `<earlier_conversation_summary>` is (`design.md` §5.8). A compacted or replaced session is sent
   its first message again (`design.md` §5.8, 4), and so keeps its digest.
 - **Children get none**: their parent's brief says what they need (`reference/orchestration.md`),

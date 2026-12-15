@@ -64,9 +64,9 @@ pub enum MemoryAction {
         json: bool,
     },
     /// Turn the memory on or off on this machine, or in a project; choose the memory writer's
-    /// model
+    /// model and the size of the digest a session starts with
     #[command(group(clap::ArgGroup::new("what").required(true).multiple(true)
-        .args(["on", "off", "writer"])))]
+        .args(["on", "off", "writer", "digest"])))]
     Set {
         #[arg(long)]
         project: Option<String>,
@@ -83,6 +83,9 @@ pub enum MemoryAction {
         /// The memory writer's effort; its model's default when left out
         #[arg(long, requires = "writer")]
         effort: Option<String>,
+        /// The digest's size in tokens, 0 to 1500, 0 for none; this machine's
+        #[arg(long, value_name = "TOKENS", conflicts_with = "project")]
+        digest: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -333,9 +336,13 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             writer,
             model,
             effort,
+            digest,
             json,
         } => {
             let mut params = json!({"project": project});
+            if let Some(size) = digest {
+                params["digest"] = json!(size);
+            }
             if on || off {
                 params["on"] = json!(on);
             }
@@ -353,6 +360,15 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                 };
                 if let Some(writer) = set["writer"].as_object() {
                     text.push_str(&format!("\nThe memory writer: {}.", writer_line(writer)));
+                }
+                if digest.is_some() {
+                    match set["digest"].as_u64() {
+                        Some(0) => text.push_str("\nA session starts with no digest."),
+                        Some(size) => text.push_str(&format!(
+                            "\nA session starts with a digest of {size} tokens at most."
+                        )),
+                        None => {}
+                    }
                 }
                 text
             });

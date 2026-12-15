@@ -556,6 +556,7 @@ follows from the events after it.
 | `on` | Whether it is on now. |
 | `was` | Whether it was on before. |
 | `writer` | Instead of `on` and `was`: the memory writer's model, as `memory.set` chose it. |
+| `digest` | Instead of `on` and `was`: the digest's size in tokens, as `memory.set` set it. |
 
 ### `memory.noted`
 

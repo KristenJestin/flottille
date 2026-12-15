@@ -776,6 +776,8 @@ fn session(
             .read(|store| store.set_read_only(&agent.id))
             .map_err(|error| error.to_string())?;
     }
+    // The digest of its project's memory goes just before its message.
+    crate::memory::digest::give_now(daemon, &agent);
     deliveries::deliver(
         daemon,
         &agent.id,

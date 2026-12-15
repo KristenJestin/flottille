@@ -271,6 +271,8 @@ pub struct Filter {
     pub until: Option<u64>,
     pub ticket: Option<String>,
     pub pull: Option<String>,
+    /// The pull requests whose branch it is: a recorded pull request's `Branch:` line.
+    pub branch: Option<String>,
     pub file: Option<String>,
     pub session: Option<String>,
     /// The replaced entries too.

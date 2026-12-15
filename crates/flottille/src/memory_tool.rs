@@ -416,6 +416,7 @@ fn recall(daemon: &Daemon, project: &str, asked: Asked) -> Outcome {
         until,
         ticket: asked.ticket,
         pull: asked.pull,
+        branch: None,
         file: asked.file,
         session: asked.session,
         all_states,

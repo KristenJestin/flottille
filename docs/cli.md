@@ -1670,12 +1670,14 @@ One entry whole: its scope, type, date and author, its title and body, its sourc
 its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
 since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
-### `flottille memory set [--project <project>] [--on | --off] [--writer <provider> [--model <model>] [--effort <effort>]] [--json]`
+### `flottille memory set [--project <project>] [--on | --off] [--writer <provider> [--model <model>] [--effort <effort>]] [--digest <tokens>] [--json]`
 
 Turns the memory on or off on this machine, or in one project (`[memory] on = false` in its
 file). Off, nothing is recorded; the entries stay, and what happens while it is off is never
 recorded later. `--writer` chooses the memory writer's provider, model and effort, this
 machine's: until it is chosen, Flottille picks the smallest model of the first provider ready.
+`--digest` sets the size of the digest a root session starts with, in tokens, 0 to 1500 (600
+until it is set; 0: none), this machine's (`docs/memory.md`, "The digest").
 
 ### `flottille memory notes [--project <project>] [--json]`
 

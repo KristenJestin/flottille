@@ -324,6 +324,14 @@ impl Store {
         if let Some(pull) = &filter.pull {
             conditions.push(item_condition("pull", pull, &mut values));
         }
+        if let Some(branch) = &filter.branch {
+            values.push(Sql::Text(branch.clone()));
+            conditions.push(format!(
+                "e.type = 'pull' AND instr(char(10) || e.body || char(10), \
+                 char(10) || 'Branch: ' || ?{} || char(10)) > 0",
+                values.len()
+            ));
+        }
         if let Some(session) = &filter.session {
             values.push(Sql::Text(session.clone()));
             conditions.push(format!(
