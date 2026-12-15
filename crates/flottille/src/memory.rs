@@ -59,37 +59,215 @@ fn file(paths: &Paths) -> PathBuf {
 }
 
 /// What `memory.toml` says.
+#[derive(Default)]
 struct Settings {
     on: bool,
+    /// The memory writer's model, as the user chose it or Flottille picked it.
+    writer: Option<Writer>,
 }
+
+/// The memory writer's provider, model and effort (`[writer]` of `memory.toml`): the memory's own,
+/// never borrowed from another slot (`docs/memory.md`, "The memory writer").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Writer {
+    pub provider: String,
+    /// The provider's default model when none is named.
+    pub model: Option<String>,
+    /// The model's default effort when none is named.
+    pub effort: Option<String>,
+    /// Flottille picked it: the user never chose.
+    pub picked: bool,
+}
+
+impl Writer {
+    pub fn to_json(&self) -> Value {
+        json!({"provider": self.provider, "model": self.model, "effort": self.effort,
+            "picked": self.picked})
+    }
+}
+
+/// What the comment above a writer Flottille picked says.
+const PICKED: &str = "# Picked by Flottille as the memory writer: the smallest model of the first \
+                      provider installed and signed in.\n# Change it with `flottille memory set \
+                      --writer`.\n";
 
 /// Whether the memory is on on this machine: `memory.toml`, on when there is none. A file that
 /// cannot be read leaves it on.
 pub fn is_on(paths: &Paths) -> bool {
-    settings(paths).map_or(true, |settings| settings.on)
+    // The switch alone: a `[writer]` the daemon cannot take never turns the memory on.
+    let Ok(text) = std::fs::read_to_string(file(paths)) else {
+        return true;
+    };
+    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
+        return true;
+    };
+    document
+        .get("on")
+        .and_then(toml_edit::Item::as_bool)
+        .unwrap_or(true)
+}
+
+/// Whether the memory is on in `project`: on this machine, and in the project's file.
+pub fn on_in(daemon: &Daemon, project: &str) -> bool {
+    is_on(&daemon.paths) && project_on(daemon, project).unwrap_or(false)
 }
 
 fn settings(paths: &Paths) -> Result<Settings, String> {
     let text = match std::fs::read_to_string(file(paths)) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Settings { on: true });
+            return Ok(Settings {
+                on: true,
+                writer: None,
+            });
         }
         Err(error) => return Err(format!("memory.toml: {error}")),
     };
     let document: toml_edit::DocumentMut = text
         .parse()
         .map_err(|error: toml_edit::TomlError| format!("memory.toml: {}", error.message()))?;
-    if let Some((key, _)) = document.iter().find(|(key, _)| *key != "on") {
-        return Err(format!("memory.toml: unknown key `{key}`"));
+    let mut settings = Settings {
+        on: true,
+        writer: None,
+    };
+    for (key, item) in document.iter() {
+        match key {
+            "on" => {
+                settings.on = item
+                    .as_bool()
+                    .ok_or_else(|| "memory.toml: on: must be true or false".to_owned())?;
+            }
+            "writer" => settings.writer = Some(writer_of(item)?),
+            key => return Err(format!("memory.toml: unknown key `{key}`")),
+        }
     }
-    match document.get("on") {
-        None => Ok(Settings { on: true }),
-        Some(on) => on
-            .as_bool()
-            .map(|on| Settings { on })
-            .ok_or_else(|| "memory.toml: on: must be true or false".to_owned()),
+    Ok(settings)
+}
+
+fn writer_of(item: &toml_edit::Item) -> Result<Writer, String> {
+    let refuse = |message: String| format!("memory.toml: {message}");
+    let table = item
+        .as_table_like()
+        .ok_or_else(|| refuse("writer is a table".into()))?;
+    let mut writer = Writer {
+        provider: String::new(),
+        model: None,
+        effort: None,
+        picked: false,
+    };
+    for (key, item) in table.iter() {
+        let text = || {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| refuse(format!("writer.{key} is a text")))
+        };
+        match key {
+            "provider" => writer.provider = text()?,
+            "model" => writer.model = Some(text()?),
+            "effort" => writer.effort = Some(text()?),
+            "picked" => {
+                writer.picked = item
+                    .as_bool()
+                    .ok_or_else(|| refuse("writer.picked is true or false".into()))?
+            }
+            key => return Err(refuse(format!("unknown key `writer.{key}`"))),
+        }
     }
+    if crate::providers::get(&writer.provider).is_none() {
+        return Err(refuse(format!(
+            "writer.provider: unknown provider `{}`",
+            writer.provider
+        )));
+    }
+    Ok(writer)
+}
+
+/// Rewrites `memory.toml` as `change` leaves it, under the lock of the switches; the file goes
+/// when nothing is left in it.
+fn edit(paths: &Paths, change: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<(), Failure> {
+    let path = file(paths);
+    let unavailable =
+        |error: std::io::Error| Failure::new("unavailable", format!("memory.toml: {error}"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(unavailable(error)),
+    };
+    let mut document: toml_edit::DocumentMut =
+        text.parse().map_err(|error: toml_edit::TomlError| {
+            Failure::new(
+                "invalid-config",
+                format!("memory.toml: {}", error.message()),
+            )
+        })?;
+    change(&mut document);
+    if document.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(unavailable(error)),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(&paths.config).map_err(unavailable)?;
+    crate::providers::write_in_place(&path, &document.to_string()).map_err(unavailable)
+}
+
+fn writer_table(writer: &Writer) -> toml_edit::Item {
+    let mut table = toml_edit::Table::new();
+    table.insert("provider", toml_edit::value(writer.provider.clone()));
+    if let Some(model) = &writer.model {
+        table.insert("model", toml_edit::value(model.clone()));
+    }
+    if let Some(effort) = &writer.effort {
+        table.insert("effort", toml_edit::value(effort.clone()));
+    }
+    if writer.picked {
+        table.insert("picked", toml_edit::value(true));
+    }
+    toml_edit::Item::Table(table)
+}
+
+/// The memory writer's model: the one the user chose, or, while they never did, the smallest of
+/// the first provider ready, picked and written once (`docs/memory.md`, "Its model"). `None`
+/// while no provider is ready.
+pub fn writer(daemon: &Daemon) -> Option<Writer> {
+    let _keeping = KEEPING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = settings(&daemon.paths).ok()?;
+    if let Some(writer) = known.writer {
+        return Some(writer);
+    }
+    let providers = flottille_core::provider::Settings::load(&daemon.paths).unwrap_or_default();
+    let (provider, model) = crate::providers::smallest_ready(&providers)?;
+    let writer = Writer {
+        provider: provider.to_owned(),
+        model: Some(model.to_owned()),
+        effort: None,
+        picked: true,
+    };
+    let written = edit(&daemon.paths, |document| {
+        let mut table = writer_table(&writer);
+        if let Some(table) = table.as_table_mut() {
+            let blank = if document.is_empty() { "" } else { "\n" };
+            table.decor_mut().set_prefix(format!("{blank}{PICKED}"));
+        }
+        document.insert("writer", table);
+    });
+    match written {
+        Err(failure) => {
+            eprintln!(
+                "flottille daemon: the memory writer's pick: {}",
+                failure.message
+            );
+        }
+        // Said once: the notice that opens the memory's tab hangs on it, as the compactor's.
+        Ok(()) => {
+            if let Err(error) = daemon.emit(SETTINGS_CHANGED, json!({"writer": writer.to_json()})) {
+                eprintln!("flottille daemon: the memory writer's pick: {error}");
+            }
+        }
+    }
+    Some(writer)
 }
 
 /// Whether the memory is on in `project`, as its file says; `None` for a project there is none
@@ -776,12 +954,22 @@ struct Asked {
 #[serde(deny_unknown_fields)]
 struct Set {
     project: Option<String>,
-    on: bool,
+    on: Option<bool>,
+    /// The memory writer's model; this machine's, never a project's.
+    writer: Option<WriterAsked>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriterAsked {
+    provider: String,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// An instant of `memory.list`: a day (`2026-11-01`, its start in UTC; with `end`, the start of
 /// the next) or an instant (`2026-11-12T13:00Z`), in milliseconds.
-fn instant(text: &str, end: bool) -> Result<u64, Failure> {
+pub(crate) fn instant(text: &str, end: bool) -> Result<u64, Failure> {
     if let Ok(day) = text.parse::<jiff::civil::Date>() {
         let day = if end {
             day.tomorrow()
@@ -811,7 +999,10 @@ fn params<T: for<'a> Deserialize<'a> + Default>(params: Value) -> Result<T, Fail
 }
 
 fn settings_of(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
-    let mut answer = json!({"on": is_on(&daemon.paths)});
+    let waiting = daemon.read(|store| store.memory_notes(project))?.len();
+    let mut answer = json!({"on": is_on(&daemon.paths),
+        "writer": writer(daemon).map(|writer| writer.to_json()),
+        "notes_waiting": waiting});
     if let Some(project) = project {
         let found = crate::projects::load_project(daemon, project)?;
         answer["project"] = json!({"name": found.name, "on": found.memory.on});
@@ -902,7 +1093,8 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
             let entry = daemon
                 .read(|store| store.memory_entry(&asked.id))?
                 .ok_or_else(|| Failure::new("not-found", format!("no entry {}", asked.id)))?;
-            Ok(json!({"entry": entry.to_json()}))
+            let revisions = daemon.read(|store| store.memory_revisions(&entry.id))?;
+            Ok(json!({"entry": entry.to_json(), "revisions": revisions}))
         }
         "memory.settings" => {
             let asked: Asked = params(asked)?;
@@ -912,6 +1104,14 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
             let asked: Set = serde_json::from_value(asked)?;
             set(daemon, asked)
         }
+        "memory.notes" => {
+            let asked: Asked = params(asked)?;
+            crate::memory_writer::notes(daemon, asked.project.as_deref())
+        }
+        "memory.file_now" => {
+            let _: Asked = params(asked)?;
+            crate::memory_writer::file_now(daemon)
+        }
         _ => Err(Failure::new(
             "unknown-method",
             format!("unknown method `{method}`"),
@@ -920,39 +1120,84 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
 }
 
 /// Turns the memory on or off, on this machine or in a project: what is recorded follows from
-/// the events after the change, and the entries stay.
+/// the events after the change, and the entries stay. Sets the memory writer's model.
 fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
+    if asked.on.is_none() && asked.writer.is_none() {
+        return Err(Failure::new(
+            "invalid-params",
+            "say on, or the memory writer's model (writer)",
+        ));
+    }
+    if let Some(writer) = asked.writer {
+        if asked.project.is_some() {
+            return Err(Failure::new(
+                "invalid-params",
+                "the memory writer is this machine's, never a project's: set it without project",
+            ));
+        }
+        set_writer(daemon, writer)?;
+    }
+    if let Some(on) = asked.on {
+        switch(daemon, asked.project.as_deref(), on)?;
+    }
+    settings_of(daemon, asked.project.as_deref())
+}
+
+fn set_writer(daemon: &Arc<Daemon>, asked: WriterAsked) -> Result<(), Failure> {
+    if crate::providers::get(&asked.provider).is_none() {
+        return Err(Failure::new(
+            "invalid-params",
+            format!("there is no provider {}", asked.provider),
+        ));
+    }
+    if let Some(why) = crate::providers::lacks(daemon, &asked.provider, asked.model.as_deref()) {
+        return Err(Failure::new("invalid-params", why));
+    }
+    let writer = Writer {
+        provider: asked.provider,
+        model: asked.model,
+        effort: asked.effort,
+        picked: false,
+    };
+    {
+        let _keeping = KEEPING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        settings(&daemon.paths).map_err(|why| Failure::new("invalid-config", why))?;
+        edit(&daemon.paths, |document| {
+            document.insert("writer", writer_table(&writer));
+        })?;
+    }
+    daemon
+        .emit(SETTINGS_CHANGED, json!({"writer": writer.to_json()}))
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    Ok(())
+}
+
+fn switch(daemon: &Arc<Daemon>, project: Option<&str>, on: bool) -> Result<(), Failure> {
     let _keeping = KEEPING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let was = match &asked.project {
+    let was = match project {
         None => {
             let was = settings(&daemon.paths)
                 .map_err(|why| Failure::new("invalid-config", why))?
                 .on;
-            let path = file(&daemon.paths);
-            let unavailable = |error: std::io::Error| {
-                Failure::new("unavailable", format!("memory.toml: {error}"))
-            };
-            match asked.on {
-                true => match std::fs::remove_file(&path) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(unavailable(error));
-                    }
-                    _ => {}
-                },
-                false => {
-                    std::fs::create_dir_all(&daemon.paths.config).map_err(unavailable)?;
-                    crate::providers::write_in_place(&path, "on = false\n").map_err(unavailable)?;
+            edit(&daemon.paths, |document| match on {
+                true => {
+                    document.remove("on");
                 }
-            }
+                false => {
+                    document.insert("on", toml_edit::value(false));
+                }
+            })?;
             was
         }
         Some(project) => {
             let mut was = true;
             crate::projects::rewrite(daemon, project, |project, document| {
                 was = project.memory.on;
-                match asked.on {
+                match on {
                     true => {
                         if let Some(table) = document
                             .get_mut("memory")
@@ -979,13 +1224,53 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
             was
         }
     };
-    if was != asked.on {
+    if was != on {
         daemon
             .emit(
                 SETTINGS_CHANGED,
-                json!({"project": asked.project, "on": asked.on, "was": was}),
+                json!({"project": project, "on": on, "was": was}),
             )
             .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+        // The tool `memory` comes and goes with the switch (`docs/tools.md`, "When the tools
+        // change"); a project's own file announces its change itself.
+        if project.is_none() {
+            crate::projects::tools_changed(daemon);
+        }
     }
-    settings_of(daemon, asked.project.as_deref())
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths_in(dir: &std::path::Path) -> Paths {
+        Paths {
+            runtime: dir.join("runtime"),
+            state: dir.join("state"),
+            config: dir.join("config"),
+            data: dir.join("data"),
+        }
+    }
+
+    #[test]
+    fn an_invalid_writer_leaves_the_memory_off_as_the_file_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        std::fs::create_dir_all(&paths.config).unwrap();
+        std::fs::write(
+            file(&paths),
+            "on = false\n[writer]\nprovider = \"nowhere\"\n",
+        )
+        .unwrap();
+        assert!(
+            !is_on(&paths),
+            "the switch is read whatever the writer says"
+        );
+        std::fs::write(file(&paths), "on = false\nwriter = 3\n").unwrap();
+        assert!(!is_on(&paths));
+        // A file that cannot be read at all leaves it on, as before.
+        std::fs::write(file(&paths), "on = [").unwrap();
+        assert!(is_on(&paths));
+    }
 }

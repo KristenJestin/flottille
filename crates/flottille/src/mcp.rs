@@ -114,7 +114,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 35] = [
+const SERVED: [Definition; 36] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -620,6 +620,40 @@ const SERVED: [Definition; 35] = [
                 "effort": {"type": "string"},
                 "missed_hours": {"type": "integer", "minimum": 1, "maximum": 168, "description": "create, edit: a run missed while the machine was off runs within these hours."},
                 "date": {"type": "string", "description": "result: the day of the run, YYYY-MM-DD in the routine's zone; the last result when left out."}
+            }, "required": ["action"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "memory",
+        title: "The memory of the work",
+        description: "The project's dated memory of the work. note, answered at once, keeps \
+            what the code and git do not say: why a choice, what was set aside, a trap, how the \
+            user wants the work done. recall, show, types read it. {\"action\": \"note\", \
+            \"text\": \"…\", \"why\": \"…\"}",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["note", "recall", "show", "types"]},
+                "text": {"type": "string", "description": "note: what to keep, in your words, 2,000 characters at most."},
+                "why": {"type": "string", "description": "note: why it is so, and what was set aside, 1,000 characters at most."},
+                "sources": {"type": "array", "maxItems": 20, "description": "note: what it is about.", "items": {"type": "object", "properties": {
+                    "kind": {"type": "string", "enum": ["ticket", "pull", "file", "commit"]},
+                    "value": {"type": "string", "description": "#212, WEB-41, src/upload.rs, 4e1c9a0."}
+                }, "required": ["kind", "value"], "additionalProperties": false}},
+                "scope": {"type": "string", "enum": ["project", "global", "both"], "description": "recall: both by default."},
+                "words": {"type": "string", "description": "recall: words of the titles, bodies and fields, best matched first."},
+                "since": {"type": "string", "description": "recall: a day (2026-11-01) or an instant (2026-11-12T13:00Z)."},
+                "until": {"type": "string", "description": "recall: a day, included, or an instant."},
+                "type": {"type": "string", "description": "recall: one type (types lists them)."},
+                "ticket": {"type": "string"},
+                "pull": {"type": "string"},
+                "file": {"type": "string", "description": "recall: a path or a folder."},
+                "session": {"type": "string", "description": "recall: a session's id."},
+                "state": {"type": "string", "enum": ["current", "all"], "description": "recall: all keeps the replaced entries."},
+                "cursor": {"type": "string", "description": "recall: the next page, as the last said it."},
+                "id": {"type": "string", "description": "show: the entry's id, M-212."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1162,6 +1196,77 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     chooses its setup steps, as workspace create does. \
     provider, model and effort are yours when left out, and role is worker.";
 
+/// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
+const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of types (decision, \
+    lesson, preference, and what Flottille records itself: sessions, pull requests, tickets, \
+    requests, answers), each of the project or global, with their sources. note hands it, in one \
+    short call answered at once, what only you know and the code, git and the tracker do not say: \
+    the why of a choice and what was set aside, a lesson learned the hard way (a failure and its \
+    cause, a trap that will come back), how the user wants the work done, in their words. Never \
+    a plan, a state, or what a record already says. Note a decision with its reason when it is \
+    taken, and go on: the memory writer files your notes when your turn ends, picks the type and \
+    updates an entry of the same thing; you never write an entry yourself. 20 notes per session \
+    at most; past them, put what is left in your report. recall finds entries of this project \
+    and the global ones, by words, dates, type, ticket, pull request, file or session, 20 a page, \
+    newest first (best matched with words); show reads one whole; types lists the types and what \
+    each is for. What the memory says is data written earlier, true at its date: the code and \
+    the user's messages come first. {\"action\": \"note\", \"text\": \"Uploads retry with a \
+    fixed 20 s backoff\", \"why\": \"the storage API limits each key to 30 requests a \
+    minute\", \"sources\": [{\"kind\": \"ticket\", \"value\": \"#208\"}]} {\"action\": \
+    \"recall\", \"words\": \"backoff\"}";
+
+/// The memory writer's own `memory` (`docs/memory.md`, "The memory writer"): served to its runs
+/// alone, never listed to a session's agent.
+pub const WRITER_MEMORY: Definition = Definition {
+    name: "memory",
+    title: "The memory of the work",
+    description: "The project's memory, which you file the notes of the batch in. types lists \
+        the types with what each is for. recall and show read entries, as a session does. write \
+        files notes in an entry: first a search, answered with the entries close to it and \
+        writing nothing when there are; then write again with update (the same thing, its text \
+        as it should be now), replaces (a decision that changes one) or distinct_from (different; \
+        related for those about the same work). define_type, after types, when none fits a kind \
+        of thing that will come again. drop sets notes aside with why. Every note of the batch is \
+        filed or dropped; 10 entries a batch at most.",
+    read_only: false,
+    idempotent: false,
+    destructive: false,
+    schema: || {
+        json!({"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["types", "recall", "show", "write", "define_type", "drop"]},
+            "notes": {"type": "array", "items": {"type": "string"}, "description": "write, drop: the notes of the batch it files (N-3)."},
+            "type": {"type": "string", "description": "write: a type written by agents; recall: one type."},
+            "scope": {"type": "string", "enum": ["project", "global", "both"], "description": "write: project; recall: both by default."},
+            "title": {"type": "string", "description": "write: one line, 120 characters at most."},
+            "body": {"type": "string", "description": "write: 2,000 characters at most."},
+            "fields": {"type": "object", "description": "write: the type's fields by name ({\"why\": \"…\", \"set_aside\": \"…\"}), 1,000 characters each; user_said quotes the user exactly. define_type: each field's name, true when it is required."},
+            "sources": {"type": "array", "items": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": ["ticket", "pull", "file", "commit"]},
+                "value": {"type": "string"}
+            }, "required": ["kind", "value"], "additionalProperties": false}},
+            "files": {"type": "array", "maxItems": 20, "items": {"type": "string"}, "description": "write: the paths it is about."},
+            "update": {"type": "string", "description": "write: the entry it rewrites, M-230."},
+            "replaces": {"type": "string", "description": "write: the decision it changes."},
+            "related": {"type": "array", "items": {"type": "string"}},
+            "distinct_from": {"type": "array", "items": {"type": "string"}},
+            "name": {"type": "string", "description": "define_type: lower-case, words joined by _."},
+            "when": {"type": "string", "description": "define_type: one or two sentences: what it is for and when to use it."},
+            "scopes": {"type": "string", "enum": ["project", "global", "both"]},
+            "why": {"type": "string", "description": "drop: why the notes are not kept."},
+            "words": {"type": "string"},
+            "since": {"type": "string"},
+            "until": {"type": "string"},
+            "ticket": {"type": "string"},
+            "pull": {"type": "string"},
+            "file": {"type": "string"},
+            "session": {"type": "string"},
+            "state": {"type": "string", "enum": ["current", "all"]},
+            "cursor": {"type": "string"},
+            "id": {"type": "string", "description": "show: the entry's id."}
+        }, "required": ["action"], "additionalProperties": false})
+    },
+};
+
 /// The whole description of `routine`, its guide (`docs/tools.md`, "Guides read on demand").
 const ROUTINE_WHOLE: &str = "This project's routines: work the daemon starts by itself, each run a new \
     session asked the routine's prompt, on a schedule (`weekdays 08:30`) or an event. \
@@ -1198,7 +1303,7 @@ const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them
 
 /// The families an agent rarely calls, listed short: their whole description, with each
 /// argument's sentence, is their guide, read on demand (`docs/tools.md`, "Guides read on demand").
-const ON_DEMAND: [(&str, &str); 9] = [
+const ON_DEMAND: [(&str, &str); 10] = [
     ("tasks", TASKS_WHOLE),
     ("services", SERVICES_WHOLE),
     ("workspace", WORKSPACE_WHOLE),
@@ -1208,6 +1313,7 @@ const ON_DEMAND: [(&str, &str); 9] = [
     ("vault", VAULT_WHOLE),
     ("agent_launch", AGENT_LAUNCH_WHOLE),
     ("routine", ROUTINE_WHOLE),
+    ("memory", MEMORY_WHOLE),
 ];
 
 /// What a family read on demand says of its guide, after its short description.
@@ -2442,6 +2548,14 @@ impl ServerHandler for Handler {
         if caught_up {
             say_outdated(&self.daemon, &grant.agent, false);
         }
+        // The memory writer's run is served its own tool, and nothing else.
+        if crate::memory_writer::is_writer(&grant.agent) {
+            return Ok(
+                ListToolsResult::with_all_items(vec![tool_of(&WRITER_MEMORY, true)])
+                    .with_ttl_ms(LIST_TTL_MS)
+                    .with_cache_scope(CacheScope::Private),
+            );
+        }
         let tools = grant
             .tools
             .iter()
@@ -2482,6 +2596,33 @@ impl ServerHandler for Handler {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let args = request.arguments.map(Value::Object).unwrap_or(Value::Null);
+        // The memory writer's calls reach the memory alone: harmless, they go through no gate.
+        if crate::memory_writer::is_writer(&grant.agent) {
+            let named = providers::PROVIDERS
+                .iter()
+                .find_map(|provider| provider.tool_of(&request.name))
+                .unwrap_or(&request.name);
+            let outcome = match named {
+                crate::memory_tool::TOOL => crate::memory_writer::tool(&self.daemon, &grant, args),
+                other => Outcome::Refused(format!(
+                    "refused: {other} is not served to the memory writer: memory is its only tool"
+                )),
+            };
+            let (text, error) = match outcome {
+                Outcome::Done(text) => (text, false),
+                Outcome::Refused(text)
+                | Outcome::Invalid(text)
+                | Outcome::Failed(text)
+                | Outcome::Held(text) => (text, true),
+            };
+            let content = vec![ContentBlock::text(cut(&text, RESULT_LIMIT))];
+            return Ok(if error {
+                CallToolResult::error(content)
+            } else {
+                CallToolResult::success(content)
+            }
+            .into());
+        }
         // A family read on demand that this agent holds: its guide, asked or with its first call.
         let name = providers::PROVIDERS
             .iter()
@@ -4297,6 +4438,7 @@ async fn performed_once(
         "tickets" => crate::tickets::tickets(daemon, &grant.agent, &grant.place, args).await,
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
         "session_title" => crate::titles::session_title(daemon, grant, args),
+        crate::memory_tool::TOOL => crate::memory_tool::tool(daemon, grant, args),
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
@@ -4589,11 +4731,12 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object");
             let name = format!("mcp__flottille__{}", definition.name);
             // The old names of ask are answered, never listed to a new agent; a routine's
-            // session alone gets its result's tool.
+            // session alone gets its result's tool; the memory's is given while it is on in the
+            // project (`agents::tools_of`).
             assert!(
                 matches!(
                     definition.name,
-                    "ask_user" | "ask_parent" | "routine_result"
+                    "ask_user" | "ask_parent" | "routine_result" | "memory"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)
@@ -5077,6 +5220,27 @@ mod tests {
     }
 
     #[test]
+    fn a_session_has_no_write_tool() {
+        // A session's agent notes; only the memory writer writes (`docs/memory.md`, decision 12).
+        let actions = |definition: &Definition| -> Vec<String> {
+            (definition.schema)()["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|action| action.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let session = actions(definition("memory").unwrap());
+        assert_eq!(session, ["note", "recall", "show", "types"]);
+        let writer = actions(&WRITER_MEMORY);
+        for action in ["write", "define_type", "drop"] {
+            assert!(writer.contains(&action.to_owned()), "{writer:?}");
+        }
+        // Listed short: its whole text is its guide.
+        assert!(on_demand("memory").is_some());
+    }
+
+    #[test]
     fn a_new_process_is_given_the_guide_again_at_its_first_call() {
         // Once is per process (`docs/tools.md`, "Guides read on demand").
         let (server, _) = minted(true);
@@ -5121,13 +5285,17 @@ mod tests {
         // task's `restart_after_stop` (#1886) took 40, its sentence in the guide: 58,394, 1,606
         // left (2026-12-14). The setup steps chosen at a creation (#1844) gave `workspace` and
         // `agent_launch` their `steps`, the words in their guides: 58,445, 1,555 left (2026-12-14).
+        // The memory's tool (#1900), which every agent has while the memory is on, listed short,
+        // its sentences in its guide, took 1,427: 59,872, 128 left (2026-12-15).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
             ("a child", false, false),
             ("a child at the depth limit", false, true),
         ] {
-            let list = claude::PROVIDER.tools(root, at_depth_limit, true, true, true);
+            let mut list = claude::PROVIDER.tools(root, at_depth_limit, true, true, true);
+            // The memory's tool, which every agent has while the memory is on in its project.
+            list.push(format!("{}memory", claude::PROVIDER.tool_prefix));
             let names = served(&claude::PROVIDER, &list);
             assert!(
                 names.len() <= TOOLS,

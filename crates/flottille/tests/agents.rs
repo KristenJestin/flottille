@@ -177,6 +177,8 @@ fn the_exact_claude_code_options_are_sent() {
         "session_read",
         "session_title",
         "approval_answer",
+        // The memory's, while it is on in the project (`docs/memory.md`).
+        "memory",
     ]
     .map(|tool| format!("mcp__flottille__{tool}"));
     let opened = &user.received_requests("session/new")[0]["params"];

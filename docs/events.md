@@ -531,8 +531,8 @@ Flottille recorded a new entry of the memory (`docs/protocol.md`, "The memory me
 | `id` | The entry's id (`M-212`). |
 | `project` | Its project; `null` for a global entry. |
 | `scope` | `project` or `global`. |
-| `type` | Its type (`session`, `pull`, `ticket`, `request`, `answer`). |
-| `by` | Who wrote it: `"flottille"` for a recorded entry. |
+| `type` | Its type (`session`, `pull`, `ticket`, `request`, `answer`, or a type of the writer's). |
+| `by` | Who wrote it: `"flottille"` for a recorded entry, `"writer"` for one the memory writer filed. |
 
 ### `memory.changed`
 
@@ -542,7 +542,8 @@ session that reported, a pull request merged).
 | Field | |
 |---|---|
 | `id`, `project`, `scope` | As in `memory.written`. |
-| `change` | `updated`. |
+| `change` | `updated`, or `replaced` (a decision the memory writer replaced). |
+| `by` | `replaced`: the entry that replaces it. |
 
 ### `memory.settings_changed`
 
@@ -554,6 +555,48 @@ follows from the events after it.
 | `project` | The project whose switch changed; `null` for this machine's. |
 | `on` | Whether it is on now. |
 | `was` | Whether it was on before. |
+| `writer` | Instead of `on` and `was`: the memory writer's model, as `memory.set` chose it. |
+
+### `memory.noted`
+
+An agent noted something for the memory (`memory {action: "note"}`): kept until the memory writer
+files it.
+
+| Field | |
+|---|---|
+| `note` | Its id (`N-3`). |
+| `agent` | The agent that noted it. |
+| `project` | Its project. |
+| `text` | What it noted, masked. |
+
+### `memory.filed`
+
+The memory writer filed a note in an entry, or dropped it.
+
+| Field | |
+|---|---|
+| `note`, `agent`, `project` | As in `memory.noted`. |
+| `entry` | The entry it was filed in (`M-230`); absent when it was dropped. |
+| `how` | `filed` (a new entry) or `updated`. |
+| `dropped` | Why it was not kept; absent when it was filed. |
+
+### `memory.writer_waiting`
+
+A batch of notes could not be filed: they wait, none lost.
+
+| Field | |
+|---|---|
+| `project` | Its project. |
+| `notes` | How many notes the batch holds. |
+| `why` | Why: no provider ready, a run that failed or ran past its time, notes it left. |
+
+### `memory.type_changed`
+
+The memory writer defined a type.
+
+| Field | |
+|---|---|
+| `name` | Its name. |
 
 ### `routine.changed`
 
