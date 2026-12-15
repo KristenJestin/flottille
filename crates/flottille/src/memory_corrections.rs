@@ -116,7 +116,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
         "memory.remove" => {
             let asked: Id = serde_json::from_value(asked)?;
             known(daemon, &asked.id)?;
-            daemon.write(|store| Ok(((), store.remove_memory(&asked.id)?)))?;
+            daemon.write_all(|store| Ok(((), store.remove_memory(&asked.id)?)))?;
             Ok(json!({"removed": asked.id}))
         }
         "memory.pin" => {
@@ -301,6 +301,16 @@ fn sources_of(asked: Vec<SourceAsked>) -> Result<Vec<Source>, Failure> {
         .collect()
 }
 
+/// The clean check as the store runs it in the transaction that writes: what this machine knows
+/// of its projects, read before, and the refusal without its `refused: `, which the code says.
+fn checker(daemon: &Daemon) -> impl Fn(&[&str]) -> Option<String> + use<> {
+    let known = crate::memory_clean::known(daemon);
+    move |texts: &[&str]| {
+        flottille_core::memory_clean::refusal(&flottille_core::memory_clean::found(&known, texts))
+            .map(|why| why.strip_prefix("refused: ").unwrap_or(&why).to_owned())
+    }
+}
+
 /// Refused when a global entry of `title`, `body` and `fields` would name what is proper to a
 /// project, saying each thing found by its kind.
 fn clean(daemon: &Daemon, title: &str, body: &str, fields: &Value) -> Result<(), Failure> {
@@ -385,15 +395,8 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
             .map(|at| crate::memory::instant(at, false))
             .transpose()?,
     };
-    if entry.project.is_none() {
-        clean(
-            daemon,
-            edited.title.as_ref().unwrap_or(&entry.title),
-            edited.body.as_ref().unwrap_or(&entry.body),
-            edited.fields.as_ref().unwrap_or(&entry.fields),
-        )?;
-    }
-    let entry = daemon.write(|store| store.edit_memory(&asked.id, &edited))?;
+    let check = checker(daemon);
+    let entry = daemon.write(|store| store.edit_memory(&asked.id, &edited, &check))?;
     Ok(json!({"entry": entry.to_json()}))
 }
 
@@ -414,10 +417,9 @@ fn move_to(daemon: &Arc<Daemon>, asked: Move) -> Result<Value, Failure> {
             entry.kind, asked.scope
         )));
     }
-    if project.is_none() {
-        clean(daemon, &entry.title, &entry.body, &entry.fields)?;
-    }
-    let moved = daemon.write(|store| store.move_memory(&asked.id, project.as_deref()))?;
+    let check = checker(daemon);
+    let moved =
+        daemon.write_all(|store| store.move_memory(&asked.id, project.as_deref(), &check))?;
     Ok(json!({"entry": moved.to_json(), "from": asked.id}))
 }
 
@@ -445,6 +447,8 @@ fn type_set(daemon: &Arc<Daemon>, asked: TypeSet) -> Result<Value, Failure> {
                 asked.name
             )));
         }
+        let scopes = kind["scopes"].as_str().unwrap_or_default();
+        type_clean(daemon, &asked.name, scopes, &kind["fields"], &when)?;
         let set = daemon.write(|store| {
             store.set_memory_type(
                 &asked.name,
@@ -509,9 +513,58 @@ fn type_set(daemon: &Arc<Daemon>, asked: TypeSet) -> Result<Value, Failure> {
             .map(|kind| kind["fields"].clone())
             .unwrap_or_else(|| json!([])),
     };
+    if let Some(had) = had("scopes") {
+        let (projects, globals) = daemon.read(|store| store.memory_type_entries(&asked.name))?;
+        let dropped = match (had.as_str(), scopes.as_str()) {
+            ("both" | "project", "global") if projects > 0 => Some(("project", projects)),
+            ("both" | "global", "project") if globals > 0 => Some(("global", globals)),
+            _ => None,
+        };
+        if let Some((scope, count)) = dropped {
+            return Err(Failure::refused(format!(
+                "{} has {count} entries of the {scope} scope: move or remove them before its \
+                 scopes leave it out",
+                asked.name
+            )));
+        }
+    }
+    type_clean(daemon, &asked.name, &scopes, &fields, &when)?;
     let set = daemon
         .write(|store| store.set_memory_type(&asked.name, &when, &writers, &scopes, &fields))?;
     Ok(json!({"type": set}))
+}
+
+/// A type of the global scope goes with every global entry, to the hub and to every project's
+/// agents: its name, its fields' names and its sentence pass the clean check, as the writer's do
+/// (D9).
+fn type_clean(
+    daemon: &Daemon,
+    name: &str,
+    scopes: &str,
+    fields: &Value,
+    when: &str,
+) -> Result<(), Failure> {
+    if scopes == "project" {
+        return Ok(());
+    }
+    // A name's words are joined by `_`: each is looked for as a word.
+    let mut names = vec![name.replace('_', " ")];
+    names.extend(
+        fields
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|field| field["name"].as_str())
+            .map(|field| field.replace('_', " ")),
+    );
+    let mut texts: Vec<&str> = names.iter().map(String::as_str).collect();
+    texts.push(when);
+    match crate::memory_clean::refused(daemon, &texts) {
+        Some(why) => Err(Failure::refused(
+            why.strip_prefix("refused: ").unwrap_or(&why).to_owned(),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The cut, when one is due: when the daemon starts, then at most once an hour. Nothing is cut
@@ -526,8 +579,27 @@ pub fn cut(daemon: &Arc<Daemon>) {
     let Some(keep) = crate::memory::retention(&daemon.paths) else {
         return;
     };
+    // Off, on this machine or in a project, the entries stay untouched (`docs/memory.md`, "On,
+    // off").
+    if !crate::memory::is_on(&daemon.paths) {
+        return;
+    }
+    let projects: Vec<String> = daemon
+        .read(|store| store.memory_projects())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|project| crate::memory::on_in(daemon, project))
+        .collect();
+    if projects.is_empty() {
+        return;
+    }
     if let Err(error) = daemon.write_all(|store| {
-        let events = store.cut_memory(keep.recorded_days, keep.written_days, keep.entries)?;
+        let events = store.cut_memory(
+            &projects,
+            keep.recorded_days,
+            keep.written_days,
+            keep.entries,
+        )?;
         Ok(((), events))
     }) {
         eprintln!("flottille daemon: the memory's cut: {error}");

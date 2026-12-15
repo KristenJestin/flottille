@@ -3980,12 +3980,15 @@ answers `not-found` for an entry there is none of, and emits the event it says.
   scope, and answers `{"entry", "from"}`. It leaves its sources, files, commits and links, which
   were its old place's. To the other scope it takes a new id (`G-…`, or `M-<n>` back in a
   project), and `memory.show` of the old one answers the entry with `"moved_from"`
-  (`memory.changed` `moved`, `id` the old, `to` the new). Moved to global, it passes the clean
-  check, keeps of each note only its agent's role and time, and drops its revisions, which were
-  the project's text. `refused` for a recorded entry, a type of the other scope, or what the clean
-  check finds.
+  (`memory.changed` `moved`, `id` the old, `to` the new). Wherever it goes, it keeps of each note
+  only its agent's role and time, and drops its revisions, which were its old place's text; moved
+  to global, it passes the clean check first. `refused` for a recorded entry, a type of the other
+  scope, or what the clean check finds.
 - `memory.remove {id}` deletes the entry, its revisions, links, sources and words, and answers
   `{"removed"}` (`memory.changed` `removed`).
+- An entry a removed or moved one replaced, which nothing else replaces now, is `current` again
+  (`memory.changed` `current`). A `replaces` link goes one way, from the new entry to the one it
+  replaces; `links` shows it on both, `way` `to` on the new one and `from` on the old.
 - `memory.pin {id, pinned}` pins or unpins it, and answers `{"entry"}` (`memory.changed`
   `pinned`, `unpinned`).
 - `memory.types` answers `{"types": [{name, when, writers, scopes, fields, by, retired}]}`, the
@@ -3993,8 +3996,11 @@ answers `not-found` for an entry there is none of, and emits the event it says.
 - `memory.type_set {name, when, writers?, scopes?, fields?}` adds a type (`by` `user`; `writers`
   `agents` by default, or `user`; `scopes` `both` by default; `fields` `[{name, required}]`), or
   edits one: a built-in one's sentence only (`refused` for anything else), any part of one the user
-  or the writer defined. A name is lower-case words joined by `_`. Answers `{"type"}`
-  (`memory.type_changed` `added`, `edited`).
+  or the writer defined. A name is lower-case words joined by `_`. A type whose scopes are not
+  `project` alone goes with every global entry: its name, its fields' names and its sentence pass
+  the clean check, as the writer's do, when it is added, edited or widened (`refused`, `names …`).
+  Its scopes are not narrowed while it has entries of the scope they would leave out (`refused`).
+  Answers `{"type"}` (`memory.type_changed` `added`, `edited`).
 - `memory.type_retire {name}`: the type takes no new entry, its entries stay (`refused` for a
   built-in type). Answers `{"type"}` (`memory.type_changed` `retired`).
 
@@ -4003,11 +4009,14 @@ answers `not-found` for an entry there is none of, and emits the event it says.
 machine's, `[keep]` of `memory.toml`. `memory.set {keep: {recorded_days?, written_days?, entries?,
 notes?}}` sets them (1 to 3,650 days, `written_days` 0 for until removed; 100 to 1,000,000
 entries; 1 to 200 notes per agent and per session), with `memory.settings_changed` `{keep}`. When
-the daemon starts and then once an hour, from the sweep, a project's recorded entries older than
-their days go, and its written ones when their days are set, unless pinned or linked to another
-entry; then, above `entries` in a project, its oldest recorded entries go first, then its oldest
-written ones, never a pinned one. A project that lost any emits `memory.cut`. Nothing is cut while
-`memory.toml` cannot be read.
+the daemon starts and then once an hour, from the sweep, in each project where the memory is on,
+its written entries older than their days go when their days are set, then its recorded ones
+older than theirs, unless pinned, linked to another entry, or, for a recorded one, named as a
+source by a written entry of the project (the same session, pull request, ticket or request);
+then, above `entries` in a project, its oldest recorded entries go first, then its oldest written
+ones, never a pinned one, one another entry links to, nor one that replaces another. A project
+that lost any emits `memory.cut`. Nothing is cut while the memory is off, on this machine or in
+the project, nor while `memory.toml` cannot be read.
 
 **Notes and the memory writer** (`docs/memory.md`, "Who writes", "The memory writer"). A session's
 agent calls `memory {action: "note"}`: the note is kept before the call is answered

@@ -542,7 +542,7 @@ session that reported, a pull request merged), or the user corrected it.
 | Field | |
 |---|---|
 | `id`, `project`, `scope` | As in `memory.written`; for `moved`, `id` is the id it had, `project` and `scope` where it is now. |
-| `change` | `updated`, `replaced` (a decision replaced by another), `edited`, `moved`, `removed`, `pinned` or `unpinned` (the user's). |
+| `change` | `updated`, `replaced` (a decision replaced by another), `edited`, `moved`, `removed`, `pinned` or `unpinned` (the user's), `current` (a replaced entry whose replacer was removed or moved). |
 | `by` | `replaced`: the entry that replaces it. |
 | `to` | `moved`: its id now. |
 

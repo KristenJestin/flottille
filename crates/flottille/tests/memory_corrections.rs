@@ -943,3 +943,288 @@ fn a_move_to_global_keeps_of_each_note_its_role_and_time_and_drops_the_revisions
         "the texts it had were the project's"
     );
 }
+
+#[test]
+fn a_global_type_of_the_user_naming_a_project_is_refused() {
+    let user = user();
+    project(&user, "app");
+    project(&user, "orbit");
+    let (code, why) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "upload_note", "when": "For the retry in app/src/upload.rs",
+            "scopes": "both"}),
+    );
+    assert_eq!(code, "refused", "its sentence: {why}");
+    assert!(why.contains("(a path of a project)"), "{why}");
+    let (code, why) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "orbit_upload", "when": "An upload that failed.", "scopes": "global"}),
+    );
+    assert_eq!(code, "refused", "its name: {why}");
+    let (code, why) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "upload", "when": "An upload that failed.", "scopes": "both",
+            "fields": [{"name": "orbit_link"}]}),
+    );
+    assert_eq!(code, "refused", "a field's name: {why}");
+    let (code, why) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "lesson", "when": "A trap of app/src/upload.rs."}),
+    );
+    assert_eq!(code, "refused", "a built-in's sentence: {why}");
+    // A project's own type may name it; widened to both, it is checked.
+    user.call(
+        "memory.type_set",
+        json!({"name": "upload_note", "when": "For the retry in app/src/upload.rs",
+            "scopes": "project"}),
+    )
+    .unwrap();
+    let (code, why) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "upload_note", "when": "For the retry in app/src/upload.rs",
+            "scopes": "both"}),
+    );
+    assert_eq!(code, "refused", "widened: {why}");
+    assert_eq!(
+        type_named(&user, "upload_note").unwrap()["scopes"],
+        "project"
+    );
+    assert!(type_named(&user, "orbit_upload").is_none());
+}
+
+#[test]
+fn a_types_scopes_are_not_narrowed_while_entries_of_the_other_scope_exist() {
+    let user = user();
+    user.call(
+        "memory.type_set",
+        json!({"name": "habit", "when": "How the user works."}),
+    )
+    .unwrap();
+    let id = write(
+        &user,
+        json!({"scope": "global", "type": "habit", "title": "Small commits"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (code, why) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "habit", "when": "How the user works.", "scopes": "project"}),
+    );
+    assert_eq!(code, "refused", "{why}");
+    assert!(why.contains("global"), "{why}");
+    user.call("memory.remove", json!({"id": id})).unwrap();
+    user.call(
+        "memory.type_set",
+        json!({"name": "habit", "when": "How the user works.", "scopes": "project"}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn with_the_memory_off_on_this_machine_the_cut_removes_nothing() {
+    let user = user();
+    project(&user, "app");
+    user.call("memory.set", json!({"on": false})).unwrap();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let old = stored(&db(&user), true, 400, "old");
+    user.status();
+    // The sweep runs at once and every 5 seconds: one ran.
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(events_named(&user, "memory.cut").is_empty());
+    assert_eq!(ids(&user, json!({"project": "app"})), [old]);
+}
+
+#[test]
+fn with_the_memory_off_in_a_project_the_cut_leaves_its_entries() {
+    let user = user();
+    project(&user, "app");
+    project(&user, "api");
+    user.call("memory.set", json!({"project": "app", "on": false}))
+        .unwrap();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    let kept = stored(&db, true, 400, "app's");
+    let cut = stored(&db, true, 400, "api's");
+    db.execute(
+        "UPDATE memory_entries SET project = 'api' WHERE id = ?1",
+        [&cut],
+    )
+    .unwrap();
+    drop(db);
+    user.status();
+    eventually("the cut", || !events_named(&user, "memory.cut").is_empty());
+    let said = events_named(&user, "memory.cut");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["data"]["project"], "api");
+    assert_eq!(
+        ids(&user, json!({"project": "app", "scope": "project"})),
+        [kept]
+    );
+}
+
+#[test]
+fn an_old_recorded_entry_a_kept_entry_names_as_its_source_stays() {
+    let user = user();
+    project(&user, "app");
+    write(
+        &user,
+        json!({"project": "app", "scope": "project", "type": "memo",
+            "title": "The upload retry was hard", "sources": [{"kind": "session", "value": "a1"}]}),
+    );
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    let named = stored(&db, true, 400, "named");
+    db.execute(
+        "INSERT INTO memory_sources (entry, kind, value) VALUES \
+         ((SELECT n FROM memory_entries WHERE id = ?1), 'session', 'a1')",
+        [&named],
+    )
+    .unwrap();
+    let alone = stored(&db, true, 400, "alone");
+    drop(db);
+    user.status();
+    eventually("the cut", || !events_named(&user, "memory.cut").is_empty());
+    let kept = ids(&user, json!({"project": "app"}));
+    assert!(kept.contains(&named), "{kept:?}");
+    assert!(!kept.contains(&alone), "{kept:?}");
+}
+
+#[test]
+fn above_the_cap_an_entry_linked_to_or_replacing_a_kept_one_stays() {
+    let user = user();
+    project(&user, "app");
+    user.call("memory.set", json!({"keep": {"entries": 100}}))
+        .unwrap();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    // The oldest: one a kept entry links to, one that replaces a kept (pinned) entry.
+    let linked = stored(&db, false, 300, "linked to");
+    let replacing = stored(&db, false, 299, "replacing");
+    let replaced = stored(&db, false, 298, "replaced and pinned");
+    db.execute(
+        "UPDATE memory_entries SET pinned = 1, state = 'replaced' WHERE id = ?1",
+        [&replaced],
+    )
+    .unwrap();
+    let written: Vec<String> = (0..102)
+        .map(|n| stored(&db, false, 200 - n, &format!("written {n}")))
+        .collect();
+    let link = |from: &str, to: &str, kind: &str| {
+        db.execute(
+            "INSERT INTO memory_links (from_entry, to_entry, kind) VALUES \
+             ((SELECT n FROM memory_entries WHERE id = ?1), \
+              (SELECT n FROM memory_entries WHERE id = ?2), ?3)",
+            [from, to, kind],
+        )
+        .unwrap();
+    };
+    link(&written[101], &linked, "related");
+    link(&replacing, &replaced, "replaces");
+    drop(db);
+    user.status();
+    eventually("the cut", || !events_named(&user, "memory.cut").is_empty());
+    let mut kept = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = user
+            .call(
+                "memory.list",
+                json!({"project": "app", "limit": 200, "cursor": cursor, "state": "all"}),
+            )
+            .unwrap();
+        for entry in page["entries"].as_array().unwrap() {
+            kept.push(entry["id"].as_str().unwrap().to_owned());
+        }
+        match page["cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break,
+        }
+    }
+    assert_eq!(kept.len(), 100);
+    for stays in [&linked, &replacing, &replaced, &written[5]] {
+        assert!(kept.contains(stays), "{stays} stays");
+    }
+    for gone in &written[..5] {
+        assert!(!kept.contains(gone), "{gone} goes");
+    }
+}
+
+#[test]
+fn a_replaced_entry_whose_replacer_is_removed_or_moved_is_current_again() {
+    let user = user();
+    project(&user, "app");
+    project(&user, "api");
+    let decision = |title: &str, replaces: Option<&str>| {
+        write(
+            &user,
+            json!({"project": "app", "scope": "project", "type": "decision", "title": title,
+                "fields": {"why": "the API's limit"}, "replaces": replaces}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let old = decision("A fixed backoff for uploads", None);
+    let removed = decision("An exponential backoff for uploads", Some(&old));
+    assert_eq!(show(&user, &old)["entry"]["state"], "replaced");
+    user.call("memory.remove", json!({"id": removed})).unwrap();
+    assert_eq!(show(&user, &old)["entry"]["state"], "current", "removed");
+
+    let moved = decision("A jittered backoff for uploads", Some(&old));
+    assert_eq!(show(&user, &old)["entry"]["state"], "replaced");
+    user.call(
+        "memory.move",
+        json!({"id": moved, "scope": "project", "project": "api"}),
+    )
+    .unwrap();
+    assert_eq!(show(&user, &old)["entry"]["state"], "current", "moved");
+    let changed = events_named(&user, "memory.changed");
+    assert!(
+        changed.iter().any(
+            |event| event["data"]["id"] == old.as_str() && event["data"]["change"] == "current"
+        ),
+        "{changed:?}"
+    );
+}
+
+#[test]
+fn an_entry_moved_to_another_project_keeps_of_its_notes_only_role_and_time() {
+    let user = user();
+    project(&user, "app");
+    project(&user, "api");
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    let id = stored(&db, false, 1, "Retries back off");
+    let noted_by = json!([{"agent": "a1b2c3d4e5f6", "session": "a1b2c3d4e5f6",
+        "title": "Upload retry in app", "role": "lead", "place": "app", "branch": "fix/208",
+        "note": {"id": "N-1", "text": "app/src/upload.rs retries", "why": ""}, "at": 1_000}]);
+    db.execute(
+        "UPDATE memory_entries SET by = '\"writer\"', noted_by = ?2 WHERE id = ?1",
+        rusqlite::params![id, noted_by.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO memory_revisions (entry, at, by, title, body, fields) VALUES \
+         ((SELECT n FROM memory_entries WHERE id = ?1), 1, '{}', 'Retry in app/src/upload.rs', \
+         '', '{}')",
+        [&id],
+    )
+    .unwrap();
+    drop(db);
+    let moved = user
+        .call(
+            "memory.move",
+            json!({"id": id, "scope": "project", "project": "api"}),
+        )
+        .unwrap()["entry"]
+        .clone();
+    assert_eq!(moved["noted_by"], json!([{"role": "lead", "at": 1_000}]));
+    assert_eq!(show(&user, &id)["revisions"], json!([]));
+}

@@ -52,6 +52,62 @@ fn not_recorded(entry: &Entry, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Why a global entry holding these texts is refused, if it is: the clean check, run in the
+/// transaction that writes.
+pub type Clean<'a> = &'a dyn Fn(&[&str]) -> Option<String>;
+
+/// The texts of an entry the clean check reads: its title, body and fields.
+fn texts_of<'a>(title: &'a str, body: &'a str, fields: &'a Value) -> Vec<&'a str> {
+    let mut texts = vec![title, body];
+    texts.extend(
+        fields
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, v)| v.as_str()),
+    );
+    texts
+}
+
+fn clean(check: Clean, texts: &[&str]) -> Result<()> {
+    match check(texts) {
+        Some(why) => Err(Error::Refused(why)),
+        None => Ok(()),
+    }
+}
+
+/// The entries `n` replaces, read before its `replaces` links go.
+fn replaced_by(connection: &Connection, n: i64) -> Result<Vec<i64>> {
+    let mut statement = connection.prepare_cached(
+        "SELECT to_entry FROM memory_links WHERE from_entry = ?1 AND kind = 'replaces'",
+    )?;
+    let rows = statement.query_map([n], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Each of `olds` that nothing replaces any more is `current` again, with its `memory.changed`
+/// `current`.
+fn back_to_current(connection: &Connection, olds: &[i64]) -> Result<Vec<Event>> {
+    let mut events = Vec::new();
+    for old in olds {
+        let orphan = connection.execute(
+            "UPDATE memory_entries SET state = 'current', updated_at = ?2 WHERE n = ?1 \
+             AND state = 'replaced' AND NOT EXISTS (SELECT 1 FROM memory_links \
+                 WHERE to_entry = ?1 AND kind = 'replaces')",
+            params![old, now_ms()],
+        )?;
+        if orphan > 0 {
+            let entry = entry_of(connection, *old)?;
+            events.push(append_event(
+                connection,
+                "memory.changed",
+                changed(&entry, "current"),
+            )?);
+        }
+    }
+    Ok(events)
+}
+
 fn changed(entry: &Entry, change: &str) -> Value {
     json!({"id": entry.id, "project": entry.project, "scope": entry.scope(), "change": change})
 }
@@ -136,10 +192,21 @@ impl Store {
     /// The user's edit of the entry `id`: the text it had kept as a revision, the entry marked
     /// `corrected`, which the memory writer no longer updates. With its `memory.changed`
     /// `edited`.
-    pub fn edit_memory(&mut self, id: &str, edit: &Edit) -> Result<(Entry, Event)> {
+    /// A global entry's new text passes `check` first.
+    pub fn edit_memory(&mut self, id: &str, edit: &Edit, check: Clean) -> Result<(Entry, Event)> {
         let transaction = self.connection.transaction()?;
         let (n, before) = existing(&transaction, id)?;
         not_recorded(&before, "edited")?;
+        if before.project.is_none() {
+            clean(
+                check,
+                &texts_of(
+                    edit.title.as_ref().unwrap_or(&before.title),
+                    edit.body.as_ref().unwrap_or(&before.body),
+                    edit.fields.as_ref().unwrap_or(&before.fields),
+                ),
+            )?;
+        }
         transaction.execute(
             "INSERT INTO memory_revisions (entry, at, by, title, body, fields) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -170,14 +237,27 @@ impl Store {
         Ok((entry, event))
     }
 
-    /// Moves the entry `id` to `project`, or to the global scope (`None`). It leaves what was its
-    /// old place's: its sources, files, commits and links. To the other scope it takes a new id,
-    /// and the old one leads to it (`memory_moved_to`). With its `memory.changed` `moved`, `to`
-    /// its id now.
-    pub fn move_memory(&mut self, id: &str, project: Option<&str>) -> Result<(Entry, Event)> {
+    /// Moves the entry `id` to `project`, or to the global scope (`None`), where it passes
+    /// `check` first. It leaves what was its old place's: its sources, files, commits, links and
+    /// revisions, and of each note all but its agent's role and time; an entry it replaced that
+    /// nothing else replaces is current again. To the other scope it takes a new id, and the old
+    /// one leads to it (`memory_moved_to`). With its `memory.changed` `moved`, `to` its id now.
+    pub fn move_memory(
+        &mut self,
+        id: &str,
+        project: Option<&str>,
+        check: Clean,
+    ) -> Result<(Entry, Vec<Event>)> {
         let transaction = self.connection.transaction()?;
         let (n, before) = existing(&transaction, id)?;
         not_recorded(&before, "moved")?;
+        if project.is_none() {
+            clean(
+                check,
+                &texts_of(&before.title, &before.body, &before.fields),
+            )?;
+        }
+        let olds = replaced_by(&transaction, n)?;
         let new_id = match (&before.project, project) {
             (_, None) => fresh_global_id(&transaction)?,
             (None, Some(_)) => format!("M-{n}"),
@@ -200,9 +280,9 @@ impl Store {
              updated_at = ?4 WHERE n = ?1",
             params![n, new_id, project, now_ms()],
         )?;
-        if project.is_none() {
-            // A global entry keeps nothing of a project: of each note, its agent's role and its
-            // time, as the writer's own global entries; the texts it had were the project's.
+        {
+            // Another place reads nothing of the old one: of each note, its agent's role and its
+            // time, as the writer's own global entries keep; the texts it had were the place's.
             let noted_by: Vec<Value> = before
                 .noted_by
                 .as_array()
@@ -220,9 +300,10 @@ impl Store {
         let mut data = changed(&entry, "moved");
         data["id"] = json!(before.id);
         data["to"] = json!(entry.id);
-        let event = append_event(&transaction, "memory.changed", data)?;
+        let mut events = vec![append_event(&transaction, "memory.changed", data)?];
+        events.extend(back_to_current(&transaction, &olds)?);
         transaction.commit()?;
-        Ok((entry, event))
+        Ok((entry, events))
     }
 
     /// The id the entry once named `id` has now, when it was moved.
@@ -238,15 +319,22 @@ impl Store {
             .optional()?)
     }
 
-    /// Removes the entry `id`: a deletion, its revisions, links, sources and words with it. With
-    /// its `memory.changed` `removed`.
-    pub fn remove_memory(&mut self, id: &str) -> Result<Event> {
+    /// Removes the entry `id`: a deletion, its revisions, links, sources and words with it; an
+    /// entry it replaced that nothing else replaces is current again. With its `memory.changed`
+    /// `removed`.
+    pub fn remove_memory(&mut self, id: &str) -> Result<Vec<Event>> {
         let transaction = self.connection.transaction()?;
         let (n, before) = existing(&transaction, id)?;
+        let olds = replaced_by(&transaction, n)?;
         transaction.execute("DELETE FROM memory_entries WHERE n = ?1", [n])?;
-        let event = append_event(&transaction, "memory.changed", changed(&before, "removed"))?;
+        let mut events = vec![append_event(
+            &transaction,
+            "memory.changed",
+            changed(&before, "removed"),
+        )?];
+        events.extend(back_to_current(&transaction, &olds)?);
         transaction.commit()?;
-        Ok(event)
+        Ok(events)
     }
 
     /// Pins or unpins the entry `id`, with its `memory.changed` `pinned` or `unpinned` when that
@@ -266,6 +354,24 @@ impl Store {
         let event = append_event(&transaction, "memory.changed", changed(&entry, change))?;
         transaction.commit()?;
         Ok((entry, Some(event)))
+    }
+
+    /// How many entries of the type `name` there are of a project, and global.
+    pub fn memory_type_entries(&self, name: &str) -> Result<(u64, u64)> {
+        Ok(self.connection.query_row(
+            "SELECT count(project), count(*) - count(project) FROM memory_entries WHERE type = ?1",
+            [name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    /// The projects that have entries.
+    pub fn memory_projects(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT project FROM memory_entries WHERE project IS NOT NULL ORDER BY 1",
+        )?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The type `name`, as `memory_types` lists it.
@@ -331,31 +437,42 @@ impl Store {
         Ok((kind, event))
     }
 
-    /// The cut (`docs/memory.md`, "On disk"): a project's recorded entries older than
-    /// `recorded_days` go, and its written ones older than `written_days` when it is set, unless
-    /// pinned or linked to another entry; then, above `cap` entries in a project, the oldest
-    /// recorded go first, then the oldest written, never a pinned one. One `memory.cut` per
-    /// project that lost any, saying how many went and why. The global entries are the hub's to
-    /// bound.
+    /// The cut (`docs/memory.md`, "On disk") of the projects `projects`, those where the memory
+    /// is on: a project's written entries older than `written_days` go when it is set, then its
+    /// recorded ones older than `recorded_days`, unless pinned, linked to another entry, or, for a
+    /// recorded one, named as a source by an entry written (its session, pull request, ticket or
+    /// request); then, above `cap` entries in a project, the oldest recorded go first, then the
+    /// oldest written, never a pinned one, one another entry links to, nor one that replaces
+    /// another. One `memory.cut` per project that lost any, saying how many went and why. The
+    /// global entries are the hub's to bound.
     pub fn cut_memory(
         &mut self,
+        projects: &[String],
         recorded_days: u64,
         written_days: Option<u64>,
         cap: u64,
     ) -> Result<Vec<Event>> {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
+        let on = serde_json::to_string(projects)?;
         let mut cut: BTreeMap<String, (u64, u64)> = BTreeMap::new();
         let mut aged = |recorded: bool, days: u64| -> Result<()> {
             let mut statement = transaction.prepare_cached(
-                "DELETE FROM memory_entries AS e WHERE e.project IS NOT NULL \
+                "DELETE FROM memory_entries AS e \
+                 WHERE e.project IN (SELECT value FROM json_each(?4)) \
                  AND (e.by = ?1) = ?2 AND e.pinned = 0 AND e.at < ?3 \
                  AND NOT EXISTS (SELECT 1 FROM memory_links l \
                      WHERE l.from_entry = e.n OR l.to_entry = e.n) \
+                 AND NOT EXISTS (SELECT 1 FROM memory_sources r \
+                     JOIN memory_sources k ON k.kind = r.kind AND k.value = r.value \
+                     JOIN memory_entries w ON w.n = k.entry \
+                     WHERE r.entry = e.n AND w.n != e.n AND w.by != ?1 \
+                     AND w.project = e.project \
+                     AND r.kind IN ('session', 'pull', 'ticket', 'request')) \
                  RETURNING project",
             )?;
             let before = now.saturating_sub(days.saturating_mul(DAY));
-            let rows = statement.query_map(params![FLOTTILLE, recorded, before], |row| {
+            let rows = statement.query_map(params![FLOTTILLE, recorded, before, on], |row| {
                 row.get::<_, String>(0)
             })?;
             for project in rows {
@@ -363,24 +480,29 @@ impl Store {
             }
             Ok(())
         };
-        aged(true, recorded_days)?;
+        // The written first: one that goes holds no recorded entry back.
         if let Some(days) = written_days {
             aged(false, days)?;
         }
+        aged(true, recorded_days)?;
         let over: Vec<(String, u64)> = {
             let mut statement = transaction.prepare(
-                "SELECT project, count(*) FROM memory_entries WHERE project IS NOT NULL \
+                "SELECT project, count(*) FROM memory_entries \
+                 WHERE project IN (SELECT value FROM json_each(?2)) \
                  GROUP BY project HAVING count(*) > ?1",
             )?;
-            let rows = statement.query_map([cap], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let rows =
+                statement.query_map(params![cap, on], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         for (project, count) in over {
             // The recorded first (`by = flottille` is 1), the oldest first.
             let gone = transaction.execute(
-                "DELETE FROM memory_entries WHERE n IN (SELECT n FROM memory_entries \
-                 WHERE project = ?1 AND pinned = 0 \
-                 ORDER BY memory_entries.by = ?2 DESC, at, n LIMIT ?3)",
+                "DELETE FROM memory_entries WHERE n IN (SELECT e.n FROM memory_entries e \
+                 WHERE e.project = ?1 AND e.pinned = 0 \
+                 AND NOT EXISTS (SELECT 1 FROM memory_links l WHERE l.to_entry = e.n \
+                     OR (l.from_entry = e.n AND l.kind = 'replaces')) \
+                 ORDER BY e.by = ?2 DESC, e.at, e.n LIMIT ?3)",
                 params![project, FLOTTILLE, count - cap],
             )?;
             cut.entry(project).or_default().1 += gone as u64;
@@ -419,11 +541,12 @@ mod tests {
     fn a_move_to_the_other_scope_and_back_leads_every_old_id_to_the_entry() {
         let mut store = Store::open_in_memory().unwrap();
         let (entry, _) = store.user_write_memory(&memo(Some("web"), "x")).unwrap();
-        let (global, event) = store.move_memory(&entry.id, None).unwrap();
+        let pass = |_: &[&str]| None;
+        let (global, events) = store.move_memory(&entry.id, None, &pass).unwrap();
         assert!(global.id.starts_with("G-"));
         assert_eq!(global.sources, []);
-        assert_eq!(event.data["to"], json!(global.id));
-        let (back, _) = store.move_memory(&global.id, Some("api")).unwrap();
+        assert_eq!(events[0].data["to"], json!(global.id));
+        let (back, _) = store.move_memory(&global.id, Some("api"), &pass).unwrap();
         assert_eq!(back.id, entry.id, "its project id is its number again");
         assert_eq!(
             store.memory_moved_to(&global.id).unwrap(),
@@ -448,7 +571,9 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        let refused = store.edit_memory(&entry.id, &Edit::default()).unwrap_err();
+        let refused = store
+            .edit_memory(&entry.id, &Edit::default(), &|_: &[&str]| None)
+            .unwrap_err();
         assert!(refused.to_string().contains("recorded"), "{refused}");
     }
 }
