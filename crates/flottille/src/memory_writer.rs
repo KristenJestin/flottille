@@ -896,12 +896,34 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         related: asked.related.clone().unwrap_or_default(),
         replaces: None,
     };
-    // The hub keeps a global entry of a size at most, sealed for every machine (D16).
-    if global
-        && let Some(why) =
-            crate::memory_hub::too_large(daemon, &flottille_core::store::written_plain(&written))
-    {
-        return Outcome::Refused(why);
+    // The hub keeps a global entry of a size at most, sealed for every machine (D16): weighed as
+    // it would be once filed, an update with the notes and marks it adds to the entry's.
+    if global {
+        let updated = asked
+            .update
+            .as_deref()
+            .and_then(|id| daemon.read(|store| store.memory_entry(id)).ok().flatten())
+            .filter(|entry| entry.project.is_none());
+        let plain = match updated {
+            Some(mut entry) => {
+                entry.title.clone_from(&written.title);
+                entry.body.clone_from(&written.body);
+                entry.fields = written.fields.clone();
+                if let Some(noted_by) = entry.noted_by.as_array_mut() {
+                    noted_by.extend(written.noted_by.iter().cloned());
+                }
+                for field in &written.outside {
+                    if !entry.outside.contains(field) {
+                        entry.outside.push(field.clone());
+                    }
+                }
+                flottille_core::store::global_plain(&entry)
+            }
+            None => flottille_core::store::written_plain(&written),
+        };
+        if let Some(why) = crate::memory_hub::too_large(daemon, &plain) {
+            return Outcome::Refused(why);
+        }
     }
     // An entry links, updates and replaces only entries of its own scope.
     let own = written.project.clone();

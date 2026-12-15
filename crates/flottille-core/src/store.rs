@@ -59,7 +59,7 @@ fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
 mod memory;
 mod memory_corrections;
 mod routines;
-pub use memory::{Global, HubCopy, TYPE_PREFIX, WriterState, written_plain};
+pub use memory::{Global, HubCopy, TYPE_PREFIX, WriterState, global_plain, written_plain};
 pub use routines::{Listed, NewRun};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1495,16 +1495,49 @@ const MIGRATIONS: &[&str] = &[
 ",
     "
     -- The user's global memory as the hub holds it (`docs/memory.md`, \"Machines and the hub\",
-    -- #1912): for each global entry (`G-…`) or global type (`type.<name>`) this machine gave the
-    -- hub or took from it, the time of that copy, what it held (JSON), the machine that sealed it
-    -- and those it was sealed for (hex keys). A global entry with no row here was never given; a
-    -- row with no entry was removed here, and its removal is given next.
+    -- #1912). For each global entry (`G-…`) or global type (`type.<name>`) this machine gave the
+    -- hub or took from it: the time of that copy, what it held (JSON), the copy as its author
+    -- signed it (`flottille_link::Authored`, JSON) and that author (a hex key), the machines it was
+    -- sealed for, and whether the hub holds it (0 once a hub of another epoch is met: given again).
     CREATE TABLE memory_hub (
         id         TEXT PRIMARY KEY,
         at         INTEGER NOT NULL,
         plain      TEXT NOT NULL,
-        sealer     TEXT NOT NULL,
+        authored   TEXT NOT NULL,
+        author     TEXT NOT NULL,
+        sealed_for TEXT NOT NULL DEFAULT '[]',
+        at_hub     INTEGER NOT NULL DEFAULT 1
+    ) STRICT;
+    -- The global entries removed here (or moved into a project) and when, until the removal is
+    -- given the hub: a removal is of its own time, never of the time it is given.
+    CREATE TABLE memory_hub_removed (
+        id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TRIGGER memory_hub_entry_removed AFTER DELETE ON memory_entries
+        WHEN OLD.project IS NULL AND OLD.id GLOB 'G-*' BEGIN
+        INSERT OR REPLACE INTO memory_hub_removed (id, at)
+            VALUES (OLD.id, CAST(unixepoch('subsec') * 1000 AS INTEGER));
+    END;
+    CREATE TRIGGER memory_hub_entry_moved AFTER UPDATE OF id, project ON memory_entries
+        WHEN OLD.project IS NULL AND OLD.id GLOB 'G-*'
+            AND (NEW.project IS NOT NULL OR NEW.id IS NOT OLD.id) BEGIN
+        INSERT OR REPLACE INTO memory_hub_removed (id, at)
+            VALUES (OLD.id, CAST(unixepoch('subsec') * 1000 AS INTEGER));
+    END;
+    -- The copies of another machine taken before their type is here (as their author signed
+    -- them, JSON, and the machines they were sealed for): kept once it comes.
+    CREATE TABLE memory_hub_waiting (
+        id         TEXT PRIMARY KEY,
+        authored   TEXT NOT NULL,
         sealed_for TEXT NOT NULL DEFAULT '[]'
+    ) STRICT;
+    -- The change of each id the hub refused, or this machine held back, and why: not given again
+    -- until it changes.
+    CREATE TABLE memory_hub_refused (
+        id  TEXT PRIMARY KEY,
+        at  INTEGER NOT NULL,
+        why TEXT NOT NULL
     ) STRICT;
     -- The hub's mark this machine was last sent its memory up to, and the epoch of that mark.
     CREATE TABLE memory_hub_mark (
@@ -1512,6 +1545,19 @@ const MIGRATIONS: &[&str] = &[
         epoch TEXT NOT NULL,
         mark  INTEGER NOT NULL
     ) STRICT;
+    -- When each type last changed, in ms: the time of its copy. A change that does not say it is
+    -- of now.
+    ALTER TABLE memory_types ADD COLUMN changed_at INTEGER;
+    CREATE TRIGGER memory_types_made AFTER INSERT ON memory_types
+        WHEN NEW.changed_at IS NULL BEGIN
+        UPDATE memory_types SET changed_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+            WHERE name = NEW.name;
+    END;
+    CREATE TRIGGER memory_types_changed AFTER UPDATE ON memory_types
+        WHEN NEW.changed_at IS OLD.changed_at BEGIN
+        UPDATE memory_types SET changed_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+            WHERE name = NEW.name;
+    END;
 ",
 ];
 

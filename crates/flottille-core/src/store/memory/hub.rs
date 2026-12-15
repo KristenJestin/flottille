@@ -1,12 +1,15 @@
 //! The user's global memory as it travels through the hub (`docs/memory.md`, "Machines and the
-//! hub"): each global entry and each type of the global scope as one copy of plain JSON, which the
-//! daemon seals for every machine; what this machine knows the hub holds of each; and a copy of
-//! another machine taken, or a removal applied. A project's entry is never one of them.
+//! hub"): each global entry and each type of the global scope as plain JSON, which the daemon signs
+//! as its author and seals for every machine; what this machine knows the hub holds of each, the
+//! removals made here and not given yet, the copies waiting for their type, the changes the hub
+//! refused; and a copy of another machine taken, or a removal applied. A project's entry, and a
+//! type of the project scope, are never one of them.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{ENTRY, entry_of, entry_row, json_of, link, number_of};
+use crate::memory::Entry;
 use crate::protocol::Event;
 use crate::store::{Store, append_event};
 use crate::{Error, Result};
@@ -24,23 +27,28 @@ pub struct HubCopy {
     pub at: u64,
     /// What it held, as [`Store::global_memory`] gives it.
     pub plain: Value,
-    /// The machine that sealed it, and those it was sealed for (hex keys).
-    pub sealer: String,
+    /// The copy as its author signed it (`flottille_link::Authored`, JSON), kept whole so that it
+    /// is sealed again as it is, and that author (a hex key).
+    pub authored: String,
+    pub author: String,
+    /// The machines it was sealed for (hex keys).
     pub sealed_for: Vec<String>,
+    /// Whether the hub holds it: false once a hub of another epoch is met.
+    pub at_hub: bool,
 }
 
 /// One global entry or type of this machine, as it travels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Global {
     pub id: String,
-    /// When it last changed here, in milliseconds: none for a type, which keeps no time.
+    /// When it last changed here, in milliseconds (none for a type of before its time was kept).
     pub updated_at: Option<u64>,
     pub plain: Value,
 }
 
-/// The fields of an entry that travel: its id, its time and its sources stay out (a global entry
-/// has none), and its links are those it makes to other global entries.
-fn entry_plain(entry: &crate::memory::Entry) -> Value {
+/// The fields of a global entry that travel: its id, its time and its sources stay out (a global
+/// entry has none), and its links are those it makes to other global entries.
+pub fn global_plain(entry: &Entry) -> Value {
     let mut links: Vec<(String, String)> = entry
         .links
         .iter()
@@ -67,8 +75,8 @@ fn entry_plain(entry: &crate::memory::Entry) -> Value {
     })
 }
 
-/// A global entry the memory writer is about to file, as it would travel: what the hub's limit
-/// is weighed against before anything is written.
+/// A global entry the memory writer is about to file, as it would travel: what the hub's limit is
+/// weighed against before anything is written.
 pub fn written_plain(written: &crate::memory::Written) -> Value {
     let mut related = written.related.clone();
     related.sort();
@@ -98,6 +106,54 @@ fn text(plain: &Value, field: &str) -> Result<String> {
         .ok_or_else(|| Error::Refused(format!("a copy of the memory has no {field}")))
 }
 
+fn strings(text: String) -> Vec<String> {
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn copy_row(row: &rusqlite::Row) -> rusqlite::Result<HubCopy> {
+    Ok(HubCopy {
+        id: row.get(0)?,
+        at: row.get(1)?,
+        plain: json_of(row.get(2)?),
+        authored: row.get(3)?,
+        author: row.get(4)?,
+        sealed_for: strings(row.get(5)?),
+        at_hub: row.get(6)?,
+    })
+}
+
+fn set_copy(connection: &Connection, copy: &HubCopy) -> Result<()> {
+    connection.execute(
+        "INSERT INTO memory_hub (id, at, plain, authored, author, sealed_for, at_hub) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT (id) DO UPDATE SET at = ?2, plain = ?3, authored = ?4, author = ?5, \
+         sealed_for = ?6, at_hub = ?7",
+        params![
+            copy.id,
+            copy.at,
+            copy.plain.to_string(),
+            copy.authored,
+            copy.author,
+            serde_json::to_string(&copy.sealed_for)?,
+            copy.at_hub
+        ],
+    )?;
+    Ok(())
+}
+
+/// What this machine keeps of `id` beside the hub's copy, cleared once a copy or a removal of it
+/// is taken: the removal made here, the copy waiting for its type, the change refused.
+fn settled(connection: &Connection, id: &str) -> Result<()> {
+    for table in [
+        "memory_hub_removed",
+        "memory_hub_waiting",
+        "memory_hub_refused",
+    ] {
+        connection.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// The hub's mark this machine was last sent the memory up to, with its epoch.
     pub fn memory_hub_mark(&self) -> Result<Option<(String, u64)>> {
@@ -120,67 +176,108 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets what the hub was known to hold: another hub, or one reset, holds none of it, and
-    /// is given it all again.
-    pub fn clear_memory_hub(&self) -> Result<()> {
+    /// A hub of another epoch (another hub, or this one reset) holds none of what this machine
+    /// gave: each copy is given it again, as its author signed it, and so is each removal; what
+    /// the hub before refused is tried again.
+    pub fn memory_hub_new_epoch(&self) -> Result<()> {
         self.connection
-            .execute_batch("DELETE FROM memory_hub; DELETE FROM memory_hub_mark;")?;
+            .execute_batch("UPDATE memory_hub SET at_hub = 0; DELETE FROM memory_hub_refused;")?;
         Ok(())
     }
 
     /// What this machine knows the hub holds, by id.
     pub fn memory_hub_copies(&self) -> Result<Vec<HubCopy>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT id, at, plain, sealer, sealed_for FROM memory_hub ORDER BY id")?;
-        let rows = statement.query_map([], |row| {
-            Ok(HubCopy {
-                id: row.get(0)?,
-                at: row.get(1)?,
-                plain: json_of(row.get(2)?),
-                sealer: row.get(3)?,
-                sealed_for: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
-            })
-        })?;
+        let mut statement = self.connection.prepare(
+            "SELECT id, at, plain, authored, author, sealed_for, at_hub FROM memory_hub ORDER BY id",
+        )?;
+        let rows = statement.query_map([], copy_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_memory_hub_copy(&self, copy: &HubCopy) -> Result<()> {
-        set_copy(&self.connection, copy)
-    }
-
-    pub fn drop_memory_hub_copy(&self, id: &str) -> Result<()> {
+        set_copy(&self.connection, copy)?;
         self.connection
-            .execute("DELETE FROM memory_hub WHERE id = ?1", [id])?;
+            .execute("DELETE FROM memory_hub_refused WHERE id = ?1", [&copy.id])?;
         Ok(())
     }
 
-    /// This machine's global entries, and its types of the global scope but the built-in ones
-    /// (every machine has those), each as it travels.
+    /// The global entries removed here and not given the hub yet, each with when it was removed.
+    pub fn memory_hub_removals(&self) -> Result<Vec<(String, u64)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, at FROM memory_hub_removed ORDER BY id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The removal of `id` given the hub (or of nothing it ever held): what it held of it goes.
+    pub fn memory_hub_removal_given(&self, id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM memory_hub WHERE id = ?1", [id])?;
+        settled(&self.connection, id)
+    }
+
+    /// The copies taken before their type was here: id, the copy as its author signed it, the
+    /// machines it was sealed for.
+    pub fn memory_hub_waiting(&self) -> Result<Vec<(String, String, Vec<String>)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, authored, sealed_for FROM memory_hub_waiting ORDER BY rowid")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, strings(row.get(2)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_memory_hub_waiting(
+        &self,
+        id: &str,
+        authored: &str,
+        sealed_for: &[String],
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO memory_hub_waiting (id, authored, sealed_for) \
+             VALUES (?1, ?2, ?3)",
+            params![id, authored, serde_json::to_string(sealed_for)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_memory_hub_waiting(&self, id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM memory_hub_waiting WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The change of each id the hub refused or this machine held back: its time.
+    pub fn memory_hub_refused(&self) -> Result<Vec<(String, u64)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, at FROM memory_hub_refused ORDER BY id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_memory_hub_refused(&self, id: &str, at: u64, why: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO memory_hub_refused (id, at, why) VALUES (?1, ?2, ?3)",
+            params![id, at, why],
+        )?;
+        Ok(())
+    }
+
+    /// This machine's types of the global scope but the built-in ones (every machine has those),
+    /// then its global entries, each as it travels: a type before the entries of it.
     pub fn global_memory(&self) -> Result<Vec<Global>> {
         let mut global = Vec::new();
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT {ENTRY} FROM memory_entries e WHERE e.project IS NULL ORDER BY e.n"
-        ))?;
-        let entries = statement
-            .query_map([], entry_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for entry in entries {
-            let entry = super::completed(&self.connection, entry)?;
-            global.push(Global {
-                id: entry.id.clone(),
-                updated_at: Some(entry.updated_at),
-                plain: entry_plain(&entry),
-            });
-        }
         let mut types = self.connection.prepare(
-            "SELECT name, use_when, writers, scopes, fields, made_by, retired FROM memory_types \
-             WHERE scopes != 'project' AND made_by != 'built-in' ORDER BY rowid",
+            "SELECT name, use_when, writers, scopes, fields, made_by, retired, changed_at \
+             FROM memory_types WHERE scopes != 'project' AND made_by != 'built-in' ORDER BY rowid",
         )?;
         let rows = types.query_map([], |row| {
             Ok(Global {
                 id: format!("{TYPE_PREFIX}{}", row.get::<_, String>(0)?),
-                updated_at: None,
+                updated_at: row.get(7)?,
                 plain: json!({
                     "when": row.get::<_, String>(1)?,
                     "writers": row.get::<_, String>(2)?,
@@ -192,34 +289,57 @@ impl Store {
             })
         })?;
         global.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {ENTRY} FROM memory_entries e WHERE e.project IS NULL ORDER BY e.n"
+        ))?;
+        let entries = statement
+            .query_map([], entry_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for entry in entries {
+            let entry = super::completed(&self.connection, entry)?;
+            global.push(Global {
+                id: entry.id.clone(),
+                updated_at: Some(entry.updated_at),
+                plain: global_plain(&entry),
+            });
+        }
         Ok(global)
     }
 
     /// Another machine's copy taken: the global entry or type `copy.id` made or rewritten as
     /// `copy.plain` says, at `copy.at`, and `copy` kept as what the hub holds, in one transaction
     /// with its events (none when nothing changed). An entry's text it replaces is kept as a
-    /// revision; its links are made to the global entries this machine has. Refused when the
-    /// entry's type is not known here.
+    /// revision; its links are made to the global entries this machine has. What was kept of the
+    /// id beside (a removal made here, a copy waiting) goes. Refused when the entry's type is not
+    /// known here, or the type is a built-in one or one of the project scope here.
     pub fn take_global_memory(&mut self, copy: &HubCopy) -> Result<Vec<Event>> {
         let transaction = self.connection.transaction()?;
         let mut events = Vec::new();
         let plain = &copy.plain;
         if let Some(name) = copy.id.strip_prefix(TYPE_PREFIX) {
-            let before: Option<String> = transaction
+            let before: Option<(String, String)> = transaction
                 .query_row(
-                    "SELECT made_by FROM memory_types WHERE name = ?1",
+                    "SELECT made_by, scopes FROM memory_types WHERE name = ?1",
                     [name],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            if before.as_deref() == Some("built-in") {
-                return Err(Error::Refused(format!("{name} is a built-in type")));
+            match &before {
+                Some((by, _)) if by == "built-in" => {
+                    return Err(Error::Refused(format!("{name} is a built-in type here")));
+                }
+                Some((_, scopes)) if scopes == "project" => {
+                    return Err(Error::Refused(format!(
+                        "{name} is a type of the project scope here"
+                    )));
+                }
+                _ => {}
             }
             let changed = transaction.execute(
                 "INSERT INTO memory_types (name, use_when, writers, scopes, fields, made_by, \
-                 retired) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 retired, changed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                  ON CONFLICT (name) DO UPDATE SET use_when = ?2, writers = ?3, scopes = ?4, \
-                 fields = ?5, made_by = ?6, retired = ?7 \
+                 fields = ?5, made_by = ?6, retired = ?7, changed_at = ?8 \
                  WHERE (use_when, writers, scopes, fields, made_by, retired) \
                  <> (?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
@@ -229,7 +349,8 @@ impl Store {
                     text(plain, "scopes")?,
                     plain["fields"].to_string(),
                     text(plain, "by")?,
-                    plain["retired"] == true
+                    plain["retired"] == true,
+                    copy.at
                 ],
             )?;
             if changed > 0 {
@@ -276,7 +397,7 @@ impl Store {
                     if before.project.is_some() {
                         return Err(Error::Refused(format!("{} is a project's", copy.id)));
                     }
-                    if entry_plain(&before) != *plain || before.updated_at != copy.at {
+                    if global_plain(&before) != *plain || before.updated_at != copy.at {
                         if before.title != title
                             || before.body != body
                             || before.fields != plain["fields"]
@@ -331,30 +452,41 @@ impl Store {
                 }
             };
             transaction.execute("DELETE FROM memory_links WHERE from_entry = ?1", [n])?;
-            for made in plain["links"].as_array().into_iter().flatten() {
-                let (Some(kind), Some(to)) = (made["kind"].as_str(), made["entry"].as_str()) else {
-                    continue;
-                };
-                let other: Option<i64> = transaction
-                    .query_row(
-                        "SELECT n FROM memory_entries WHERE id = ?1 AND project IS NULL",
-                        [to],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if let Some(other) = other.filter(|other| *other != n) {
-                    link(&transaction, n, other, kind)?;
-                }
-            }
+            links_of(&transaction, n, plain)?;
         }
         set_copy(&transaction, copy)?;
+        settled(&transaction, &copy.id)?;
         transaction.commit()?;
         Ok(events)
     }
 
-    /// The global entry or type `id` removed, as another machine removed it, and what the hub was
-    /// known to hold of it forgotten, with its event. A type some entry still has is retired
-    /// instead.
+    /// The links each global entry's copy makes, made where the entry they name has come since:
+    /// a link to an entry of a later page is not lost.
+    pub fn relink_global_memory(&mut self) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        let held: Vec<(String, String)> = {
+            let mut statement =
+                transaction.prepare("SELECT id, plain FROM memory_hub WHERE id GLOB 'G-*'")?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (id, plain) in held {
+            let plain = json_of(plain);
+            if plain["links"].as_array().is_none_or(Vec::is_empty) {
+                continue;
+            }
+            if let Some(n) = global_number(&transaction, &id)? {
+                links_of(&transaction, n, &plain)?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The global entry or type `id` removed, as another machine removed it (or as this machine
+    /// drops it), and what was kept of it beside forgotten, with its event. A type some entry still
+    /// has is retired instead; a type of the project scope here is left.
     pub fn forget_global_memory(&mut self, id: &str) -> Result<Vec<Event>> {
         let transaction = self.connection.transaction()?;
         let mut events = Vec::new();
@@ -365,16 +497,14 @@ impl Store {
                 [name],
                 |row| row.get(0),
             )?;
+            let mine = "name = ?1 AND made_by != 'built-in' AND scopes != 'project'";
             let changed = match used {
                 true => transaction.execute(
-                    "UPDATE memory_types SET retired = 1 \
-                     WHERE name = ?1 AND made_by != 'built-in' AND retired = 0",
+                    &format!("UPDATE memory_types SET retired = 1 WHERE {mine} AND retired = 0"),
                     [name],
                 )?,
-                false => transaction.execute(
-                    "DELETE FROM memory_types WHERE name = ?1 AND made_by != 'built-in'",
-                    [name],
-                )?,
+                false => transaction
+                    .execute(&format!("DELETE FROM memory_types WHERE {mine}"), [name])?,
             };
             if changed > 0 {
                 events.push(append_event(
@@ -394,23 +524,33 @@ impl Store {
                 json!({"id": id, "project": null, "scope": "global", "change": "removed"}),
             )?);
         }
+        // Removed from elsewhere: nothing to give.
+        settled(&transaction, id)?;
         transaction.commit()?;
         Ok(events)
     }
 }
 
-fn set_copy(connection: &rusqlite::Connection, copy: &HubCopy) -> Result<()> {
-    connection.execute(
-        "INSERT INTO memory_hub (id, at, plain, sealer, sealed_for) VALUES (?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT (id) DO UPDATE SET at = ?2, plain = ?3, sealer = ?4, sealed_for = ?5",
-        params![
-            copy.id,
-            copy.at,
-            copy.plain.to_string(),
-            copy.sealer,
-            serde_json::to_string(&copy.sealed_for)?
-        ],
-    )?;
+fn global_number(connection: &Connection, id: &str) -> Result<Option<i64>> {
+    Ok(connection
+        .query_row(
+            "SELECT n FROM memory_entries WHERE id = ?1 AND project IS NULL",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// The links `plain` makes from the entry `n`, to the global entries that are here.
+fn links_of(connection: &Connection, n: i64, plain: &Value) -> Result<()> {
+    for made in plain["links"].as_array().into_iter().flatten() {
+        let (Some(kind), Some(to)) = (made["kind"].as_str(), made["entry"].as_str()) else {
+            continue;
+        };
+        if let Some(other) = global_number(connection, to)?.filter(|other| *other != n) {
+            link(connection, n, other, kind)?;
+        }
+    }
     Ok(())
 }
 
@@ -439,8 +579,10 @@ mod tests {
             id: global.id.clone(),
             at,
             plain: global.plain.clone(),
-            sealer: "aa".into(),
+            authored: "{}".into(),
+            author: "aa".into(),
             sealed_for: vec!["aa".into()],
+            at_hub: true,
         }
     }
 
@@ -485,6 +627,8 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(there.memory_hub_copies().unwrap().len(), 2);
+        // Nothing of what was taken is a removal of this machine's.
+        assert!(there.memory_hub_removals().unwrap().is_empty());
     }
 
     #[test]
@@ -507,45 +651,138 @@ mod tests {
     }
 
     #[test]
-    fn a_global_type_travels_and_an_entry_of_an_unknown_type_waits() {
+    fn a_global_type_is_listed_before_its_entries_and_an_entry_of_an_unknown_type_is_refused() {
+        let mut here = Store::open_in_memory().unwrap();
+        let mut there = Store::open_in_memory().unwrap();
+        // The entry first here, of a type defined before.
+        here.define_memory_type("habit", "A habit of the user's.", "global", &json!([]))
+            .unwrap();
+        let (entry, _) = here
+            .write_memory(&Written {
+                kind: "habit".into(),
+                title: "Reviews in the morning".into(),
+                fields: json!({}),
+                files: json!({}),
+                ..Written::default()
+            })
+            .unwrap();
+        let global = here.global_memory().unwrap();
+        assert_eq!(global[0].id, "type.habit");
+        assert!(global[0].updated_at.is_some());
+        let taken = global.iter().find(|g| g.id == entry.id).unwrap();
+
+        assert!(there.take_global_memory(&copy_of(taken, 3)).is_err());
+        there.take_global_memory(&copy_of(&global[0], 2)).unwrap();
+        there.take_global_memory(&copy_of(taken, 3)).unwrap();
+
+        assert_eq!(
+            there.memory_entry(&entry.id).unwrap().unwrap().kind,
+            "habit"
+        );
+        assert_eq!(there.global_memory().unwrap()[0].updated_at, Some(2));
+    }
+
+    #[test]
+    fn a_type_of_the_project_scope_here_is_neither_overwritten_nor_retired() {
         let mut here = Store::open_in_memory().unwrap();
         let mut there = Store::open_in_memory().unwrap();
         here.define_memory_type("habit", "A habit of the user's.", "global", &json!([]))
             .unwrap();
-        let id = {
-            let (entry, _) = here
-                .write_memory(&Written {
-                    kind: "habit".into(),
-                    title: "Reviews in the morning".into(),
-                    fields: json!({}),
-                    files: json!({}),
-                    ..Written::default()
-                })
-                .unwrap();
-            entry.id
-        };
-        let global = here.global_memory().unwrap();
-        let entry = global.iter().find(|g| g.id == id).unwrap();
-        let kind = global.iter().find(|g| g.id == "type.habit").unwrap();
+        there
+            .define_memory_type("habit", "A habit of this project.", "project", &json!([]))
+            .unwrap();
+        let global = here.global_memory().unwrap().remove(0);
 
-        assert!(there.take_global_memory(&copy_of(entry, 3)).is_err());
-        there.take_global_memory(&copy_of(kind, 2)).unwrap();
-        there.take_global_memory(&copy_of(entry, 3)).unwrap();
+        assert!(there.take_global_memory(&copy_of(&global, 2)).is_err());
+        there.forget_global_memory("type.habit").unwrap();
 
-        assert_eq!(there.memory_entry(&id).unwrap().unwrap().kind, "habit");
+        let types = there.memory_types().unwrap();
+        let kept = types.iter().find(|t| t["name"] == "habit").unwrap();
+        assert_eq!(kept["when"], "A habit of this project.");
+        assert_eq!(kept["retired"], false);
     }
 
     #[test]
-    fn a_removal_taken_drops_the_entry_and_what_the_hub_held() {
-        let mut store = Store::open_in_memory().unwrap();
-        let id = lesson(&mut store, "Commits are squashed at the merge only");
-        let global = store.global_memory().unwrap().remove(0);
-        store.set_memory_hub_copy(&copy_of(&global, 9)).unwrap();
+    fn a_link_to_an_entry_of_a_later_page_is_made_once_it_comes() {
+        let mut here = Store::open_in_memory().unwrap();
+        let mut there = Store::open_in_memory().unwrap();
+        let older = lesson(&mut here, "Tests run before the push");
+        let (newer, _) = here
+            .write_memory(&Written {
+                kind: "lesson".into(),
+                title: "Tests run in the hook".into(),
+                fields: json!({}),
+                files: json!({}),
+                related: vec![older.clone()],
+                ..Written::default()
+            })
+            .unwrap();
+        let global = here.global_memory().unwrap();
+        let (first, second) = (
+            global.iter().find(|g| g.id == newer.id).unwrap(),
+            global.iter().find(|g| g.id == older).unwrap(),
+        );
 
-        let events = store.forget_global_memory(&id).unwrap();
+        // The one that links comes first, alone.
+        there.take_global_memory(&copy_of(first, 3)).unwrap();
+        there.take_global_memory(&copy_of(second, 4)).unwrap();
+        there.relink_global_memory().unwrap();
+
+        let entry = there.memory_entry(&newer.id).unwrap().unwrap();
+        assert_eq!(entry.links.len(), 1, "{:?}", entry.links);
+        assert_eq!(entry.links[0].entry, older);
+    }
+
+    #[test]
+    fn a_removal_here_is_kept_with_its_time_and_a_removal_taken_is_not() {
+        let mut store = Store::open_in_memory().unwrap();
+        let removed = lesson(&mut store, "Commits are squashed at the merge only");
+        let taken = lesson(&mut store, "Tests run before the push");
+        let global = store.global_memory().unwrap();
+        for one in &global {
+            store.set_memory_hub_copy(&copy_of(one, 9)).unwrap();
+        }
+
+        let before = crate::store::now_ms();
+        store
+            .connection
+            .execute("DELETE FROM memory_entries WHERE id = ?1", [&removed])
+            .unwrap();
+        let events = store.forget_global_memory(&taken).unwrap();
 
         assert_eq!(events[0].data["change"], "removed");
-        assert!(store.memory_entry(&id).unwrap().is_none());
-        assert!(store.memory_hub_copies().unwrap().is_empty());
+        let removals = store.memory_hub_removals().unwrap();
+        assert_eq!(removals.len(), 1);
+        assert_eq!(removals[0].0, removed);
+        assert!(removals[0].1 >= before, "{removals:?}");
+        // The hub's copy of the removed one stays known until its removal is given.
+        let copies = store.memory_hub_copies().unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].id, removed);
+    }
+
+    #[test]
+    fn a_new_epoch_keeps_each_copy_and_each_removal_to_give_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = lesson(&mut store, "Commits are squashed at the merge only");
+        let removed = lesson(&mut store, "Tests run before the push");
+        for one in &store.global_memory().unwrap() {
+            store.set_memory_hub_copy(&copy_of(one, 9)).unwrap();
+        }
+        store
+            .connection
+            .execute("DELETE FROM memory_entries WHERE id = ?1", [&removed])
+            .unwrap();
+
+        store.memory_hub_new_epoch().unwrap();
+
+        let copies = store.memory_hub_copies().unwrap();
+        assert!(
+            copies
+                .iter()
+                .all(|copy| !copy.at_hub && copy.author == "aa")
+        );
+        assert!(copies.iter().any(|copy| copy.id == id));
+        assert_eq!(store.memory_hub_removals().unwrap()[0].0, removed);
     }
 }

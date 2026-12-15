@@ -603,6 +603,18 @@ A type of the memory was defined, added, edited or retired.
 | `name` | Its name. |
 | `change` | `defined` (by the memory writer), `added` or `edited` (by the user, `memory.type_set`), `retired`. |
 
+### `memory.not_shared`
+
+A change of a global entry or type was not given the hub (`docs/memory.md`, "Machines and the
+hub"), said once per change: the hub refused it, or this machine held it back because it names what
+is proper to one of its projects now, or would pass the hub's size sealed for every machine. It is
+given again once it changes.
+
+| Field | |
+|---|---|
+| `id` | The entry's id, or `type.<name>`. |
+| `why` | Why, in a sentence: `held back: …` or `refused by the hub: …`. |
+
 ### `memory.cut`
 
 The cut of the memory's retention removed entries of a project (`docs/memory.md`, "On disk"): said

@@ -14,7 +14,7 @@ use crate::protocol::Event;
 use crate::{Error, Result};
 
 mod hub;
-pub use hub::{Global, HubCopy, TYPE_PREFIX, written_plain};
+pub use hub::{Global, HubCopy, TYPE_PREFIX, global_plain, written_plain};
 
 const ENTRY: &str = "e.n, e.id, e.project, e.type, e.at, e.written_at, e.updated_at, e.by, e.title, \
     e.body, e.fields, e.files, e.commits, e.state, e.corrected, e.outside, e.filled, e.pinned, \

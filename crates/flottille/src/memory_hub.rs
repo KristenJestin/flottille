@@ -1,21 +1,30 @@
 //! The user's global memory through the hub (`docs/memory.md`, "Machines and the hub"): while a
 //! session to a hub that keeps it is open, this machine asks for what the hub kept since its last
 //! mark, opens and checks each copy and keeps it, applies each removal, and gives the hub what
-//! changed here, each global entry and type sealed for every machine of the members. A project's
-//! entry is never read here: the store gives the global ones alone. The same code on every
-//! machine.
+//! changed here, each global entry and type signed as its author and sealed for every machine of
+//! the members. A project's entry is never read here: the store gives the global ones alone. The
+//! same code on every machine.
 //!
-//! What this machine gives is found by comparing what it has with what it knows the hub holds
-//! (`memory_hub` in the store): an entry it has and the hub does not, or holds older, is given; one
-//! the hub holds and this machine no longer has was removed here, and its removal is given. So a
-//! change made with the hub out of reach, or before there was a hub, is given at the next session.
+//! **A page is taken whole and in order**: one that does not start at the mark this machine kept
+//! (pushed while its memory was off, or after a page it could not take) is not applied, and the
+//! hub is asked again from that mark. A copy whose type has not come yet waits for it; a link to an
+//! entry of a later page is made once it comes.
 //!
-//! **The latest change of an id wins**, by its time; the text that lost is kept as a revision. A
-//! copy whose sealer is not a member's runner or controller is **refused**, and what this machine
-//! kept of a copy whose sealer has since left the members, or may only view, is **dropped**, as a
-//! value of all machines is (`crate::shared`): neither can be proved the user's any more. A copy
-//! sealed before a machine was paired is sealed again for it by the first machine that sees it
-//! missing. A hub of before is asked nothing (`Asker::takes_memory`).
+//! **What this machine gives** is found by comparing what it has with what it knows the hub holds
+//! (`memory_hub` in the store): an entry it has and the hub lacks or holds older is given; one
+//! sealed for fewer machines than the members have now is sealed again for them, as its author
+//! signed it; a removal made here (`memory_hub_removed`, of its own time) is given as a tombstone.
+//! So a change made with the hub out of reach, or before there was a hub, goes at the next session,
+//! and a hub of another epoch is given everything again. A change the hub refused, or that this
+//! machine holds back (it fails the clean check now, or would pass the hub's size), is said once
+//! (`memory.not_shared`) and not given again until it changes. A viewer's machine gives nothing.
+//!
+//! **The latest change of an id wins**, by its time, then by its author's signature, on every
+//! machine; the text that lost is kept as a revision. An entry stays its author's whoever seals it
+//! (`flottille_link::Authored`): one written by a machine that is not a member's runner or
+//! controller is **refused**, and what this machine kept of one whose author has since left the
+//! members, or may only view, is **dropped**, as a value of all machines is (`crate::shared`). A
+//! hub of before is asked nothing (`Asker::takes_memory`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,10 +32,10 @@ use std::time::Duration;
 
 use flottille_core::store::{Global, HubCopy, TYPE_PREFIX};
 use flottille_link::{
-    Ask, Asker, ControlError, ENTRY_LIMIT, Forgotten, MachineKey, Members, PublicKey, Remembered,
-    Role,
+    Ask, Asker, Authored, ControlError, ENTRY_LIMIT, Forgotten, MachineKey, Members, PublicKey,
+    Remembered, Role,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::daemon::Daemon;
@@ -68,12 +77,12 @@ pub(crate) async fn keep(
     let Some(mut events) = daemon.live() else {
         return;
     };
-    // Asked once the memory is on; given to once the first page was taken, so that a change of
-    // another machine is known before this one's is weighed against it.
+    // Asked (again) from the mark kept while the memory is on and the list known; given to once
+    // a page was taken, so that a change of another machine is weighed before this one's.
     let mut asked = false;
     let mut taken = false;
     loop {
-        if !asked && crate::memory::is_on(&daemon.paths) {
+        if !asked && members.is_some() && crate::memory::is_on(&daemon.paths) {
             let mark = blocking(&daemon, |daemon| {
                 daemon.read(|store| store.memory_hub_mark()).ok().flatten()
             })
@@ -101,15 +110,21 @@ pub(crate) async fn keep(
                     give = taken;
                 }
                 Some(Told::Page { epoch, since, until, entries, removed }) => {
-                    let Some(list) = members.clone() else { continue };
-                    if !crate::memory::is_on(&daemon.paths) {
+                    // Not taken now: asked again from the mark kept, once it can be.
+                    let (Some(list), true) = (members.clone(), crate::memory::is_on(&daemon.paths))
+                    else {
+                        asked = false;
+                        continue;
+                    };
+                    let key = key.clone();
+                    let page = Page { epoch, since, until, entries, removed };
+                    let applied = blocking(&daemon, move |daemon| take(daemon, &key, &list, page))
+                        .await
+                        .unwrap_or(false);
+                    if !applied {
+                        asked = false;
                         continue;
                     }
-                    let key = key.clone();
-                    blocking(&daemon, move |daemon| {
-                        take(daemon, &key, &list, &epoch, since, until, entries, removed)
-                    })
-                    .await;
                     taken = true;
                     give = true;
                 }
@@ -119,7 +134,7 @@ pub(crate) async fn keep(
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => give = taken,
                 Err(_) => return,
             },
-            // The memory turned on again since: asked then.
+            // The memory turned on again, or the hub did not answer: asked then.
             _ = tokio::time::sleep(ASK_WAIT), if !asked => {}
         }
         // What came meanwhile is given in the same round.
@@ -163,28 +178,66 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
-/// What a copy of `plain` holds once sealed for `machines` machines (`Remembered::size`): its id,
-/// the entry encrypted with its tag, and each machine's key with its box.
-fn sealed_size(plain: &Value, machines: usize) -> usize {
-    const ID: usize = "G-7Q2MXK4D".len();
+/// What a copy of `authored` holds once sealed for `machines` machines (`Remembered::size`): its
+/// id, what it holds encrypted with its tag, and each machine's key with its box.
+fn sealed_size(authored: &Authored, machines: usize) -> usize {
     const TAG: usize = 16;
     const BOX: usize = 32 + 48;
-    ID + plain.to_string().len() + TAG + machines * BOX
+    let plain = serde_json::to_vec(authored).map_or(usize::MAX / 2, |plain| plain.len());
+    authored.id.len() + plain + TAG + machines * BOX
 }
 
-/// Why the hub would refuse a global entry of `plain`, sealed for every machine of the members:
-/// said to the memory writer before it files the entry. Nothing to weigh without a hub.
+/// Why the hub would refuse a global entry of `plain` (`flottille_core::store::global_plain`),
+/// written here and sealed for every machine of the members: said to the memory writer and to the
+/// user before the entry is written. Nothing to weigh without a hub.
 pub(crate) fn too_large(daemon: &Daemon, plain: &Value) -> Option<String> {
     let remote = crate::link::remote_of(daemon).ok()?;
     let (_, members) = remote.control.get()?.checked().ok()?;
-    let machines = crate::shared::machines(&members).len();
-    let size = sealed_size(plain, machines);
-    (size > ENTRY_LIMIT).then(|| {
-        format!(
-            "refused: sealed for your {machines} machines this global entry holds {size} bytes, \
-             and the hub keeps {ENTRY_LIMIT} at most an entry: shorten it"
-        )
+    let machines = crate::shared::machines(&members);
+    // A key and a signature are as long whoever's they are: the size is the copy's.
+    let authored = Authored {
+        id: "G-7Q2MXK4D".to_owned(),
+        at: now(),
+        author: *machines.first()?,
+        text: plain.to_string(),
+        sig: flottille_link::Signature([0; 64]),
+    };
+    let size = sealed_size(&authored, machines.len());
+    (size > ENTRY_LIMIT).then(|| too_large_why(machines.len(), size))
+}
+
+/// A global entry the user is about to write, as it would travel
+/// (`flottille_core::store::global_plain`): what the hub's size is weighed against.
+pub(crate) fn draft_plain(
+    kind: &str,
+    at: u64,
+    title: &str,
+    body: &str,
+    fields: &Value,
+    links: Vec<Value>,
+) -> Value {
+    json!({
+        "type": kind,
+        "at": at,
+        "written_at": now(),
+        "by": "user",
+        "noted_by": [],
+        "title": title,
+        "body": body,
+        "fields": fields,
+        "state": "current",
+        "corrected": false,
+        "outside": [],
+        "pinned": false,
+        "links": links,
     })
+}
+
+fn too_large_why(machines: usize, size: usize) -> String {
+    format!(
+        "refused: sealed for your {machines} machines this global entry holds {size} bytes, and \
+         the hub keeps {ENTRY_LIMIT} at most an entry: shorten it"
+    )
 }
 
 /// `held` as this machine would hold it now: its links to entries this machine does not have are
@@ -197,8 +250,8 @@ fn as_here(held: &Value, ids: &[&str]) -> Value {
     held
 }
 
-/// When this machine's `global` changed, as it is given: the time the hub's copy has when this
-/// machine has the same, else the change's own, later than that copy.
+/// When this machine's `global` changed, as it is given, and whether the hub's copy `held` is
+/// the same: that copy's time when it is, else the change's own, later than that copy.
 fn version(global: &Global, held: Option<&HubCopy>, ids: &[&str]) -> (u64, bool) {
     match held {
         Some(held) if as_here(&held.plain, ids) == global.plain => (held.at, true),
@@ -221,96 +274,101 @@ fn writes(members: &Members, hex: &str) -> bool {
     })
 }
 
-/// A page of the hub's memory taken: each copy checked, opened and kept when it is later than
-/// this machine's, each removal applied, and the mark kept.
-#[allow(clippy::too_many_arguments)]
-fn take(
-    daemon: &Daemon,
-    key: &MachineKey,
-    members: &Members,
-    epoch: &str,
+/// What this machine keeps beside its entries, read once for a decision.
+struct Here {
+    globals: Vec<Global>,
+    held: Vec<HubCopy>,
+    removals: Vec<(String, u64)>,
+}
+
+impl Here {
+    fn read(daemon: &Daemon) -> Option<Here> {
+        daemon
+            .read(|store| {
+                Ok(Here {
+                    globals: store.global_memory()?,
+                    held: store.memory_hub_copies()?,
+                    removals: store.memory_hub_removals()?,
+                })
+            })
+            .map_err(|error| eprintln!("flottille daemon: the global memory is not read: {error}"))
+            .ok()
+    }
+
+    fn ids(&self) -> Vec<&str> {
+        self.globals
+            .iter()
+            .map(|global| global.id.as_str())
+            .collect()
+    }
+
+    fn global(&self, id: &str) -> Option<&Global> {
+        self.globals.iter().find(|global| global.id == id)
+    }
+
+    fn held(&self, id: &str) -> Option<&HubCopy> {
+        self.held.iter().find(|held| held.id == id)
+    }
+
+    fn removal(&self, id: &str) -> Option<u64> {
+        self.removals
+            .iter()
+            .find(|(removed, _)| removed == id)
+            .map(|(_, at)| *at)
+    }
+}
+
+struct Page {
+    epoch: String,
     since: u64,
     until: u64,
-    mut entries: Vec<Remembered>,
+    entries: Vec<Remembered>,
     removed: Vec<Forgotten>,
-) {
-    let mark = daemon.read(|store| store.memory_hub_mark()).ok().flatten();
-    // Another hub, or this one reset: it holds nothing of what it was given, which is given
-    // again.
-    if since == 0 && mark.as_ref().is_some_and(|(kept, _)| kept != epoch) {
-        let _ = daemon.read(|store| store.clear_memory_hub());
+}
+
+/// A page of the hub's memory taken, when it starts where the last one taken ended (or from the
+/// start): each copy checked, opened and kept when it wins over this machine's, the copies waiting
+/// for their type tried again, the links made, each removal applied, and the mark kept. Whether
+/// it was taken.
+fn take(daemon: &Daemon, key: &MachineKey, members: &Members, mut page: Page) -> bool {
+    let Ok(kept) = daemon.read(|store| store.memory_hub_mark()) else {
+        return false;
+    };
+    let follows = kept
+        .as_ref()
+        .is_some_and(|(epoch, mark)| *epoch == page.epoch && *mark == page.since);
+    if page.since != 0 && !follows {
+        return false;
+    }
+    // Another hub, or this one reset: it holds nothing of what it was given.
+    if kept.as_ref().is_none_or(|(epoch, _)| *epoch != page.epoch)
+        && let Err(error) = daemon.read(|store| store.memory_hub_new_epoch())
+    {
+        eprintln!("flottille daemon: the global memory is not given again: {error}");
+        return false;
     }
     // The types first: an entry is of one.
-    entries.sort_by_key(|copy| !copy.id.starts_with(TYPE_PREFIX));
-    let mut linked = Vec::new();
-    for copy in entries {
-        if let Err(why) = copy.check(members) {
-            eprintln!(
+    page.entries
+        .sort_by_key(|copy| !copy.id.starts_with(TYPE_PREFIX));
+    for copy in &page.entries {
+        match Authored::of(copy, key, members) {
+            // Sealed before this machine was paired: another seals it again for it.
+            None => {}
+            Some(Err(why)) => eprintln!(
                 "flottille daemon: {} of the global memory is refused: {why}",
                 copy.id
-            );
-            continue;
-        }
-        let Some(plain) = copy.open(key) else {
-            // Sealed before this machine was paired: another seals it again for it.
-            continue;
-        };
-        let Ok(plain) = serde_json::from_slice::<Value>(&plain) else {
-            eprintln!(
-                "flottille daemon: {} of the global memory is not one this version reads",
-                copy.id
-            );
-            continue;
-        };
-        let (Ok(globals), Ok(held)) = (
-            daemon.read(|store| store.global_memory()),
-            daemon.read(|store| store.memory_hub_copies()),
-        ) else {
-            return;
-        };
-        let ids: Vec<&str> = globals.iter().map(|global| global.id.as_str()).collect();
-        let held = held.into_iter().find(|held| held.id == copy.id);
-        let taken = HubCopy {
-            id: copy.id.clone(),
-            at: copy.at,
-            plain,
-            sealer: hex_of(&copy.from),
-            sealed_for: copy.recipients().map(hex_of).collect(),
-        };
-        let take = match globals.iter().find(|global| global.id == copy.id) {
-            // Removed here: the removal is given.
-            None if held.is_some() => false,
-            None => true,
-            Some(global) => {
-                let (at, same) = version(global, held.as_ref(), &ids);
-                // The same: what the hub holds of it is said (sealed for more machines, say).
-                if same && copy.at == at {
-                    let _ = daemon.read(|store| store.set_memory_hub_copy(&taken));
-                }
-                copy.at > at || (copy.at == at && !same)
+            ),
+            Some(Ok(authored)) => {
+                let sealed_for = copy.recipients().map(hex_of).collect();
+                consider(daemon, key, &authored, sealed_for);
             }
-        };
-        if !take {
-            continue;
-        }
-        if taken.plain["links"]
-            .as_array()
-            .is_some_and(|links| !links.is_empty())
-        {
-            linked.push(taken.clone());
-        }
-        if let Err(error) = daemon.write_all(|store| Ok(((), store.take_global_memory(&taken)?))) {
-            eprintln!(
-                "flottille daemon: {} of the global memory is not kept: {error}",
-                taken.id
-            );
         }
     }
-    // A link to an entry of the same page is made once both are here.
-    for taken in linked {
-        let _ = daemon.write_all(|store| Ok(((), store.take_global_memory(&taken)?)));
+    retry_waiting(daemon, key, members);
+    if let Err(error) = daemon.write(|store| Ok((store.relink_global_memory()?, None))) {
+        eprintln!("flottille daemon: the global memory's links are not made: {error}");
     }
-    for removal in removed {
+    for removal in &page.removed {
         if let Err(why) = removal.check(members) {
             eprintln!(
                 "flottille daemon: the removal of {} from the global memory is refused: {why}",
@@ -318,18 +376,13 @@ fn take(
             );
             continue;
         }
-        let (Ok(globals), Ok(held)) = (
-            daemon.read(|store| store.global_memory()),
-            daemon.read(|store| store.memory_hub_copies()),
-        ) else {
-            return;
+        let Some(here) = Here::read(daemon) else {
+            return false;
         };
-        let ids: Vec<&str> = globals.iter().map(|global| global.id.as_str()).collect();
-        let held = held.into_iter().find(|held| held.id == removal.id);
-        let later_here = globals
-            .iter()
-            .find(|global| global.id == removal.id)
-            .is_some_and(|global| version(global, held.as_ref(), &ids).0 > removal.at);
+        let ids = here.ids();
+        let later_here = here
+            .global(&removal.id)
+            .is_some_and(|global| version(global, here.held(&removal.id), &ids).0 > removal.at);
         if later_here {
             continue;
         }
@@ -342,118 +395,296 @@ fn take(
             );
         }
     }
-    if let Err(error) = daemon.read(|store| store.set_memory_hub_mark(epoch, until)) {
+    if let Err(error) = daemon.read(|store| store.set_memory_hub_mark(&page.epoch, page.until)) {
         eprintln!("flottille daemon: the hub's mark of the global memory is not kept: {error}");
+        return false;
+    }
+    true
+}
+
+/// Another machine's change, opened and checked: kept when it wins over this machine's (the
+/// later, then the larger signature of its author), else noted as what the hub holds, so that this
+/// machine's change is given later than it. One whose type is not here yet waits for it.
+fn consider(daemon: &Daemon, key: &MachineKey, authored: &Authored, sealed_for: Vec<String>) {
+    let Ok(plain) = serde_json::from_str::<Value>(&authored.text) else {
+        eprintln!(
+            "flottille daemon: {} of the global memory is not one this version reads",
+            authored.id
+        );
+        return;
+    };
+    let Some(here) = Here::read(daemon) else {
+        return;
+    };
+    let ids = here.ids();
+    let held = here.held(&authored.id);
+    let copy = HubCopy {
+        id: authored.id.clone(),
+        at: authored.at,
+        plain,
+        authored: serde_json::to_string(authored).unwrap_or_default(),
+        author: hex_of(&authored.author),
+        sealed_for,
+        at_hub: true,
+    };
+    let take = match here.global(&authored.id) {
+        // Removed here: the later of the removal and the change wins.
+        None => here
+            .removal(&authored.id)
+            .is_none_or(|removed| authored.at > removed),
+        Some(global) => {
+            let (at, same) = version(global, held, &ids);
+            let theirs_wins = |ours: &Authored| {
+                authored.at > at || (authored.at == at && authored.sig.0 > ours.sig.0)
+            };
+            match (same, held) {
+                (true, Some(held))
+                    if authored.at == at && as_here(&copy.plain, &ids) == global.plain =>
+                {
+                    // The same change: what the hub holds of it is said (sealed for more
+                    // machines, say), as its author signed it.
+                    let copy = HubCopy {
+                        authored: held.authored.clone(),
+                        author: held.author.clone(),
+                        ..copy.clone()
+                    };
+                    let _ = daemon.read(|store| store.set_memory_hub_copy(&copy));
+                    false
+                }
+                (true, Some(held)) => match serde_json::from_str::<Authored>(&held.authored) {
+                    Ok(ours) if !theirs_wins(&ours) => {
+                        let kept = match authored.at == at {
+                            // Of the same time, this one wins: it is given later than theirs, so
+                            // that the hub keeps it too.
+                            true => copy.clone(),
+                            // The hub holds an older one: this one is given again.
+                            false => HubCopy {
+                                at_hub: false,
+                                ..held.clone()
+                            },
+                        };
+                        let _ = daemon.read(|store| store.set_memory_hub_copy(&kept));
+                        false
+                    }
+                    _ => authored.at >= at,
+                },
+                _ => {
+                    let ours = Authored::sign(&authored.id, at, global.plain.to_string(), key);
+                    if theirs_wins(&ours) {
+                        true
+                    } else {
+                        // The hub holds theirs: this machine's change is given later than it.
+                        let _ = daemon.read(|store| store.set_memory_hub_copy(&copy));
+                        false
+                    }
+                }
+            }
+        }
+    };
+    if !take {
+        return;
+    }
+    match daemon.write_all(|store| Ok(((), store.take_global_memory(&copy)?))) {
+        Ok(()) => {}
+        Err(flottille_core::Error::Refused(why)) if why.ends_with("not known here yet") => {
+            if let Err(error) = daemon.read(|store| {
+                store.set_memory_hub_waiting(&copy.id, &copy.authored, &copy.sealed_for)
+            }) {
+                eprintln!(
+                    "flottille daemon: {} cannot wait for its type: {error}",
+                    copy.id
+                );
+            }
+        }
+        Err(error) => eprintln!(
+            "flottille daemon: {} of the global memory is not kept: {error}",
+            copy.id
+        ),
     }
 }
 
-/// What this machine kept of copies whose sealer left the members, or may only view now, dropped:
-/// its signature no longer proves it the user's. A change made here since stays, and is given as
-/// this machine's.
-fn left(daemon: &Daemon, key: &MachineKey, members: &Members) {
-    let own = hex_of(&key.public());
-    let (Ok(globals), Ok(held)) = (
-        daemon.read(|store| store.global_memory()),
-        daemon.read(|store| store.memory_hub_copies()),
-    ) else {
+/// The copies that waited for their type, tried again: those whose author is no longer a member's
+/// that may write are dropped.
+fn retry_waiting(daemon: &Daemon, key: &MachineKey, members: &Members) {
+    let Ok(waiting) = daemon.read(|store| store.memory_hub_waiting()) else {
         return;
     };
-    let ids: Vec<&str> = globals.iter().map(|global| global.id.as_str()).collect();
-    for copy in held
-        .iter()
-        .filter(|copy| copy.sealer != own && !writes(members, &copy.sealer))
-    {
-        let changed_here = globals
-            .iter()
-            .find(|global| global.id == copy.id)
-            .is_some_and(|global| !version(global, Some(copy), &ids).1);
-        let dropped = match changed_here {
-            true => daemon.read(|store| store.drop_memory_hub_copy(&copy.id)),
-            false => {
-                eprintln!(
-                    "flottille daemon: {} of the global memory is dropped: the machine that \
-                     sealed it is no longer a member's that may write it",
-                    copy.id
-                );
-                daemon
-                    .write_all(|store| Ok(((), store.forget_global_memory(&copy.id)?)))
-                    .map(|_| ())
+    for (id, authored, sealed_for) in waiting {
+        let checked = serde_json::from_str::<Authored>(&authored)
+            .map_err(|error| error.to_string())
+            .and_then(|authored| authored.check(members).map(|()| authored));
+        match checked {
+            Ok(authored) => consider(daemon, key, &authored, sealed_for),
+            Err(why) => {
+                eprintln!("flottille daemon: {id} of the global memory is refused: {why}");
+                let _ = daemon.read(|store| store.drop_memory_hub_waiting(&id));
             }
-        };
-        if let Err(error) = dropped {
-            eprintln!("flottille daemon: {} is not dropped: {error}", copy.id);
         }
     }
 }
 
-/// What this machine gives the hub now: each global entry and type the hub lacks, holds older or
-/// holds sealed for fewer machines than the members have, sealed for every machine; each removal
-/// made here. None from a machine that may only view.
+/// What this machine kept of entries whose author left the members, or may only view now,
+/// dropped: its signature no longer proves it the user's. A change made here since stays, and is
+/// given as this machine's.
+fn left(daemon: &Daemon, key: &MachineKey, members: &Members) {
+    let Some(here) = Here::read(daemon) else {
+        return;
+    };
+    let ids = here.ids();
+    for copy in here
+        .held
+        .iter()
+        .filter(|copy| !writes(members, &copy.author))
+    {
+        let changed_here = here
+            .global(&copy.id)
+            .is_some_and(|global| !version(global, Some(copy), &ids).1);
+        if changed_here {
+            continue;
+        }
+        eprintln!(
+            "flottille daemon: {} of the global memory is dropped: the machine that wrote it is no \
+             longer a member's that may write it",
+            copy.id
+        );
+        if let Err(error) =
+            daemon.write_all(|store| Ok(((), store.forget_global_memory(&copy.id)?)))
+        {
+            eprintln!("flottille daemon: {} is not dropped: {error}", copy.id);
+        }
+    }
+    retry_waiting(daemon, key, members);
+}
+
+/// Why a global entry or type `global` of this machine is held back now: it names what is proper
+/// to a project this machine knows (a private word added since, say).
+fn unclean(daemon: &Daemon, global: &Global) -> Option<String> {
+    let plain = &global.plain;
+    let mut owned = Vec::new();
+    if let Some(name) = global.id.strip_prefix(TYPE_PREFIX) {
+        owned.push(name.replace('_', " "));
+        owned.extend(
+            plain["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|field| field["name"].as_str())
+                .map(|field| field.replace('_', " ")),
+        );
+        owned.push(plain["when"].as_str().unwrap_or_default().to_owned());
+    } else {
+        owned.push(plain["title"].as_str().unwrap_or_default().to_owned());
+        owned.push(plain["body"].as_str().unwrap_or_default().to_owned());
+        owned.extend(
+            plain["fields"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, value)| value.as_str())
+                .map(str::to_owned),
+        );
+    }
+    let texts: Vec<&str> = owned.iter().map(String::as_str).collect();
+    crate::memory_clean::refused(daemon, &texts)
+}
+
+/// The change `at` of `id` not given the hub, said once: kept so that it is not given again
+/// until it changes, in the log, and as `memory.not_shared`.
+fn not_shared(daemon: &Daemon, id: &str, at: u64, why: &str) {
+    eprintln!("flottille daemon: {id} of the global memory is {why}");
+    if let Err(error) = daemon.read(|store| store.set_memory_hub_refused(id, at, why)) {
+        eprintln!("flottille daemon: {error}");
+    }
+    let _ = daemon.emit("memory.not_shared", json!({"id": id, "why": why}));
+}
+
+/// What this machine gives the hub now: each global type and entry the hub lacks, holds older, or
+/// holds sealed for fewer machines than the members have, signed as its author signed it, sealed
+/// for every machine; each removal made here of what the hub held, of its own time. None from a
+/// machine that may only view.
 fn to_give(daemon: &Daemon, key: &MachineKey, members: &Members) -> Vec<Give> {
     let own = hex_of(&key.public());
     if !writes(members, &own) {
         return Vec::new();
     }
-    let (Ok(globals), Ok(held)) = (
-        daemon.read(|store| store.global_memory()),
-        daemon.read(|store| store.memory_hub_copies()),
+    let (Some(here), Ok(refused)) = (
+        Here::read(daemon),
+        daemon.read(|store| store.memory_hub_refused()),
     ) else {
         return Vec::new();
     };
+    let refused: HashMap<String, u64> = refused.into_iter().collect();
     let machines: Vec<PublicKey> = crate::shared::machines(members);
     let sealed_for: Vec<String> = machines.iter().map(hex_of).collect();
-    let ids: Vec<&str> = globals.iter().map(|global| global.id.as_str()).collect();
-    let held: HashMap<&str, &HubCopy> = held.iter().map(|copy| (copy.id.as_str(), copy)).collect();
+    let ids = here.ids();
     let mut gives = Vec::new();
-    for global in &globals {
-        let kept = held.get(global.id.as_str()).copied();
-        let (at, same) = version(global, kept, &ids);
-        let missing = kept.is_some_and(|kept| {
-            sealed_for
-                .iter()
-                .any(|machine| !kept.sealed_for.contains(machine))
-        });
-        if same && !missing {
+    for global in &here.globals {
+        let held = here.held(&global.id);
+        let (at, same) = version(global, held, &ids);
+        if refused.get(&global.id) == Some(&at) {
             continue;
         }
-        let plain = serde_json::to_vec(&global.plain).unwrap_or_default();
-        let sealed = match Remembered::seal(&global.id, at, &plain, &machines, key) {
+        let missing = held.is_some_and(|held| {
+            sealed_for
+                .iter()
+                .any(|machine| !held.sealed_for.contains(machine))
+        });
+        if same && held.is_some_and(|held| held.at_hub) && !missing {
+            continue;
+        }
+        if let Some(why) = unclean(daemon, global) {
+            not_shared(daemon, &global.id, at, &format!("held back: {why}"));
+            continue;
+        }
+        // The same as the hub's: as its author signed it.
+        let authored = match held
+            .filter(|_| same)
+            .and_then(|held| serde_json::from_str::<Authored>(&held.authored).ok())
+        {
+            Some(authored) => authored,
+            None => Authored::sign(&global.id, at, global.plain.to_string(), key),
+        };
+        let size = sealed_size(&authored, machines.len());
+        if size > ENTRY_LIMIT {
+            not_shared(
+                daemon,
+                &global.id,
+                at,
+                &format!("held back: {}", too_large_why(machines.len(), size)),
+            );
+            continue;
+        }
+        let sealed = match authored.seal(&machines, key) {
             Ok(sealed) => sealed,
             Err(error) => {
                 eprintln!("flottille daemon: {} is not sealed: {error}", global.id);
                 continue;
             }
         };
-        if sealed.size() > ENTRY_LIMIT {
-            eprintln!(
-                "flottille daemon: {} is not given the hub: it holds {} bytes sealed for every \
-                 machine, and the hub keeps {ENTRY_LIMIT} at most an entry",
-                global.id,
-                sealed.size()
-            );
-            continue;
-        }
         let copy = HubCopy {
             id: global.id.clone(),
             at,
             plain: global.plain.clone(),
-            sealer: own.clone(),
+            authored: serde_json::to_string(&authored).unwrap_or_default(),
+            author: hex_of(&authored.author),
             sealed_for: sealed_for.clone(),
+            at_hub: true,
         };
         gives.push(Give::Remember(Box::new((sealed, copy))));
     }
-    // Types last: what is removed is an entry before its type.
-    let mut removed: Vec<&&HubCopy> = held
-        .values()
-        .filter(|copy| !ids.contains(&copy.id.as_str()))
-        .collect();
-    removed.sort_by_key(|copy| copy.id.starts_with(TYPE_PREFIX));
-    for copy in removed {
-        gives.push(Give::Forget(Box::new(Forgotten::sign(
-            &copy.id,
-            now().max(copy.at + 1),
-            key,
-        ))));
+    // An entry's removal before its type's.
+    let mut removals = here.removals.clone();
+    removals.sort_by_key(|(id, _)| id.starts_with(TYPE_PREFIX));
+    for (id, at) in removals {
+        if here.held(&id).is_none() {
+            // Never given: nothing to remove at the hub.
+            let _ = daemon.read(|store| store.memory_hub_removal_given(&id));
+            continue;
+        }
+        if refused.get(&id) == Some(&at) {
+            continue;
+        }
+        gives.push(Give::Forget(Box::new(Forgotten::sign(&id, at, key))));
     }
     gives
 }
@@ -465,26 +696,25 @@ async fn given(daemon: &Arc<Daemon>, key: &Arc<MachineKey>, asker: &Asker, membe
         return;
     };
     for give in gives {
-        let (id, ask) = match &give {
+        let (id, at, ask) = match &give {
             Give::Remember(given) => (
                 given.0.id.clone(),
+                given.0.at,
                 Ask::Remember {
                     sealed: given.0.clone(),
                 },
             ),
             Give::Forget(removed) => (
                 removed.id.clone(),
+                removed.at,
                 Ask::Forget {
                     removed: (**removed).clone(),
                 },
             ),
         };
-        match tokio::time::timeout(ASK_WAIT, asker.ask(ask)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(ControlError::Refused { reason, .. })) => {
-                eprintln!("flottille daemon: the hub did not keep {id}: {reason}");
-                continue;
-            }
+        let refused = match tokio::time::timeout(ASK_WAIT, asker.ask(ask)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(ControlError::Refused { reason, .. })) => Some(reason),
             Ok(Err(error)) => {
                 eprintln!("flottille daemon: the hub did not keep {id}: {error}");
                 return;
@@ -493,12 +723,16 @@ async fn given(daemon: &Arc<Daemon>, key: &Arc<MachineKey>, asker: &Asker, membe
                 eprintln!("flottille daemon: the hub did not answer in time for {id}");
                 return;
             }
-        }
+        };
         blocking(daemon, move |daemon| {
+            if let Some(why) = refused {
+                not_shared(daemon, &id, at, &format!("refused by the hub: {why}"));
+                return;
+            }
             let kept = match &give {
                 Give::Remember(given) => daemon.read(|store| store.set_memory_hub_copy(&given.1)),
                 Give::Forget(removed) => {
-                    daemon.read(|store| store.drop_memory_hub_copy(&removed.id))
+                    daemon.read(|store| store.memory_hub_removal_given(&removed.id))
                 }
             };
             if let Err(error) = kept {
@@ -512,7 +746,6 @@ async fn given(daemon: &Arc<Daemon>, key: &Arc<MachineKey>, asker: &Asker, membe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn global(plain: Value, updated_at: Option<u64>) -> Global {
         Global {
@@ -527,8 +760,10 @@ mod tests {
             id: "G-7Q2MXK4D".into(),
             at,
             plain,
-            sealer: "aa".into(),
+            authored: "{}".into(),
+            author: "aa".into(),
             sealed_for: Vec::new(),
+            at_hub: true,
         }
     }
 
@@ -565,16 +800,10 @@ mod tests {
             .map(|n| MachineKey::load_or_make(&folder.path().join(n.to_string())).unwrap())
             .collect();
         let to: Vec<PublicKey> = machines.iter().map(MachineKey::public).collect();
-        let plain = json!({"title": "Squash at the merge", "body": "\u{1D11E} and more"});
-        let sealed = Remembered::seal(
-            "G-7Q2MXK4D",
-            7,
-            &serde_json::to_vec(&plain).unwrap(),
-            &to,
-            &machines[0],
-        )
-        .unwrap();
-        assert_eq!(sealed_size(&plain, 3), sealed.size());
+        let text = json!({"title": "Squash at the \"merge\"", "body": "\u{1D11E} and more"});
+        let authored = Authored::sign("G-7Q2MXK4D", 7, text.to_string(), &machines[1]);
+        let sealed = authored.seal(&to, &machines[0]).unwrap();
+        assert_eq!(sealed_size(&authored, 3), sealed.size());
     }
 
     #[test]
