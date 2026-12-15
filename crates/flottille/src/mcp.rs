@@ -3184,7 +3184,7 @@ async fn played_whole(
                             // run by its review, and About you changed.
                             _ if mode == GateMode::Full
                                 && !(removes_a_workspace(tool, &args)
-                                    && ask.class == gate::Class::Base)
+                                    && crate::actions::removal_loses(&says))
                                 && !gate::asks_leave(&ask)
                                 && !crate::exceptions::asks(&ask)
                                 && !gate::asks_end(&ask)
@@ -3439,7 +3439,7 @@ fn removes_a_workspace(tool: &str, args: &Value) -> bool {
 fn losing(ask: &mut gate::Ask) {
     ask.reasons.insert(
         0,
-        "it would lose work that is on no remote: only the user discards it".into(),
+        "it would lose work (uncommitted, or on no remote): only the user discards it".into(),
     );
     ask.base += 1;
     ask.class = gate::Class::Base;
