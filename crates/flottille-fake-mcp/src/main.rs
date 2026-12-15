@@ -72,7 +72,9 @@
 //! that many bytes as one message, written `chunk` bytes at a time with a pause after each, and
 //! logs `wrote` (the bytes of the text written so far) after every piece and `stopped` when the
 //! reader is gone before the end; over HTTP, `"sse": true` makes it one event of an event stream
-//! and `"unsized": true` sends no length. With no answer, `ok`.
+//! and `"unsized": true` sends no length. With no answer, `ok`. `structured` adds that
+//! `structuredContent` to the result. On stdio, an answer with `cases` (`[{"when": {arguments},
+//! …answer}]`) answers as the first case whose `when` the call's arguments match.
 //!
 //! The browser's page and visit (#1691), kept in `browser.json` (below) as the real browser keeps
 //! them: `page` (`{"url", "title"}`) makes it the page open; `visit` sets what the page holds for
@@ -389,7 +391,7 @@ fn main() {
                 let tool = params["name"].as_str().unwrap_or_default().to_owned();
                 let started = now_ms();
                 write_log(&log, json!({"event": "received", "tool": tool}));
-                let answer = script["answers"][&tool].clone();
+                let answer = answer_of(&script["answers"][&tool], &params["arguments"]);
                 let played = browser.as_mut().and_then(|browser| {
                     browser.call(&tool, &params["arguments"], &answer, &script)
                 });
@@ -672,7 +674,28 @@ fn call(
             content.push(json!({"type": "image", "mimeType": mime, "data": data}));
         }
     }
-    json!({"content": content})
+    match &answer["structured"] {
+        Value::Null => json!({"content": content}),
+        structured => json!({"content": content, "structuredContent": structured}),
+    }
+}
+
+/// The answer of `cases` whose `when` the arguments match, each of its keys equal, the first
+/// that does; else `answer` itself.
+fn answer_of(answer: &Value, arguments: &Value) -> Value {
+    answer["cases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|case| {
+            case["when"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .all(|(key, value)| &arguments[key] == value)
+        })
+        .unwrap_or(answer)
+        .clone()
 }
 
 /// `head`, `big.bytes` bytes of filler and `tail`, written `big.chunk` bytes at a time with
