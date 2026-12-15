@@ -1664,21 +1664,25 @@ the browser itself.
   a sign-in or token endpoint (a host's label or a path's segment, compared whole, that says
   `login`, `signin`, `signup`, `register`, `auth`, `oauth`, `token`, `refresh`, `session`,
   `password`, `verify`, `2fa`, `mfa`, `otp`, `callback`, `magic-link`, `me`, `whoami`, `userinfo`,
-  `invite`, `reset`…, or that ends in `token`, `login`, `session`, `auth`; `/api/authors` and
-  `/tokenizer` are not). What it gives is masked: a query or fragment value whose name says a
-  secret (`token`, `key`, `auth`, `session`, `sid`, `sig`, `code`, `csrf`…), the segment after
-  `/invite/`, `/reset/`, `/verify/`, `/confirm/`…, every value of a JSON body whose key says one
-  (a GraphQL `signIn`'s `session`, a `sessionId`, a `csrf`), then the whole answer as every result
-  is. The daemon reads it through the server's own `network_request(s)`, which stay locked, and
+  `invite`, `reset`…, or that ends in `token`, `login`, `session`, `auth`, its extension left aside:
+  `/users/sign_in.json`; `/api/authors` and `/tokenizer` are not). What it gives is masked: a query
+  or fragment value whose name says a secret (a name holding `token`, `key`, `session`, `secret`,
+  `pass`, `code`, `csrf`, `cookie`…, or that is `auth`, `sid`, `sig`, `otp`), every segment after
+  one holding `invit`, `reset`, `verify`, `confirm`, `token`… (`/reset-password/<token>`,
+  `/email/verify/<id>/<hash>`), the whole value of every JSON key that says one (`{"session":
+  {"id": …}}`, `{"tokens": […]}`, `{"auth": {…}}`, a `csrf`), then the whole answer as every
+  result is. The daemon reads it through the server's own `network_request(s)`, which stay locked, and
   only from a server whose **pinned schema** says it answers them apart: Playwright's
   `browser_network_request` must take `index` and a `part` with `response-headers` and
   `response-body` (a version that does not answers a request's whole detail, headers and request
   body among them), and the list's `static` (or an older `includeStatic`) is given as its schema
   names it; agent-browser's `agent_browser_network_request` must take `requestId`, which
   agent-browser serves only with `--tools core,network` (or `all`) on its command. Otherwise the
-  switch is disabled in the review, `Off, not served: …` saying why, and Accept refuses it. A body
-  that still reads as a request's detail (a section of headers, a `Cookie:` or `Authorization:`
-  line) is left out, saying so; a list in a form Flottille does not read says the requests could
+  switch is disabled in the review, `Off, not served: …` saying why, and Accept refuses it (so is
+  an agent's `set`, from the pin or, before one, the review). A body that still reads as a
+  request's detail (a section of headers, a `Cookie`, `Authorization`, `X-Api-Key` or
+  `X-Auth-Token` line, a JSON with `headers`, `requestHeaders` or `responseHeaders`) is left out,
+  saying so; a request whose index Playwright would not take is never asked for; a list in a form Flottille does not read says the requests could
   not be read, never that there are none. It runs as any action, in every mode, on the machine of
   the connection.
 - **Refused before it is asked.** A `connections` write (`set`) that turns on an action an

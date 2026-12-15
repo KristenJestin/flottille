@@ -10732,6 +10732,13 @@ fn traffic() -> Vec<Sent> {
         ),
         (
             "GET",
+            "https://app.example.com/api/state".into(),
+            200,
+            "application/json",
+            r#"{"session":{"id":"STATE-SESSION-ID"},"csrfTokens":["STATE-CSRF-T1"],"tokens":["STATE-TOKEN-1"],"auth":{"access":"STATE-ACCESS","refresh":"STATE-REFRESH"},"title":"Invented state"}"#.into(),
+        ),
+        (
+            "GET",
             "https://app.example.com/invite/INVITE-TOKEN-q8Zr".into(),
             200,
             "text/html",
@@ -11218,4 +11225,54 @@ fn the_agent_proposing_responses_stays_off_until_the_user_accepts() {
     });
     let said = done(responses(&mcp));
     assert!(said.contains("Invented lamp"), "{said}");
+}
+
+#[test]
+fn a_secret_key_s_whole_value_is_masked() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    for secret in [
+        "STATE-SESSION-ID",
+        "STATE-CSRF-T1",
+        "STATE-TOKEN-1",
+        "STATE-ACCESS",
+        "STATE-REFRESH",
+    ] {
+        assert!(!said.contains(secret), "{secret}: {said}");
+    }
+    assert!(said.contains("Invented state"), "{said}");
+}
+
+#[test]
+fn a_set_against_an_unserved_review_not_yet_accepted_is_refused_at_once() {
+    // Never pinned (its first start failed), then reviewed: a Playwright whose
+    // browser_network_request takes no part, which the user has not accepted yet.
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["exit"] = json!(3);
+    browser(&user, &script, json!({}));
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["login"] = json!({"form": form_file(&user)});
+    write_script(&user, "browser", &script);
+    user.call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    let (_, mcp) = signed_up(&user);
+    let said = refused(mcp.call(
+        "connections",
+        json!({"action": "set", "name": "browser", "settings": {"responses": "judged"}}),
+    ));
+    assert!(said.contains("not served"), "{said}");
+    assert!(
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

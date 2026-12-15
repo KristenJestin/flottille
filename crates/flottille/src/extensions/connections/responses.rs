@@ -169,8 +169,12 @@ where
         let signs_in = signs_in(&request.url);
         if !signs_in && request.answered {
             match kind {
-                Kind::Playwright => {
-                    let index = request.id.parse::<u64>().unwrap_or_default();
+                // Playwright counts from 1: an index that is not one is never asked for.
+                Kind::Playwright => 'asked: {
+                    let Some(index) = request.id.parse::<u64>().ok().filter(|index| *index > 0)
+                    else {
+                        break 'asked;
+                    };
                     let headers =
                         call(detail, json!({"index": index, "part": "response-headers"})).await;
                     request.kind = answered(headers)
@@ -256,35 +260,62 @@ fn answered(result: Option<Value>) -> Result<Value, String> {
 /// Whether `body` reads as a request's whole detail rather than a body: a section of headers, or
 /// a header line that carries a credential.
 fn detail_shaped(body: &str) -> bool {
-    body.lines().any(|line| {
+    let lines = body.lines().any(|line| {
         let lower = line.trim().to_ascii_lowercase();
-        matches!(
-            lower.as_str(),
+        let title = lower.trim_end_matches(':').trim_end();
+        if matches!(
+            title,
             "general" | "request headers" | "response headers" | "headers"
-        ) || [
-            "cookie:",
-            "set-cookie:",
-            "authorization:",
-            "proxy-authorization:",
-        ]
-        .iter()
-        .any(|header| lower.starts_with(header))
-    })
+        ) {
+            return true;
+        }
+        let Some((name, _)) = lower.split_once(':') else {
+            return false;
+        };
+        CREDENTIAL_HEADERS.contains(&name.trim())
+    });
+    lines
+        || serde_json::from_str::<Value>(body).is_ok_and(|value| {
+            holds_any_key(&value, &["requestHeaders", "responseHeaders", "headers"])
+        })
 }
 
-/// `body`, when it is JSON, with every value whose key says a secret (as a query's names do,
-/// `SECRET_WORDS`) masked: `{"session": …}`, `{"sessionId": …}`, `{"csrf": …}`. Masking then knows
-/// the usual tokens; it does not know a site's own.
+/// The headers whose line in a body says it is a request's detail.
+const CREDENTIAL_HEADERS: [&str; 8] = [
+    "cookie",
+    "set-cookie",
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "x-auth-token",
+    "x-csrf-token",
+    "x-xsrf-token",
+];
+
+/// Whether `value` holds one of `keys` as a key, at any depth.
+fn holds_any_key(value: &Value, keys: &[&str]) -> bool {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| keys.contains(&key.as_str()) || holds_any_key(value, keys)),
+        Value::Array(items) => items.iter().any(|item| holds_any_key(item, keys)),
+        _ => false,
+    }
+}
+
+/// `body`, when it is JSON, with the whole value of every key that says a secret (as a query's
+/// names do, `secret_name`) masked: `{"session": …}`, `{"sessionId": …}`, `{"csrfTokens": […]}`.
+/// Masking then knows the usual tokens; it does not know a site's own.
 fn keys_masked(body: &str) -> String {
     fn walk(value: &mut Value) {
         match value {
             Value::Object(map) => {
                 for (key, value) in map.iter_mut() {
-                    match value {
-                        Value::String(_) | Value::Number(_) if secret_name(key) => {
-                            *value = json!("[masked]")
-                        }
-                        _ => walk(value),
+                    // Under a secret's name, the whole value: `{"session": {"id": …}}`,
+                    // `{"tokens": […]}`, `{"auth": {"access": …, "refresh": …}}`.
+                    match secret_name(key) && !value.is_null() {
+                        true => *value = json!("[masked]"),
+                        false => walk(value),
                     }
                 }
             }
@@ -440,22 +471,25 @@ fn escaped(filter: &str) -> String {
 }
 
 /// Parts of a name that say its value is a secret, compared in lower case without `_` nor `-`.
-const SECRET_WORDS: [&str; 14] = [
+const SECRET_WORDS: [&str; 13] = [
     "token",
     "secret",
     "pass",
     "key",
-    "auth",
+    "authorization",
     "credential",
     "session",
-    "sig",
+    "signature",
     "code",
     "jwt",
-    "otp",
-    "sid",
     "csrf",
     "xsrf",
+    "cookie",
 ];
+
+/// Short names of secrets, compared whole: inside a longer name they say nothing (`signIn`,
+/// `inside`, `authors`).
+const SECRET_NAMES: [&str; 5] = ["sig", "sid", "otp", "auth", "oauth"];
 
 /// A segment of a path, or a label of a host, that says it signs in, hands out a token or says
 /// who is signed in: compared whole, so that `/api/authors` and `/tokenizer` are not.
@@ -500,9 +534,10 @@ const SIGN_IN_WORDS: [&str; 33] = [
 const SIGN_IN_ENDS: [&str; 6] = ["token", "tokens", "login", "signin", "session", "auth"];
 
 /// A segment after which the next is an opaque token (`/invite/<token>`, `/reset/<token>`).
-const TOKEN_BEFORE: [&str; 9] = [
-    "invite",
-    "invitation",
+/// Every segment after it is masked (Laravel's `/email/verify/{id}/{hash}`); a segment holding one
+/// of them counts (`reset-password`, `verify-email`, `invitations`, `accept-invite`).
+const TOKEN_BEFORE: [&str; 8] = [
+    "invit",
     "reset",
     "verify",
     "confirm",
@@ -527,7 +562,11 @@ fn signs_in(url: &str) -> bool {
     };
     let host = parsed.host_str().unwrap_or_default();
     let labels = host.split('.').map(compared);
-    let segments = parsed.path().split('/').map(compared);
+    // A segment's extension says nothing of what it is (`sign_in.json`, `login.php`).
+    let segments = parsed
+        .path()
+        .split('/')
+        .map(|segment| compared(segment.split('.').next().unwrap_or_default()));
     labels.chain(segments).any(|word| {
         SIGN_IN_WORDS.contains(&word.as_str())
             || (word.len() > 4 && SIGN_IN_ENDS.iter().any(|end| word.ends_with(end)))
@@ -557,7 +596,7 @@ fn url_masked(url: &str) -> String {
     said
 }
 
-/// `address` (up to its query) with the segment after one of `TOKEN_BEFORE` masked.
+/// `address` (up to its query) with every segment after one of `TOKEN_BEFORE` masked.
 fn path_masked(address: &str) -> String {
     let (origin, path) = match address.find("://") {
         Some(at) => {
@@ -573,7 +612,8 @@ fn path_masked(address: &str) -> String {
         .split('/')
         .map(|segment| {
             let masked = after_token && !segment.is_empty();
-            after_token = TOKEN_BEFORE.contains(&compared(segment).as_str());
+            let word = compared(segment);
+            after_token |= TOKEN_BEFORE.iter().any(|before| word.contains(before));
             match masked {
                 true => "[masked]".to_owned(),
                 false => segment.to_owned(),
@@ -599,7 +639,7 @@ fn secret_name(name: &str) -> bool {
         .map(|(name, _)| name.into_owned())
         .collect();
     let name = compared(&decoded);
-    SECRET_WORDS.iter().any(|word| name.contains(word))
+    SECRET_NAMES.contains(&name.as_str()) || SECRET_WORDS.iter().any(|word| name.contains(word))
 }
 
 #[cfg(test)]
@@ -626,7 +666,7 @@ mod tests {
         );
         assert_eq!(
             url_masked("https://a.example.com/api/reset/f00d-cafe/confirm"),
-            "https://a.example.com/api/reset/[masked]/confirm"
+            "https://a.example.com/api/reset/[masked]/[masked]"
         );
         assert_eq!(
             url_masked("https://a.example.com/api/items/7"),
@@ -685,6 +725,134 @@ mod tests {
         ));
         assert!(detail_shaped("set-cookie: sid=2"));
         assert!(!detail_shaped("{\"items\":[]}"));
+    }
+
+    #[test]
+    fn a_secret_key_masks_its_whole_value() {
+        let masked = keys_masked(
+            r#"{"session":{"id":"SESSION-OBJ"},"csrfTokens":["CSRF-T1"],"tokens":["TOKEN-1"],"auth":{"access":"AUTH-A","refresh":"AUTH-R"},"cookies":{"sid":"COOKIE-V"},"signIn":{"user":{"name":"Ada"}},"title":"Invented"}"#,
+        );
+        for secret in [
+            "SESSION-OBJ",
+            "CSRF-T1",
+            "TOKEN-1",
+            "AUTH-A",
+            "AUTH-R",
+            "COOKIE-V",
+        ] {
+            assert!(!masked.contains(secret), "{secret}: {masked}");
+        }
+        assert!(masked.contains("Ada"), "{masked}");
+        assert!(masked.contains("Invented"), "{masked}");
+    }
+
+    #[test]
+    fn a_detail_in_other_words_is_known_too() {
+        for detail in [
+            "Request headers:\n  accept: */*",
+            "  Response Headers :",
+            "Cookie : sid=1",
+            "x-api-key: k-1",
+            "X-Auth-Token: t-1",
+            r#"{"url":"https://a.example.com/","requestHeaders":{"accept":"*/*"}}"#,
+            r#"{"data":{"responseHeaders":{}}}"#,
+            r#"[{"headers":{"cookie":"sid=1"}}]"#,
+        ] {
+            assert!(detail_shaped(detail), "{detail}");
+        }
+        assert!(!detail_shaped(r#"{"items":[{"header":"Title"}]}"#));
+        assert!(!detail_shaped("Our cookie policy: none"));
+    }
+
+    #[test]
+    fn a_sign_in_segment_with_an_extension_is_known() {
+        for url in [
+            "https://app.example.com/users/sign_in.json",
+            "https://app.example.com/api/login.php",
+            "https://app.example.com/auth.json",
+        ] {
+            assert!(signs_in(url), "{url}");
+        }
+        assert!(!signs_in("https://app.example.com/api/items.json"));
+    }
+
+    #[test]
+    fn every_segment_after_a_token_s_word_is_masked() {
+        for (url, said) in [
+            (
+                "https://a.example.com/reset-password/T0K3N",
+                "https://a.example.com/reset-password/[masked]",
+            ),
+            (
+                "https://a.example.com/password-reset/T0K3N",
+                "https://a.example.com/password-reset/[masked]",
+            ),
+            (
+                "https://a.example.com/verify-email/T0K3N",
+                "https://a.example.com/verify-email/[masked]",
+            ),
+            (
+                "https://a.example.com/invitations/T0K3N",
+                "https://a.example.com/invitations/[masked]",
+            ),
+            (
+                "https://a.example.com/accept-invite/T0K3N",
+                "https://a.example.com/accept-invite/[masked]",
+            ),
+            (
+                "https://a.example.com/email/verify/42/H4SH",
+                "https://a.example.com/email/verify/[masked]/[masked]",
+            ),
+        ] {
+            assert_eq!(url_masked(url), said);
+        }
+    }
+
+    #[test]
+    fn a_request_whose_index_does_not_parse_is_never_asked_for() {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let list = json!({"content": [{"type": "text",
+            "text": "### Result\n0. [GET] https://a.example.com/api/x => [200] OK"}]});
+        let read = block_on(read(
+            Kind::Playwright,
+            &Map::new(),
+            &place(),
+            None,
+            |action, arguments| {
+                asked.lock().unwrap().push((action, arguments));
+                let list = list.clone();
+                async move { Some(list) }
+            },
+        ));
+        assert!(read.is_ok(), "{read:?}");
+        let asked = asked.lock().unwrap();
+        assert!(
+            asked
+                .iter()
+                .all(|(action, _)| *action != "browser_network_request"),
+            "{asked:?}"
+        );
+    }
+
+    /// A place with no file of secrets: an empty folder of its own.
+    fn place() -> Place {
+        let root = std::env::temp_dir().join(format!("flottille-responses-{}", std::process::id()));
+        Place {
+            project: "app".into(),
+            workspace: None,
+            root,
+            repositories: Vec::new(),
+            branch: String::new(),
+            variables: Default::default(),
+            home: None,
+        }
+    }
+
+    fn block_on<T>(future: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(future)
     }
 
     #[test]

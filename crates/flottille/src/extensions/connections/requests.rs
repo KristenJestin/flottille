@@ -723,7 +723,9 @@ fn proposal(daemon: &Daemon, args: &Value) -> Result<Proposal, String> {
                 let own = super::switched(adapter).find(|(_, own)| own.name == action);
                 if let Some((adapter, own)) = own
                     && setting.as_str() != Some("off")
-                    && let Some(why) = pin.and_then(|pin| super::unserved(pin, adapter, own))
+                    && let Some(why) = pin
+                        .or(row.seen.as_ref())
+                        .and_then(|listing| super::unserved(listing, adapter, own))
                 {
                     return Err(format!("settings.{action}: {why}"));
                 }
