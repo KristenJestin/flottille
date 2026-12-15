@@ -393,6 +393,7 @@ impl Fake {
                 .filter_map(|block| block["text"].as_str())
                 .collect(),
         };
+        let matched = without_digest(&text);
         let turn = self.script["turns"]
             .as_array()
             .into_iter()
@@ -400,7 +401,7 @@ impl Fake {
             .find(|turn| {
                 turn["when"]
                     .as_str()
-                    .is_some_and(|when| text.contains(when))
+                    .is_some_and(|when| matched.contains(when))
             })
             .cloned()
             .unwrap_or_else(|| json!({"do": [{"say": "ok"}]}));
@@ -773,4 +774,16 @@ fn dechunk(raw: &[u8]) -> Vec<u8> {
         rest = rest.get(size + 2..).unwrap_or_default();
     }
     out
+}
+
+/// The prompt as a script's `when` matches it: without the digest of Flottille's memory, data that
+/// repeats the words of earlier sessions, never the message a turn answers.
+fn without_digest(text: &str) -> String {
+    const END: &str = "</flottille_memory>";
+    match (text.find("<flottille_memory"), text.find(END)) {
+        (Some(start), Some(end)) if start < end => {
+            format!("{}{}", &text[..start], &text[end + END.len()..])
+        }
+        _ => text.to_owned(),
+    }
 }

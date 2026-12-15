@@ -80,7 +80,8 @@
 //!   (`{"flottille": {"efforts": [...]}}`), as Flottille's Claude bridge does (false by default).
 //! - `set_wait`: milliseconds `session/set_config_option` waits before it answers (none by
 //!   default).
-//! - `turns`: a prompt plays the first turn whose `when` is in its text; a prompt matching none is
+//! - `turns`: a prompt plays the first turn whose `when` is in its text, the digest of the memory
+//!   (`<flottille_memory>`, the words of earlier sessions) left out; a prompt matching none is
 //!   answered `ok`. `stop` is the stop reason (`end_turn` by default). A turn with `"times": n`
 //!   is played n times at most, by every process of the folder together: after that it is skipped,
 //!   and the prompt plays the next turn that matches. `answer_usage` is the `usage` its answer
@@ -438,6 +439,7 @@ impl Agent {
                     .filter_map(|block| block["text"].as_str())
                     .collect();
                 self.remember(&session, json!({"user": text}));
+                let matched = without_digest(&text);
                 let turn = self.script["turns"]
                     .as_array()
                     .into_iter()
@@ -446,7 +448,7 @@ impl Agent {
                     .find(|(index, turn)| {
                         turn["when"]
                             .as_str()
-                            .is_some_and(|when| text.contains(when))
+                            .is_some_and(|when| matched.contains(when))
                             && self.may_play(*index, turn)
                     })
                     .map(|(_, turn)| turn.clone())
@@ -1236,4 +1238,16 @@ fn dechunk(raw: &[u8]) -> Vec<u8> {
         rest = rest.get(size + 2..).unwrap_or_default();
     }
     out
+}
+
+/// The prompt as a script's `when` matches it: without the digest of Flottille's memory, data that
+/// repeats the words of earlier sessions, never the message a turn answers.
+fn without_digest(text: &str) -> String {
+    const END: &str = "</flottille_memory>";
+    match (text.find("<flottille_memory"), text.find(END)) {
+        (Some(start), Some(end)) if start < end => {
+            format!("{}{}", &text[..start], &text[end + END.len()..])
+        }
+        _ => text.to_owned(),
+    }
 }

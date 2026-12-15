@@ -510,3 +510,79 @@ fn the_command_line_shows_the_stale_mark() {
         "{text}"
     );
 }
+
+/// The texts of the prompts the fake agent received, in order.
+fn prompts(user: &User) -> Vec<String> {
+    user.received_requests("session/prompt")
+        .iter()
+        .filter_map(|p| p["params"]["prompt"][0]["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A root of `app` told `message`, in `workspace` when one is named: its first prompt.
+fn first_prompt(user: &User, message: &str, workspace: Option<&str>) -> String {
+    user.call(
+        "agent.run",
+        json!({"project": "app", "message": message, "workspace": workspace}),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(found) = prompts(user).into_iter().find(|p| p.contains(message)) {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "no prompt with {message}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The digest says only what still holds (`docs/memory.md`, "The digest"): a merge whose files
+/// changed on the base since is left out of a new session's start.
+#[test]
+fn a_stale_entry_is_not_in_the_digest() {
+    let user = forge_user();
+    let (entry, _) = merged(&user);
+    let fresh = first_prompt(&user, "DIGEST-BEFORE", None);
+    assert!(fresh.contains(" · pull · Merged #212"), "{fresh}");
+
+    commit(&user, &["src/upload/retry.rs"], "Retry with a longer wait");
+    assert_eq!(shown(&user, &entry["id"])["stale"]["stale"], true);
+    let later = first_prompt(&user, "DIGEST-AFTER", None);
+    assert!(!later.contains("Merged #212"), "{later}");
+}
+
+/// What concerns the session's place comes before the rest of the project: the pull requests of
+/// its branch.
+#[test]
+fn the_digest_says_what_concerns_this_place() {
+    let user = forge_user();
+    user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "retry"}),
+    )
+    .unwrap();
+    let branch = user
+        .call("workspace.show", json!({"project": "app", "name": "retry"}))
+        .unwrap()["branch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let merge = commit(
+        &user,
+        &["src/upload/retry.rs"],
+        "Retry failed uploads (#212)",
+    );
+    user.gh_script(json!({"pulls": {"acme/app": {
+        branch.as_str(): merged_pull_of(212, &branch, "main", &merge)}}}));
+    refresh(&user);
+    merged_entry(&user);
+
+    let prompt = first_prompt(&user, "DIGEST-PLACE", Some("retry"));
+    let place = prompt
+        .find(&format!("This place (branch {branch})\n- "))
+        .unwrap_or_else(|| panic!("no place in {prompt}"));
+    let pull = prompt.find(" · pull · Merged #212").unwrap();
+    assert!(place < pull, "{prompt}");
+    // Said once: not again among the project's last days.
+    assert_eq!(prompt.matches("Merged #212").count(), 1, "{prompt}");
+}

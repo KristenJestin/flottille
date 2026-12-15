@@ -32,8 +32,9 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 12] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 13] = [
     "instructions",
+    crate::memory::digest::KIND,
     "brief",
     "launched",
     "resume",
@@ -554,12 +555,14 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
         return None;
     }
     // The first message by its id: a root's is the user's (`user`), as any message of theirs.
+    // The digest of the memory goes just before it.
     let first = format!("brief-{agent}-");
     let rank = |d: &Delivery| match d.kind.as_str() {
         "instructions" => 0,
-        _ if d.id.starts_with(&first) => 1,
-        "resume" => 2,
-        _ => 3,
+        _ if crate::memory::digest::is_digest(agent, &d.id) => 1,
+        _ if d.id.starts_with(&first) => 2,
+        "resume" => 3,
+        _ => 4,
     };
     queued.sort_by_key(rank);
     // Asked for its handoff: that message is the whole prompt, and the others wait for the new
@@ -570,7 +573,7 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     // A message sent now is the whole prompt (after what starts a session): the others wait for
     // the next one, in their order.
     if queued.iter().any(|d| d.urgency == approval::REDIRECT) {
-        queued.retain(|d| d.urgency == approval::REDIRECT || rank(d) < 3);
+        queued.retain(|d| d.urgency == approval::REDIRECT || rank(d) < 4);
     }
     daemon.notes.unpin(agent);
     queued.truncate(fitting_images(daemon, agent, &queued));

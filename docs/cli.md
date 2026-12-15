@@ -1719,7 +1719,7 @@ Adds a type, or edits one: of a built-in type, its sentence only. `--field` name
 own, `!` at its end when it is required (`--field cause!`). `--retire` retires a type you or the
 memory writer defined: it takes no new entry, its entries stay.
 
-### `flottille memory set [--project <project>] [--on | --off] [--private <word>… | --no-private] [--writer <provider> [--model <model>] [--effort <effort>]] [--recorded-days <n>] [--written-days <n>] [--entries <n>] [--notes <n>] [--json]`
+### `flottille memory set [--project <project>] [--on | --off] [--private <word>… | --no-private] [--writer <provider> [--model <model>] [--effort <effort>]] [--recorded-days <n>] [--written-days <n>] [--entries <n>] [--notes <n>] [--digest <tokens>] [--json]`
 
 Turns the memory on or off on this machine, or in one project (`[memory] on = false` in its
 file). Off, nothing is recorded; the entries stay, and what happens while it is off is never
@@ -1732,6 +1732,8 @@ How long it keeps, this machine's: `--recorded-days` (365), `--written-days` (un
 goes back to it), `--entries` a project keeps at most (20000; above, the oldest recorded go
 first, then the oldest written, never a pinned one), `--notes` an agent and a session may take
 (20). The cut runs about once an hour.
+`--digest` sets the size of the digest a root session starts with, in tokens, 0 to 1500 (600
+until it is set; 0: none), this machine's (`docs/memory.md`, "The digest").
 
 ### `flottille memory notes [--project <project>] [--json]`
 
