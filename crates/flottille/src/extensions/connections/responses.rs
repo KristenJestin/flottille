@@ -2,15 +2,17 @@
 //! method, its URL, its status, its content type and its response's body, and nothing else. The
 //! server's own `network_request(s)` stay locked, since a request's details hold its headers and
 //! body (the `Authorization` a page builds, the `Cookie` it sends, the `Set-Cookie` it gets): the
-//! daemon calls them itself and keeps only those five. No header reaches the agent, no request
-//! body (a form's password), and no body of a sign-in or token endpoint; a query value whose name
-//! says it is a secret is masked, and the whole answer is masked and cut as every result is. Off
-//! until the user turns it on, per connection, as a server's action.
+//! daemon calls them itself and keeps only those five, and only from a server whose pinned schema
+//! says it answers them apart (`unserved`). No header reaches the agent, no request body (a form's
+//! password), and no body of a sign-in or token endpoint; a query value, a path's token or a
+//! body's value whose name says it is a secret is masked, and the whole answer is masked and cut
+//! as every result is. Off until the user turns it on, per connection, as a server's action.
 
 use std::future::Future;
 
 use serde_json::{Map, Value, json};
 
+use super::Listing;
 use super::adapters::Kind;
 use crate::place::Place;
 
@@ -39,17 +41,77 @@ pub fn reads_through(kind: Kind) -> [&'static str; 2] {
     }
 }
 
+/// Why the server of `listing` cannot serve the read: it does not serve, with the arguments the
+/// read relies on, the actions it reads through. A Playwright whose `browser_network_request` takes
+/// no `part` answers a request's whole detail, its headers and its request body among them.
+pub fn unserved(listing: &Listing, kind: Kind) -> Option<String> {
+    let [list, detail] = reads_through(kind);
+    let takes = |action: &str, argument: &str| {
+        listing
+            .action(action)
+            .is_some_and(|action| action.schema["properties"].get(argument).is_some())
+    };
+    let served = match kind {
+        Kind::Playwright => {
+            let parts = listing
+                .action(detail)
+                .map(|action| action.schema["properties"]["part"]["enum"].clone())
+                .unwrap_or_default();
+            let part = |name: &str| {
+                parts
+                    .as_array()
+                    .is_some_and(|all| all.contains(&json!(name)))
+            };
+            listing.action(list).is_some()
+                && takes(detail, "index")
+                && part("response-headers")
+                && part("response-body")
+        }
+        Kind::AgentBrowser => listing.action(list).is_some() && takes(detail, "requestId"),
+    };
+    if served {
+        return None;
+    }
+    Some(match kind {
+        Kind::Playwright => format!(
+            "not served: Flottille reads the page's requests through {list}, and through {detail} \
+             one part at a time (index, and part response-headers or response-body), which this \
+             version of the server does not serve"
+        ),
+        Kind::AgentBrowser => format!(
+            "not served: Flottille reads the page's requests through {list} and {detail} (with \
+             requestId), which agent-browser serves only with --tools core,network on its command"
+        ),
+    })
+}
+
+/// The argument of Playwright's list that leaves the static resources out, as the pinned schema
+/// names it (`static`, an older `includeStatic`), if any.
+pub fn static_argument(listing: &Listing) -> Option<&'static str> {
+    let [list, _] = reads_through(Kind::Playwright);
+    let properties = &listing.action(list)?.schema["properties"];
+    ["static", "includeStatic"]
+        .into_iter()
+        .find(|name| properties.get(name).is_some())
+}
+
 /// The requests read at most, the latest.
 const REQUESTS: usize = 20;
 /// What the bodies take of the result's limit together; what is left goes to the lines.
 const BODIES: usize = crate::mcp::RESULT_LIMIT - 4_000;
 
+/// What the agent is told of a list it cannot read: never that there is none.
+const UNREAD: &str = "the page's requests could not be read: the browser's server answered in a \
+    form Flottille does not read";
+
 /// The page's requests, read through `call` (the daemon's own call of the server's action with
-/// those arguments): the text the agent is given, or why they could not be read.
+/// those arguments), `statics` the list's argument that leaves the static resources out: the text
+/// the agent is given, or why they could not be read.
 pub async fn read<F, Fut>(
     kind: Kind,
     arguments: &Map<String, Value>,
     place: &Place,
+    statics: Option<&str>,
     call: F,
 ) -> Result<String, String>
 where
@@ -68,7 +130,10 @@ where
     }
     let requests = match kind {
         Kind::Playwright => {
-            let mut listed = json!({"static": false});
+            let mut listed = json!({});
+            if let Some(statics) = statics {
+                listed[statics] = json!(false);
+            }
             if let Some(filter) = filter {
                 listed["filter"] = json!(escaped(filter));
             }
@@ -81,7 +146,8 @@ where
             }
             agent_browser_list(&answered(call(list, listed).await)?)
         }
-    };
+    }
+    .ok_or_else(|| UNREAD.to_owned())?;
     let requests: Vec<Request> = requests
         .into_iter()
         .filter(|request| filter.is_none_or(|filter| request.url.contains(filter)))
@@ -107,9 +173,8 @@ where
                     let index = request.id.parse::<u64>().unwrap_or_default();
                     let headers =
                         call(detail, json!({"index": index, "part": "response-headers"})).await;
-                    request.kind = headers
-                        .as_ref()
-                        .and_then(|result| answered(Some(result.clone())).ok())
+                    request.kind = answered(headers)
+                        .ok()
                         .and_then(|result| content_type(&result_text(&result)));
                     if request.kind.as_deref().is_some_and(textual) {
                         let said =
@@ -150,7 +215,15 @@ where
         if signs_in {
             lines.push("[body left out: a sign-in or token endpoint]".to_owned());
         } else if let Some(body) = body.filter(|body| !body.is_empty()) {
-            lines.push(crate::mcp::masked_cut(&body, place, each));
+            // A server that answered more than the body (a request's whole detail) gives nothing.
+            match detail_shaped(&body) {
+                true => lines.push(
+                    "[body left out: the server answered more than the body, its headers among \
+                     them]"
+                        .to_owned(),
+                ),
+                false => lines.push(crate::mcp::masked_cut(&keys_masked(&body), place, each)),
+            }
         }
     }
     if requests.is_empty() {
@@ -180,8 +253,56 @@ fn answered(result: Option<Value>) -> Result<Value, String> {
     }
 }
 
-/// The text of a result: Playwright's `### Result` section alone, without the page's that
-/// follow it.
+/// Whether `body` reads as a request's whole detail rather than a body: a section of headers, or
+/// a header line that carries a credential.
+fn detail_shaped(body: &str) -> bool {
+    body.lines().any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "general" | "request headers" | "response headers" | "headers"
+        ) || [
+            "cookie:",
+            "set-cookie:",
+            "authorization:",
+            "proxy-authorization:",
+        ]
+        .iter()
+        .any(|header| lower.starts_with(header))
+    })
+}
+
+/// `body`, when it is JSON, with every value whose key says a secret (as a query's names do,
+/// `SECRET_WORDS`) masked: `{"session": …}`, `{"sessionId": …}`, `{"csrf": …}`. Masking then knows
+/// the usual tokens; it does not know a site's own.
+fn keys_masked(body: &str) -> String {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, value) in map.iter_mut() {
+                    match value {
+                        Value::String(_) | Value::Number(_) if secret_name(key) => {
+                            *value = json!("[masked]")
+                        }
+                        _ => walk(value),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    match serde_json::from_str::<Value>(body) {
+        Ok(mut value) if value.is_object() || value.is_array() => {
+            walk(&mut value);
+            value.to_string()
+        }
+        _ => body.to_owned(),
+    }
+}
+
+/// The text of a result: Playwright's `### Result` section alone, ended by any section after it
+/// (a later version's too): a body cut short gives less, never what follows.
 fn result_text(result: &Value) -> String {
     let text: Vec<&str> = result["content"]
         .as_array()
@@ -196,32 +317,22 @@ fn result_text(result: &Value) -> String {
     else {
         return text;
     };
-    let mut kept = Vec::new();
-    for line in text[start..].lines() {
-        if FOLLOWING.iter().any(|title| line == format!("### {title}")) {
-            break;
-        }
-        kept.push(line);
-    }
-    kept.join("\n")
+    text[start..]
+        .lines()
+        .take_while(|line| !line.starts_with("### "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// The sections Playwright 0.0.86 writes after its result.
-const FOLLOWING: [&str; 8] = [
-    "Ran Playwright code",
-    "Open tabs",
-    "Page",
-    "Modal state",
-    "WebMCP tools",
-    "Snapshot",
-    "Events",
-    "Paused",
-];
-
 /// Playwright's list: `<index>. [<METHOD>] <url> => [<status>] <text>`, `=> [FAILED] <why>`, or
-/// no answer yet.
-fn playwright_list(result: &Value) -> Vec<Request> {
-    result_text(result)
+/// no answer yet; `None` when a line is none of them (and not its note on the static requests).
+fn playwright_list(result: &Value) -> Option<Vec<Request>> {
+    let text = result_text(result);
+    let said = text
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with("Note: "))
+        .count();
+    let listed: Vec<Request> = text
         .lines()
         .filter_map(|line| {
             let (index, rest) = line.split_once(". [")?;
@@ -244,7 +355,8 @@ fn playwright_list(result: &Value) -> Vec<Request> {
                 kind: None,
             })
         })
-        .collect()
+        .collect();
+    (listed.len() == said).then_some(listed)
 }
 
 /// agent-browser's JSON, as its MCP server gives it: `structuredContent.response.data`.
@@ -252,11 +364,11 @@ fn data_of(result: &Value) -> Value {
     result["structuredContent"]["response"]["data"].clone()
 }
 
-fn agent_browser_list(result: &Value) -> Vec<Request> {
-    data_of(result)["requests"]
-        .as_array()
-        .into_iter()
-        .flatten()
+/// agent-browser's list; `None` when it holds no list, or a request it does not read.
+fn agent_browser_list(result: &Value) -> Option<Vec<Request>> {
+    let all = data_of(result)["requests"].as_array()?.clone();
+    let listed: Vec<Request> = all
+        .iter()
         .filter_map(|request| {
             let status = match (request["status"].as_i64(), request["error"].as_str()) {
                 (Some(status), _) => Some(status.to_string()),
@@ -272,7 +384,8 @@ fn agent_browser_list(result: &Value) -> Vec<Request> {
                 kind: request["mimeType"].as_str().map(mime),
             })
         })
-        .collect()
+        .collect();
+    (listed.len() == all.len()).then_some(listed)
 }
 
 /// The content type a header block says, without its parameters.
@@ -327,7 +440,7 @@ fn escaped(filter: &str) -> String {
 }
 
 /// Parts of a name that say its value is a secret, compared in lower case without `_` nor `-`.
-const SECRET_WORDS: [&str; 12] = [
+const SECRET_WORDS: [&str; 14] = [
     "token",
     "secret",
     "pass",
@@ -340,21 +453,63 @@ const SECRET_WORDS: [&str; 12] = [
     "jwt",
     "otp",
     "sid",
+    "csrf",
+    "xsrf",
 ];
 
-/// Parts of an address that say it signs in or hands out a token.
-const SIGN_IN_WORDS: [&str; 11] = [
+/// A segment of a path, or a label of a host, that says it signs in, hands out a token or says
+/// who is signed in: compared whole, so that `/api/authors` and `/tokenizer` are not.
+const SIGN_IN_WORDS: [&str; 33] = [
     "login",
     "logon",
     "signin",
+    "signup",
+    "register",
     "auth",
+    "oauth",
+    "oauth2",
+    "authorize",
+    "authenticate",
     "token",
+    "tokens",
+    "refresh",
     "session",
+    "sessions",
     "password",
     "passwd",
-    "credential",
+    "credentials",
     "sso",
     "saml",
+    "verify",
+    "2fa",
+    "mfa",
+    "otp",
+    "callback",
+    "magiclink",
+    "me",
+    "whoami",
+    "userinfo",
+    "accounts",
+    "invite",
+    "reset",
+    "jwt",
+];
+
+/// How a segment that holds more than one of them ends when it still names one (`refresh_token`,
+/// `api-login`, `user_session`).
+const SIGN_IN_ENDS: [&str; 6] = ["token", "tokens", "login", "signin", "session", "auth"];
+
+/// A segment after which the next is an opaque token (`/invite/<token>`, `/reset/<token>`).
+const TOKEN_BEFORE: [&str; 9] = [
+    "invite",
+    "invitation",
+    "reset",
+    "verify",
+    "confirm",
+    "activate",
+    "magiclink",
+    "token",
+    "unlock",
 ];
 
 fn compared(text: &str) -> String {
@@ -364,22 +519,23 @@ fn compared(text: &str) -> String {
         .collect()
 }
 
-/// Whether `url` is a sign-in or token endpoint, by its host's and its path's words.
+/// Whether `url` is a sign-in or token endpoint, by its host's labels and its path's segments,
+/// each compared whole.
 fn signs_in(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return true;
     };
-    let words = format!(
-        "{} {}",
-        parsed.host_str().unwrap_or_default(),
-        parsed.path()
-    );
-    let words = compared(&words);
-    SIGN_IN_WORDS.iter().any(|word| words.contains(word))
+    let host = parsed.host_str().unwrap_or_default();
+    let labels = host.split('.').map(compared);
+    let segments = parsed.path().split('/').map(compared);
+    labels.chain(segments).any(|word| {
+        SIGN_IN_WORDS.contains(&word.as_str())
+            || (word.len() > 4 && SIGN_IN_ENDS.iter().any(|end| word.ends_with(end)))
+    })
 }
 
-/// `url` with each query value (and each of its fragment's, an OAuth answer's) whose name says it
-/// is a secret masked.
+/// `url` with the token of a path that hands one out, and each query value (and each of its
+/// fragment's, an OAuth answer's) whose name says it is a secret, masked.
 fn url_masked(url: &str) -> String {
     let (rest, fragment) = match url.split_once('#') {
         Some((rest, fragment)) => (rest, Some(fragment)),
@@ -389,7 +545,7 @@ fn url_masked(url: &str) -> String {
         Some((path, query)) => (path, Some(query)),
         None => (rest, None),
     };
-    let mut said = path.to_owned();
+    let mut said = path_masked(path);
     if let Some(query) = query {
         said.push('?');
         said.push_str(&pairs_masked(query));
@@ -399,6 +555,32 @@ fn url_masked(url: &str) -> String {
         said.push_str(&pairs_masked(fragment));
     }
     said
+}
+
+/// `address` (up to its query) with the segment after one of `TOKEN_BEFORE` masked.
+fn path_masked(address: &str) -> String {
+    let (origin, path) = match address.find("://") {
+        Some(at) => {
+            let end = address[at + 3..]
+                .find('/')
+                .map_or(address.len(), |end| at + 3 + end);
+            address.split_at(end)
+        }
+        None => ("", address),
+    };
+    let mut after_token = false;
+    let segments: Vec<String> = path
+        .split('/')
+        .map(|segment| {
+            let masked = after_token && !segment.is_empty();
+            after_token = TOKEN_BEFORE.contains(&compared(segment).as_str());
+            match masked {
+                true => "[masked]".to_owned(),
+                false => segment.to_owned(),
+            }
+        })
+        .collect();
+    format!("{origin}{}", segments.join("/"))
 }
 
 fn pairs_masked(pairs: &str) -> String {
@@ -437,6 +619,22 @@ mod tests {
     }
 
     #[test]
+    fn an_opaque_token_after_invite_or_reset_is_masked() {
+        assert_eq!(
+            url_masked("https://a.example.com/invite/q8Zr2Kx9?team=3"),
+            "https://a.example.com/invite/[masked]?team=3"
+        );
+        assert_eq!(
+            url_masked("https://a.example.com/api/reset/f00d-cafe/confirm"),
+            "https://a.example.com/api/reset/[masked]/confirm"
+        );
+        assert_eq!(
+            url_masked("https://a.example.com/api/items/7"),
+            "https://a.example.com/api/items/7"
+        );
+    }
+
+    #[test]
     fn a_sign_in_or_token_endpoint_is_known_by_its_words() {
         for url in [
             "https://app.example.com/api/login",
@@ -444,10 +642,49 @@ mod tests {
             "https://auth.example.com/x",
             "https://app.example.com/api/sign-in",
             "https://app.example.com/api/session",
+            "https://app.example.com/api/refresh",
+            "https://app.example.com/api/register",
+            "https://app.example.com/api/me",
+            "https://app.example.com/whoami",
+            "https://app.example.com/verify",
+            "https://app.example.com/2fa",
+            "https://app.example.com/auth/callback",
+            "https://app.example.com/magic-link",
+            "https://app.example.com/api/refresh_token",
         ] {
             assert!(signs_in(url), "{url}");
         }
-        assert!(!signs_in("https://app.example.com/api/items?token=1"));
+        for url in [
+            "https://app.example.com/api/items?token=1",
+            "https://app.example.com/api/authors",
+            "https://app.example.com/tokenizer",
+            "https://app.example.com/api/memes",
+        ] {
+            assert!(!signs_in(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_body_s_values_named_as_secrets_are_masked() {
+        let masked = keys_masked(
+            r#"{"data":{"signIn":{"session":"7f3a9","user":{"name":"Ada"}}},"sessionId":"s-1","sid":4,"csrf":"c-2","key":"k-3","items":[{"name":"lamp"}]}"#,
+        );
+        for secret in ["7f3a9", "s-1", "c-2", "k-3", "\"sid\":4"] {
+            assert!(!masked.contains(secret), "{secret}: {masked}");
+        }
+        assert!(masked.contains("Ada"), "{masked}");
+        assert!(masked.contains("lamp"), "{masked}");
+        assert_eq!(keys_masked("not json"), "not json");
+    }
+
+    #[test]
+    fn a_body_shaped_as_a_whole_detail_is_known() {
+        assert!(detail_shaped(
+            "#1 [GET] https://a.example.com/x\n\n  General\n    status:    [200] OK\n\n  \
+             Request headers\n    cookie: sid=1"
+        ));
+        assert!(detail_shaped("set-cookie: sid=2"));
+        assert!(!detail_shaped("{\"items\":[]}"));
     }
 
     #[test]
@@ -457,7 +694,7 @@ mod tests {
             2. [POST] https://a.example.com/y => [FAILED] net::ERR_ABORTED\n\
             3. [GET] https://a.example.com/z\n\nNote: 2 static requests not shown\n\
             ### Page\n- Page URL: https://a.example.com/"}]});
-        let listed = playwright_list(&result);
+        let listed = playwright_list(&result).unwrap();
         assert_eq!(listed.len(), 3, "{listed:?}");
         assert_eq!(listed[0].status.as_deref(), Some("200"));
         assert!(listed[0].answered);
@@ -467,11 +704,57 @@ mod tests {
     }
 
     #[test]
+    fn a_list_in_another_form_is_not_read_as_none() {
+        let other = json!({"content": [{"type": "text",
+            "text": "### Result\n- GET https://a.example.com/x (200)"}]});
+        assert_eq!(playwright_list(&other), None);
+        let empty = json!({"content": [{"type": "text", "text": "### Result\n"}]});
+        assert_eq!(playwright_list(&empty), Some(Vec::new()));
+        let ab = json!({"structuredContent": {"response": {"data": {"entries": []}}}});
+        assert_eq!(agent_browser_list(&ab), None);
+    }
+
+    #[test]
+    fn the_result_ends_at_any_section() {
+        let result = json!({"content": [{"type": "text",
+            "text": "### Result\n{\"a\":1}\n### A later section\ncookie: sid=1"}]});
+        assert_eq!(result_text(&result), "{\"a\":1}");
+    }
+
+    #[test]
     fn a_body_is_read_only_when_it_is_text() {
         assert!(textual("application/json"));
         assert!(textual("application/problem+json"));
         assert!(textual("text/html"));
         assert!(!textual("image/png"));
         assert!(!textual("application/octet-stream"));
+    }
+
+    fn listing(tools: Value) -> Listing {
+        Listing::of(
+            json!({"name": "Playwright", "version": "1"}),
+            None,
+            tools.as_array().unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_playwright_without_part_does_not_serve_the_read() {
+        let without = listing(json!([
+            {"name": "browser_network_requests", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "browser_network_request", "inputSchema": {"type": "object",
+                "properties": {"index": {"type": "integer"}}}}
+        ]));
+        assert!(unserved(&without, Kind::Playwright).is_some_and(|why| why.contains("not served")));
+        let with = listing(json!([
+            {"name": "browser_network_requests", "inputSchema": {"type": "object",
+                "properties": {"includeStatic": {"type": "boolean"}}}},
+            {"name": "browser_network_request", "inputSchema": {"type": "object",
+                "properties": {"index": {"type": "integer"}, "part": {"enum":
+                    ["request-headers", "request-body", "response-headers", "response-body"]}}}}
+        ]));
+        assert_eq!(unserved(&with, Kind::Playwright), None);
+        assert_eq!(static_argument(&with), Some("includeStatic"));
+        assert_eq!(static_argument(&without), None);
     }
 }

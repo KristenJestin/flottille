@@ -10673,29 +10673,116 @@ fn the_idle_time_set_on_the_connection_is_the_one_used() {
 /// A token in a response's body, shaped as a forge's.
 const BODY_TOKEN: &str = "ghp_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2";
 
-/// `script` whose page made three requests, as Playwright 0.0.86 lists them and details each part:
-/// an API's JSON that sets a cookie, a sign-in, and a picture.
-fn with_traffic(mut script: Value) -> Value {
-    script["answers"]["browser_network_requests"] = json!({"text": "### Result\n\
-        1. [GET] https://app.example.com/api/items?page=2&api_key=k-1234-invented => [200] OK\n\
-        2. [POST] https://app.example.com/api/login => [200] OK\n\
-        3. [GET] https://app.example.com/logo.png => [404] Not Found\n\
-        ### Page\n- Page URL: https://app.example.com/"});
-    script["answers"]["browser_network_request"] = json!({"cases": [
-        {"when": {"index": 1, "part": "response-headers"}, "text": "### Result\n\
-            content-type: application/json; charset=utf-8\n\
-            set-cookie: sid=COOKIE-OF-THE-VISIT; HttpOnly"},
-        {"when": {"index": 1, "part": "response-body"}, "text": format!("### Result\n\
-            {{\"items\":[{{\"id\":7,\"name\":\"Invented lamp\"}}],\"owner\":\"{BODY_TOKEN}\"}}")},
-        {"when": {"index": 2, "part": "response-headers"}, "text": "### Result\n\
-            content-type: application/json\nset-cookie: session=SESSION-OF-THE-LOGIN"},
-        {"when": {"index": 2, "part": "response-body"},
-            "text": "### Result\n{\"access\":\"LOGIN-BODY-NEVER-SHOWN\"}"},
-        {"when": {"index": 3, "part": "response-headers"},
-            "text": "### Result\ncontent-type: image/png"},
-        {"text": "### Result\nNOT-ASKED-FOR"}
-    ]});
+/// A request of the page: its method, URL, status, content type and response body.
+type Sent = (&'static str, String, u16, &'static str, String);
+
+/// The requests of `with_traffic`'s page: an API's JSON that sets a cookie, a sign-in, a picture,
+/// a GraphQL sign-in, who is signed in, a form's csrf token, a list of authors, and an invitation.
+fn traffic() -> Vec<Sent> {
+    vec![
+        (
+            "GET",
+            "https://app.example.com/api/items?page=2&api_key=k-1234-invented".into(),
+            200,
+            "application/json; charset=utf-8",
+            format!(r#"{{"items":[{{"id":7,"name":"Invented lamp"}}],"owner":"{BODY_TOKEN}"}}"#),
+        ),
+        (
+            "POST",
+            "https://app.example.com/api/login".into(),
+            200,
+            "application/json",
+            r#"{"access":"LOGIN-BODY-NEVER-SHOWN"}"#.into(),
+        ),
+        (
+            "GET",
+            "https://app.example.com/logo.png".into(),
+            404,
+            "image/png",
+            "NOT-ASKED-FOR".into(),
+        ),
+        (
+            "POST",
+            "https://app.example.com/graphql".into(),
+            200,
+            "application/json",
+            r#"{"data":{"signIn":{"session":"GRAPHQL-SESSION-7f3a","user":{"name":"Ada"}}}}"#
+                .into(),
+        ),
+        (
+            "GET",
+            "https://app.example.com/api/profile".into(),
+            200,
+            "application/json",
+            r#"{"name":"Ada","sessionId":"PROFILE-SESSION-ID","sid":"PROFILE-SID"}"#.into(),
+        ),
+        (
+            "GET",
+            "https://app.example.com/api/form".into(),
+            200,
+            "application/json",
+            r#"{"fields":["title"],"csrf":"CSRF-OF-THE-FORM"}"#.into(),
+        ),
+        (
+            "GET",
+            "https://app.example.com/api/authors".into(),
+            200,
+            "application/json",
+            r#"{"authors":["Invented author"]}"#.into(),
+        ),
+        (
+            "GET",
+            "https://app.example.com/invite/INVITE-TOKEN-q8Zr".into(),
+            200,
+            "text/html",
+            "<p>Join the team</p>".into(),
+        ),
+    ]
+}
+
+/// `script` serving Playwright's network tools as 0.0.86's schemas say them, whose page made
+/// `requests`, which it lists and details one part at a time.
+fn with_requests(mut script: Value, requests: &[Sent]) -> Value {
+    for tool in script["tools"].as_array_mut().unwrap() {
+        match tool["name"].as_str().unwrap() {
+            "browser_network_requests" => {
+                tool["inputSchema"]["properties"] = json!({"static": {"type": "boolean"},
+                    "filter": {"type": "string"}, "all": {"type": "boolean"},
+                    "filename": {"type": "string"}})
+            }
+            "browser_network_request" => {
+                tool["inputSchema"]["properties"] = json!({"index": {"type": "integer"},
+                    "part": {"type": "string", "enum": ["request-headers", "request-body",
+                        "response-headers", "response-body"]},
+                    "filename": {"type": "string"}})
+            }
+            _ => {}
+        }
+    }
+    let lines: Vec<String> = requests
+        .iter()
+        .enumerate()
+        .map(|(at, (method, url, status, _, _))| {
+            format!("{}. [{method}] {url} => [{status}] OK", at + 1)
+        })
+        .collect();
+    script["answers"]["browser_network_requests"] = json!({"text": format!(
+        "### Result\n{}\n### Page\n- Page URL: https://app.example.com/", lines.join("\n"))});
+    let mut cases = Vec::new();
+    for (at, (_, _, _, kind, body)) in requests.iter().enumerate() {
+        cases.push(json!({"when": {"index": at + 1, "part": "response-headers"},
+            "text": format!("### Result\ncontent-type: {kind}\nset-cookie: sid=COOKIE-OF-THE-VISIT; HttpOnly")}));
+        cases.push(json!({"when": {"index": at + 1, "part": "response-body"},
+            "text": format!("### Result\n{body}\n### Page\n- Page URL: https://app.example.com/")}));
+    }
+    // A request's whole detail, which a call without a part answers.
+    cases.push(json!({"text": "### Result\n#1 [GET] https://app.example.com/\n\n  Request headers\n    cookie: sid=DETAIL-COOKIE"}));
+    script["answers"]["browser_network_request"] = json!({"cases": cases});
     script
+}
+
+fn with_traffic(script: Value) -> Value {
+    with_requests(script, &traffic())
 }
 
 /// The user reviews the connection `browser` and turns its network read on.
@@ -10890,4 +10977,245 @@ fn a_sign_in_endpoint_shows_no_body() {
         "{said}"
     );
     assert!(!said.contains("LOGIN-BODY-NEVER-SHOWN"), "{said}");
+}
+
+/// The number of the request an answer says is held.
+fn held_number(answer: &Answer) -> u64 {
+    assert!(held(answer), "not held: {}", answer.text);
+    let at = answer.text.find("request #").unwrap() + "request #".len();
+    answer.text[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn a_playwright_without_part_keeps_the_network_read_off() {
+    // Its browser_network_request takes no part, so it would answer a request's whole detail,
+    // its headers and request body among them.
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["answers"]["browser_network_request"] =
+        json!({"text": "### Result\n  Request headers\n    cookie: sid=DETAIL-COOKIE"});
+    browser(&user, &script, json!({}));
+    let review = user
+        .call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    let row = review["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["name"] == "responses")
+        .cloned()
+        .unwrap();
+    assert!(
+        row["locked"].as_str().unwrap().contains("not served"),
+        "{row}"
+    );
+    assert_eq!(row["unserved"], true, "{row}");
+    let refused_on = user
+        .call(
+            "connection.accept",
+            json!({"name": "browser", "actions": {"responses": "judged"}}),
+        )
+        .unwrap_err();
+    assert!(refused_on.1.contains("not served"), "{}", refused_on.1);
+    user.call("connection.accept", json!({"name": "browser"}))
+        .unwrap();
+    assert_eq!(setting(&user, "responses"), "off");
+    let (_, mcp) = signed_up(&user);
+    let said = refused(responses(&mcp));
+    assert!(!said.contains("DETAIL-COOKIE"), "{said}");
+    assert!(
+        logged(&user, "browser", "call")
+            .iter()
+            .all(|call| call["tool"] != "browser_network_request"),
+        "the server is never asked"
+    );
+}
+
+#[test]
+fn a_body_that_is_the_whole_detail_is_never_given() {
+    let user = user();
+    let mut script = with_traffic(playwright(PLAYWRIGHT_VERSION));
+    script["answers"]["browser_network_request"]["cases"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            json!({"when": {"index": 1, "part": "response-body"}, "text": "### Result\n\
+                #1 [GET] https://app.example.com/api/items\n\n  Request headers\n    \
+                authorization: Bearer DETAIL-AUTH\n\n  Response headers\n    set-cookie: sid=1"}),
+        );
+    browser(&user, &script, json!({}));
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(!said.contains("DETAIL-AUTH"), "{said}");
+    assert!(said.contains("answered more than the body"), "{said}");
+}
+
+#[test]
+fn a_graphql_sign_in_s_session_is_masked() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(
+        said.contains("POST https://app.example.com/graphql"),
+        "{said}"
+    );
+    assert!(!said.contains("GRAPHQL-SESSION-7f3a"), "{said}");
+    assert!(said.contains("Ada"), "{said}");
+}
+
+#[test]
+fn a_session_id_in_a_body_is_masked() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(!said.contains("PROFILE-SESSION-ID"), "{said}");
+    assert!(!said.contains("PROFILE-SID"), "{said}");
+}
+
+#[test]
+fn a_csrf_token_in_a_body_is_masked() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(!said.contains("CSRF-OF-THE-FORM"), "{said}");
+    assert!(said.contains("title"), "{said}");
+}
+
+#[test]
+fn a_path_word_inside_a_longer_word_hides_no_body() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(said.contains("Invented author"), "{said}");
+}
+
+#[test]
+fn an_invite_token_in_a_path_is_masked() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = done(responses(&mcp));
+    assert!(!said.contains("INVITE-TOKEN-q8Zr"), "{said}");
+    assert!(said.contains("/invite/[masked]"), "{said}");
+}
+
+#[test]
+fn an_unreadable_list_says_it_could_not_be_read() {
+    let user = user();
+    let mut script = with_traffic(playwright(PLAYWRIGHT_VERSION));
+    script["answers"]["browser_network_requests"] =
+        json!({"text": "### Result\n- GET https://app.example.com/x (200)"});
+    browser(&user, &script, json!({}));
+    responses_on(&user);
+    let (_, mcp) = signed_up(&user);
+    let said = responses(&mcp).text;
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(!said.contains("None since"), "{said}");
+}
+
+#[test]
+fn the_list_takes_the_static_argument_its_schema_names() {
+    for (name, other) in [("static", "includeStatic"), ("includeStatic", "static")] {
+        let user = user();
+        let mut script = with_traffic(playwright(PLAYWRIGHT_VERSION));
+        for tool in script["tools"].as_array_mut().unwrap() {
+            if tool["name"] == "browser_network_requests" {
+                tool["inputSchema"]["properties"] = json!({name: {"type": "boolean"}});
+            }
+        }
+        browser(&user, &script, json!({}));
+        responses_on(&user);
+        let (_, mcp) = signed_up(&user);
+        done(responses(&mcp));
+        let listed = logged(&user, "browser", "call")
+            .into_iter()
+            .find(|call| call["tool"] == "browser_network_requests")
+            .unwrap();
+        assert_eq!(listed["arguments"][name], false, "{listed}");
+        assert!(listed["arguments"].get(other).is_none(), "{listed}");
+    }
+}
+
+#[test]
+fn with_neither_pin_nor_review_turning_responses_on_is_refused_at_once() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["exit"] = json!(3);
+    browser(&user, &script, json!({}));
+    let (_, mcp) = signed_up(&user);
+    let said = refused(mcp.call(
+        "connections",
+        json!({"action": "set", "name": "browser", "settings": {"responses": "judged"}}),
+    ));
+    assert!(said.contains("never reviewed"), "{said}");
+    assert!(
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_agent_proposing_responses_stays_off_until_the_user_accepts() {
+    let user = user();
+    browser(
+        &user,
+        &with_traffic(playwright(PLAYWRIGHT_VERSION)),
+        json!({}),
+    );
+    user.call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    user.call("connection.accept", json!({"name": "browser"}))
+        .unwrap();
+    let (_, mcp) = signed_up(&user);
+    let number = held_number(&mcp.call(
+        "connections",
+        json!({"action": "set", "name": "browser", "settings": {"responses": "judged"}}),
+    ));
+    assert_eq!(setting(&user, "responses"), "off");
+    assert!(refused(responses(&mcp)).contains("has not turned it on"));
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    eventually("the user's accept turns it on", || {
+        setting(&user, "responses") == "judged"
+    });
+    let said = done(responses(&mcp));
+    assert!(said.contains("Invented lamp"), "{said}");
 }

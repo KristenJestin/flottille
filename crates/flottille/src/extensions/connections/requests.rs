@@ -708,6 +708,18 @@ fn proposal(daemon: &Daemon, args: &Value) -> Result<Proposal, String> {
                         adapter.server
                     ));
                 }
+                // With no listing yet, nothing says the server serves Flottille's read: the user
+                // would accept what does nothing.
+                if pin.is_none()
+                    && row.seen.is_none()
+                    && action == super::responses::RESPONSES
+                    && setting.as_str() != Some("off")
+                {
+                    return Err(format!(
+                        "settings.{action}: {name} was never reviewed, so nothing says yet that \
+                         its server is a browser that serves {action}: once the user reviewed it"
+                    ));
+                }
                 let own = super::switched(adapter).find(|(_, own)| own.name == action);
                 if let Some((adapter, own)) = own
                     && setting.as_str() != Some("off")

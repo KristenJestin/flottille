@@ -2235,6 +2235,7 @@ pub async fn call(
             Some(adapter) => Ok(responses_read(
                 running,
                 adapter.kind,
+                super::responses::static_argument(&pin),
                 &arguments,
                 &grant.place,
                 output.as_deref(),
@@ -2496,12 +2497,13 @@ async fn called_past_a_chooser(
 async fn responses_read(
     running: &Running,
     kind: Kind,
+    statics: Option<&str>,
     arguments: &Map<String, Value>,
     place: &crate::place::Place,
     output: Option<&std::path::Path>,
 ) -> rmcp::model::CallToolResult {
     use rmcp::model::{CallToolResult, ContentBlock};
-    let read = super::responses::read(kind, arguments, place, |action, arguments| {
+    let read = super::responses::read(kind, arguments, place, statics, |action, arguments| {
         own_call_within(running, action, arguments, LOOK_LIMIT)
     })
     .await;

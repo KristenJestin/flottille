@@ -6938,6 +6938,19 @@ fn ab_answer(text: &str, data: Value) -> Value {
 /// `script` whose page made two requests, as agent-browser lists them and details each: an API's
 /// JSON sent with the page's token and cookie, which sets a cookie, and a token endpoint.
 fn with_traffic(mut script: Value) -> Value {
+    for tool in script["tools"].as_array_mut().unwrap() {
+        match tool["name"].as_str().unwrap() {
+            "agent_browser_network_requests" => {
+                tool["inputSchema"]["properties"] = json!({"filter": {"type": "string"},
+                    "clear": {"type": "boolean"}, "session": {"type": "string"}})
+            }
+            "agent_browser_network_request" => {
+                tool["inputSchema"]["properties"] = json!({"requestId": {"type": "string"},
+                    "session": {"type": "string"}})
+            }
+            _ => {}
+        }
+    }
     let items = "https://app.example.com/api/items?page=2&access_token=QUERY-TOKEN-1";
     script["answers"]["agent_browser_network_requests"] = ab_answer(
         "[1] GET https://app.example.com/api/items (Fetch) 200",
@@ -7033,4 +7046,37 @@ fn agent_browser_s_network_read_gives_bodies_and_statuses_and_no_header() {
         said.contains("POST https://app.example.com/oauth/token"),
         "{said}"
     );
+}
+
+#[test]
+fn agent_browser_without_its_network_tools_does_not_serve_the_read() {
+    // Its default `core` tools: no network_requests, so the switch is off and says why.
+    let user = user();
+    let mut script = agent_browser("0.43.0");
+    script["tools"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|tool| !TRAFFIC.contains(&tool["name"].as_str().unwrap()));
+    browser(&user, &script, json!({}));
+    let review = user
+        .call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    let row = review["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["name"] == "responses")
+        .cloned()
+        .unwrap();
+    let why = row["locked"].as_str().unwrap();
+    assert!(why.contains("not served"), "{row}");
+    assert!(why.contains("--tools core,network"), "{row}");
+    assert_eq!(row["unserved"], true, "{row}");
+    let refused_on = user
+        .call(
+            "connection.accept",
+            json!({"name": "browser", "actions": {"responses": "judged"}}),
+        )
+        .unwrap_err();
+    assert!(refused_on.1.contains("not served"), "{}", refused_on.1);
 }

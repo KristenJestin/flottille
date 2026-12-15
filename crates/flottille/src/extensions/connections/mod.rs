@@ -1666,22 +1666,12 @@ fn offered(row: &Row, pin: &Listing, adapter: &adapters::Adapter, own: &adapters
     !own.switched || (setting_of(row, own.name) != "off" && unserved(pin, adapter, own).is_none())
 }
 
-/// Why the adapter's own action `own` cannot be on with the server of `listing`: a server's
-/// action it reads through is not served.
+/// Why the adapter's own action `own` cannot be on with the server of `listing`: what it reads
+/// through is not served as it relies on.
 fn unserved(listing: &Listing, adapter: &adapters::Adapter, own: &adapters::Own) -> Option<String> {
-    if own.name != responses::RESPONSES {
-        return None;
-    }
-    let missing = responses::reads_through(adapter.kind)
-        .into_iter()
-        .find(|action| listing.action(action).is_none())?;
-    Some(format!(
-        "Flottille reads the page's requests through {missing}, which the server does not serve{}",
-        match adapter.kind {
-            adapters::Kind::AgentBrowser => ": its command takes --tools core,network",
-            adapters::Kind::Playwright => "",
-        }
-    ))
+    (own.name == responses::RESPONSES)
+        .then(|| responses::unserved(listing, adapter.kind))
+        .flatten()
 }
 
 // ── The tool ─────────────────────────────────────────────────────────────────────────────────
@@ -3305,7 +3295,8 @@ fn diff(
         actions.push(json!({"name": own.name,
             "change": if row.pin.is_some() { "unchanged" } else { "added" },
             "pinned": row.pin.as_ref().map(|_| whole(&action)), "now": whole(&action),
-            "setting": proposed.get(own.name), "locked": unserved(now, adapter, own)}));
+            "setting": proposed.get(own.name), "locked": unserved(now, adapter, own),
+            "unserved": unserved(now, adapter, own).is_some()}));
     }
     let limits: Vec<Value> = declaration
         .only

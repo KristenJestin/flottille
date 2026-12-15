@@ -1658,22 +1658,35 @@ the browser itself.
   Flottille's own read of the page's network, **off by default**: the user turns it on per
   connection, a switch in its review as a server's action is, and it is not listed until then.
   For each request the page made (the latest 20, `filter` keeping the URLs that hold a text), it
-  gives the method, the URL (a query or fragment value whose name says a secret, `token`, `key`,
-  `auth`, `session`…, masked), the status, the content type and the response's body when it is
-  text (the bodies sharing the result's limit), masked as every result is. **No header** of the
-  request or the response, so no `Cookie`, `Set-Cookie` nor `Authorization`; **no request body**
-  (a form's password); and no body of a sign-in or token endpoint (an address whose host or path
-  says `login`, `signin`, `auth`, `token`, `session`, `password`…). The daemon reads them through
-  the server's own `network_request(s)`, which stay locked: Playwright's `browser_network_requests`
-  and `browser_network_request` (the content type from `part: "response-headers"`, of which it
-  keeps that alone, the body from `part: "response-body"`), agent-browser's
-  `agent_browser_network_requests` and `agent_browser_network_request` (their JSON, of which it
-  keeps those fields alone), which agent-browser serves only with `--tools core,network` (or
-  `all`) on its command: without it the switch is disabled, saying so. It runs as any action, in
-  every mode, on the machine of the connection.
+  gives the method, the URL, the status, the content type and the response's body when it is text
+  (the bodies sharing the result's limit). **No header** of the request or the response, so no
+  `Cookie`, `Set-Cookie` nor `Authorization`; **no request body** (a form's password); no body of
+  a sign-in or token endpoint (a host's label or a path's segment, compared whole, that says
+  `login`, `signin`, `signup`, `register`, `auth`, `oauth`, `token`, `refresh`, `session`,
+  `password`, `verify`, `2fa`, `mfa`, `otp`, `callback`, `magic-link`, `me`, `whoami`, `userinfo`,
+  `invite`, `reset`…, or that ends in `token`, `login`, `session`, `auth`; `/api/authors` and
+  `/tokenizer` are not). What it gives is masked: a query or fragment value whose name says a
+  secret (`token`, `key`, `auth`, `session`, `sid`, `sig`, `code`, `csrf`…), the segment after
+  `/invite/`, `/reset/`, `/verify/`, `/confirm/`…, every value of a JSON body whose key says one
+  (a GraphQL `signIn`'s `session`, a `sessionId`, a `csrf`), then the whole answer as every result
+  is. The daemon reads it through the server's own `network_request(s)`, which stay locked, and
+  only from a server whose **pinned schema** says it answers them apart: Playwright's
+  `browser_network_request` must take `index` and a `part` with `response-headers` and
+  `response-body` (a version that does not answers a request's whole detail, headers and request
+  body among them), and the list's `static` (or an older `includeStatic`) is given as its schema
+  names it; agent-browser's `agent_browser_network_request` must take `requestId`, which
+  agent-browser serves only with `--tools core,network` (or `all`) on its command. Otherwise the
+  switch is disabled in the review, `Off, not served: …` saying why, and Accept refuses it. A body
+  that still reads as a request's detail (a section of headers, a `Cookie:` or `Authorization:`
+  line) is left out, saying so; a list in a form Flottille does not read says the requests could
+  not be read, never that there are none. It runs as any action, in every mode, on the machine of
+  the connection.
 - **Refused before it is asked.** A `connections` write (`set`) that turns on an action an
   adapter keeps off is refused at once, with the reason, and never held for the user, who would
-  accept what does nothing; the agent is pointed to `responses` for the network's.
+  accept what does nothing; the agent is pointed to `responses` for the network's. So is turning
+  `responses` on for a connection never reviewed, whose server nothing says yet is a browser. An
+  agent's `set` that turns `responses` on is held, as any, and it stays off until the user
+  accepts.
 - **The tools the agent sees** keep today's locks, by Playwright's names and by what a name
   says: `browser_evaluate` and `browser_run_code_unsafe` (a script in the page or in the server: masking replaces a secret's
   literal value alone, and its base64 came back, measured), `browser_network_requests` and
