@@ -1283,7 +1283,7 @@ const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them
     project's branch format is refused), prepare resumes a failed setup, link_ticket links a \
     ticket (null unlinks), rename_branch {branch, repository?} renames the workspace's branch in \
     each of its repositories (or the one named), only while no remote nor pull request has it \
-    and the workspace did not resume it; remove, always held for the user, its request saying \
+    and the workspace did not resume it; remove, judged in your mode, held for the user when work would be lost, its request saying \
     what would be lost and each of its teardown steps, checked or not: steps, their labels, \
     chooses those that run (those checked by default when left out, none when empty; an unknown \
     label is refused before the request is held), and the user's answer may choose again. A \
@@ -3131,7 +3131,11 @@ async fn played_whole(
                         }
                     },
                     gate::Verdict::Deny(why) => Outcome::Refused(why),
-                    gate::Verdict::Ask(ask) => {
+                    gate::Verdict::Ask(mut ask) => {
+                        if removes_a_workspace(tool, &args) && crate::actions::removal_loses(&says)
+                        {
+                            losing(&mut ask);
+                        }
                         if logging {
                             let class = match ask.class {
                                 gate::Class::Base => "base",
@@ -3171,18 +3175,16 @@ async fn played_whole(
                         match judged {
                             // In Full, what the gate holds passes, base included: what it
                             // refuses was refused above.
-                            // Its own workspace is removed only with the user's word, and so is
-                            // a session written to for the first time; so are a service stopped
+                            // A workspace's removal that would lose work is removed only with the
+                            // user's word, and so is a session written to for the first time;
+                            // so are a service stopped
                             // and a pull request approved or blocked, by `forge` or by a line,
                             // and the worklog's token sent to another site or entry, a
                             // worklog deleted, a connection written, a pull request's code
-                            // run by its review, and About you changed. So is, asked from another machine, a removal
-                            // that would lose what did not go back there.
+                            // run by its review, and About you changed.
                             _ if mode == GateMode::Full
-                                && !removes_own_workspace(grant, tool, &args)
-                                && !(crate::across::is_stand_in(&grant.agent)
-                                    && removes_a_workspace(tool, &args)
-                                    && crate::actions::removal_loses(&says))
+                                && !(removes_a_workspace(tool, &args)
+                                    && ask.class == gate::Class::Base)
                                 && !gate::asks_leave(&ask)
                                 && !crate::exceptions::asks(&ask)
                                 && !gate::asks_end(&ask)
@@ -3203,8 +3205,6 @@ async fn played_whole(
                                     refused
                                 } else if no_longer_led(daemon, grant, tool, &args) {
                                     Outcome::Refused(NO_LONGER_LED.into())
-                                } else if removes_a_workspace(tool, &args) {
-                                    crate::actions::remove_losing(daemon, grant, args).await
                                 } else {
                                     let approved = Some(ask.class);
                                     // What Full passed is what the gate read when it asked.
@@ -3430,9 +3430,19 @@ fn allowed_by(verdict: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Whether a call removes a workspace, whose losses Full discards as the user's answer would.
+/// Whether a call removes a workspace.
 fn removes_a_workspace(tool: &str, args: &Value) -> bool {
     tool == "workspace" && args["action"] == "remove"
+}
+
+/// A removal that would lose work: only the user discards it, in every mode, never a judge.
+fn losing(ask: &mut gate::Ask) {
+    ask.reasons.insert(
+        0,
+        "it would lose work that is on no remote: only the user discards it".into(),
+    );
+    ask.base += 1;
+    ask.class = gate::Class::Base;
 }
 
 /// `judged`, off the runtime's thread: the gate reads the file system (a folder walked for a
@@ -4167,12 +4177,6 @@ fn remote_refs(git: &std::ffi::OsStr, folder: &std::path::Path, wait: Duration) 
         }
     }
     read.join().ok()?.ok()
-}
-
-/// `workspace` `remove` of the workspace the agent works in: the only one an agent in a
-/// workspace may name.
-fn removes_own_workspace(grant: &Grant, tool: &str, args: &Value) -> bool {
-    removes_a_workspace(tool, args) && grant.place.workspace.is_some()
 }
 
 /// Performs a call the user allowed, of its class, recorded as the agent's: the request's answer.

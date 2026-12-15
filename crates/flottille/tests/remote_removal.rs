@@ -93,7 +93,38 @@ fn ended_there(server: &Machine, session: &str) {
 #[test]
 fn the_pilot_removes_the_workspace_of_its_led_session_on_another_machine() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
-    let (session, launch, mcp) = led_on_server(&pc, &server, "Finish the export.");
+    pc.wait_for_offer("server", 12);
+    // In Ask, as on one machine: the launch is the user's to allow, and the session there
+    // follows its tree's mode.
+    let (_root, mcp) = pc.root("ask");
+    let asked = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    // Held for the user of the machine it runs on.
+    let number = held(&asked);
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    prompted(&server, "Finish the export.");
+    let session = server
+        .agents()
+        .into_iter()
+        .find(|agent| agent["title"] == "Finish the export")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(server.agent(&session)["gate_mode"], "ask");
+    let launch = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .launches("in", None, LaunchFilter::Agent(&session))
+        .unwrap()
+        .pop()
+        .unwrap()
+        .launch;
     let agent = server.agent(&session);
     let there = folder_of(&agent);
     let workspace = agent["workspace"].as_str().unwrap().to_owned();
@@ -106,8 +137,8 @@ fn the_pilot_removes_the_workspace_of_its_led_session_on_another_machine() {
         json!({"action": "remove", "name": workspace, "machine": "server"}),
     );
 
-    // Held for the user of the machine it is on, as a removal is on one machine; its commits went
-    // back first, so nothing would be lost.
+    // Held for the user of the machine it is on, as a removal in Ask is on one machine; its
+    // commits went back first, so nothing would be lost.
     let number = held(&answer);
     let asked = request(&server, number);
     assert!(
@@ -122,12 +153,35 @@ fn the_pilot_removes_the_workspace_of_its_led_session_on_another_machine() {
         .call("approval.approve", json!({"number": number}))
         .unwrap();
     eventually("the workspace removed there", || !there.exists());
-    let approved = prompt_with(&pc, "was approved by the user");
-    assert!(
-        approved.contains(&format!("Request #{number}")),
-        "{approved}"
-    );
+    // The launch's own approval came first: the removal's is the one of its request.
+    let approved = prompt_with(&pc, &format!("Request #{number} "));
+    assert!(approved.contains("was approved by the user"), "{approved}");
     assert!(approved.contains("is removed"), "{approved}");
+}
+
+#[test]
+fn in_auto_a_removal_from_another_machine_goes_to_the_judge_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (session, _, mcp) = led_on_server(&pc, &server, "Finish the export.");
+    let agent = server.agent(&session);
+    assert_eq!(agent["gate_mode"], "auto", "{agent:#}");
+    let there = folder_of(&agent);
+    let workspace = agent["workspace"].as_str().unwrap().to_owned();
+    commit_all(&server, &there, "export.txt", "the export");
+    ended_there(&server, &session);
+    let judged = server.user.judge_received().len();
+
+    let answer = mcp.call(
+        "workspace",
+        json!({"action": "remove", "name": workspace, "machine": "server"}),
+    );
+
+    // Judged there, as the removal of its own agent is in Auto, and done: no card there.
+    let text = done(&answer);
+    assert!(!text.contains("request #"), "{text}");
+    eventually("the workspace removed there", || !there.exists());
+    assert!(server.user.judge_received().len() > judged);
+    assert!(server.requests().is_empty(), "{:#?}", server.requests());
 }
 
 #[test]
@@ -311,25 +365,8 @@ fn a_removal_takes_the_workspace_of_its_own_launch_when_two_projects_hold_its_na
                 .unwrap();
             panic!("{error}\ncalled {launch} of {session} as {caller}\n{launches:#?}")
         });
-        let text = answer["text"].as_str().unwrap_or_default();
-        let at = text
-            .find("request #")
-            .unwrap_or_else(|| panic!("not held: {answer:#}"))
-            + "request #".len();
-        let number: u64 = text[at..]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .unwrap();
-        // The caller's uncommitted work laid there is lost with it: the user says to discard it.
-        server
-            .user
-            .call(
-                "approval.approve",
-                json!({"number": number, "discard": true}),
-            )
-            .unwrap();
+        // In Auto, judged there and done: what was laid there is the caller's, nothing lost.
+        assert_eq!(answer["outcome"], "ok", "{answer:#}");
         eventually("the workspace of the launch named removed", || {
             !gone.exists()
         });
@@ -574,9 +611,12 @@ fn a_removal_there_is_judged_as_a_removal_of_that_machine_s_own_agent() {
         first.contains("has no workspace named elsewhere"),
         "{first}"
     );
-    // Held for the user there, as the removal of a workspace another session works in is.
-    let second = answers[1].clone().unwrap();
-    assert_eq!(second["outcome"], "held", "{second:#}");
+    // Refused there, as the removal of a workspace another session works in is.
+    let second = crate::remote_launch::refusal(&answers[1]);
+    assert!(
+        second.contains("outside this agent's tree, works in it"),
+        "{second}"
+    );
     assert!(folder_of(&agent).exists());
     assert!(folder_of(&handed_agent).exists());
 }

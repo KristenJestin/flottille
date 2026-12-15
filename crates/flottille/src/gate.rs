@@ -424,13 +424,12 @@ pub fn decide(call: &Call) -> Verdict {
                 Some(name) => format!("the workspace {name}"),
                 None => "a workspace".to_owned(),
             };
-            // What a removal loses is the user's to weigh, never a judge's, in every mode.
+            // A write as any other: what it would lose is weighed once known (`mcp::losing`).
             Found {
-                base: vec![format!(
-                    "it removes {which} and deletes its branches that hold nothing of their own: \
-                     only the user decides a workspace's removal"
+                base: Vec::new(),
+                judge: vec![format!(
+                    "it removes {which} and deletes its branches that hold nothing of their own"
                 )],
-                judge: Vec::new(),
             }
             .verdict(Kind::Action)
         }
@@ -6488,14 +6487,14 @@ mod tests {
     }
 
     #[test]
-    fn workspace_remove_is_base_an_action_and_names_the_workspace_it_removes() {
+    fn workspace_remove_is_to_judge_an_action_and_names_the_workspace_it_removes() {
         let fixture = Fixture::main();
         let verdict = fixture.judge(
             "workspace",
             json!({"action": "remove", "name": "login"}),
             Some(&fixture.never),
         );
-        assert!(base_class(&verdict), "{verdict:?}");
+        assert!(to_judge(&verdict), "{verdict:?}");
         let Verdict::Ask(ask) = verdict else {
             unreachable!()
         };
