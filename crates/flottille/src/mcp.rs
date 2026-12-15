@@ -5286,7 +5286,7 @@ mod tests {
         // left (2026-12-14). The setup steps chosen at a creation (#1844) gave `workspace` and
         // `agent_launch` their `steps`, the words in their guides: 58,445, 1,555 left (2026-12-14).
         // The memory's tool (#1900), which every agent has while the memory is on, listed short,
-        // its sentences in its guide, took 1,427: MEASURED, LEFT left (2026-12-15).
+        // its sentences in its guide, took 1,427: 59,872, 128 left (2026-12-15).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),

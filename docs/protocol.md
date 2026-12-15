@@ -3950,15 +3950,19 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
 
 **Notes and the memory writer** (`docs/memory.md`, "Who writes", "The memory writer"). A session's
 agent calls `memory {action: "note"}`: the note is kept before the call is answered
-(`memory.noted`), 20 per agent and 20 per session at most. When its turn ends, its notes are one batch, which one run
-of the memory writer files: an ACP session of the writer's model, bare, in an empty folder of the
-state folder (`memory writer`), served Flottille's MCP server with its own `memory` tool alone
-(`types`, `recall`, `show`, `write`, `define_type`, `drop`), 5 minutes at most (a run past it is counted, with no counts, and fails). Until the clean check (#1901), it writes entries and defines types of the project only. `update` and `replaces` change only an entry it filed, never one the user wrote or corrected. A `user_said` is three words at least, part of a message the user wrote in the noting agent's session (or its root's), whenever it was sent. Each note is filed
-in an entry or dropped (`memory.filed`); an entry it writes is `by` `"writer"`, its `noted_by` the
-notes it was filed and updated from. A run that fails leaves its notes: tried again at the
-project's next batch, and after three failures once the writer's settings change or its provider
-is ready, or at `memory.file_now` (`memory.writer_waiting`). Its turns are counted under the
-purpose `memory` (`docs/usage.md`).
+(`memory.noted`), 20 per agent and 20 per session at most. When its turn ends, its notes are one
+batch, which one run of the memory writer files: an ACP session of the writer's model, bare, in an
+empty folder of the state folder (`memory writer`), served Flottille's MCP server with its own
+`memory` tool alone (`types`, `recall`, `show`, `write`, `define_type`, `drop`), 5 minutes at most
+(a run past it is counted, with no counts, and fails). Until the clean check (#1901), it writes
+entries and defines types of the project only. `update` and `replaces` change only an entry it
+filed, never one the user wrote or corrected. A `user_said` is three words at least (four characters
+in a script written without spaces), part of a message the user wrote in the noting agent's session
+(or its root's), whenever it was sent. Each note is filed in an entry or dropped (`memory.filed`);
+an entry it writes is `by` `"writer"`, its `noted_by` the notes it was filed and updated from. A run
+that fails leaves its notes: tried again at the project's next batch, and after three failures once
+the writer's settings change or its provider is ready, or at `memory.file_now`
+(`memory.writer_waiting`). Its turns are counted under the purpose `memory` (`docs/usage.md`).
 
 ### `test.advance`
 

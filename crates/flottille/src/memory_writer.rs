@@ -650,17 +650,41 @@ const QUOTE_WORDS: usize = 3;
 /// The user's messages of a session a quote is looked for in, at most, newest first.
 const SESSION_MESSAGES: usize = 1_000;
 
+/// The fewest characters of a quote in a script written without spaces between words.
+const QUOTE_CHARS_UNSPACED: usize = 4;
+
+/// Whether `c` is of a script written without spaces between words: Chinese, Japanese, Thai, Lao,
+/// Khmer, Myanmar.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{0e00}'..='\u{0eff}'
+        | '\u{1780}'..='\u{17ff}'
+        | '\u{1000}'..='\u{109f}')
+}
+
+/// Whether a quote is long enough to be the user's words: three words, or, in a script written
+/// without spaces, four of its characters.
+fn long_enough(said: &str) -> bool {
+    said.split_whitespace().count() >= QUOTE_WORDS
+        || said.chars().filter(|c| unspaced(*c)).count() >= QUOTE_CHARS_UNSPACED
+}
+
 /// The user's own words, `said`, checked against every message the user wrote in the session of
 /// each note's agent (its root's too, for a child), whitespace folded (`docs/memory.md`, "The
 /// user's own words", D5): the message it is part of, or why not.
 fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String> {
     let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let said = fold(said.trim_matches(|c| c == '"' || c == '“' || c == '”'));
-    if said.split(' ').filter(|word| !word.is_empty()).count() < QUOTE_WORDS {
+    if !long_enough(&said) {
         return Err(format!(
             "refused: user_said is too short to be the user's words: quote at least \
-             {QUOTE_WORDS} words of a message of theirs, or file the note as the agent's own \
-             reading (without user_said)"
+             {QUOTE_WORDS} words of a message of theirs ({QUOTE_CHARS_UNSPACED} characters in a \
+             script written without spaces), or file the note as the agent's own reading \
+             (without user_said)"
         ));
     }
     let mut agents: Vec<String> = Vec::new();
@@ -1121,11 +1145,11 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     // `{"why": true}`: each field by its name, whether it is required.
     let mut fields = Vec::new();
     for (field, required) in given {
+        let field = crate::forge::masked(&field);
         if !is_word(&field) {
             return Outcome::Invalid(format!(
                 "define_type: a field is named in lower-case, one word or words joined by _, \
-                 not {}",
-                crate::forge::masked(&field)
+                 not {field}"
             ));
         }
         let Some(required) = required.as_bool() else {
@@ -1189,6 +1213,18 @@ mod tests {
             sources: Vec::new(),
             links: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_quote_is_long_enough_in_words_or_in_a_script_without_spaces() {
+        assert!(long_enough("never squash my commits"));
+        assert!(!long_enough("yes, go on".split_once(',').unwrap().0));
+        assert!(!long_enough("go on"));
+        // Chinese, Japanese and Thai are written without spaces between words.
+        assert!(long_enough("推送之前一定要先变基"));
+        assert!(long_enough("プッシュの前にリベース"));
+        assert!(long_enough("รีเบสก่อนพุชเสมอ"));
+        assert!(!long_enough("好的"));
     }
 
     #[test]
