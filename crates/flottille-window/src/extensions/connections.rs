@@ -500,6 +500,9 @@ pub struct ActionDiff {
     pub setting: Option<String>,
     /// Why no setting turns it on, while the adapter that applies keeps it off.
     pub locked: Option<String>,
+    /// Whether it is off because the server does not serve what it needs (Flottille's read of the
+    /// page's network), not because the adapter locks it.
+    pub unserved: bool,
 }
 
 impl Diff {
@@ -551,6 +554,7 @@ impl Diff {
                         .map(|_| action_text(&action["now"])),
                     setting: text(&action["setting"]),
                     locked: text(&action["locked"]),
+                    unserved: action["unserved"] == true,
                 })
                 .collect(),
             refused: words(&value["refused"]),
@@ -3286,7 +3290,10 @@ impl ConnectionsSection {
                 }),
             );
             if let (true, Some(why)) = (drawn, locked) {
-                let said = format!("Off while Flottille's adapter applies: {why}.");
+                let said = match action.unserved {
+                    true => format!("Off, {why}."),
+                    false => format!("Off while Flottille's adapter applies: {why}."),
+                };
                 body = body.child(
                     div()
                         .id(part("locked"))

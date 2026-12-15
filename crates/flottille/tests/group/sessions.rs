@@ -27,6 +27,8 @@ mod items;
 mod launched_tree;
 #[path = "../led_sessions.rs"]
 mod led_sessions;
+#[path = "../memory_corrections.rs"]
+mod memory_corrections;
 #[path = "../memory_notes.rs"]
 mod memory_notes;
 #[path = "../memory_records.rs"]

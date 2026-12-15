@@ -682,8 +682,56 @@ fn proposal(daemon: &Daemon, args: &Value) -> Result<Proposal, String> {
                         SETTINGS.join(", ")
                     ));
                 }
+                // The server of the pin, or of the review the user has yet to accept.
+                let adapter = pin
+                    .or(row.seen.as_ref())
+                    .and_then(super::adapters::applying);
+                // Refused here, before anything is held: the user would accept what then does
+                // nothing.
+                if let Some(adapter) = adapter
+                    && setting.as_str() != Some("off")
+                    && let Some(why) = adapter.locked_reason(action)
+                {
+                    let instead = match super::responses::reads_through(adapter.kind)
+                        .contains(&action.as_str())
+                    {
+                        true => format!(
+                            "; its action {} reads the page's requests without their headers, \
+                             once the user turns it on",
+                            super::responses::RESPONSES
+                        ),
+                        false => String::new(),
+                    };
+                    return Err(format!(
+                        "settings.{action}: it stays off while Flottille's adapter for {} \
+                         applies, whatever is set: {why}{instead}",
+                        adapter.server
+                    ));
+                }
+                // With no listing yet, nothing says the server serves Flottille's read: the user
+                // would accept what does nothing.
+                if pin.is_none()
+                    && row.seen.is_none()
+                    && action == super::responses::RESPONSES
+                    && setting.as_str() != Some("off")
+                {
+                    return Err(format!(
+                        "settings.{action}: {name} was never reviewed, so nothing says yet that \
+                         its server is a browser that serves {action}: once the user reviewed it"
+                    ));
+                }
+                let own = super::switched(adapter).find(|(_, own)| own.name == action);
+                if let Some((adapter, own)) = own
+                    && setting.as_str() != Some("off")
+                    && let Some(why) = pin
+                        .or(row.seen.as_ref())
+                        .and_then(|listing| super::unserved(listing, adapter, own))
+                {
+                    return Err(format!("settings.{action}: {why}"));
+                }
                 if let Some(pin) = pin
                     && pin.action(action).is_none()
+                    && own.is_none()
                 {
                     let names: Vec<&str> = pin.actions.iter().map(|a| a.name.as_str()).collect();
                     return Err(format!(

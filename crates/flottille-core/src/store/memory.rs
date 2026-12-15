@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{Store, append_event, event_row, now_ms};
 use crate::memory::{
     CANDIDATES, Entry, Filter, Link, Note, PAGE, PAGE_MAX, Recorded, Source, Written, close_enough,
-    global_id, shared_words, title_words, words_query,
+    shared_words, title_words, words_query,
 };
 use crate::protocol::Event;
 use crate::{Error, Result};
@@ -25,11 +25,11 @@ fn same_json(one: &str, other: &str) -> bool {
     serde_json::from_str::<Value>(one).ok() == serde_json::from_str::<Value>(other).ok()
 }
 
-fn json_of(text: String) -> Value {
+pub(super) fn json_of(text: String) -> Value {
     serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 
-fn entry_row(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
+pub(super) fn entry_row(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
     Ok(Entry {
         n: row.get(0)?,
         id: row.get(1)?,
@@ -56,7 +56,7 @@ fn entry_row(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
 }
 
 /// The entry `n`'s sources and links, read beside it.
-fn completed(connection: &Connection, mut entry: Entry) -> Result<Entry> {
+pub(super) fn completed(connection: &Connection, mut entry: Entry) -> Result<Entry> {
     let mut sources = connection
         .prepare_cached("SELECT kind, value FROM memory_sources WHERE entry = ?1 ORDER BY rowid")?;
     entry.sources = sources
@@ -546,7 +546,7 @@ fn sources_json(sources: &[Source]) -> Value {
     )
 }
 
-fn entry_of(connection: &Connection, n: i64) -> Result<Entry> {
+pub(super) fn entry_of(connection: &Connection, n: i64) -> Result<Entry> {
     let entry = connection.query_row(
         &format!("SELECT {ENTRY} FROM memory_entries e WHERE e.n = ?1"),
         [n],
@@ -555,7 +555,7 @@ fn entry_of(connection: &Connection, n: i64) -> Result<Entry> {
     completed(connection, entry)
 }
 
-fn number_of(connection: &Connection, id: &str) -> Result<Option<i64>> {
+pub(super) fn number_of(connection: &Connection, id: &str) -> Result<Option<i64>> {
     Ok(connection
         .query_row("SELECT n FROM memory_entries WHERE id = ?1", [id], |row| {
             row.get(0)
@@ -563,7 +563,7 @@ fn number_of(connection: &Connection, id: &str) -> Result<Option<i64>> {
         .optional()?)
 }
 
-fn link(connection: &Connection, from: i64, to: i64, kind: &str) -> Result<()> {
+pub(super) fn link(connection: &Connection, from: i64, to: i64, kind: &str) -> Result<()> {
     connection.execute(
         "INSERT OR IGNORE INTO memory_links (from_entry, to_entry, kind) VALUES (?1, ?2, ?3)",
         params![from, to, kind],
@@ -751,21 +751,13 @@ impl Store {
                 transaction
                     .execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
             }
-            None => loop {
-                let id = global_id()?;
-                let taken: bool = transaction.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM memory_entries WHERE id = ?1)",
-                    [&id],
-                    |row| row.get(0),
+            None => {
+                let id = super::memory_corrections::fresh_global_id(&transaction)?;
+                transaction.execute(
+                    "UPDATE memory_entries SET id = ?2 WHERE n = ?1",
+                    params![n, id],
                 )?;
-                if !taken {
-                    transaction.execute(
-                        "UPDATE memory_entries SET id = ?2 WHERE n = ?1",
-                        params![n, id],
-                    )?;
-                    break;
-                }
-            },
+            }
         }
         add_sources(&transaction, n, &written.sources)?;
         for related in &written.related {
@@ -1003,7 +995,11 @@ impl Store {
              VALUES (?1, ?2, 'agents', ?3, ?4, 'writer')",
             params![name, when, scopes, fields.to_string()],
         )?;
-        let event = append_event(&transaction, "memory.type_changed", json!({"name": name}))?;
+        let event = append_event(
+            &transaction,
+            "memory.type_changed",
+            json!({"name": name, "change": "defined"}),
+        )?;
         transaction.commit()?;
         Ok(event)
     }
@@ -1071,7 +1067,7 @@ impl Store {
     }
 }
 
-fn add_sources(connection: &Connection, n: i64, sources: &[Source]) -> Result<()> {
+pub(super) fn add_sources(connection: &Connection, n: i64, sources: &[Source]) -> Result<()> {
     for source in sources {
         connection.execute(
             "INSERT OR IGNORE INTO memory_sources (entry, kind, value) VALUES (?1, ?2, ?3)",

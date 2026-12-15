@@ -2691,6 +2691,57 @@ fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn the_network_read_row_starts_off_and_says_why_it_is_not_served(cx: &mut TestAppContext) {
+    // A Playwright that serves no browser_network_request: Flottille's read of the page's network
+    // cannot be turned on, and its row says so in its own words.
+    let user = user();
+    turn_on(&user);
+    playwright(&user, &["browser_navigate", "browser_hover"], false);
+    let (shell, cx) = window(&user, cx);
+    open_the_review(&shell, cx, "browser", "connection-review-adapter");
+    click(cx, "connection-review-unchanged");
+    let row = row_of(cx, "responses");
+    assert_eq!(pill(cx, "responses").as_deref(), Some("Off"));
+    assert!(
+        !present(cx, &format!("{row}-pick")),
+        "no box to tick it with"
+    );
+    assert!(!present(cx, &format!("{row}-locked")));
+    // It unfolds over a panel's time, and says why.
+    press(cx, &format!("{row}-row"));
+    a_third_later(cx);
+    let unfolding = height(cx, &format!("{row}-row-body"));
+    settle(cx);
+    let whole = height(cx, &format!("{row}-row-body"));
+    assert!(
+        0. < unfolding && unfolding < whole,
+        "it unfolds: {unfolding} of {whole}"
+    );
+    let why = label(cx, &format!("{row}-locked")).unwrap();
+    assert!(why.starts_with("Off, not served"), "{why}");
+    assert!(!why.contains("Off while"), "{why}");
+    assert!(
+        !present(cx, &format!("{row}-choose-judged")),
+        "no choice turns it on"
+    );
+    click(cx, &format!("{row}-setting"));
+    assert!(
+        !present(cx, &format!("{row}-setting-judged")),
+        "its list does not open"
+    );
+    // And folds away the same way.
+    press(cx, &format!("{row}-row"));
+    a_third_later(cx);
+    let folding = height(cx, &format!("{row}-row-body"));
+    assert!(
+        0. < folding && folding < whole,
+        "it folds: {folding} of {whole}"
+    );
+    settle(cx);
+    assert_eq!(height(cx, &format!("{row}-row-body")), 0.);
+}
+
+#[gpui_kit::test]
 fn a_locked_action_is_not_set_by_the_bulk_bar(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
