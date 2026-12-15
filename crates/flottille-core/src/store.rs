@@ -1460,9 +1460,10 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX memory_notes_by_batch ON memory_notes (project, batch, id);
     CREATE INDEX memory_notes_by_agent ON memory_notes (agent, batch);
-    -- How many notes each agent took, filed or not: its cap.
+    -- How many notes each agent, and each session, took, filed or not: their caps. `key` is
+    -- `agent:<id>` or `session:<root's id>`.
     CREATE TABLE memory_noted (
-        agent TEXT PRIMARY KEY,
+        key   TEXT PRIMARY KEY,
         count INTEGER NOT NULL
     ) STRICT;
     -- The memory writer's failures in a project, its last error, and, after three, the settings
@@ -6118,12 +6119,12 @@ impl Store {
     }
 
     /// The turns of a session, each once whatever the models it used: its agent and its start and
-    /// end, in milliseconds. A judgement of its calls or a compaction of its agents is counted in
-    /// it but is none of its agents' turns.
+    /// end, in milliseconds. A judgement of its calls, a compaction of its agents or the memory
+    /// writer filing their notes is counted in it but is none of its agents' turns.
     pub fn turns_of_session(&self, session: &str) -> Result<Vec<(String, u64, u64)>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT agent, started_at, ended_at FROM turn_usage WHERE session = ?1 \
-             AND coalesce(purpose, '') NOT IN ('judge', 'compaction') \
+             AND coalesce(purpose, '') NOT IN ('judge', 'compaction', 'memory') \
              GROUP BY agent, started_at, ended_at ORDER BY started_at",
         )?;
         let rows = statement.query_map(params![session], |row| {
@@ -12062,6 +12063,7 @@ mod tests {
                 row("s1", "session", 10),
                 row("judge", "judge", 11),
                 row("compactor", "compaction", 20),
+                row("memory writer", "memory", 30),
             ])
             .unwrap();
 

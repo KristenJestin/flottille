@@ -531,26 +531,35 @@ pub struct WriterState {
 }
 
 impl Store {
-    /// Keeps a note, in one transaction with its event (`memory.noted`), unless its agent took
-    /// `cap` already: `None` then, and nothing kept.
+    /// Keeps a note, in one transaction with its event (`memory.noted`), unless its agent or its
+    /// session (`noted_by.session`) took `cap` already: `None` then, and nothing kept.
     pub fn add_memory_note(&mut self, note: &Note, cap: u64) -> Result<Option<(Note, Event)>> {
         let transaction = self.connection.transaction()?;
-        let taken: u64 = transaction
-            .query_row(
-                "SELECT count FROM memory_noted WHERE agent = ?1",
-                [&note.agent],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        if taken >= cap {
-            return Ok(None);
+        let session = note.noted_by["session"].as_str().unwrap_or(&note.agent);
+        let keys = [
+            format!("agent:{}", note.agent),
+            format!("session:{session}"),
+        ];
+        for key in &keys {
+            let taken: u64 = transaction
+                .query_row(
+                    "SELECT count FROM memory_noted WHERE key = ?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            if taken >= cap {
+                return Ok(None);
+            }
         }
-        transaction.execute(
-            "INSERT INTO memory_noted (agent, count) VALUES (?1, 1) \
-             ON CONFLICT (agent) DO UPDATE SET count = count + 1",
-            [&note.agent],
-        )?;
+        for key in &keys {
+            transaction.execute(
+                "INSERT INTO memory_noted (key, count) VALUES (?1, 1) \
+                 ON CONFLICT (key) DO UPDATE SET count = count + 1",
+                [key],
+            )?;
+        }
         let id: i64 = transaction.query_row(
             "INSERT INTO memory_notes (project, agent, noted_by, at, text, why, sources, outside) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
@@ -1112,6 +1121,43 @@ mod tests {
             .unwrap();
         assert!(search(&store, "uploads").is_empty());
         assert_eq!(search(&store, "downloads"), ["Retry the downloads"]);
+    }
+
+    fn note_of(agent: &str, session: &str) -> Note {
+        Note {
+            id: 0,
+            project: "web".into(),
+            agent: agent.into(),
+            noted_by: json!({"agent": agent, "session": session}),
+            at: 1_000,
+            text: "x".into(),
+            why: String::new(),
+            sources: Vec::new(),
+            outside: false,
+            batch: None,
+        }
+    }
+
+    #[test]
+    fn a_session_takes_twenty_notes_whatever_its_agents() {
+        let (_dir, mut store) = store();
+        let mut take = |agent: &str, session: &str| {
+            store
+                .add_memory_note(&note_of(agent, session), 20)
+                .unwrap()
+                .is_some()
+        };
+        for _ in 0..12 {
+            assert!(take("root", "root"));
+        }
+        for _ in 0..8 {
+            assert!(take("child", "root"));
+        }
+        // The session's twentieth note was its child's eighth.
+        assert!(!take("child", "root"));
+        assert!(!take("root", "root"));
+        // Another session has its own.
+        assert!(take("other", "other"));
     }
 
     #[test]
