@@ -161,7 +161,7 @@ fn a_global_write_naming_a_project_is_refused_with_why() {
     for said in [
         "`app/src/upload.rs`",
         "`#212`",
-        "project app",
+        "(a path of a project)",
         "a global entry is read in every project",
         "scope project",
         "general words",
@@ -268,7 +268,12 @@ fn a_global_write_naming_another_project_or_a_vault_entry_is_refused() {
     batches_filed(&user, 1);
 
     let refused = answer_with(&user, "refused");
-    for said in ["`Orbit`", "project orbit", "`deploy-key`", "a vault entry"] {
+    for said in [
+        "`Orbit`",
+        "(a project's name)",
+        "`deploy-key`",
+        "a vault entry",
+    ] {
         assert!(refused.contains(said), "{said}: {refused}");
     }
     assert!(global(&user).is_empty());
@@ -311,7 +316,7 @@ fn a_projects_private_words_refuse_a_global_write() {
     assert_eq!(refusals.len(), 2, "{answers:?}");
     assert!(refusals[0].contains("`globex`"), "{}", refusals[0]);
     assert!(refusals[1].contains("`acme corp`"), "{}", refusals[1]);
-    assert!(refusals[0].contains("project app"), "{}", refusals[0]);
+    assert!(refusals[0].contains("(a private word)"), "{}", refusals[0]);
     assert!(global(&user).is_empty());
 }
 
@@ -423,4 +428,217 @@ fn a_global_type_is_defined_under_the_clean_check() {
     let global = global(&user);
     assert_eq!(global.len(), 1, "{global:?}");
     assert_eq!(global[0]["type"], "habit");
+}
+
+/// A batch whose writer tries each of `writes_of` (each a `(title, body, fields)`) as a global
+/// lesson, a decision when it has a `why`, then drops the note: the answers of the writes, in
+/// order.
+fn global_writes(user: &User, project: &str, writes_of: &[(&str, &str, Value)]) -> Vec<String> {
+    let mut steps: Vec<Value> = writes_of
+        .iter()
+        .map(|(title, body, fields)| {
+            // A `why` is a decision's field.
+            let kind = match fields.get("why") {
+                Some(_) => "decision",
+                None => "lesson",
+            };
+            writes(json!({"action": "write", "type": kind, "scope": "global",
+                "title": title, "body": body, "fields": fields, "distinct_from": [],
+                "notes": ["N-1"]}))
+        })
+        .collect();
+    steps.push(writes(
+        json!({"action": "drop", "notes": ["N-1"], "why": "tried"}),
+    ));
+    user.fake_script(json!({"turns": [
+        {"when": BATCH, "do": steps},
+        {"when": "NOTE", "do": [note("Something learned"), {"say": "ok"}]}
+    ]}));
+    root(user, project, "NOTE");
+    batches_filed(user, 1);
+    let answers = answers(user);
+    let start = answers
+        .iter()
+        .position(|answer| answer.contains("noted (N-1)"))
+        .expect("the note");
+    answers[start + 1..start + 1 + writes_of.len()].to_vec()
+}
+
+#[test]
+fn a_name_after_a_character_whose_case_changes_its_length_is_found_and_nothing_panics() {
+    let user = user(json!({}));
+    project(&user, "app");
+    user.call(
+        "memory.set",
+        json!({"project": "app", "private": ["Globex"]}),
+    )
+    .unwrap();
+    let answers = global_writes(
+        &user,
+        "app",
+        &[
+            ("\u{23a} GLOBEX reports \u{212a}\u{23a}", "", json!({})),
+            (
+                "Straße, \u{130}stanbul and \u{1e9e} glyphs",
+                "\u{212a}elvin",
+                json!({}),
+            ),
+        ],
+    );
+    assert!(
+        answers[0].contains("`GLOBEX` (a private word)"),
+        "{}",
+        answers[0]
+    );
+    assert!(answers[1].contains("filed G-"), "{}", answers[1]);
+}
+
+#[test]
+fn joins_plurals_zero_width_and_full_width_letters_are_caught() {
+    let user = user(json!({}));
+    project(&user, "app");
+    user.call(
+        "memory.set",
+        json!({"project": "app", "private": ["Orbit Web", "Globex"]}),
+    )
+    .unwrap();
+    let answers = global_writes(
+        &user,
+        "app",
+        &[
+            ("Notes on orbit_web", "", json!({})),
+            ("Notes on OrbitWeb", "", json!({})),
+            ("Two Globexes a week", "", json!({})),
+            ("Reports weekly", "Glo\u{200b}bex reads them", json!({})),
+            (
+                "Reports weekly",
+                "",
+                json!({"why": "\u{ff27}\u{ff4c}\u{ff4f}\u{ff42}\u{ff45}\u{ff58} asked"}),
+            ),
+        ],
+    );
+    for (n, answer) in answers.iter().enumerate() {
+        assert!(answer.contains("(a private word)"), "{n}: {answer}");
+    }
+}
+
+#[test]
+fn commits_private_hosts_and_windows_home_paths_are_caught() {
+    let user = user(json!({}));
+    project(&user, "app");
+    let answers = global_writes(
+        &user,
+        "app",
+        &[
+            ("Fixed in 3F9A2C1D", "", json!({})),
+            ("The cache runs on 192.168.1.20:8080", "", json!({})),
+            ("Backups go to nas.local", "", json!({})),
+            ("Builds run on devbox:8443", "", json!({})),
+            ("Notes are in C:\\Users\\someone\\notes.txt", "", json!({})),
+            ("A 16:9 screen at 10:30, version 1.2.3", "", json!({})),
+        ],
+    );
+    for (n, answer) in answers[..5].iter().enumerate() {
+        assert!(answer.contains("refused: names"), "{n}: {answer}");
+    }
+    assert!(answers[5].contains("filed G-"), "{}", answers[5]);
+}
+
+#[test]
+fn the_main_branch_in_a_global_entry_passes() {
+    let user = user(json!({}));
+    project(&user, "dev");
+    let answers = global_writes(
+        &user,
+        "dev",
+        &[(
+            "Rebase on the main branch, and never on dev or develop",
+            "",
+            json!({}),
+        )],
+    );
+    assert!(answers[0].contains("filed G-"), "{}", answers[0]);
+}
+
+#[test]
+fn a_refusal_names_the_kind_found_never_another_project() {
+    let user = user(json!({}));
+    project(&user, "app");
+    project(&user, "orbit");
+    let answers = global_writes(
+        &user,
+        "app",
+        &[("Orbit's retry lives in src/upload.rs", "", json!({}))],
+    );
+    let refused = &answers[0];
+    assert!(refused.contains("`Orbit` (a project's name)"), "{refused}");
+    assert!(
+        refused.contains("`src/upload.rs` (a path of a project)"),
+        "{refused}"
+    );
+    assert!(!refused.contains("project orbit"), "{refused}");
+    assert!(!refused.contains("project app"), "{refused}");
+}
+
+#[test]
+fn a_global_entry_links_no_project_entry_and_the_reverse() {
+    let user = user(json!({"turns": [
+        {"when": "N-1 ·", "do": [
+            writes(json!({"action": "write", "type": "lesson", "scope": "global",
+                "title": CLEAN, "notes": ["N-1"]})),
+            writes(json!({"action": "write", "type": "lesson", "scope": "project",
+                "title": "The upload retry waits 20 s", "notes": ["N-1"]}))]},
+        {"when": "NOTE-ONE", "do": [note("Rebase, never merge"), {"say": "ok"}]},
+        {"when": "NOTE-TWO", "do": [note("Squash"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    let agent = root(&user, "app", "NOTE-ONE");
+    batches_filed(&user, 1);
+    let global_id = global(&user)[0]["id"].as_str().unwrap().to_owned();
+    let project_id = of_app(&user)[0]["id"].as_str().unwrap().to_owned();
+
+    let mut steps = Vec::new();
+    for link in ["related", "distinct_from"] {
+        steps.push(writes(
+            json!({"action": "write", "type": "lesson", "scope": "global",
+            "title": "Squash at the merge", link: [project_id], "notes": ["N-2"]}),
+        ));
+        steps.push(writes(
+            json!({"action": "write", "type": "lesson", "scope": "project",
+            "title": "The upload retry backs off", link: [global_id], "notes": ["N-2"]}),
+        ));
+    }
+    steps.push(writes(
+        json!({"action": "write", "type": "decision", "scope": "global",
+        "title": "Squash at the merge", "fields": {"why": "one commit a change"},
+        "replaces": project_id, "notes": ["N-2"]}),
+    ));
+    steps.push(writes(
+        json!({"action": "write", "type": "decision", "scope": "project",
+        "title": "Retry with a backoff", "fields": {"why": "rate limits"},
+        "replaces": global_id, "notes": ["N-2"]}),
+    ));
+    steps.push(writes(
+        json!({"action": "drop", "notes": ["N-2"], "why": "tried"}),
+    ));
+    user.fake_script(json!({"turns": [
+        {"when": "N-2 ·", "do": steps},
+        {"when": "NOTE-TWO", "do": [note("Squash"), {"say": "ok"}]}
+    ]}));
+    send(&user, &agent, "NOTE-TWO");
+    batches_filed(&user, 2);
+
+    let answers = answers(&user);
+    let to_project = format!("there is no global entry {project_id}");
+    let to_global = format!("there is no entry {global_id} in this project");
+    assert_eq!(
+        answers.iter().filter(|a| a.contains(&to_project)).count(),
+        3,
+        "{answers:?}"
+    );
+    assert_eq!(
+        answers.iter().filter(|a| a.contains(&to_global)).count(),
+        3,
+        "{answers:?}"
+    );
 }
