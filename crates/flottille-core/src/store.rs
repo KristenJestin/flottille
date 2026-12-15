@@ -59,7 +59,9 @@ fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
 mod memory;
 mod memory_corrections;
 mod routines;
-pub use memory::{Global, HubCopy, TYPE_PREFIX, WriterState, global_plain, written_plain};
+pub use memory::{
+    Global, HubCopy, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain, written_plain,
+};
 pub use routines::{Listed, NewRun};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1508,29 +1510,36 @@ const MIGRATIONS: &[&str] = &[
         sealed_for TEXT NOT NULL DEFAULT '[]',
         at_hub     INTEGER NOT NULL DEFAULT 1
     ) STRICT;
-    -- The global entries removed here (or moved into a project) and when, until the removal is
-    -- given the hub: a removal is of its own time, never of the time it is given.
+    -- The global entries the hub held that were removed here (or moved into a project), and
+    -- when: a removal is of its own time, never of the time it is given. Kept a year after that
+    -- time, as the hub keeps a tombstone, `given` once the hub took it: a hub of another epoch is
+    -- given it again, so that a machine that was off brings nothing removed back.
     CREATE TABLE memory_hub_removed (
-        id TEXT PRIMARY KEY,
-        at INTEGER NOT NULL
+        id    TEXT PRIMARY KEY,
+        at    INTEGER NOT NULL,
+        given INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     CREATE TRIGGER memory_hub_entry_removed AFTER DELETE ON memory_entries
-        WHEN OLD.project IS NULL AND OLD.id GLOB 'G-*' BEGIN
+        WHEN OLD.project IS NULL AND OLD.id GLOB 'G-*'
+            AND EXISTS (SELECT 1 FROM memory_hub WHERE id = OLD.id) BEGIN
         INSERT OR REPLACE INTO memory_hub_removed (id, at)
             VALUES (OLD.id, CAST(unixepoch('subsec') * 1000 AS INTEGER));
     END;
     CREATE TRIGGER memory_hub_entry_moved AFTER UPDATE OF id, project ON memory_entries
         WHEN OLD.project IS NULL AND OLD.id GLOB 'G-*'
-            AND (NEW.project IS NOT NULL OR NEW.id IS NOT OLD.id) BEGIN
+            AND (NEW.project IS NOT NULL OR NEW.id IS NOT OLD.id)
+            AND EXISTS (SELECT 1 FROM memory_hub WHERE id = OLD.id) BEGIN
         INSERT OR REPLACE INTO memory_hub_removed (id, at)
             VALUES (OLD.id, CAST(unixepoch('subsec') * 1000 AS INTEGER));
     END;
-    -- The copies of another machine taken before their type is here (as their author signed
-    -- them, JSON, and the machines they were sealed for): kept once it comes.
+    -- The copies of another machine taken before their type is here, or while the type of its
+    -- name is of the project scope here (as their author signed them, JSON, the machines they
+    -- were sealed for, and since when they wait): kept once it comes, a while at most.
     CREATE TABLE memory_hub_waiting (
         id         TEXT PRIMARY KEY,
         authored   TEXT NOT NULL,
-        sealed_for TEXT NOT NULL DEFAULT '[]'
+        sealed_for TEXT NOT NULL DEFAULT '[]',
+        since      INTEGER NOT NULL
     ) STRICT;
     -- The change of each id the hub refused, or this machine held back, and why: not given again
     -- until it changes.
@@ -1548,6 +1557,10 @@ const MIGRATIONS: &[&str] = &[
     -- When each type last changed, in ms: the time of its copy. A change that does not say it is
     -- of now.
     ALTER TABLE memory_types ADD COLUMN changed_at INTEGER;
+    -- The types of before: of now, once, so that their time stays the same from one look to the
+    -- next.
+    UPDATE memory_types SET changed_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        WHERE made_by != 'built-in';
     CREATE TRIGGER memory_types_made AFTER INSERT ON memory_types
         WHEN NEW.changed_at IS NULL BEGIN
         UPDATE memory_types SET changed_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)

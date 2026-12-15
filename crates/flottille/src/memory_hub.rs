@@ -30,10 +30,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flottille_core::store::{Global, HubCopy, TYPE_PREFIX};
+use flottille_core::store::{Global, HubCopy, TYPE_PREFIX, WAITS_FOR_ITS_TYPE};
 use flottille_link::{
     Ask, Asker, Authored, ControlError, ENTRY_LIMIT, Forgotten, MachineKey, Members, PublicKey,
-    Remembered, Role,
+    REMOVAL_KEPT_FOR, Remembered, Role,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -43,6 +43,12 @@ use crate::link::hex_of;
 
 /// How long the hub may take to answer an ask.
 const ASK_WAIT: Duration = Duration::from_secs(10);
+/// The first wait before a give that failed is tried again, and the longest.
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_LONGEST: Duration = Duration::from_secs(300);
+/// The most copies that wait for their type, and the longest one waits (a day), in ms.
+const MOST_WAITING: usize = 200;
+const WAITING_LONGEST: u64 = 24 * 60 * 60 * 1000;
 
 /// What the session tells the memory's side of it.
 pub(crate) enum Told {
@@ -81,6 +87,12 @@ pub(crate) async fn keep(
     // a page was taken, so that a change of another machine is weighed before this one's.
     let mut asked = false;
     let mut taken = false;
+    // Asked from the start once a machine may write again (paired again, or no longer a viewer):
+    // the hub's copies it wrote, dropped meanwhile, come back.
+    let mut from_start = false;
+    let mut writers = members.as_ref().map(writers_of).unwrap_or_default();
+    // A give that failed is tried again, later each time.
+    let mut retry: Option<(tokio::time::Instant, Duration)> = None;
     loop {
         if !asked && members.is_some() && crate::memory::is_on(&daemon.paths) {
             let mark = blocking(&daemon, |daemon| {
@@ -88,9 +100,15 @@ pub(crate) async fn keep(
             })
             .await
             .flatten();
-            let (epoch, since) = mark.unwrap_or_default();
+            let (epoch, mut since) = mark.unwrap_or_default();
+            if from_start {
+                since = 0;
+            }
             match tokio::time::timeout(ASK_WAIT, asker.ask(Ask::Memory { since, epoch })).await {
-                Ok(Ok(())) => asked = true,
+                Ok(Ok(())) => {
+                    asked = true;
+                    from_start = false;
+                }
                 Ok(Err(error)) => {
                     eprintln!("flottille daemon: the global memory was not asked for: {error}");
                     return;
@@ -104,6 +122,12 @@ pub(crate) async fn keep(
                 None => return,
                 Some(Told::Members(list)) => {
                     let list = *list;
+                    let now_writing = writers_of(&list);
+                    if again_a_writer(&writers, &now_writing) {
+                        from_start = true;
+                        asked = false;
+                    }
+                    writers = now_writing;
                     members = Some(list.clone());
                     let (daemon, key) = (daemon.clone(), key.clone());
                     blocking(&daemon, move |daemon| left(daemon, &key, &list)).await;
@@ -136,6 +160,9 @@ pub(crate) async fn keep(
             },
             // The memory turned on again, or the hub did not answer: asked then.
             _ = tokio::time::sleep(ASK_WAIT), if !asked => {}
+            // A give that failed, tried again.
+            _ = tokio::time::sleep_until(retry.map_or_else(tokio::time::Instant::now, |(at, _)| at)),
+                if retry.is_some() => give = taken,
         }
         // What came meanwhile is given in the same round.
         while let Ok(event) = events.try_recv() {
@@ -145,9 +172,30 @@ pub(crate) async fn keep(
             && crate::memory::is_on(&daemon.paths)
             && let Some(list) = &members
         {
-            given(&daemon, &key, &asker, list).await;
+            retry = match given(&daemon, &key, &asker, list).await {
+                true => None,
+                false => {
+                    let wait = retry.map_or(RETRY_FIRST, |(_, wait)| (wait * 2).min(RETRY_LONGEST));
+                    Some((tokio::time::Instant::now() + wait, wait))
+                }
+            };
         }
     }
+}
+
+/// The machines of the members that may write the user's memory.
+fn writers_of(members: &Members) -> Vec<String> {
+    members
+        .members()
+        .iter()
+        .filter(|member| member.role != Role::Viewer)
+        .filter_map(|member| member.machine.as_ref().map(hex_of))
+        .collect()
+}
+
+/// Whether a machine may write that could not before (paired again, or no longer a viewer).
+fn again_a_writer(before: &[String], now: &[String]) -> bool {
+    now.iter().any(|machine| !before.contains(machine))
 }
 
 /// Whether an event may change what this machine gives the hub.
@@ -263,6 +311,13 @@ fn version(global: &Global, held: Option<&HubCopy>, ids: &[&str]) -> (u64, bool)
     }
 }
 
+/// Whether another machine's change `theirs` wins over this machine's `ours`, of the time `at`:
+/// the later, then, of the same time, the larger signature of its author, so that every machine
+/// keeps the same.
+fn wins(theirs: &Authored, at: u64, ours: &Authored) -> bool {
+    theirs.at > at || (theirs.at == at && theirs.sig.0 > ours.sig.0)
+}
+
 /// Whether the machine `hex` may write the user's memory: a member's runner or controller.
 fn writes(members: &Members, hex: &str) -> bool {
     members.members().iter().any(|member| {
@@ -278,7 +333,8 @@ fn writes(members: &Members, hex: &str) -> bool {
 struct Here {
     globals: Vec<Global>,
     held: Vec<HubCopy>,
-    removals: Vec<(String, u64)>,
+    /// The removals made here: id, when, whether the hub took it.
+    removals: Vec<(String, u64, bool)>,
 }
 
 impl Here {
@@ -313,8 +369,8 @@ impl Here {
     fn removal(&self, id: &str) -> Option<u64> {
         self.removals
             .iter()
-            .find(|(removed, _)| removed == id)
-            .map(|(_, at)| *at)
+            .find(|(removed, _, _)| removed == id)
+            .map(|(_, at, _)| *at)
     }
 }
 
@@ -434,9 +490,7 @@ fn consider(daemon: &Daemon, key: &MachineKey, authored: &Authored, sealed_for: 
             .is_none_or(|removed| authored.at > removed),
         Some(global) => {
             let (at, same) = version(global, held, &ids);
-            let theirs_wins = |ours: &Authored| {
-                authored.at > at || (authored.at == at && authored.sig.0 > ours.sig.0)
-            };
+            let theirs_wins = |ours: &Authored| wins(authored, at, ours);
             match (same, held) {
                 (true, Some(held))
                     if authored.at == at && as_here(&copy.plain, &ids) == global.plain =>
@@ -486,9 +540,20 @@ fn consider(daemon: &Daemon, key: &MachineKey, authored: &Authored, sealed_for: 
     }
     match daemon.write_all(|store| Ok(((), store.take_global_memory(&copy)?))) {
         Ok(()) => {}
-        Err(flottille_core::Error::Refused(why)) if why.ends_with("not known here yet") => {
+        Err(flottille_core::Error::Refused(why)) if why.contains(WAITS_FOR_ITS_TYPE) => {
+            let waiting = daemon
+                .read(|store| store.memory_hub_waiting())
+                .unwrap_or_default();
+            if waiting.len() >= MOST_WAITING && waiting.iter().all(|(id, ..)| *id != copy.id) {
+                eprintln!(
+                    "flottille daemon: {} of the global memory is not kept: {MOST_WAITING} copies \
+                     wait for their type already ({why})",
+                    copy.id
+                );
+                return;
+            }
             if let Err(error) = daemon.read(|store| {
-                store.set_memory_hub_waiting(&copy.id, &copy.authored, &copy.sealed_for)
+                store.set_memory_hub_waiting(&copy.id, &copy.authored, &copy.sealed_for, now())
             }) {
                 eprintln!(
                     "flottille daemon: {} cannot wait for its type: {error}",
@@ -509,7 +574,15 @@ fn retry_waiting(daemon: &Daemon, key: &MachineKey, members: &Members) {
     let Ok(waiting) = daemon.read(|store| store.memory_hub_waiting()) else {
         return;
     };
-    for (id, authored, sealed_for) in waiting {
+    for (id, authored, sealed_for, since) in waiting {
+        if now().saturating_sub(since) > WAITING_LONGEST {
+            eprintln!(
+                "flottille daemon: {id} of the global memory is dropped: its type did not come \
+                 in a day, or is of the project scope here"
+            );
+            let _ = daemon.read(|store| store.drop_memory_hub_waiting(&id));
+            continue;
+        }
         let checked = serde_json::from_str::<Authored>(&authored)
             .map_err(|error| error.to_string())
             .and_then(|authored| authored.check(members).map(|()| authored));
@@ -672,28 +745,38 @@ fn to_give(daemon: &Daemon, key: &MachineKey, members: &Members) -> Vec<Give> {
         };
         gives.push(Give::Remember(Box::new((sealed, copy))));
     }
+    // A removal is kept as long as the hub keeps a tombstone.
+    let year_ago = now().saturating_sub(REMOVAL_KEPT_FOR * 1000);
+    if let Err(error) = daemon.read(|store| store.expire_memory_hub_removals(year_ago)) {
+        eprintln!("flottille daemon: {error}");
+    }
     // An entry's removal before its type's.
-    let mut removals = here.removals.clone();
-    removals.sort_by_key(|(id, _)| id.starts_with(TYPE_PREFIX));
-    for (id, at) in removals {
-        if here.held(&id).is_none() {
-            // Never given: nothing to remove at the hub.
-            let _ = daemon.read(|store| store.memory_hub_removal_given(&id));
+    let mut removals: Vec<_> = here
+        .removals
+        .iter()
+        .filter(|(_, at, given)| !given && *at >= year_ago)
+        .collect();
+    removals.sort_by_key(|(id, ..)| id.starts_with(TYPE_PREFIX));
+    for (id, at, _) in removals {
+        if refused.get(id) == Some(at) {
             continue;
         }
-        if refused.get(&id) == Some(&at) {
-            continue;
-        }
-        gives.push(Give::Forget(Box::new(Forgotten::sign(&id, at, key))));
+        gives.push(Give::Forget(Box::new(Forgotten::sign(id, *at, key))));
     }
     gives
 }
 
-/// Gives the hub what changed here, and keeps what it took.
-async fn given(daemon: &Arc<Daemon>, key: &Arc<MachineKey>, asker: &Asker, members: &Members) {
+/// Gives the hub what changed here, and keeps what it took. Whether each give was answered (a
+/// refusal is an answer): one that was not is tried again.
+async fn given(
+    daemon: &Arc<Daemon>,
+    key: &Arc<MachineKey>,
+    asker: &Asker,
+    members: &Members,
+) -> bool {
     let (key, list) = (key.clone(), members.clone());
     let Some(gives) = blocking(daemon, move |daemon| to_give(daemon, &key, &list)).await else {
-        return;
+        return false;
     };
     for give in gives {
         let (id, at, ask) = match &give {
@@ -716,12 +799,12 @@ async fn given(daemon: &Arc<Daemon>, key: &Arc<MachineKey>, asker: &Asker, membe
             Ok(Ok(())) => None,
             Ok(Err(ControlError::Refused { reason, .. })) => Some(reason),
             Ok(Err(error)) => {
-                eprintln!("flottille daemon: the hub did not keep {id}: {error}");
-                return;
+                eprintln!("flottille daemon: the hub did not keep {id}, tried again: {error}");
+                return false;
             }
             Err(_) => {
-                eprintln!("flottille daemon: the hub did not answer in time for {id}");
-                return;
+                eprintln!("flottille daemon: the hub did not answer in time for {id}, tried again");
+                return false;
             }
         };
         blocking(daemon, move |daemon| {
@@ -741,6 +824,7 @@ async fn given(daemon: &Arc<Daemon>, key: &Arc<MachineKey>, asker: &Asker, membe
         })
         .await;
     }
+    true
 }
 
 #[cfg(test)]
@@ -804,6 +888,32 @@ mod tests {
         let authored = Authored::sign("G-7Q2MXK4D", 7, text.to_string(), &machines[1]);
         let sealed = authored.seal(&to, &machines[0]).unwrap();
         assert_eq!(sealed_size(&authored, 3), sealed.size());
+    }
+
+    #[test]
+    fn of_two_changes_of_the_same_time_every_machine_keeps_the_same() {
+        let folder = tempfile::tempdir().unwrap();
+        let (pc, server) = (
+            MachineKey::load_or_make(&folder.path().join("pc")).unwrap(),
+            MachineKey::load_or_make(&folder.path().join("server")).unwrap(),
+        );
+        let on_pc = Authored::sign("G-7Q2MXK4D", 7, "{\"title\":\"a\"}".into(), &pc);
+        let on_server = Authored::sign("G-7Q2MXK4D", 7, "{\"title\":\"b\"}".into(), &server);
+
+        // Each machine weighs the other's against its own: exactly one wins, the same on both.
+        assert_ne!(wins(&on_server, 7, &on_pc), wins(&on_pc, 7, &on_server));
+        // A later change wins whatever its signature.
+        let later = Authored::sign("G-7Q2MXK4D", 8, "{}".into(), &pc);
+        assert!(wins(&later, 7, &on_server));
+        assert!(!wins(&on_server, 8, &later));
+    }
+
+    #[test]
+    fn a_machine_that_may_write_again_is_asked_from_the_start() {
+        let before = vec!["aa".to_owned(), "bb".to_owned()];
+        assert!(!again_a_writer(&before, &["aa".to_owned()]));
+        assert!(!again_a_writer(&before, &before));
+        assert!(again_a_writer(&["aa".to_owned()], &before));
     }
 
     #[test]

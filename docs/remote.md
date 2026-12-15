@@ -2469,8 +2469,11 @@ machine), while a session to a hub that keeps them is open and the memory is on 
   the pages in order: a page that does not start at that mark (pushed while the memory was off
   there, say) is not applied, and the hub is asked again from the mark. A copy that does not check,
   or whose author is not a member's runner or controller, is **refused**; one not sealed for this
-  machine waits for another to seal it again for it; one whose type has not come yet waits for its
-  type, and a link to an entry of a later page is made once it comes. **The latest change wins**, by
+  machine waits for another to seal it again for it; one whose type has not come yet, or is of the
+  project scope here, waits for it (200 copies and a day at most, then dropped with a line), and a
+  link to an entry of a later page is made once it comes. Once a machine may write again (paired
+  again, or no longer a viewer), every machine asks from the start, so that what it wrote, dropped
+  meanwhile, comes back, on that machine too. **The latest change wins**, by
   its time, then by its author's signature; the text that lost is kept as a revision. A tombstone
   removes what this machine has of that id, unless its own change is later. A page of another
   epoch (another hub, or this one reset) has it give everything again, each entry as its author
@@ -2478,9 +2481,12 @@ machine), while a session to a hub that keeps them is open and the memory is on 
 - **It gives what changed here**, found by comparing its global entries and types (types first)
   with what it knows the hub holds (`memory_hub`): one the hub lacks or holds older is signed by
   this machine and sealed for every machine of the members; one sealed for fewer machines than the
-  members have now is sealed again for them, as its author signed it. A removal here (or a move
-  into a project) is kept with its own time (`memory_hub_removed`) and given as a tombstone of that
-  time, so that a later change made elsewhere meanwhile wins over it. A change made with the hub
+  members have now is sealed again for them, as its author signed it. A removal here of what the
+  hub held (or a move into a project) is kept with its own time (`memory_hub_removed`) and given as
+  a tombstone of that time, so that a later change made elsewhere meanwhile wins over it; it stays
+  kept a year after that time, as the hub keeps a tombstone, and is given again to a hub of another
+  epoch, so that a machine that was off brings nothing removed back. A give the hub did not answer
+  is tried again, later each time (5 minutes at most). A change made with the hub
   out of reach, or before there was a hub, goes at the next session. A viewer's machine gives
   nothing.
 - **Held back, said once**: an entry that names what is proper to a project of this machine now

@@ -14,6 +14,13 @@ use crate::protocol::Event;
 use crate::store::{Store, append_event};
 use crate::{Error, Result};
 
+/// A copy waiting for its type: id, the copy as its author signed it, the machines it was sealed
+/// for, since when it waits.
+pub type Waiting = (String, String, Vec<String>, u64);
+
+/// What a refusal of a copy whose type is not one of the global scope here says: it waits.
+pub const WAITS_FOR_ITS_TYPE: &str = "waits for its type";
+
 /// The prefix of a global type's id, as the hub keeps it: `type.decision`.
 pub const TYPE_PREFIX: &str = "type.";
 
@@ -142,13 +149,9 @@ fn set_copy(connection: &Connection, copy: &HubCopy) -> Result<()> {
 }
 
 /// What this machine keeps of `id` beside the hub's copy, cleared once a copy or a removal of it
-/// is taken: the removal made here, the copy waiting for its type, the change refused.
+/// is taken: the copy waiting for its type, the change refused.
 fn settled(connection: &Connection, id: &str) -> Result<()> {
-    for table in [
-        "memory_hub_removed",
-        "memory_hub_waiting",
-        "memory_hub_refused",
-    ] {
+    for table in ["memory_hub_waiting", "memory_hub_refused"] {
         connection.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
     }
     Ok(())
@@ -180,8 +183,10 @@ impl Store {
     /// gave: each copy is given it again, as its author signed it, and so is each removal; what
     /// the hub before refused is tried again.
     pub fn memory_hub_new_epoch(&self) -> Result<()> {
-        self.connection
-            .execute_batch("UPDATE memory_hub SET at_hub = 0; DELETE FROM memory_hub_refused;")?;
+        self.connection.execute_batch(
+            "UPDATE memory_hub SET at_hub = 0; UPDATE memory_hub_removed SET given = 0; \
+                 DELETE FROM memory_hub_refused;",
+        )?;
         Ok(())
     }
 
@@ -201,44 +206,60 @@ impl Store {
         Ok(())
     }
 
-    /// The global entries removed here and not given the hub yet, each with when it was removed.
-    pub fn memory_hub_removals(&self) -> Result<Vec<(String, u64)>> {
+    /// The global entries removed here that the hub held, each with when it was removed and
+    /// whether the hub took the removal.
+    pub fn memory_hub_removals(&self) -> Result<Vec<(String, u64, bool)>> {
         let mut statement = self
             .connection
-            .prepare("SELECT id, at FROM memory_hub_removed ORDER BY id")?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            .prepare("SELECT id, at, given FROM memory_hub_removed ORDER BY id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The removal of `id` given the hub (or of nothing it ever held): what it held of it goes.
+    /// The removal of `id` taken by the hub: kept (a hub of another epoch is given it again), what
+    /// the hub held of it gone.
     pub fn memory_hub_removal_given(&self, id: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE memory_hub_removed SET given = 1 WHERE id = ?1",
+            [id],
+        )?;
         self.connection
             .execute("DELETE FROM memory_hub WHERE id = ?1", [id])?;
         settled(&self.connection, id)
     }
 
-    /// The copies taken before their type was here: id, the copy as its author signed it, the
-    /// machines it was sealed for.
-    pub fn memory_hub_waiting(&self) -> Result<Vec<(String, String, Vec<String>)>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT id, authored, sealed_for FROM memory_hub_waiting ORDER BY rowid")?;
+    /// The removals made before `before` (a year ago, as the hub keeps a tombstone) forgotten.
+    pub fn expire_memory_hub_removals(&self, before: u64) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM memory_hub_removed WHERE at < ?1", [before])?;
+        Ok(())
+    }
+
+    /// The copies waiting for their type: id, the copy as its author signed it, the machines it
+    /// was sealed for, since when it waits.
+    pub fn memory_hub_waiting(&self) -> Result<Vec<Waiting>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, authored, sealed_for, since FROM memory_hub_waiting ORDER BY rowid",
+        )?;
         let rows = statement.query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, strings(row.get(2)?)))
+            Ok((row.get(0)?, row.get(1)?, strings(row.get(2)?), row.get(3)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// `id` waits for its type, since `since` unless it waited already.
     pub fn set_memory_hub_waiting(
         &self,
         id: &str,
         authored: &str,
         sealed_for: &[String],
+        since: u64,
     ) -> Result<()> {
         self.connection.execute(
-            "INSERT OR REPLACE INTO memory_hub_waiting (id, authored, sealed_for) \
-             VALUES (?1, ?2, ?3)",
-            params![id, authored, serde_json::to_string(sealed_for)?],
+            "INSERT INTO memory_hub_waiting (id, authored, sealed_for, since) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (id) DO UPDATE SET authored = ?2, sealed_for = ?3",
+            params![id, authored, serde_json::to_string(sealed_for)?, since],
         )?;
         Ok(())
     }
@@ -366,16 +387,27 @@ impl Store {
             }
         } else {
             let kind = text(plain, "type")?;
-            let known: bool = transaction.query_row(
-                "SELECT EXISTS (SELECT 1 FROM memory_types WHERE name = ?1)",
-                [&kind],
-                |row| row.get(0),
-            )?;
-            if !known {
-                return Err(Error::Refused(format!(
-                    "{} is of the type {kind}, not known here yet",
-                    copy.id
-                )));
+            let scopes: Option<String> = transaction
+                .query_row(
+                    "SELECT scopes FROM memory_types WHERE name = ?1",
+                    [&kind],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match scopes.as_deref() {
+                None => {
+                    return Err(Error::Refused(format!(
+                        "{} {WAITS_FOR_ITS_TYPE}: {kind} is not known here yet",
+                        copy.id
+                    )));
+                }
+                Some("project") => {
+                    return Err(Error::Refused(format!(
+                        "{} {WAITS_FOR_ITS_TYPE}: {kind} is of the project scope here",
+                        copy.id
+                    )));
+                }
+                Some(_) => {}
             }
             let (title, body) = (
                 text(plain, "title")?,
@@ -456,6 +488,8 @@ impl Store {
         }
         set_copy(&transaction, copy)?;
         settled(&transaction, &copy.id)?;
+        // Later than a removal made here: the removal lost.
+        transaction.execute("DELETE FROM memory_hub_removed WHERE id = ?1", [&copy.id])?;
         transaction.commit()?;
         Ok(events)
     }
@@ -524,8 +558,13 @@ impl Store {
                 json!({"id": id, "project": null, "scope": "global", "change": "removed"}),
             )?);
         }
-        // Removed from elsewhere: nothing to give.
+        // Removed from elsewhere: nothing to give. A removal of this machine's the hub took stays
+        // kept for its year.
         settled(&transaction, id)?;
+        transaction.execute(
+            "DELETE FROM memory_hub_removed WHERE id = ?1 AND given = 0",
+            [id],
+        )?;
         transaction.commit()?;
         Ok(events)
     }
@@ -784,5 +823,146 @@ mod tests {
         );
         assert!(copies.iter().any(|copy| copy.id == id));
         assert_eq!(store.memory_hub_removals().unwrap()[0].0, removed);
+    }
+
+    #[test]
+    fn the_types_of_before_are_given_a_time_once() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let migrations = crate::store::MIGRATIONS;
+        let before = migrations
+            .iter()
+            .position(|migration| migration.contains("CREATE TABLE memory_hub ("))
+            .unwrap();
+        let transaction = connection.transaction().unwrap();
+        for migration in &migrations[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction.commit().unwrap();
+        connection
+            .execute(
+                "INSERT INTO memory_types (name, use_when, writers, scopes, made_by) \
+                 VALUES ('habit', 'A habit of the user''s.', 'agents', 'global', 'writer')",
+                [],
+            )
+            .unwrap();
+
+        let store = Store::prepare(connection, || {}).unwrap();
+
+        let first = store.global_memory().unwrap();
+        assert_eq!(first[0].id, "type.habit");
+        assert!(first[0].updated_at.is_some());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(
+            store.global_memory().unwrap()[0].updated_at,
+            first[0].updated_at
+        );
+    }
+
+    #[test]
+    fn an_entry_whose_type_is_of_the_project_scope_here_waits() {
+        let mut here = Store::open_in_memory().unwrap();
+        let mut there = Store::open_in_memory().unwrap();
+        here.define_memory_type("habit", "A habit of the user's.", "global", &json!([]))
+            .unwrap();
+        there
+            .define_memory_type("habit", "A habit of this project.", "project", &json!([]))
+            .unwrap();
+        let (entry, _) = here
+            .write_memory(&Written {
+                kind: "habit".into(),
+                title: "Reviews in the morning".into(),
+                fields: json!({}),
+                files: json!({}),
+                ..Written::default()
+            })
+            .unwrap();
+        let global = here.global_memory().unwrap();
+        let taken = global.iter().find(|g| g.id == entry.id).unwrap();
+
+        let refused = there.take_global_memory(&copy_of(taken, 3)).unwrap_err();
+
+        assert!(
+            refused.to_string().contains(WAITS_FOR_ITS_TYPE),
+            "{refused}"
+        );
+        assert!(there.memory_entry(&entry.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_removal_the_hub_took_is_kept_for_its_year_and_given_again_to_a_new_epoch() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = lesson(&mut store, "Commits are squashed at the merge only");
+        let global = store.global_memory().unwrap().remove(0);
+        store.set_memory_hub_copy(&copy_of(&global, 9)).unwrap();
+        store
+            .connection
+            .execute("DELETE FROM memory_entries WHERE id = ?1", [&id])
+            .unwrap();
+        let at = store.memory_hub_removals().unwrap()[0].1;
+
+        store.memory_hub_removal_given(&id).unwrap();
+        // Its own tombstone coming back from the hub forgets nothing of it.
+        store.forget_global_memory(&id).unwrap();
+        assert_eq!(
+            store.memory_hub_removals().unwrap(),
+            vec![(id.clone(), at, true)]
+        );
+        store.memory_hub_new_epoch().unwrap();
+        assert_eq!(
+            store.memory_hub_removals().unwrap(),
+            vec![(id.clone(), at, false)]
+        );
+
+        store.expire_memory_hub_removals(at).unwrap();
+        assert_eq!(store.memory_hub_removals().unwrap().len(), 1);
+        store.expire_memory_hub_removals(at + 1).unwrap();
+        assert!(store.memory_hub_removals().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_global_entry_moved_into_a_project_is_a_removal_and_one_never_given_is_none() {
+        let mut store = Store::open_in_memory().unwrap();
+        let moved = lesson(&mut store, "Commits are squashed at the merge only");
+        let kept_here = lesson(&mut store, "Tests run before the push");
+        let global = store
+            .global_memory()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.id == moved)
+            .unwrap();
+        store.set_memory_hub_copy(&copy_of(&global, 9)).unwrap();
+
+        store
+            .connection
+            .execute(
+                "UPDATE memory_entries SET project = 'web', id = 'M-' || n WHERE id = ?1",
+                [&moved],
+            )
+            .unwrap();
+        store
+            .connection
+            .execute("DELETE FROM memory_entries WHERE id = ?1", [&kept_here])
+            .unwrap();
+
+        let removals = store.memory_hub_removals().unwrap();
+        assert_eq!(removals.len(), 1, "{removals:?}");
+        assert_eq!(removals[0].0, moved);
+    }
+
+    #[test]
+    fn a_copy_waits_from_the_first_time_it_came() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .set_memory_hub_waiting("G-7Q2MXK4D", "{}", &[], 5)
+            .unwrap();
+        store
+            .set_memory_hub_waiting("G-7Q2MXK4D", "{\"x\":1}", &[], 9)
+            .unwrap();
+        let waiting = store.memory_hub_waiting().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!((waiting[0].1.as_str(), waiting[0].3), ("{\"x\":1}", 5));
     }
 }

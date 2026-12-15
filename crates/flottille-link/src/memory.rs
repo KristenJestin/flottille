@@ -377,17 +377,27 @@ impl Authored {
         machine: &MachineKey,
         members: &Members,
     ) -> Option<Result<Authored, String>> {
-        let plain = copy.open(machine)?;
-        Some((|| {
+        Some(Authored::opened(copy, machine)?.and_then(|authored| {
             copy.check(members)?;
-            let authored: Authored = serde_json::from_slice(&plain)
-                .map_err(|_| "it holds nothing this version reads".to_owned())?;
-            if authored.id != copy.id || authored.at != copy.at {
-                return Err("it holds another entry than its id and time say".to_owned());
-            }
             authored.check(members)?;
             Ok(authored)
-        })())
+        }))
+    }
+
+    /// What `copy` holds, opened with `machine`, when it is an entry of the id and time the copy
+    /// says: none when it is not sealed for this machine.
+    fn opened(copy: &Remembered, machine: &MachineKey) -> Option<Result<Authored, String>> {
+        let plain = copy.open(machine)?;
+        Some(
+            serde_json::from_slice::<Authored>(&plain)
+                .map_err(|_| "it holds nothing this version reads".to_owned())
+                .and_then(|authored| {
+                    if authored.id != copy.id || authored.at != copy.at {
+                        return Err("it holds another entry than its id and time say".to_owned());
+                    }
+                    Ok(authored)
+                }),
+        )
     }
 }
 
@@ -477,6 +487,22 @@ mod tests {
             changed.signed_bytes(),
             &changed.sig
         ));
+    }
+
+    #[test]
+    fn a_copy_holding_another_entry_than_its_id_and_time_say_is_refused() {
+        let (_a, pc) = machine();
+        let authored = Authored::sign("G-AAAAAAAA", 7, "{}".into(), &pc);
+        let plain = serde_json::to_vec(&authored).unwrap();
+        let to = [pc.public()];
+
+        let renamed = Remembered::seal("G-BBBBBBBB", 7, &plain, &to, &pc).unwrap();
+        let later = Remembered::seal("G-AAAAAAAA", 8, &plain, &to, &pc).unwrap();
+        let right = Remembered::seal("G-AAAAAAAA", 7, &plain, &to, &pc).unwrap();
+
+        assert!(Authored::opened(&renamed, &pc).unwrap().is_err());
+        assert!(Authored::opened(&later, &pc).unwrap().is_err());
+        assert_eq!(Authored::opened(&right, &pc).unwrap(), Ok(authored));
     }
 
     #[test]
