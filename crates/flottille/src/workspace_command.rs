@@ -39,6 +39,13 @@ pub enum WorkspaceAction {
         /// Link it to a ticket: #123 (an issue of the repository's GitHub) or a Jira key
         #[arg(long)]
         ticket: Option<String>,
+        /// Run this setup step, by its label, once per step (default: the steps checked by
+        /// default)
+        #[arg(long = "step", value_name = "LABEL", conflicts_with = "no_steps")]
+        steps: Vec<String>,
+        /// Run none of its setup steps: its worktrees alone
+        #[arg(long)]
+        no_steps: bool,
         #[arg(long)]
         json: bool,
     },
@@ -111,6 +118,8 @@ pub fn run(paths: &Paths, action: WorkspaceAction) -> Result<ExitCode> {
             bases,
             offline,
             ticket,
+            steps,
+            no_steps,
             json,
         } => {
             let workspace = ask(
@@ -123,6 +132,7 @@ pub fn run(paths: &Paths, action: WorkspaceAction) -> Result<ExitCode> {
                     bases: bases.into_iter().collect(),
                     offline,
                     ticket,
+                    steps: (no_steps || !steps.is_empty()).then_some(steps),
                 })?,
             )?;
             let text = created_text(&workspace);

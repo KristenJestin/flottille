@@ -672,6 +672,76 @@ fn the_teardown_part_adds_a_step_with_its_label_box_and_failure(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn the_setup_section_edits_a_step_s_label_and_box(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, "app", cx);
+    tab(cx, "workspaces");
+
+    click(cx, "add-setup");
+    assert!(visible(cx, "setup-label-field-label"), "a label to give");
+    assert!(visible(cx, "setup-checked"), "its default box");
+    assert!(
+        !present(cx, "setup-failure-field-label"),
+        "a setup step's failure is no choice"
+    );
+    click(cx, "setup-kind");
+    click(cx, "setup-kind-run");
+    // Unchecked by default: a creation runs it only when chosen.
+    click(cx, "setup-checked");
+    let (label_field, value) = shell.read_with(cx, |s, cx| {
+        let page = s.main().read(cx).project_settings_page().unwrap().read(cx);
+        let section = page.setup().read(cx);
+        (
+            section.label_field().unwrap().clone(),
+            section.value_field().unwrap().clone(),
+        )
+    });
+    cx.update(|window, cx| {
+        label_field.update(cx, |f, cx| f.set_value("Own database", window, cx));
+        value.update(cx, |f, cx| f.set_value("tools/db own", window, cx));
+    });
+    click(cx, "save-setup");
+    until(&shell, cx, "the step is listed", |cx| {
+        present(cx, "setup-step-1")
+    });
+    settle(cx);
+
+    let file = std::fs::read_to_string(user.project_file("app")).unwrap();
+    assert!(
+        file.contains(
+            "[[setup]]\nlabel = \"Own database\"\nchecked = false\nrun = \"tools/db own\""
+        ),
+        "{file}"
+    );
+    assert_eq!(label(cx, "setup-step-1").as_deref(), Some("Own database"));
+    assert_eq!(
+        label(cx, "setup-step-1-line").as_deref(),
+        Some("Run tools/db own · in the project folder · unchecked by default")
+    );
+
+    // Edited, the form holds its label and its box; checked again, the file says nothing of it.
+    click(cx, "setup-step-1");
+    assert_eq!(
+        label_field.read_with(cx, |f, _| f.value().to_string()),
+        "Own database"
+    );
+    assert!(
+        cx.update(|window, _| window.find("setup-checked").selected()) != Some(true),
+        "its box as saved"
+    );
+    click(cx, "setup-checked");
+    click(cx, "save-setup");
+    until(&shell, cx, "the step is saved", |cx| {
+        label(cx, "setup-step-1-line").as_deref()
+            == Some("Run tools/db own · in the project folder")
+    });
+    let file = std::fs::read_to_string(user.project_file("app")).unwrap();
+    assert!(!file.contains("checked"), "{file}");
+}
+
+#[gpui_kit::test]
 fn commands_and_skills_are_sections_of_instructions(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");

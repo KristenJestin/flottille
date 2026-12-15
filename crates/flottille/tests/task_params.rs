@@ -769,6 +769,75 @@ fn the_steps_a_new_workspace_plays_are_judged_with_their_values() {
 }
 
 #[test]
+fn a_chosen_step_is_judged_with_its_values_and_a_step_left_out_is_not() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    more_tasks(&user, SHOW);
+    // The user's own step, unchecked by default: chosen, it is judged with its values.
+    more_tasks(
+        &user,
+        "\n[[setup]]\nlabel = \"Show\"\nchecked = false\ntask = \"show\"\n\
+         params = { file = \"/etc/shadow\" }\n",
+    );
+    let mcp = root(&user);
+
+    let text = refused(mcp.call(
+        "workspace",
+        json!({"action": "create", "name": "a", "steps": ["Show"]}),
+    ));
+    assert!(text.contains("login's place"), "{text}");
+    let text = refused(mcp.call(
+        "agent_launch",
+        json!({"title": "worker", "brief": "Write the tests.", "new_workspace": "b",
+            "kind": "handed", "steps": ["Show"]}),
+    ));
+    assert!(text.contains("login's place"), "{text}");
+    assert!(no_request(&user), "a request was made");
+
+    // Left out, it plays nothing and is not judged.
+    let answer = mcp.call("workspace", json!({"action": "create", "name": "c"}));
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(runs(&user), Vec::<Value>::new(), "something ran");
+}
+
+#[test]
+fn a_chosen_step_with_values_plays_by_its_run_not_as_a_new_value() {
+    // Its values are the project's, the user's word already: a creation judges the line they
+    // make (above), never the values as an agent's new ones (#1868).
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user);
+    user.call(
+        "setup.add",
+        json!({"project": "app", "step": {"label": "Own database", "checked": false,
+            "task": "db-own", "params": {"from": "app"}}}),
+    )
+    .unwrap();
+    let mcp = root(&user);
+
+    for call in [
+        (
+            "workspace",
+            json!({"action": "create", "name": "a", "steps": ["Own database"]}),
+        ),
+        (
+            "agent_launch",
+            json!({"title": "worker", "brief": "Write the tests.", "new_workspace": "b",
+                "kind": "handed", "steps": ["Own database"]}),
+        ),
+    ] {
+        let answer = mcp.call(call.0, call.1.clone());
+        assert!(!answer.error, "{}: {}", call.1, answer.text);
+    }
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    for asked in requests.as_array().unwrap() {
+        assert!(
+            !asked["reasons"].to_string().contains("the user's word"),
+            "{asked}"
+        );
+    }
+}
+
+#[test]
 fn the_user_s_own_step_with_values_plays_without_being_held() {
     let user = User::with_fake_agent().with_allowing_judge();
     project(&user);

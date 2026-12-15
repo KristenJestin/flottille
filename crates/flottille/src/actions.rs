@@ -145,7 +145,8 @@ struct WorkspaceCall {
     /// create: the branch the repositories start from in place of their base rule, one for every
     /// repository taken or one by path.
     base: Option<crate::workspaces::BaseChoice>,
-    /// remove: the labels of the teardown steps to run; those checked by default when left out.
+    /// create: the labels of the setup steps to run; remove: of the teardown steps. Those checked
+    /// by default when left out.
     steps: Option<Vec<String>>,
 }
 
@@ -704,15 +705,44 @@ const STOPPED: &str = "Stop the commands of this session running in it: ";
 pub const TEARDOWN_CHECKED: &str = "Teardown step, checked: ";
 pub const TEARDOWN_UNCHECKED: &str = "Teardown step, unchecked: ";
 
+/// The lines of a creation's card naming its setup steps, one each, with whether it runs:
+/// `Setup step, checked: “<name>”: <what it does>`. The user's answer chooses them again.
+pub const SETUP_CHECKED: &str = "Setup step, checked: ";
+pub const SETUP_UNCHECKED: &str = "Setup step, unchecked: ";
+
+/// The words after a setup step's number in the reasons the gate gives for it: `step 2 of the
+/// setup, run …`.
+pub const SETUP_REASON: &str = "of the setup";
+
+/// The number of the setup step a reason of the gate is about (`step 2 of the setup, …`), if
+/// it is about one.
+pub fn setup_reason_of(reason: &str) -> Option<usize> {
+    let rest = reason.strip_prefix("step ")?;
+    let (number, rest) = rest.split_once(' ')?;
+    rest.starts_with(&format!("{SETUP_REASON}, "))
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
 /// What of a card the user's answer holds to: all of it but the commands a removal of the
 /// agent's own workspace stops, which may end or start between the card and the answer, and
-/// lose nothing either way, and the teardown steps it runs, which the answer chooses.
-pub fn compared(says: &[String]) -> Vec<&String> {
+/// lose nothing either way, and the teardown steps it runs, which the answer chooses. The setup
+/// steps of a creation are held to, but for whether each runs, which the answer chooses too.
+pub fn compared(says: &[String]) -> Vec<std::borrow::Cow<'_, str>> {
     says.iter()
         .filter(|said| {
             !said.starts_with(STOPPED)
                 && !said.starts_with(TEARDOWN_CHECKED)
                 && !said.starts_with(TEARDOWN_UNCHECKED)
+        })
+        .map(|said| {
+            match said
+                .strip_prefix(SETUP_CHECKED)
+                .or_else(|| said.strip_prefix(SETUP_UNCHECKED))
+            {
+                Some(step) => format!("Setup step: {step}").into(),
+                None => said.as_str().into(),
+            }
         })
         .collect()
 }
@@ -1310,7 +1340,7 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             let step = checked(number)?;
             Ok(vec![format!(
                 "Add setup step {number}: {}",
-                step_said(&step)
+                setup_step_said(&step)
             )])
         }
         "edit" => {
@@ -1322,15 +1352,15 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
                 )));
             }
             Ok(vec![
-                format!("Change setup step {number} to: {}", step_said(&step)),
-                format!("It was: {}", step_said(was)),
+                format!("Change setup step {number} to: {}", setup_step_said(&step)),
+                format!("It was: {}", setup_step_said(was)),
             ])
         }
         "remove" => {
             let (number, was) = step_at(call.number)?;
             Ok(vec![format!(
                 "Remove setup step {number}: {}",
-                step_said(was)
+                setup_step_said(was)
             )])
         }
         _ => {
@@ -1350,10 +1380,23 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             }
             Ok(vec![format!(
                 "Move setup step {number} ({}) to {to}",
-                step_said(was)
+                setup_step_said(was)
             )])
         }
     }
+}
+
+/// A setup step in words, as `setup` says it: its label first when it has one, and its default
+/// when it is unchecked.
+pub fn setup_step_said(step: &SetupStep) -> String {
+    let mut said = step_said(step);
+    if let Some(label) = &step.label {
+        said = format!("“{label}”: {said}");
+    }
+    if !step.checked {
+        said.push_str(", unchecked by default");
+    }
+    said
 }
 
 /// A teardown step in words: its label, what it runs and where, whether it runs by default and
@@ -2075,7 +2118,7 @@ async fn performed(
                         "workspace.create",
                         json!({"project": name, "name": call.name, "branch": call.branch,
                             "repositories": call.repositories, "bases": bases,
-                            "ticket": call.ticket.flatten()}),
+                            "ticket": call.ticket.flatten(), "steps": call.steps}),
                     )
                     .await?;
                     let made = created["name"].as_str().unwrap_or_default();
@@ -2247,15 +2290,12 @@ pub const CHILD_WORKSPACES: &str = "refused: the agent the user talks to manages
 /// one (`workspace prepare`) the steps it does again. `None` for any other call, and for one that
 /// does not fit (the tool refuses it).
 ///
-/// Each with the arguments its task's values froze when the workspace was made (`prepare`), which
-/// the step's line runs with: the gate judges it with them. A step of the project's setup (a new
-/// workspace) gives its values in its `params`.
-pub fn plays(
-    daemon: &Daemon,
-    grant: &Grant,
-    tool: &str,
-    args: &Value,
-) -> Option<Vec<(SetupStep, Vec<String>)>> {
+/// Each with its number, its place in the project's setup for a creation (the steps left out
+/// keep theirs, so that a step's number names it whatever is chosen), its place among those it
+/// does again for a resumption; and with the arguments its task's values froze when the
+/// workspace was made (`prepare`), which the step's line runs with: the gate judges it with them.
+/// A step of the project's setup (a new workspace) gives its values in its `params`.
+pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option<Vec<Played>> {
     let creates = match tool {
         "workspace" => match args["action"].as_str()? {
             "create" => true,
@@ -2268,21 +2308,35 @@ pub fn plays(
     };
     let project = own(daemon, grant).ok()?;
     if creates {
+        // Only the steps the creation chooses run: those left out are not played.
+        let steps: Option<Vec<String>> = serde_json::from_value(args["steps"].clone()).ok()?;
+        let chosen = crate::workspaces::chosen_setup(&project, steps.as_deref()).ok()?;
         return Some(
             project
                 .setup
                 .into_iter()
-                .map(|step| (step, Vec::new()))
+                .zip(chosen)
+                .enumerate()
+                .filter(|(_, (_, chosen))| *chosen)
+                .map(|(at, (step, _))| (at + 1, step, Vec::new()))
                 .collect(),
         );
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
-    Some(
-        again(&workspace)
-            .into_iter()
-            .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
-            .collect(),
-    )
+    Some(numbered_again(&workspace))
+}
+
+/// A setup step a call plays: its number, the step, and the arguments its values froze.
+pub type Played = (usize, SetupStep, Vec<String>);
+
+/// The steps resuming a workspace does again, numbered from 1.
+fn numbered_again(workspace: &Workspace) -> Vec<Played> {
+    again(workspace)
+        .into_iter()
+        .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+        .enumerate()
+        .map(|(at, (step, args))| (at + 1, step, args))
+        .collect()
 }
 
 /// The arguments a step's task's values froze after its line.
@@ -2312,11 +2366,10 @@ pub fn plays_said(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> V
         .unwrap_or_default()
 }
 
-fn numbered(steps: &[(SetupStep, Vec<String>)]) -> Vec<String> {
+fn numbered(steps: &[Played]) -> Vec<String> {
     steps
         .iter()
-        .enumerate()
-        .map(|(at, (step, args))| format!("{}. {}", at + 1, played_said(step, args)))
+        .map(|(number, step, args)| format!("{number}. {}", played_said(step, args)))
         .collect()
 }
 
@@ -2420,10 +2473,13 @@ async fn workspace_says(
                 daemon,
                 &grant.place,
                 project,
-                name,
-                &call.repositories,
-                call.branch.as_deref(),
-                &bases_of(project, call.base.clone(), call.repositories.as_deref())?,
+                &Creation {
+                    name,
+                    repositories: &call.repositories,
+                    branch: call.branch.as_deref(),
+                    bases: &bases_of(project, call.base.clone(), call.repositories.as_deref())?,
+                    steps: call.steps.as_deref(),
+                },
             )
             .await?;
             if let Some(Some(ticket)) = &call.ticket {
@@ -2451,10 +2507,7 @@ async fn workspace_says(
                              it"
                         )));
                     }
-                    let again: Vec<(SetupStep, Vec<String>)> = again(&workspace)
-                        .into_iter()
-                        .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
-                        .collect();
+                    let again = numbered_again(&workspace);
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });
@@ -2522,17 +2575,33 @@ fn bases_of(
     )
 }
 
+/// A workspace a call creates, as `workspace create` and `agent_launch` with `new_workspace`
+/// name it.
+struct Creation<'a> {
+    name: &'a str,
+    repositories: &'a Option<Vec<String>>,
+    branch: Option<&'a str>,
+    bases: &'a BTreeMap<String, String>,
+    /// The labels of the setup steps it runs; those checked by default when none.
+    steps: Option<&'a [String]>,
+}
+
 /// What creating a workspace does, in words, or the refusal of one that cannot be made: the
-/// workspace, then each step of the setup it plays and the services a task's step starts first.
+/// workspace, then each step of the setup, checked or not, and the services a task's step starts
+/// first.
 async fn create_says(
     daemon: &Daemon,
     place: &Place,
     project: &Project,
-    name: &str,
-    repositories: &Option<Vec<String>>,
-    branch: Option<&str>,
-    bases: &BTreeMap<String, String>,
+    creation: &Creation<'_>,
 ) -> Result<Vec<String>, Outcome> {
+    let Creation {
+        name,
+        repositories,
+        branch,
+        bases,
+        steps,
+    } = *creation;
     if !flottille_core::project::valid_name(name) {
         return Err(Outcome::Refused(format!(
             "refused: {name} is not a name for a workspace: use 1 to 64 letters, digits, dots, \
@@ -2601,25 +2670,26 @@ async fn create_says(
     says.extend(bases.iter().map(|(path, base)| {
         format!("The repository {path} starts from {base}, in place of its base rule")
     }));
+    let chosen = crate::workspaces::chosen_setup(project, steps).map_err(refused)?;
     match project.setup.is_empty() {
         true => says.push("The project has no setup: nothing else runs.".into()),
         false => {
-            says.push("Its setup then runs, without the gate:".into());
-            let steps: Vec<_> = project
-                .setup
-                .iter()
-                .map(|step| (step.clone(), Vec::new()))
-                .collect();
-            says.extend(numbered(&steps));
-            for (at, step) in project.setup.iter().enumerate() {
+            says.push("Its setup then runs, without the gate, the steps checked:".into());
+            // One line a step, checked or not: the user's answer chooses them again.
+            let names = flottille_core::project::setup_names(&project.setup);
+            for ((step, name), chosen) in project.setup.iter().zip(names).zip(chosen) {
+                let checked = match chosen {
+                    true => SETUP_CHECKED,
+                    false => SETUP_UNCHECKED,
+                };
+                let mut said = format!("{checked}“{name}”: {}", step_said(step));
                 if let StepKind::Task(task) = step.kind() {
                     let run = json!({"task": task});
-                    says.extend(
-                        crate::services::starts_said(daemon, place, "run", &run)
-                            .into_iter()
-                            .map(|said| format!("Step {}: {said}", at + 1)),
-                    );
+                    for starts in crate::services::starts_said(daemon, place, "run", &run) {
+                        said.push_str(&format!(". {starts}"));
+                    }
                 }
+                says.push(said);
             }
         }
     }
@@ -2659,14 +2729,19 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
                 serde_json::from_value(args["base"].clone()).unwrap_or_default(),
                 repositories.as_deref(),
             )?;
+            let steps: Option<Vec<String>> =
+                serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             let mut says = create_says(
                 daemon,
                 &grant.place,
                 &project,
-                name,
-                &repositories,
-                branch,
-                &bases,
+                &Creation {
+                    name,
+                    repositories: &repositories,
+                    branch,
+                    bases: &bases,
+                    steps: steps.as_deref(),
+                },
             )
             .await?;
             let whose = match args["kind"].as_str() {
@@ -2747,15 +2822,20 @@ async fn launch_elsewhere_says(
                 serde_json::from_value(args["base"].clone()).unwrap_or_default(),
                 repositories.as_deref(),
             )?;
+            let steps: Option<Vec<String>> =
+                serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             // The services its setup starts are told as that project's own place reaches them.
             says = create_says(
                 daemon,
                 &crate::place::Place::main(&project, project.folder.clone()),
                 &project,
-                name,
-                &repositories,
-                args["branch"].as_str(),
-                &bases,
+                &Creation {
+                    name,
+                    repositories: &repositories,
+                    branch: args["branch"].as_str(),
+                    bases: &bases,
+                    steps: steps.as_deref(),
+                },
             )
             .await?;
             says[0] = format!("{} of project {}", says[0], project.name);
@@ -3396,7 +3476,7 @@ fn setup_text(project: &Project) -> String {
         project.name
     );
     for (index, step) in project.setup.iter().enumerate() {
-        text.push_str(&format!("{}. {}\n", index + 1, step_said(step)));
+        text.push_str(&format!("{}. {}\n", index + 1, setup_step_said(step)));
     }
     text + &teardown_text(project)
 }

@@ -60,6 +60,8 @@ pub struct Project {
     pub repositories: Vec<String>,
     /// The repositories a workspace takes by default; all of them when none.
     pub default_repositories: Option<Vec<String>>,
+    /// Its setup, whose steps a new workspace chooses (`docs/projects.md`, "The setup").
+    pub setup: Vec<flottille_core::project::SetupStep>,
     /// Its workspaces by name; `main`, the project folder, is always there and not listed.
     pub workspaces: Vec<String>,
     /// The provider and the model its file gives its agents, when it gives them.
@@ -1738,6 +1740,8 @@ impl Snapshot {
                             .map(str::to_owned)
                             .collect()
                     }),
+                    // A step this window cannot read leaves the setup to the defaults.
+                    setup: serde_json::from_value(project["setup"].clone()).unwrap_or_default(),
                     name,
                     workspaces,
                     provider: project["provider"].as_str().map(str::to_owned),
@@ -2184,6 +2188,7 @@ impl Snapshot {
                         folder: String::new(),
                         repositories: Vec::new(),
                         default_repositories: None,
+                        setup: Vec::new(),
                         workspaces: Vec::new(),
                         provider: None,
                         model: None,
@@ -2457,6 +2462,7 @@ impl Snapshot {
                         folder: String::new(),
                         repositories: Vec::new(),
                         default_repositories: None,
+                        setup: Vec::new(),
                         workspaces: Vec::new(),
                         provider: None,
                         model: None,

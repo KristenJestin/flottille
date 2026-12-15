@@ -294,10 +294,17 @@ impl Task {
 
 /// One step of the setup that prepares a new workspace, as written: exactly one of `copy`,
 /// `link`, `root_entries`, `run` and `task`, done in one repository, in each, or in the
-/// workspace folder (`docs/projects.md`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// workspace folder (`docs/projects.md`). Chosen at each creation: `checked` is its default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetupStep {
+    /// What the creation's dialog calls it, and what a creation names it by; its kind and target
+    /// when left out ([`SetupStep::name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether it runs when a creation names no steps, and its box in the dialog.
+    #[serde(default = "checked_by_default", skip_serializing_if = "Clone::clone")]
+    pub checked: bool,
     /// Globs of files to copy from the main checkout, never over a file already there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<Vec<String>>,
@@ -339,7 +346,43 @@ pub enum StepKind<'a> {
     Task(&'a str),
 }
 
+impl Default for SetupStep {
+    fn default() -> Self {
+        SetupStep {
+            label: None,
+            checked: true,
+            copy: None,
+            link: None,
+            root_entries: None,
+            run: None,
+            task: None,
+            params: serde_json::Map::new(),
+            repository: None,
+            for_each_repository: false,
+            time_limit: None,
+        }
+    }
+}
+
 impl SetupStep {
+    /// What it is called without a label: its kind and target, and the repository it is done in
+    /// when it names one (`copy .env`, `run pnpm install in api`, `task db-own`). A step of a
+    /// checked project holds one kind.
+    pub fn derived_name(&self) -> String {
+        let named = match self.kinds().first() {
+            Some(StepKind::Copy(globs)) => format!("copy {}", globs.join(" ")),
+            Some(StepKind::Link(path)) => format!("link {path}"),
+            Some(StepKind::RootEntries) => "root entries".to_owned(),
+            Some(StepKind::Run(line)) => format!("run {line}"),
+            Some(StepKind::Task(name)) => format!("task {name}"),
+            None => "a step of no kind".to_owned(),
+        };
+        match &self.repository {
+            Some(repository) => format!("{named} in {repository}"),
+            None => named,
+        }
+    }
+
     /// What the step does. A step of a checked project holds exactly one kind.
     pub fn kind(&self) -> StepKind<'_> {
         self.kinds()
@@ -1065,6 +1108,7 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
     for (index, step) in setup.iter().enumerate() {
         check_step(&format!("setup[{index}]"), step, &known, &tasks)?;
     }
+    check_setup_names(&setup)?;
     for (index, step) in file.teardown.iter().enumerate() {
         check_teardown_step(&format!("teardown[{index}]"), step, &known, &tasks)?;
         if file.teardown[..index].iter().any(|s| s.label == step.label) {
@@ -1395,6 +1439,57 @@ pub fn check_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a creation names each step of `setup` by: its label, or its derived name
+/// ([`SetupStep::derived_name`]); a derived name another step's already took is numbered from
+/// the second (`run make (2)`), so that each names one step.
+pub fn setup_names(setup: &[SetupStep]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for step in setup {
+        let name = match &step.label {
+            Some(label) => label.clone(),
+            None => {
+                let derived = step.derived_name();
+                let mut name = derived.clone();
+                let mut again = 1;
+                while names.contains(&name) {
+                    again += 1;
+                    name = format!("{derived} ({again})");
+                }
+                name
+            }
+        };
+        names.push(name);
+    }
+    names
+}
+
+/// The steps of `setup` each named by one name: a label is no other step's name, labelled or
+/// not.
+pub fn check_setup_names(setup: &[SetupStep]) -> Result<(), String> {
+    let names = setup_names(setup);
+    for (index, step) in setup.iter().enumerate() {
+        // Another label, or the name of a step without one, numbered or not.
+        let taken = names
+            .iter()
+            .zip(setup)
+            .enumerate()
+            .any(|(other, (name, step))| {
+                // Two labels alike are said at the second.
+                other != index
+                    && ((*name == names[index] && (other < index || step.label.is_none()))
+                        || (step.label.is_none() && step.derived_name() == names[index]))
+            });
+        if step.label.is_some() && taken {
+            return Err(format!(
+                "setup[{index}].label: another step is named \"{}\": a creation names a step by \
+                 its label or, without one, by its kind and target",
+                names[index]
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// One step of the setup, `key` being `setup[i]`.
 pub fn check_step(
     key: &str,
@@ -1406,6 +1501,16 @@ pub fn check_step(
     if kinds.len() != 1 {
         return Err(format!(
             "{key}: must hold exactly one of copy, link, root_entries, run, task"
+        ));
+    }
+    if step
+        .label
+        .as_ref()
+        .is_some_and(|label| label.trim().is_empty())
+    {
+        return Err(format!(
+            "{key}.label: must say something, or be left out: the step is then named by its kind \
+             and target"
         ));
     }
     if !step.params.is_empty() && !matches!(kinds[0], StepKind::Task(_)) {
@@ -2962,6 +3067,97 @@ line = \"serve\"
                     "projects/app.toml: teardown[0].{key}: means nothing in a teardown, which \
                      runs a line or a task"
                 )
+            );
+        }
+    }
+
+    #[test]
+    fn a_setup_step_has_a_label_and_a_default_and_is_named_by_its_kind_without_a_label() {
+        let text = format!(
+            r#"{TWO}
+            [[setup]]
+            copy = [".env"]
+            [[setup]]
+            run = "pnpm install"
+            label = "Install"
+            checked = false
+            "#
+        );
+
+        let project = parse(&text).unwrap();
+
+        let (copy, install) = (&project.setup[0], &project.setup[1]);
+        assert!(copy.checked, "checked when left out");
+        assert_eq!(copy.label, None);
+        assert!(!install.checked);
+        assert_eq!(setup_names(&project.setup), ["copy .env", "Install"]);
+        let named = |step: &str| {
+            setup_names(&parse(&format!("{TWO}\n[[setup]]\n{step}\n")).unwrap().setup)[0].clone()
+        };
+        assert_eq!(named("run = \"pnpm install\""), "run pnpm install");
+        assert_eq!(named("task = \"install\""), "task install");
+        assert_eq!(named("link = \"node_modules\""), "link node_modules");
+        assert_eq!(named("root_entries = true"), "root entries");
+        assert_eq!(parse(&project.to_toml().unwrap()).unwrap(), project);
+    }
+
+    #[test]
+    fn two_steps_doing_the_same_are_each_named_by_one_name() {
+        let text = format!(
+            r#"{TWO}
+            [[setup]]
+            run = "pnpm install"
+            repository = "."
+            [[setup]]
+            run = "pnpm install"
+            repository = "api"
+            [[setup]]
+            run = "make"
+            [[setup]]
+            run = "make"
+            "#
+        );
+
+        let project = parse(&text).unwrap();
+
+        assert_eq!(
+            setup_names(&project.setup),
+            [
+                "run pnpm install in .",
+                "run pnpm install in api",
+                "run make",
+                "run make (2)"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_setup_step_s_label_says_something_and_is_no_other_step_s_name() {
+        let refused = |text: String| parse(&text).unwrap_err().to_string();
+        assert_eq!(
+            refused(format!("{TWO}\n[[setup]]\nrun = \"make\"\nlabel = \" \"\n")),
+            "projects/app.toml: setup[0].label: must say something, or be left out: the step is \
+             then named by its kind and target"
+        );
+        assert_eq!(
+            refused(format!(
+                "{TWO}\n[[setup]]\nlabel = \"x\"\nrun = \"a\"\n[[setup]]\nlabel = \"x\"\nrun = \"b\"\n"
+            )),
+            "projects/app.toml: setup[1].label: another step is named \"x\": a creation names a \
+             step by its label or, without one, by its kind and target"
+        );
+        // A label that is another step's name without one, before it or after it.
+        for text in [
+            format!(
+                "{TWO}\n[[setup]]\nrun = \"make\"\n[[setup]]\nlabel = \"run make\"\nrun = \"b\"\n"
+            ),
+            format!(
+                "{TWO}\n[[setup]]\nlabel = \"run make\"\nrun = \"b\"\n[[setup]]\nrun = \"make\"\n"
+            ),
+        ] {
+            assert!(
+                refused(text).contains("another step is named \"run make\""),
+                "a label took a step's name"
             );
         }
     }

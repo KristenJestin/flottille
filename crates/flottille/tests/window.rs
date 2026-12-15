@@ -2358,8 +2358,8 @@ fn a_workspace_an_agent_creates_shows_its_setup_on_the_card_then_is_created(
     assert_eq!(
         card.says[1..],
         [
-            "Its setup then runs, without the gate:",
-            "1. copy .env in the workspace folder",
+            "Its setup then runs, without the gate, the steps checked:",
+            "Setup step, checked: “copy .env”: copy .env in the workspace folder",
         ]
     );
     // The setup's own copy of a secret is what the user configured: to judge, not base.

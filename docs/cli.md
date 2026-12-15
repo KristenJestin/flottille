@@ -1070,6 +1070,10 @@ branch (`<branch prefix>/<name>` otherwise, the name alone when the prefix is em
 starts a repository from that branch in place of its base rule, `--offline` fetches nothing,
 `--ticket <ticket>`
 links it to a ticket (`#123`, `123` or a Jira key such as `ABC-123`, [`tickets.md`](tickets.md)).
+`--step <label>` (once per step) runs those setup steps alone, in the setup's order, and
+`--no-steps` none, the worktrees alone; left out, the steps checked by default run
+(`docs/projects.md`, "The setup"). A label the project has no step for is refused before anything
+is made, naming its steps.
 
 ```
 $ flottille workspace create shop login
@@ -1888,8 +1892,9 @@ Allows the request: its call is checked again, performed, and its result handed 
 allows that call once; nothing is remembered for the next one, but for a request that asks an
 exception, whose rule no longer stops that session (`flottille exception list`). `--discard`, for an agent's removal
 of a workspace only, removes it even with the work its card says would be lost. `--step` (once
-per step) and `--no-steps`, for an agent's removal of a workspace only, choose the teardown steps
-that run in place of those its card checked.
+per step) and `--no-steps`, for an agent's removal of a workspace, choose the teardown steps
+that run in place of those its card checked; for an agent's creation of a workspace (`workspace`
+`create`, `agent_launch` with `new_workspace`), its setup steps.
 
 ```
 $ flottille approve 1

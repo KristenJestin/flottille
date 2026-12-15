@@ -211,6 +211,10 @@ pub struct WorkspaceCreate {
     /// The ticket it is linked to: `#123` or a Jira key (`docs/tickets.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// The labels of the setup steps to run; the steps checked by default when left out, none
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<String>>,
 }
 
 /// The parameters of `workspace.link_ticket`: `ticket` is none to unlink.
