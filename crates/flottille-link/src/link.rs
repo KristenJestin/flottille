@@ -140,6 +140,12 @@ pub enum MachineMessage {
     /// sessions and again when they change, kept by the receiver beside them. A message of its own
     /// for the reason of `projects`. Answered `{}`, or refused.
     Pilots(crate::PilotList),
+    /// What is proper to each of the sender's projects that a global entry of the memory may not
+    /// name: its private words, its tracker's keys, its workspaces' branches (`docs/memory.md`,
+    /// "Global or project"). Sent by a runner after its projects and again when they change, kept
+    /// by the receiver for its clean check and never shown to a client. A message of its own for
+    /// the reason of `projects`. Answered `{}`, or refused.
+    Words(crate::WordList),
     /// The user's close of a session of the receiver, signed by their device (`agent.stop`) and
     /// kept by the sender while the receiver was off: sent once it links again, kept until it is
     /// answered, and idempotent (a session ended already is answered as closed). Answered `{}`,

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{Store, append_event, event_row, now_ms};
 use crate::memory::{
     CANDIDATES, Entry, Filter, Link, Note, PAGE, PAGE_MAX, Recorded, Source, Written, close_enough,
-    shared_words, title_words, words_query,
+    global_id, shared_words, title_words, words_query,
 };
 use crate::protocol::Event;
 use crate::{Error, Result};
@@ -751,7 +751,27 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        transaction.execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
+        match written.project {
+            Some(_) => {
+                transaction
+                    .execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
+            }
+            None => loop {
+                let id = global_id()?;
+                let taken: bool = transaction.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM memory_entries WHERE id = ?1)",
+                    [&id],
+                    |row| row.get(0),
+                )?;
+                if !taken {
+                    transaction.execute(
+                        "UPDATE memory_entries SET id = ?2 WHERE n = ?1",
+                        params![n, id],
+                    )?;
+                    break;
+                }
+            },
+        }
         add_sources(&transaction, n, &written.sources)?;
         for related in &written.related {
             if let Some(other) = number_of(&transaction, related)? {
@@ -887,13 +907,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The current entries of `project` of the type `kind` that may be the same thing as one
+    /// The current entries of `project` (the global ones for `None`) of the type `kind` that may
+    /// be the same thing as one
     /// titled `title`, about `sources` and `files` (`docs/memory.md`, "Search first"): those whose
     /// title shares enough of its words, or that name the same ticket, pull request or file. The
     /// closest first, `CANDIDATES` at most.
     pub fn memory_candidates(
         &self,
-        project: &str,
+        project: Option<&str>,
         kind: &str,
         title: &str,
         sources: &[Source],
@@ -913,7 +934,7 @@ impl Store {
             );
             let mut statement = self.connection.prepare_cached(&format!(
                 "SELECT {ENTRY} FROM memory_entries e JOIN memory_words ON memory_words.rowid = e.n \
-                 WHERE e.project = ?1 AND e.type = ?2 AND e.state = 'current' \
+                 WHERE e.project IS ?1 AND e.type = ?2 AND e.state = 'current' \
                  AND memory_words MATCH ?3 ORDER BY bm25(memory_words) LIMIT 50"
             ))?;
             let rows = statement.query_map(params![project, kind, query], entry_row)?;
@@ -930,7 +951,8 @@ impl Store {
             .filter(|source| matches!(source.kind.as_str(), "ticket" | "pull"))
             .collect();
         if !items.is_empty() || !files.is_empty() {
-            let mut values: Vec<Sql> = vec![Sql::Text(project.into()), Sql::Text(kind.into())];
+            let project = project.map_or(Sql::Null, |project| Sql::Text(project.into()));
+            let mut values: Vec<Sql> = vec![project, Sql::Text(kind.into())];
             let mut conditions = Vec::new();
             for source in &items {
                 values.push(Sql::Text(source.kind.clone()));
@@ -951,7 +973,7 @@ impl Store {
                 ));
             }
             let mut statement = self.connection.prepare(&format!(
-                "SELECT {ENTRY} FROM memory_entries e WHERE e.project = ?1 AND e.type = ?2 \
+                "SELECT {ENTRY} FROM memory_entries e WHERE e.project IS ?1 AND e.type = ?2 \
                  AND e.state = 'current' AND ({}) ORDER BY e.at DESC LIMIT 50",
                 conditions.join(" OR ")
             ))?;

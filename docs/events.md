@@ -548,7 +548,8 @@ session that reported, a pull request merged).
 ### `memory.settings_changed`
 
 The memory was turned on or off, on this machine or in a project (`memory.set`): what is recorded
-follows from the events after it.
+follows from the events after it. Or the memory writer's model, or a project's private words,
+changed.
 
 | Field | |
 |---|---|
@@ -557,6 +558,7 @@ follows from the events after it.
 | `was` | Whether it was on before. |
 | `writer` | Instead of `on` and `was`: the memory writer's model, as `memory.set` chose it. |
 | `digest` | Instead of `on` and `was`: the digest's size in tokens, as `memory.set` set it. |
+| `private` | Instead of `on` and `was`, with `project`: the project's private words, as `memory.set` set them. |
 
 ### `memory.noted`
 
