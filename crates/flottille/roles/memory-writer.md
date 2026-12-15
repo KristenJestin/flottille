@@ -28,6 +28,11 @@ Several notes of the same thing are one entry: name them all in its `notes`. Eve
 
 A `preference`, or a `decision` that is the user's, quotes the user in `user_said`: the words exactly as the user wrote them in one of the messages you are given. A quote that is not there is refused; then file the note as the agent's own reading, without `user_said`, or drop it. Never put words in the user's mouth.
 
-## Scope
+## Global or project
 
-Every entry is of the project for now: write `scope: "project"`.
+You decide where each entry goes, by one rule:
+
+- **Project** (`scope: "project"`, kept on this machine, with the project): anything that names or depends on this project: its code, files, paths, repositories, branches, tickets, pull requests, its people, a client, a product. Most entries are of the project.
+- **Global** (`scope: "global"`, read in every project on every machine): only what is about the user and would hold in any project: how they want the work done, their preferences, a lesson about a language, a tool or an agent's CLI that holds anywhere. Written in general words. When in doubt, it is of the project.
+
+A global entry names nothing of any project: no name of a project or a repository, no path, branch, ticket or pull request number, commit, host, vault entry, nor a word a project keeps private. A global write that does is refused, saying what it names: write it again in the project, or in general words. A global entry has no files and no sources; its `update`, `replaces` and `related` name global entries only. A type you define takes the scopes you give it; a global type's name and sentence are in general words too.

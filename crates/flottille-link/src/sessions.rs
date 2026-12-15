@@ -74,6 +74,37 @@ pub struct LightProject {
 const MOST_REMOTES: usize = 64;
 const REMOTE_LIMIT: usize = 256;
 
+/// What is proper to each of a runner's projects that a global entry of the memory may not name
+/// (`docs/memory.md`, "Global or project"): told over the link, sealed end to end as every machine
+/// message is, so that a global write is refused on every machine as on the project's own. A
+/// message of its own, for the reason of [`ProjectList`]; never shown to a client.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WordList {
+    pub projects: Vec<ProjectWords>,
+}
+
+/// One project of a [`WordList`], by its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectWords {
+    pub name: String,
+    /// Its private words (`[memory] private`).
+    pub private: Vec<String>,
+    /// The keys of its tracker's tickets (`WEB` of `WEB-41`).
+    pub keys: Vec<String>,
+    /// Its workspaces' branches.
+    pub branches: Vec<String>,
+    /// Its repositories' base branches: words of every project, never looked for.
+    pub bases: Vec<String>,
+    /// The name of its folder, when it is not the project's.
+    pub folder: Option<String>,
+}
+
+/// The most words of each kind a project of a [`WordList`] holds, and the longest one.
+const MOST_WORDS: usize = 200;
+const WORD_LIMIT: usize = 256;
+
 /// A session as another machine's list shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -190,6 +221,50 @@ impl ProjectList {
                     "a project names {MOST_REMOTES} remotes at most, of {REMOTE_LIMIT} characters \
                      at most"
                 ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl WordList {
+    /// Whether another machine's words are ones to keep: within the bounds, every word one line.
+    pub fn check(&self) -> Result<(), String> {
+        if self.projects.len() > MOST_PROJECTS {
+            return Err(format!("a list names {MOST_PROJECTS} projects at most"));
+        }
+        for project in &self.projects {
+            if project.name.is_empty() || !showable(&project.name, NAME_LIMIT) {
+                return Err(format!(
+                    "a project of a list is 1 to {NAME_LIMIT} characters, none of them a control \
+                     or an invisible one"
+                ));
+            }
+            if project
+                .folder
+                .as_deref()
+                .is_some_and(|folder| folder.trim().is_empty() || !showable(folder, WORD_LIMIT))
+            {
+                return Err(format!(
+                    "a project's folder is one line of {WORD_LIMIT} characters at most"
+                ));
+            }
+            for words in [
+                &project.private,
+                &project.keys,
+                &project.branches,
+                &project.bases,
+            ] {
+                if words.len() > MOST_WORDS
+                    || words
+                        .iter()
+                        .any(|word| word.trim().is_empty() || !showable(word, WORD_LIMIT))
+                {
+                    return Err(format!(
+                        "a project's words are {MOST_WORDS} of each kind at most, each one line \
+                         of {WORD_LIMIT} characters at most"
+                    ));
+                }
             }
         }
         Ok(())
@@ -403,6 +478,45 @@ mod tests {
                 .collect(),
         };
         assert!(many.check().is_err());
+    }
+
+    #[test]
+    fn the_words_of_another_machine_are_bounded() {
+        let words = |name: &str, private: Vec<&str>| WordList {
+            projects: vec![ProjectWords {
+                name: name.to_owned(),
+                private: private.into_iter().map(str::to_owned).collect(),
+                keys: vec!["WEB".to_owned()],
+                branches: vec!["fix/upload".to_owned()],
+                bases: vec!["main".to_owned()],
+                folder: Some("web-checkout".to_owned()),
+            }],
+        };
+        assert_eq!(words("web", vec!["Globex", "Acme Corp"]).check(), Ok(()));
+        assert!(words("", vec!["Globex"]).check().is_err());
+        assert!(words("web", vec![" "]).check().is_err());
+        assert!(words("web", vec!["Glo\nbex"]).check().is_err());
+        assert!(
+            words("web", vec!["Globex"; MOST_WORDS + 1])
+                .check()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_machine_of_before_refuses_the_words_alone() {
+        use crate::link::{MachineMessage, Message};
+        let words = Message::Machine(MachineMessage::Words(WordList {
+            projects: vec![ProjectWords {
+                name: "web".to_owned(),
+                private: vec!["Globex".to_owned()],
+                ..ProjectWords::default()
+            }],
+        }));
+        let machine = serde_json::to_value(&words).unwrap()["machine"].clone();
+        assert!(serde_json::from_value::<Before>(machine).is_err());
+        let back: Message = serde_json::from_value(serde_json::to_value(&words).unwrap()).unwrap();
+        assert_eq!(back, words);
     }
 
     #[test]

@@ -650,12 +650,16 @@ pub struct Project {
     pub from_machine: Option<String>,
 }
 
-/// A project's `[memory]` (`docs/memory.md`): its switch, the memory on in it by default.
+/// A project's `[memory]` (`docs/memory.md`): its switch, the memory on in it by default, and its
+/// private words, which a global entry may not name ("Global or project").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectMemory {
     #[serde(default = "memory_on")]
     pub on: bool,
+    /// Words of its own (a client, a product, a person), the user's alone to write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private: Vec<String>,
 }
 
 fn memory_on() -> bool {
@@ -664,7 +668,10 @@ fn memory_on() -> bool {
 
 impl Default for ProjectMemory {
     fn default() -> ProjectMemory {
-        ProjectMemory { on: true }
+        ProjectMemory {
+            on: true,
+            private: Vec::new(),
+        }
     }
 }
 

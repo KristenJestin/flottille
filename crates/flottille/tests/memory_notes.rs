@@ -1058,30 +1058,6 @@ fn a_quote_too_short_to_be_the_users_is_refused() {
     assert!(of_type(&user, "preference").is_empty());
 }
 
-#[test]
-fn the_writer_writes_no_global_entry_yet() {
-    let user = user(json!({"turns": [
-        {"when": BATCH, "do": [
-            writes(json!({"action": "write", "type": "lesson", "scope": "global",
-                "title": "Fake programs are built before a test binary alone",
-                "notes": ["N-1"]})),
-            writes(json!({"action": "drop", "notes": ["N-1"], "why": "refused"}))]},
-        {"when": "NOTE", "do": [note("Build the fakes first"), {"say": "ok"}]}
-    ]}));
-    project(&user, "app");
-    root(&user, "app", "NOTE");
-
-    eventually("the batch filed", || {
-        events_named(&user, "memory.filed").len() == 1
-    });
-    assert!(
-        answered(&user, "a global entry is not written yet"),
-        "{:?}",
-        answers(&user)
-    );
-    assert!(of_type(&user, "lesson").is_empty());
-}
-
 /// A token shaped as GitHub's: what the masking knows for a secret wherever it stands.
 const SECRET: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -1092,8 +1068,6 @@ fn a_type_the_writer_defines_is_checked_and_masked() {
     let user = user(json!({"turns": [
         {"when": BATCH, "do": [
             writes(json!({"action": "types"})),
-            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "both",
-                "when": "A measure of speed."})),
             writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
                 "when": "A measure of speed.", "fields": {"Bad Name": true}})),
             writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
@@ -1112,11 +1086,7 @@ fn a_type_the_writer_defines_is_checked_and_masked() {
         events_named(&user, "memory.filed").len() == 1
     });
     let answers = answers(&user);
-    for said in [
-        "a global type is not defined yet",
-        "a field is named in lower-case",
-        "10 fields at most",
-    ] {
+    for said in ["a field is named in lower-case", "10 fields at most"] {
         assert!(
             answers.iter().any(|a| a.contains(said)),
             "{said}: {answers:?}"

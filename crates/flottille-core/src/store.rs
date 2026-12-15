@@ -4858,7 +4858,8 @@ impl Store {
     }
 
     /// Keeps `list`, the sessions the machine of key `machine` (named `name`) told at `at`, in
-    /// place of the one it told before. The projects it told apart (`keep_machine_projects`) stay.
+    /// place of the one it told before. The projects it told apart (`keep_machine_projects`), and
+    /// their pilots and words (`keep_machine_part`), stay.
     pub fn keep_machine_sessions(
         &mut self,
         machine: &str,
@@ -4877,7 +4878,7 @@ impl Store {
             .optional()?;
         // What the machine says beside its sessions stays until it says it again.
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots"] {
+        for part in ["projects", "pilots", "words"] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);
@@ -12544,14 +12545,19 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let projects = json!([{"name": "app", "remotes": ["github.com/acme/app"]}]);
         // Its projects may come first: its list then holds no session yet.
+        let words = json!([{"name": "app", "private": ["Globex"], "keys": [], "branches": []}]);
         store
             .keep_machine_projects("aa", "server", &projects, 1)
+            .unwrap();
+        store
+            .keep_machine_part("aa", "server", "words", &words, 1)
             .unwrap();
         store
             .keep_machine_sessions("aa", "server", &json!({"sessions": [{"id": "s1"}]}), 2)
             .unwrap();
         let kept = store.machine_sessions().unwrap();
         assert_eq!(kept[0].2["projects"], projects);
+        assert_eq!(kept[0].2["words"], words, "the words stay too");
         assert_eq!(kept[0].2["sessions"], json!([{"id": "s1"}]));
         assert_eq!(kept[0].3, 2);
         // A machine of before says none: its list holds no projects.
