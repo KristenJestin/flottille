@@ -203,10 +203,29 @@ pub fn note_number(name: &str) -> Option<i64> {
     name.strip_prefix("N-").unwrap_or(name).parse().ok()
 }
 
+/// A global entry's id: `G-` and 8 capitals or digits from the system's random source, so that
+/// two machines writing at once never take the same.
+pub fn global_id() -> std::io::Result<String> {
+    use std::io::Read;
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut bytes = [0u8; 8];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    // 36 does not divide 256: the first letters come a little more often, which costs nothing
+    // to an id.
+    Ok(std::iter::once("G-".to_owned())
+        .chain(
+            bytes
+                .iter()
+                .map(|byte| (ALPHABET[*byte as usize % ALPHABET.len()] as char).to_string()),
+        )
+        .collect())
+}
+
 /// An entry the memory writer files from notes.
 #[derive(Clone, Debug, Default)]
 pub struct Written {
-    pub project: String,
+    /// `None` for a global entry.
+    pub project: Option<String>,
     pub kind: String,
     pub at: u64,
     pub title: String,
@@ -338,6 +357,22 @@ mod tests {
         assert!(!close_enough(shared_words(&a, &c), a.len()));
         assert_eq!(note_number("N-12"), Some(12));
         assert_eq!(note_number("x"), None);
+    }
+
+    #[test]
+    fn a_global_id_is_g_and_eight_capitals_or_digits() {
+        let (a, b) = (global_id().unwrap(), global_id().unwrap());
+        for id in [&a, &b] {
+            assert_eq!(id.len(), 10, "{id}");
+            assert!(id.starts_with("G-"), "{id}");
+            assert!(
+                id[2..]
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
+                "{id}"
+            );
+        }
+        assert_ne!(a, b);
     }
 
     #[test]

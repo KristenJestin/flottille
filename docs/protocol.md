@@ -3931,9 +3931,11 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
   entry.
 - `memory.settings {project?}` answers `{"on"}`, whether the memory is on on this machine
   (`memory.toml` of the configuration folder, `on = false` when it is off), and with `project`
-  `{"project": {"name", "on"}}`, the project's own switch (`[memory] on = false` in its file).
-- `memory.set {on?, project?, writer?}` turns it on or off on this machine, or in the project,
-  and answers as `memory.settings`. A change emits `memory.settings_changed`. `writer`
+  `{"project": {"name", "on", "private"}}`, the project's own switch (`[memory] on = false` in
+  its file) and its private words (`[memory] private`), which a global entry may not name.
+- `memory.set {on?, project?, private?, writer?}` turns it on or off on this machine, or in the
+  project, sets the project's private words (`private`, a list that replaces the one before; with
+  `project` only), and answers as `memory.settings`. A change emits `memory.settings_changed`. `writer`
   (`{"provider", "model"?, "effort"?}`, this machine's, never a project's) chooses the memory
   writer's model, `[writer]` of `memory.toml`; `invalid-params` for a provider there is none of or
   a model it does not offer.
@@ -3954,8 +3956,15 @@ agent calls `memory {action: "note"}`: the note is kept before the call is answe
 batch, which one run of the memory writer files: an ACP session of the writer's model, bare, in an
 empty folder of the state folder (`memory writer`), served Flottille's MCP server with its own
 `memory` tool alone (`types`, `recall`, `show`, `write`, `define_type`, `drop`), 5 minutes at most
-(a run past it is counted, with no counts, and fails). Until the clean check (#1901), it writes
-entries and defines types of the project only. `update` and `replaces` change only an entry it
+(a run past it is counted, with no counts, and fails). It writes an entry, and defines a type, of
+the project or global by the rule of its instructions (`docs/memory.md`, "Global or project"). A
+global write, or a global type, is refused (`refused: names …`, nothing written) when one of its
+texts names what is proper to a project this machine knows, its own or another machine's: its
+name, a repository's, a path inside it or in the home, a workspace's branch, a ticket or pull
+request (`#212`, a key of its tracker), a commit, an address or a host of its forge or tracker, a
+vault entry's name, a private word. A global entry is `G-` and 8 capitals or digits, has no
+project, no files and no sources, and keeps of each note only its agent's role and time; `update`,
+`replaces`, `related` and `distinct_from` name entries of its own scope. `update` and `replaces` change only an entry it
 filed, never one the user wrote or corrected. A `user_said` is three words at least (four characters
 in a script written without spaces), part of a message the user wrote in the noting agent's session
 (or its root's), whenever it was sent. Each note is filed in an entry or dropped (`memory.filed`);

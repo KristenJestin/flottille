@@ -68,6 +68,7 @@ mod link;
 mod locks;
 mod mcp;
 mod memory;
+mod memory_clean;
 mod memory_command;
 mod memory_tool;
 mod memory_writer;
