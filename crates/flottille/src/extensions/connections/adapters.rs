@@ -97,6 +97,9 @@ pub struct Own {
     pub name: &'static str,
     pub description: &'static str,
     pub schema: fn() -> Value,
+    /// Off until the user turns it on, per connection, as a server's action (`responses`); else
+    /// always offered.
+    pub switched: bool,
 }
 
 /// Playwright MCP, which says it is `Playwright` at the version of the playwright-core it carries,
@@ -180,15 +183,19 @@ pub static PLAYWRIGHT: Adapter = Adapter {
                  videos and recordings write the page's traffic, or what was typed in it, to a \
                  file; and every action of its cookies or its storage gives the sign-ins the \
                  browser's profile keeps",
-    actions: &[Own {
-        name: LOGIN,
-        description: "Signs in to a site in the browser with a vault entry of the user's: \
+    actions: &[
+        Own {
+            name: LOGIN,
+            description: "Signs in to a site in the browser with a vault entry of the user's: \
                       Flottille opens the entry's own URL, and types the entry's username and \
                       secret into the page's login form, and you never see the secret. entry is \
                       the name of a vault entry bound to this connection, with the URL of its \
                       site: an entry without a URL, a username or a secret cannot be used.",
-        schema: login_schema,
-    }],
+            schema: login_schema,
+            switched: false,
+        },
+        RESPONSES_OWN,
+    ],
     line: "To sign in to a site, use the action login with the name of a vault entry. The \
            browser is headless: browser_navigate takes headed, Flottille's own argument, true to \
            show it on the user's screen, only when the user must act in the page (sign in, a \
@@ -208,6 +215,14 @@ pub static PLAYWRIGHT: Adapter = Adapter {
            its first action (a second account, a second user); left out, the first browser.",
     shows: Some((OPEN, SHOWS)),
     upload: Some((UPLOAD, UPLOADS)),
+};
+
+/// Flottille's read of the page's network, in both adapters (`responses.rs`).
+pub(super) const RESPONSES_OWN: Own = Own {
+    name: super::responses::RESPONSES,
+    description: super::responses::DESCRIPTION,
+    schema: super::responses::schema,
+    switched: true,
 };
 
 const ALL: &[&Adapter] = &[&PLAYWRIGHT, &super::agent_browser::AGENT_BROWSER];
