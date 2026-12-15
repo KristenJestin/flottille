@@ -1130,6 +1130,11 @@ fn moves_offer(name: &str) -> bool {
         || name.starts_with("approval.")
         || name.starts_with("project.")
         || name.starts_with("provider.")
+        // A project's private words, and its workspaces' branches, are in `words`.
+        || matches!(
+            name,
+            "memory.settings_changed" | "workspace.created" | "workspace.removed"
+        )
         || matches!(
             name,
             "agent.created"
@@ -2346,6 +2351,19 @@ impl Remote {
             .collect()
     }
 
+    /// Each other machine's list as it last told it (its sessions, projects, pilots and words), of
+    /// the machines among the user's now, as `sessions_elsewhere` reads them.
+    pub(crate) fn lists_elsewhere(&self, daemon: &Daemon) -> Vec<Value> {
+        let kept = daemon
+            .read(|store| store.machine_sessions())
+            .unwrap_or_default();
+        let peers = self.peers().machines;
+        kept.into_iter()
+            .filter(|(machine, _, _, _)| peers.iter().any(|peer| hex_of(&peer.key) == *machine))
+            .map(|(_, _, list, _)| list)
+            .collect()
+    }
+
     /// `remote.sessions`: this machine's live root sessions, and each other machine's as it last
     /// listed them, without those whose close waits to be sent. It reads the store: called on a
     /// blocking thread.
@@ -3508,6 +3526,14 @@ fn control_of(remote: &Remote) -> Result<Arc<crate::hub_session::Control>, Failu
         .get()
         .cloned()
         .ok_or_else(|| Failure::new(flottille_protocol::code::UNAVAILABLE, "the link is not up"))
+}
+
+/// Each other machine's list as it last told it, of the machines among the user's now; none
+/// while remote is off or its link is not up.
+pub(crate) fn lists_elsewhere(daemon: &Daemon) -> Vec<Value> {
+    remote_of(daemon)
+        .map(|remote| remote.lists_elsewhere(daemon))
+        .unwrap_or_default()
 }
 
 pub(crate) fn remote_of(daemon: &Daemon) -> Result<Arc<Remote>, Failure> {

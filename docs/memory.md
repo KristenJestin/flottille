@@ -449,9 +449,10 @@ where a note goes:
   inside a project or the home, a branch, a ticket or pull request number (`#212`, `WEB-41`), a
   commit, a URL or a host of a forge, tracker or remote, a vault entry's name, and each project's
   own private words (below), in every field, the user's quoted words included. A global write that
-  holds one is **refused, saying what it found and why**: "names `web/src/upload` and `#212`, which
-  belong to project web: a global entry is read in every project. Write it in the project (scope
-  `project`), or in general words." Nothing is written anywhere; the writer files it again, in the
+  holds one is **refused, saying what it found, by its kind, and why**: "names `web/src/upload` (a
+  path of a project) and `#212` (a ticket or pull request): a global entry is read in every
+  project. Write it in the project (scope `project`), or in general words." It never says whose
+  a thing is, so that it names no other project. Nothing is written anywhere; the writer files it again, in the
   project or reworded, in the same run. The user is refused the same way: a name in a global entry
   would reach the hub and every project, whoever wrote it. It catches the plain cases; it is not a
   proof.

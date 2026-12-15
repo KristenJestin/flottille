@@ -43,6 +43,21 @@ fn branches(daemon: &Daemon, project: &str) -> Vec<String> {
         .collect()
 }
 
+/// The base branches of a project's repositories, each once.
+fn bases(project: &Project) -> Vec<String> {
+    let mut bases: Vec<String> = Vec::new();
+    for base in project
+        .repositories
+        .iter()
+        .flat_map(|repository| &repository.base)
+    {
+        if !bases.contains(base) {
+            bases.push(base.clone());
+        }
+    }
+    bases
+}
+
 /// What is proper to a project of this machine.
 fn proper(daemon: &Daemon, project: &Project) -> Proper {
     let mut proper = Proper {
@@ -65,9 +80,9 @@ fn proper(daemon: &Daemon, project: &Project) -> Proper {
     {
         proper.folders.push(project.workspaces_root.clone());
     }
+    proper.bases = bases(project);
     for repository in &project.repositories {
         proper.repositories.extend(last(&repository.path));
-        proper.bases.extend(repository.base.iter().cloned());
         if let Some(forge) = &repository.forge {
             proper.repositories.push(forge.repository().to_owned());
             proper.repositories.extend(last(forge.repository()));
@@ -110,9 +125,11 @@ fn told(project: &Value, words: &[ProjectWords]) -> Option<Proper> {
         }
     }
     if let Some(words) = words.iter().find(|words| words.name == name) {
+        proper.names.extend(words.folder.iter().cloned());
         proper.private.extend(words.private.iter().cloned());
         proper.keys.extend(words.keys.iter().cloned());
         proper.branches.extend(words.branches.iter().cloned());
+        proper.bases.extend(words.bases.iter().cloned());
     }
     Some(proper)
 }
@@ -127,6 +144,12 @@ pub fn words_of(daemon: &Daemon) -> WordList {
             private: project.memory.private.clone(),
             keys: keys(project),
             branches: branches(daemon, &project.name),
+            bases: bases(project),
+            folder: project
+                .folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|folder| *folder != project.name),
         })
         .collect();
     projects.sort_by(|a, b| a.name.cmp(&b.name));
@@ -140,10 +163,8 @@ pub fn known(daemon: &Daemon) -> Known {
         .iter()
         .map(|project| proper(daemon, project))
         .collect();
-    let machines = daemon
-        .read(|store| store.machine_sessions())
-        .unwrap_or_default();
-    for (_, _, list, _) in machines {
+    // A machine that left the user's keeps no say: its words go with it, as its sessions do.
+    for list in crate::link::lists_elsewhere(daemon) {
         let words: Vec<ProjectWords> =
             serde_json::from_value(list["words"].clone()).unwrap_or_default();
         projects.extend(
@@ -184,7 +205,9 @@ mod tests {
             name: "orbit".into(),
             private: vec!["Globex".into()],
             keys: vec!["ORB".into()],
-            branches: vec!["fix/orbit-upload".into()],
+            branches: vec!["fix/orbit-upload".into(), "release".into()],
+            bases: vec!["release".into()],
+            folder: Some("orbit-checkout".into()),
         }];
         let proper = told(
             &json!({"name": "orbit",
@@ -192,7 +215,7 @@ mod tests {
             &words,
         )
         .unwrap();
-        assert_eq!(proper.names, ["orbit"]);
+        assert_eq!(proper.names, ["orbit", "orbit-checkout"]);
         assert_eq!(
             proper.repositories,
             ["acme/orbit-api", "orbit-api", "team/orbit-web", "orbit-web"]
@@ -210,9 +233,15 @@ mod tests {
             ("reports go to Globex", "`Globex` (a private word)"),
             ("as orb-12 said", "`orb-12` (a ticket)"),
             ("on fix/orbit-upload", "`fix/orbit-upload` (a branch)"),
+            (
+                "in the orbit-checkout folder",
+                "`orbit-checkout` (a project's name)",
+            ),
         ] {
             let why = refusal(&found(&known, &[text])).unwrap();
             assert!(why.contains(what), "{text}: {why}");
         }
+        // Its base branch is every project's word, even told as a branch of its own.
+        assert_eq!(refusal(&found(&known, &["cut a release branch"])), None);
     }
 }

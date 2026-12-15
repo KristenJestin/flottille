@@ -61,6 +61,9 @@ pub const PUBLIC_HOSTS: [&str; 5] = [
 /// Branch names every project has: never a word of one.
 const COMMON_BRANCHES: [&str; 6] = ["main", "master", "dev", "develop", "trunk", "HEAD"];
 
+/// The shortest name also found as a plural (`Globexes`).
+const PLURAL: usize = 5;
+
 /// The longest name looked for as a whole word only: a longer one is also found joined to
 /// another (`OrbitWeb`, `orbit_web`) or as a plural (`Globexes`).
 const SHORT: usize = 3;
@@ -68,13 +71,13 @@ const SHORT: usize = 3;
 static TICKET: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^&#])(#\d+)\b").expect("a valid expression"));
 static COMMIT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b([0-9a-fA-F]{7,40})\b").expect("a valid expression"));
+    LazyLock::new(|| Regex::new(r"(?:^|[^#\w])([0-9a-fA-F]{7,40})\b").expect("a valid expression"));
 static URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s`'\x22<>)]+").expect("a valid expression")
 });
-/// A host of a private network: an address of 10/8, 172.16/12, 192.168/16, 127/8 or fc00::/7,
-/// a name under `.local`, `.lan`, `.internal`, `.corp` or `.home`, each with its port if any.
-static PRIVATE_HOST: LazyLock<Regex> = LazyLock::new(|| {
+/// An address of a private network, with its port if any: 10/8, 172.16/12, 192.168/16, 127/8,
+/// fc00::/7.
+static PRIVATE_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)
         \b(?:
@@ -82,15 +85,23 @@ static PRIVATE_HOST: LazyLock<Regex> = LazyLock::new(|| {
           | 192\.168\.\d{1,3}\.\d{1,3}
           | 172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}
           | f[cd][0-9a-f]{2}:[0-9a-f:]*[0-9a-f]
-          | [a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:local|lan|internal|corp|home)
         )(?::\d{1,5})?\b",
     )
     .expect("a valid expression")
 });
-/// A host and its port (`devbox:8443`): a name of letters, digits, dots and dashes.
-static HOST_PORT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b([a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*):(\d{2,5})\b").expect("a valid expression")
+/// A host named under a private suffix (`.local`, `.lan`, `.internal`, `.corp`, `.home`), with
+/// its port if any.
+static PRIVATE_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b([a-z0-9-]+)(?:\.[a-z0-9-]+)*\.(?:local|lan|internal|corp|home)(?::\d{1,5})?\b",
+    )
+    .expect("a valid expression")
 });
+/// What code writes before `.home` or `.local` that is no host: `user.home`, `this.local`.
+const CODE_WORDS: [&str; 12] = [
+    "user", "this", "self", "os", "sys", "system", "java", "process", "env", "window", "document",
+    "super",
+];
 /// A path of a Windows home: `C:\Users\…`.
 static WINDOWS_HOME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b[a-z]:\\users\\[^\s`'"<>|]+"#).expect("a valid expression")
@@ -215,8 +226,9 @@ fn segments(chars: &[(usize, char)], end: usize) -> Vec<(usize, usize, String)> 
 }
 
 /// Each place `needle` (longer than `SHORT`) stands in `segments`, whatever its case, its words
-/// joined or apart (`orbit web`, `orbit_web`, `OrbitWeb`) or as a plural: its folded bytes.
-fn loose(segments: &[(usize, usize, String)], needle: &str) -> Vec<(usize, usize)> {
+/// joined (`orbit_web`, `OrbitWeb`, `orbitweb`) or, from `PLURAL` characters, as a plural: its
+/// folded bytes.
+fn loose(text: &str, segments: &[(usize, usize, String)], needle: &str) -> Vec<(usize, usize)> {
     let wanted: String = needle
         .chars()
         .filter(|c| !invisible(*c))
@@ -231,13 +243,19 @@ fn loose(segments: &[(usize, usize, String)], needle: &str) -> Vec<(usize, usize
     for start in 0..segments.len() {
         let mut joined = String::new();
         for (n, segment) in segments[start..].iter().enumerate().take(4) {
-            // Words joined across more than one character are two words, not one name.
-            if n > 0 && segment.0 > segments[start + n - 1].1 + 1 {
-                break;
+            // Words apart (a space, a dash) are two words, not one name: only nothing between
+            // them (`OrbitWeb`) or a `_` joins them.
+            if n > 0 {
+                let previous = segments[start + n - 1].1;
+                let between = &text[previous..segment.0];
+                if !between.is_empty() && between != "_" {
+                    break;
+                }
             }
             joined.push_str(&segment.2);
-            let plural = joined.strip_suffix("es").filter(|s| *s == wanted).is_some()
-                || joined.strip_suffix('s').filter(|s| *s == wanted).is_some();
+            let plural = wanted.chars().count() >= PLURAL
+                && (joined.strip_suffix("es").filter(|s| *s == wanted).is_some()
+                    || joined.strip_suffix('s').filter(|s| *s == wanted).is_some());
             if joined == wanted || plural {
                 found.push((segments[start].0, segment.1));
                 break;
@@ -401,10 +419,18 @@ pub fn found(known: &Known, texts: &[&str]) -> Vec<Found> {
             }
             taken.push((at, at + path.len()));
         }
-        for host in PRIVATE_HOST
-            .find_iter(text)
-            .chain(HOST_PORT.find_iter(text))
-        {
+        let names = PRIVATE_NAME.captures_iter(text).filter_map(|name| {
+            let host = name.get(0).expect("the match");
+            let first = name.get(1).expect("a group").as_str();
+            // A host stands alone: not the end of a dotted chain, nor a call, nor a code word.
+            let chained = text[..host.start()].ends_with('.');
+            let called = text[host.end()..].starts_with('(');
+            let code = CODE_WORDS
+                .iter()
+                .any(|word| word.eq_ignore_ascii_case(first));
+            (!chained && !called && !code).then_some(host)
+        });
+        for host in PRIVATE_ADDRESS.find_iter(text).chain(names) {
             if free(&taken, host.start()) {
                 add(
                     folded.original(host.start(), host.end()),
@@ -456,7 +482,7 @@ pub fn found(known: &Known, texts: &[&str]) -> Vec<Found> {
             let letters = needle.chars().filter(|c| c.is_alphanumeric()).count();
             let mut places = whole(&chars, text.len(), needle);
             if word && letters > SHORT {
-                places.extend(loose(&segments, needle));
+                places.extend(loose(text, &segments, needle));
             }
             for (start, end) in places {
                 if free(&taken, start) {
@@ -594,7 +620,8 @@ mod tests {
             ),
             ["\u{ff27}\u{ff4c}\u{ff4f}\u{ff42}\u{ff45}\u{ff58}"]
         );
-        assert_eq!(texts(&known, "the Orbit Web build"), ["Orbit Web"]);
+        // Apart, the words are not the name `orbit-web`: `Orbit` and `Web` are names of their own.
+        assert_eq!(texts(&known, "the Orbit Web build"), ["Orbit", "Web"]);
     }
 
     #[test]
@@ -685,7 +712,7 @@ mod tests {
             "api.internal",
             "git.corp",
             "router.home",
-            "devbox:8443",
+            "devbox.lan:8443",
         ] {
             assert_eq!(
                 texts(&known, &format!("it runs on {host} now")),
@@ -716,5 +743,65 @@ mod tests {
         );
         assert!(!why.contains("project web"));
         assert_eq!(refusal(&[]), None);
+    }
+
+    fn of(projects: &[&str], private: &[&str]) -> Known {
+        Known {
+            projects: vec![Proper {
+                names: projects.iter().map(|name| (*name).to_owned()).collect(),
+                private: private.iter().map(|word| (*word).to_owned()).collect(),
+                ..Proper::default()
+            }],
+            ..Known::default()
+        }
+    }
+
+    #[test]
+    fn a_file_and_its_line_is_no_host() {
+        let known = of(&["app"], &[]);
+        assert!(
+            texts(
+                &known,
+                "see file.rs:42, lib.rs:120, Cargo.toml:12, line:42 and port:8080"
+            )
+            .is_empty()
+        );
+        assert_eq!(texts(&known, "on nas.lan:8080"), ["nas.lan:8080"]);
+    }
+
+    #[test]
+    fn words_are_not_joined_across_a_space_or_a_dash() {
+        let known = of(&["frontend", "backend", "homepage", "webapp"], &["Acme"]);
+        assert!(
+            texts(
+                &known,
+                "the front end, the back-end, a home page and a web app; acmes"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            texts(&known, "the front_end and HomePage"),
+            ["front_end", "HomePage"]
+        );
+    }
+
+    #[test]
+    fn code_words_are_no_private_hosts() {
+        let known = of(&["app"], &[]);
+        assert!(
+            texts(
+                &known,
+                "read user.home, then this.local, System.getProperty(\"user.home\")"
+            )
+            .is_empty()
+        );
+        assert_eq!(texts(&known, "backups on nas.local"), ["nas.local"]);
+    }
+
+    #[test]
+    fn a_colour_is_no_commit() {
+        let known = of(&["app"], &[]);
+        assert!(texts(&known, "the theme is #1e1e2e80 on #a1b2c3d").is_empty());
+        assert_eq!(texts(&known, "fixed in 1e1e2e80"), ["1e1e2e80"]);
     }
 }

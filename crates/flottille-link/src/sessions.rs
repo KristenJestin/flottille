@@ -95,6 +95,10 @@ pub struct ProjectWords {
     pub keys: Vec<String>,
     /// Its workspaces' branches.
     pub branches: Vec<String>,
+    /// Its repositories' base branches: words of every project, never looked for.
+    pub bases: Vec<String>,
+    /// The name of its folder, when it is not the project's.
+    pub folder: Option<String>,
 }
 
 /// The most words of each kind a project of a [`WordList`] holds, and the longest one.
@@ -236,7 +240,21 @@ impl WordList {
                      or an invisible one"
                 ));
             }
-            for words in [&project.private, &project.keys, &project.branches] {
+            if project
+                .folder
+                .as_deref()
+                .is_some_and(|folder| folder.trim().is_empty() || !showable(folder, WORD_LIMIT))
+            {
+                return Err(format!(
+                    "a project's folder is one line of {WORD_LIMIT} characters at most"
+                ));
+            }
+            for words in [
+                &project.private,
+                &project.keys,
+                &project.branches,
+                &project.bases,
+            ] {
                 if words.len() > MOST_WORDS
                     || words
                         .iter()
@@ -470,6 +488,8 @@ mod tests {
                 private: private.into_iter().map(str::to_owned).collect(),
                 keys: vec!["WEB".to_owned()],
                 branches: vec!["fix/upload".to_owned()],
+                bases: vec!["main".to_owned()],
+                folder: Some("web-checkout".to_owned()),
             }],
         };
         assert_eq!(words("web", vec!["Globex", "Acme Corp"]).check(), Ok(()));

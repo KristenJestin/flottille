@@ -3964,10 +3964,13 @@ private words, tracker keys and branches come over the link, `remote.md`, `words
 repository's, a path inside it or in the home (a Windows home's too), a workspace's branch (never
 `main`, `master`, `dev`, `develop`, `trunk` nor a base branch), a ticket or pull request (`#212`,
 a key of its tracker in any case), a commit, an address or a host of its forge or tracker, a host
-of a private network (10/8, 172.16/12, 192.168/16, 127/8, fc00::/7, `.local`, `.lan`,
-`.internal`, `.corp`, `.home`, a host and its port), a vault entry's name, a private word. Text is
-read with invisible characters left out and full-width letters as plain ones; a name longer than
-three characters is also found joined (`orbit_web`, `OrbitWeb`) or as a plural. The refusal says
+of a private network (an address of 10/8, 172.16/12, 192.168/16, 127/8 or fc00::/7, or a host
+named under `.local`, `.lan`, `.internal`, `.corp` or `.home`, never a code word such as
+`user.home`; each with its port), a vault entry's name, a private word. A file and its line
+(`lib.rs:120`), a colour (`#1e1e2e80`) and words apart (`front end`) pass. Text is read with
+invisible characters left out and full-width letters as plain ones; a name longer than three
+characters is also found joined by `_` or in camel case (`orbit_web`, `OrbitWeb`), and one of
+five characters or more as a plural. The refusal says
 each thing found by its kind (`a private word`, `a path of a project`), never whose. A global entry is `G-` and 8 capitals or digits, has no
 project, no files and no sources, and keeps of each note only its agent's role and time; `update`,
 `replaces`, `related` and `distinct_from` name entries of its own scope. `update` and `replaces` change only an entry it

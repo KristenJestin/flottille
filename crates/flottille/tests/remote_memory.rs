@@ -116,3 +116,96 @@ fn another_machines_private_word_is_refused_in_a_global_entry() {
     assert!(!refused.contains("server"), "{refused}");
     drop(server);
 }
+
+/// `pc`, whose memory writer files each note as a global lesson titled `title`, and `server`, a
+/// runner holding the project `web`, linked; `pc` holds `app` and keeps `server`'s projects.
+fn linked_writing(title: &str) -> (crate::remote::TestHub, Machine, Machine) {
+    let pc = User::with_fake_agent();
+    let config = pc.path("config/flottille");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("memory.toml"),
+        "[writer]\nprovider = \"claude\"\n",
+    )
+    .unwrap();
+    pc.fake_script(json!({"turns": [
+        {"when": BATCH, "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "write", "type": "lesson",
+                "scope": "global", "title": title, "distinct_from": [], "notes": ["N-1"]}}},
+            {"mcp": {"tool": "memory", "arguments": {"action": "drop", "notes": ["N-1"],
+                "why": "refused"}}}]},
+        {"when": "NOTE", "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "note", "text": "A note"}}},
+            {"say": "ok"}]}
+    ]}));
+    let server = User::with_fake_agent();
+    std::fs::create_dir_all(server.path("config/flottille")).unwrap();
+    std::fs::write(
+        server.path("config/flottille/daemon.toml"),
+        "[remote]\non = true\n",
+    )
+    .unwrap();
+    project(&server, "web");
+    let (hub, pc, server) = pc_and_server_on(Machine::of(pc), server);
+    project(&pc.user, "app");
+    eventually("pc keeps server's projects", || {
+        let lists = pc.user.call("remote.sessions", json!({})).unwrap();
+        lists["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|list| list["name"] == "server" && list["projects"][0]["name"] == "web")
+    });
+    (hub, pc, server)
+}
+
+/// Asserts that a batch of `pc`'s, filed again and again, is refused naming `said` within a few
+/// seconds: told at once, not at the next look every 30 s.
+fn refused_at_once(pc: &Machine, said: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        let before = answers(&pc.user).len();
+        pc.user
+            .call("agent.run", json!({"project": "app", "message": "NOTE"}))
+            .unwrap();
+        let wait = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while answers(&pc.user).len() < before + 2 && std::time::Instant::now() < wait {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if answers(&pc.user).iter().any(|answer| answer.contains(said)) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{said} was not told at once: {:?}",
+            answers(&pc.user)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+#[test]
+fn a_private_word_added_after_the_link_is_up_is_refused_at_once() {
+    let (_hub, pc, server) = linked_writing("Invoices go to Initech monthly");
+    server
+        .user
+        .call(
+            "memory.set",
+            json!({"project": "web", "private": ["Initech"]}),
+        )
+        .unwrap();
+    refused_at_once(&pc, "`Initech` (a private word)");
+}
+
+#[test]
+fn a_workspaces_branch_made_after_the_link_is_up_is_refused_at_once() {
+    let (_hub, pc, server) = linked_writing("Rebased feat/zephyr-sync onto the base first");
+    server
+        .user
+        .call(
+            "workspace.create",
+            json!({"project": "web", "name": "zephyr", "branch": "feat/zephyr-sync"}),
+        )
+        .unwrap();
+    refused_at_once(&pc, "`feat/zephyr-sync` (a branch)");
+}

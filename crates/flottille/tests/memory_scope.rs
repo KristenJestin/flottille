@@ -533,7 +533,7 @@ fn commits_private_hosts_and_windows_home_paths_are_caught() {
             ("Fixed in 3F9A2C1D", "", json!({})),
             ("The cache runs on 192.168.1.20:8080", "", json!({})),
             ("Backups go to nas.local", "", json!({})),
-            ("Builds run on devbox:8443", "", json!({})),
+            ("Builds run on devbox.lan:8443", "", json!({})),
             ("Notes are in C:\\Users\\someone\\notes.txt", "", json!({})),
             ("A 16:9 screen at 10:30, version 1.2.3", "", json!({})),
         ],
@@ -641,4 +641,58 @@ fn a_global_entry_links_no_project_entry_and_the_reverse() {
         3,
         "{answers:?}"
     );
+}
+
+/// Each of `titles`, written as a global lesson in project `zeta` (beside `others`), is filed.
+fn all_filed(others: &[&str], titles: &[&str]) {
+    let user = user(json!({}));
+    project(&user, "zeta");
+    for other in others {
+        project(&user, other);
+    }
+    let tried: Vec<(&str, &str, Value)> = titles.iter().map(|t| (*t, "", json!({}))).collect();
+    let answers = global_writes(&user, "zeta", &tried);
+    for (title, answer) in titles.iter().zip(&answers) {
+        assert!(answer.contains("filed G-"), "{title}: {answer}");
+    }
+}
+
+#[test]
+fn a_global_lesson_naming_a_file_and_its_line_passes() {
+    all_filed(
+        &[],
+        &[
+            "The panic is at file.rs:42 when a test runs alone",
+            "Clippy points at lib.rs:120 and Cargo.toml:12 by line:42",
+            "A proxy on port:8080 hides the real address",
+        ],
+    );
+}
+
+#[test]
+fn a_name_split_by_a_space_or_a_dash_passes() {
+    all_filed(
+        &["frontend", "webapp", "homepage"],
+        &[
+            "The front end waits for the back-end before it renders",
+            "A web app keeps one connection per tab",
+            "A home page loads in one request",
+        ],
+    );
+}
+
+#[test]
+fn code_words_ending_in_home_or_local_pass() {
+    all_filed(
+        &[],
+        &[
+            "Java reads user.home for the folder, never HOME",
+            "In JavaScript this.local is not a variable",
+        ],
+    );
+}
+
+#[test]
+fn a_colour_is_no_commit() {
+    all_filed(&[], &["Dark themes use #1e1e2e80 for an overlay"]);
 }
