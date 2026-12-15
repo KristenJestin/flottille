@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use flottille_core::agent::Agent;
-use flottille_core::memory::{BODY_MAX, Filter, NOTES_PER_AGENT, Recorded, Source, cut, title_of};
+use flottille_core::memory::{
+    BODY_MAX, Filter, NOTES_PER_AGENT, Recorded, Source, cut, quoted, title_of,
+};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
 use flottille_core::store::{Store, now_ms};
@@ -755,7 +757,8 @@ fn item(store: &Store, event: &Event) -> Option<Recorded> {
     };
     let mut sources = vec![Source::new(kind, named.clone())];
     let mut body = Vec::new();
-    let mut title = format!("{what} {named} \"{title}\"");
+    // The forge's title in quotes it cannot step out of: it is text from outside.
+    let mut title = format!("{what} {named} {}", quoted(&title));
     let mut commits = Value::Null;
     if kind == "pull" {
         let base = detail("base");

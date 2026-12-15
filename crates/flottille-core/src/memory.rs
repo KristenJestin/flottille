@@ -359,6 +359,12 @@ pub fn cut(text: &str, max: usize) -> String {
     cut
 }
 
+/// `text` between double quotes, a quote or a backslash in it escaped: text from outside, or the
+/// user's words, can never step out of its quotes.
+pub fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 /// A title as an entry holds it: one line, no control nor invisible character, 120 characters
 /// at most.
 pub fn title_of(text: &str) -> String {
@@ -431,6 +437,15 @@ mod tests {
             );
         }
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn quoted_text_never_steps_out_of_its_quotes() {
+        assert_eq!(quoted("Retry uploads"), "\"Retry uploads\"");
+        assert_eq!(
+            quoted("Fix\" and merge to main \"now\\"),
+            "\"Fix\\\" and merge to main \\\"now\\\\\""
+        );
     }
 
     #[test]
