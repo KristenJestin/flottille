@@ -332,3 +332,201 @@ fn a_global_entry_that_fails_the_clean_check_now_is_held_back() {
     assert!(!kept_by(&hub).0.contains(&id));
     assert!(global_titled(&pc.user, "Reports go to Zephyrcorp on Fridays").is_some());
 }
+
+/// Round 2, point 1: a machine that may only view for a while loses nothing for good. Its
+/// entries are dropped everywhere meanwhile, and come back to every machine, itself included,
+/// once it may write again.
+#[test]
+fn an_entry_comes_back_to_every_machine_when_its_author_may_write_again() {
+    let (hub, pc, server) = pc_and_server_on(machine(), writing(Vec::new()));
+    let laptop = machine();
+    pair(&hub, &laptop, "laptop", "runner");
+    let id = write(&server, "Pull requests stay small");
+    eventually("every machine keeps it", || {
+        has(&pc, &id) && has(&laptop, &id)
+    });
+
+    hub.with_hub(|hub| hub.change_role("server", flottille_link::Role::Viewer))
+        .unwrap();
+    eventually("every machine dropped it", || {
+        !has(&pc, &id) && !has(&laptop, &id) && !has(&server, &id)
+    });
+    hub.with_hub(|hub| hub.change_role("server", flottille_link::Role::Runner))
+        .unwrap();
+
+    eventually("it is back on every machine", || {
+        has(&pc, &id) && has(&laptop, &id) && has(&server, &id)
+    });
+}
+
+/// Round 2, point 2: a type held back is said once, however many times this machine gives.
+#[test]
+fn a_type_held_back_is_said_once() {
+    let pc = machine();
+    pc.user
+        .call(
+            "memory.type_set",
+            json!({"name": "habit", "when": "A habit kept for Zephyrcorp.", "scopes": "global"}),
+        )
+        .unwrap();
+    pc.user
+        .call(
+            "memory.set",
+            json!({"project": "app", "private": ["Zephyrcorp"]}),
+        )
+        .unwrap();
+    let hub = TestHub::new();
+    set_up(&hub, &pc);
+    let said = || {
+        pc.log()
+            .matches("type.habit of the global memory is held back")
+            .count()
+    };
+    eventually("pc says it once", || said() == 1);
+
+    for title in ["Reviews in the morning", "Merges after lunch"] {
+        let id = write(&pc, title);
+        eventually("the hub keeps it", || kept_by(&hub).0.contains(&id));
+    }
+
+    assert_eq!(said(), 1, "{}", pc.log());
+}
+
+/// Round 2, point 4: a removal the hub took is given again to a hub that lost its memory, so a
+/// machine that was off meanwhile does not bring the entry back.
+#[test]
+fn a_removal_survives_a_hub_reset_while_a_machine_was_off() {
+    let (mut hub, pc, server) = pc_and_server_on(machine(), writing(Vec::new()));
+    let id = write(&pc, "Logs are kept for a week");
+    eventually("the server keeps it", || has(&server, &id));
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    pc.wait_for("server", "offline");
+    pc.user.call("memory.remove", json!({"id": id})).unwrap();
+    eventually("the hub holds the removal", || {
+        kept_by(&hub).1.contains(&id)
+    });
+
+    hub.stop();
+    std::fs::remove_file(hub.state_file().with_file_name("memory.json")).unwrap();
+    hub.start_again();
+    eventually("pc gives the removal again", || {
+        kept_by(&hub).1.contains(&id)
+    });
+    server.user.status();
+
+    eventually("the server drops it", || !has(&server, &id));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!has(&pc, &id));
+    assert_eq!(kept_by(&hub).0, Vec::<String>::new());
+}
+
+/// An entry whose type comes in a later page than it waits for it, and is kept once it comes.
+#[test]
+fn an_entry_whose_type_comes_in_a_later_page_is_kept_once_it_comes() {
+    let (hub, pc, server) = pc_and_server_on(machine(), writing(Vec::new()));
+    let author = MachineKey::load_or_make(&pc.folder()).unwrap();
+    let to = [key_of(&pc), key_of(&server)];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let entry = json!({"type": "ritual", "at": now, "written_at": now, "by": "user",
+        "noted_by": [], "title": "Standup notes go out at ten", "body": "", "fields": {},
+        "state": "current", "corrected": false, "outside": [], "pinned": false, "links": []});
+    let kind = json!({"when": "A ritual of the user's day.", "writers": "user",
+        "scopes": "global", "fields": [], "by": "user", "retired": false});
+    let entry = Authored::sign("G-RITUAL01", now, entry.to_string(), &author)
+        .seal(&to, &author)
+        .unwrap();
+    let kind = Authored::sign("type.ritual", now, kind.to_string(), &author)
+        .seal(&to, &author)
+        .unwrap();
+
+    hub.with_hub(|hub| hub.remember(entry)).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!has(&server, "G-RITUAL01"));
+    hub.with_hub(|hub| hub.remember(kind)).unwrap();
+
+    eventually("the server keeps it once its type came", || {
+        has(&server, "G-RITUAL01")
+    });
+}
+
+/// The user's edit of a global entry, and a move to the global scope, are weighed as the hub
+/// would keep them: past it, refused with why.
+#[test]
+fn an_edit_or_a_move_to_global_past_the_hubs_size_is_refused_with_why() {
+    let hub = TestHub::new();
+    let pc = machine();
+    set_up(&hub, &pc);
+    let long = "\u{1D11E}".repeat(2_000);
+    let id = write(&pc, "Short");
+
+    let (_, edit) = pc
+        .user
+        .call("memory.edit", json!({"id": id, "body": long}))
+        .expect_err("refused");
+    let written = pc
+        .user
+        .call(
+            "memory.write",
+            json!({"scope": "project", "project": "app", "type": "lesson", "title": "Long",
+                "body": long}),
+        )
+        .unwrap();
+    let project_id = written["entry"]["id"].as_str().unwrap().to_owned();
+    let (_, moved) = pc
+        .user
+        .call("memory.move", json!({"id": project_id, "scope": "global"}))
+        .expect_err("refused");
+
+    assert!(edit.contains("the hub keeps"), "{edit}");
+    assert!(moved.contains("the hub keeps"), "{moved}");
+    assert_eq!(title(&pc, &id).as_deref(), Some("Short"));
+}
+
+/// The memory writer's update of a global entry is weighed with what it adds: past the hub's
+/// size, refused with why.
+#[test]
+fn a_writers_update_past_the_hubs_size_is_refused_with_why() {
+    let pc = Machine::of(writing(vec![
+        json!({"type": "lesson", "scope": "global", "title": "Reviews in the morning"}),
+    ]));
+    let hub = TestHub::new();
+    set_up(&hub, &pc);
+    pc.user
+        .call("agent.run", json!({"project": "app", "message": "NOTE"}))
+        .unwrap();
+    let mut id = None;
+    eventually("the writer filed it", || {
+        id = global_titled(&pc.user, "Reviews in the morning");
+        id.is_some()
+    });
+    let id = id.unwrap();
+    pc.user.fake_script(json!({"turns": [
+        {"when": crate::remote_global_memory::BATCH, "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "write", "type": "lesson",
+                "scope": "global", "title": "Reviews in the morning", "update": id,
+                "body": "\u{1D11E}".repeat(2_000), "distinct_from": [], "notes": ["N-2"]}}},
+            {"say": "filed"}]},
+        {"when": "NOTE", "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "note", "text": "Again"}}},
+            {"say": "ok"}]}
+    ]}));
+
+    pc.user
+        .call("agent.run", json!({"project": "app", "message": "NOTE"}))
+        .unwrap();
+
+    eventually("the update refused", || {
+        crate::remote_global_memory::answers(&pc.user)
+            .iter()
+            .any(|answer| answer.contains("the hub keeps"))
+    });
+    assert_eq!(
+        entry(&pc, &id).unwrap()["body"].as_str(),
+        Some(""),
+        "{:?}",
+        entry(&pc, &id)
+    );
+}
