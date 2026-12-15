@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{Store, append_event, event_row, now_ms};
 use crate::memory::{
     CANDIDATES, Entry, Filter, Link, Note, PAGE, PAGE_MAX, Recorded, Source, Written, close_enough,
-    global_id, shared_words, title_words, words_query,
+    shared_words, title_words, words_query,
 };
 use crate::protocol::Event;
 use crate::{Error, Result};
@@ -748,21 +748,13 @@ impl Store {
                 transaction
                     .execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
             }
-            None => loop {
-                let id = global_id()?;
-                let taken: bool = transaction.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM memory_entries WHERE id = ?1)",
-                    [&id],
-                    |row| row.get(0),
+            None => {
+                let id = super::memory_corrections::fresh_global_id(&transaction)?;
+                transaction.execute(
+                    "UPDATE memory_entries SET id = ?2 WHERE n = ?1",
+                    params![n, id],
                 )?;
-                if !taken {
-                    transaction.execute(
-                        "UPDATE memory_entries SET id = ?2 WHERE n = ?1",
-                        params![n, id],
-                    )?;
-                    break;
-                }
-            },
+            }
         }
         add_sources(&transaction, n, &written.sources)?;
         for related in &written.related {

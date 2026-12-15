@@ -3969,18 +3969,21 @@ answers `not-found` for an entry there is none of, and emits the event it says.
   `at` is a day or an instant, now when left out; `sources` are `{kind, value}` (`session`,
   `ticket`, `pull`, `file`, `commit`), a project entry's only. `replaces` names an entry of the
   same type and scope, then `replaced` (`memory.changed` `replaced`). `refused` for a recorded
-  type, a retired one, or one of the other scope; `invalid-params` otherwise. The clean check of a
-  global entry comes with #1901.
+  type, a retired one, or one of the other scope; `invalid-params` otherwise. A global entry passes the
+  clean check, as the writer's (`refused`, `names …`, each thing found by its kind).
 - `memory.edit {id, title?, body?, fields?, at?}` changes what it says: the text it had is kept as
   a revision (`memory.show`), and it is `corrected`, which the memory writer never updates
   (`memory.changed` `edited`). `fields` named replace those of the same name. `refused` for a
-  recorded entry: what Flottille saw is removed, never edited.
+  recorded entry: what Flottille saw is removed, never edited, and for a global entry that would
+  then name what is proper to a project (the clean check).
 - `memory.move {id, scope, project?}` moves a written entry to another project or to the other
   scope, and answers `{"entry", "from"}`. It leaves its sources, files, commits and links, which
   were its old place's. To the other scope it takes a new id (`G-…`, or `M-<n>` back in a
   project), and `memory.show` of the old one answers the entry with `"moved_from"`
-  (`memory.changed` `moved`, `id` the old, `to` the new). `refused` for a recorded entry or a type
-  of the other scope.
+  (`memory.changed` `moved`, `id` the old, `to` the new). Moved to global, it passes the clean
+  check, keeps of each note only its agent's role and time, and drops its revisions, which were
+  the project's text. `refused` for a recorded entry, a type of the other scope, or what the clean
+  check finds.
 - `memory.remove {id}` deletes the entry, its revisions, links, sources and words, and answers
   `{"removed"}` (`memory.changed` `removed`).
 - `memory.pin {id, pinned}` pins or unpins it, and answers `{"entry"}` (`memory.changed`

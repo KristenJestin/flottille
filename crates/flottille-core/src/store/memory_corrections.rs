@@ -19,7 +19,7 @@ const DAY: u64 = 24 * 3_600_000;
 const FLOTTILLE: &str = "\"flottille\"";
 
 /// A global id no entry has, nor had before a move.
-fn fresh_global_id(connection: &Connection) -> Result<String> {
+pub(super) fn fresh_global_id(connection: &Connection) -> Result<String> {
     loop {
         let id = global_id()?;
         let taken: bool = connection.query_row(
@@ -200,6 +200,22 @@ impl Store {
              updated_at = ?4 WHERE n = ?1",
             params![n, new_id, project, now_ms()],
         )?;
+        if project.is_none() {
+            // A global entry keeps nothing of a project: of each note, its agent's role and its
+            // time, as the writer's own global entries; the texts it had were the project's.
+            let noted_by: Vec<Value> = before
+                .noted_by
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|by| json!({"role": by["role"], "at": by["at"]}))
+                .collect();
+            transaction.execute(
+                "UPDATE memory_entries SET noted_by = ?2 WHERE n = ?1",
+                params![n, Value::Array(noted_by).to_string()],
+            )?;
+            transaction.execute("DELETE FROM memory_revisions WHERE entry = ?1", [n])?;
+        }
         let entry = entry_of(&transaction, n)?;
         let mut data = changed(&entry, "moved");
         data["id"] = json!(before.id);

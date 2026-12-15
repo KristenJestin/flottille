@@ -645,7 +645,11 @@ fn the_notes_per_session_follow_their_setting() {
         .nth(2)
         .unwrap();
     assert!(refusal.contains("noted 2 things"), "{refusal}");
-    let noted = events_named(&user, "memory.noted");
+    let mut noted = Vec::new();
+    eventually("both notes kept", || {
+        noted = events_named(&user, "memory.noted");
+        noted.len() >= 2
+    });
     assert_eq!(noted.len(), 2, "{id}: {noted:?}");
 }
 
@@ -835,4 +839,107 @@ fn the_command_line_corrects_the_memory_and_its_types() {
     let settings = user.call("memory.settings", json!({})).unwrap();
     assert_eq!(settings["keep"]["recorded_days"], 30);
     assert_eq!(settings["keep"]["notes"], 5);
+}
+
+/// What the clean check refuses: a path of the project `app` and a pull request of it.
+const NAMES_APP: &str = "The retry in app/src/upload.rs waits for #212";
+
+/// Each kind the clean check found, said in the refusal.
+fn names_app(why: &str) {
+    for said in [
+        "`app/src/upload.rs`",
+        "(a path of a project)",
+        "`#212`",
+        "scope project",
+    ] {
+        assert!(why.contains(said), "{said}: {why}");
+    }
+}
+
+#[test]
+fn a_global_write_of_the_user_naming_a_project_is_refused_with_the_kind_found() {
+    let user = user();
+    project(&user, "app");
+    let (code, why) = refused(
+        &user,
+        "memory.write",
+        json!({"scope": "global", "type": "memo", "title": NAMES_APP}),
+    );
+    assert_eq!(code, "refused", "{why}");
+    names_app(&why);
+    let (code, why) = refused(
+        &user,
+        "memory.write",
+        json!({"scope": "global", "type": "decision", "title": "Retries back off",
+            "fields": {"why": NAMES_APP}}),
+    );
+    assert_eq!(code, "refused", "a field is checked too: {why}");
+    names_app(&why);
+    assert!(ids(&user, json!({})).is_empty(), "nothing written");
+    // The same words stay the project's to keep.
+    memo(&user, NAMES_APP);
+}
+
+#[test]
+fn an_edit_of_a_global_entry_naming_a_project_is_refused() {
+    let user = user();
+    project(&user, "app");
+    let entry = write(
+        &user,
+        json!({"scope": "global", "type": "memo", "title": "Retries back off"}),
+    );
+    let id = entry["id"].as_str().unwrap();
+    let (code, why) = refused(&user, "memory.edit", json!({"id": id, "body": NAMES_APP}));
+    assert_eq!(code, "refused", "{why}");
+    names_app(&why);
+    assert_eq!(show(&user, id)["entry"]["body"], "");
+    assert!(show(&user, id)["revisions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_to_global_naming_a_project_is_refused() {
+    let user = user();
+    project(&user, "app");
+    let id = memo(&user, NAMES_APP)["id"].as_str().unwrap().to_owned();
+    let (code, why) = refused(&user, "memory.move", json!({"id": id, "scope": "global"}));
+    assert_eq!(code, "refused", "{why}");
+    names_app(&why);
+    assert_eq!(show(&user, &id)["entry"]["project"], "app", "it stays");
+}
+
+#[test]
+fn a_move_to_global_keeps_of_each_note_its_role_and_time_and_drops_the_revisions() {
+    let user = user();
+    project(&user, "app");
+    user.status();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    let id = stored(&db, false, 1, "Retries back off");
+    let noted_by = json!([{"agent": "a1b2c3d4e5f6", "session": "a1b2c3d4e5f6",
+        "title": "Upload retry in app", "role": "lead", "place": "app", "branch": "fix/208",
+        "note": {"id": "N-1", "text": "app/src/upload.rs retries", "why": ""}, "at": 1_000}]);
+    db.execute(
+        "UPDATE memory_entries SET by = '\"writer\"', noted_by = ?2 WHERE id = ?1",
+        rusqlite::params![id, noted_by.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO memory_revisions (entry, at, by, title, body, fields) VALUES \
+         ((SELECT n FROM memory_entries WHERE id = ?1), 1, '{}', 'Retry in app/src/upload.rs', \
+         '', '{}')",
+        [&id],
+    )
+    .unwrap();
+    drop(db);
+    let moved = user
+        .call("memory.move", json!({"id": id, "scope": "global"}))
+        .unwrap()["entry"]
+        .clone();
+    assert_eq!(moved["noted_by"], json!([{"role": "lead", "at": 1_000}]));
+    let shown = show(&user, moved["id"].as_str().unwrap());
+    assert_eq!(
+        shown["revisions"],
+        json!([]),
+        "the texts it had were the project's"
+    );
 }

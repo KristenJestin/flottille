@@ -3,8 +3,9 @@
 //! `memory.types`, `.type_set`, `.type_retire`, and the cut the retention settings ask, from the
 //! sweep, at most once an hour.
 //!
-//! The clean check of a global entry comes with the rule of global or project (#1901), on the
-//! user's writes as on the writer's.
+//! A global entry is read in every project: the user's global write, edit of a global entry and
+//! move to global pass the clean check, as the writer's (`docs/memory.md`, "Global or project",
+//! D9).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -300,6 +301,25 @@ fn sources_of(asked: Vec<SourceAsked>) -> Result<Vec<Source>, Failure> {
         .collect()
 }
 
+/// Refused when a global entry of `title`, `body` and `fields` would name what is proper to a
+/// project, saying each thing found by its kind.
+fn clean(daemon: &Daemon, title: &str, body: &str, fields: &Value) -> Result<(), Failure> {
+    let mut texts = vec![title, body];
+    texts.extend(
+        fields
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, v)| v.as_str()),
+    );
+    match crate::memory_clean::refused(daemon, &texts) {
+        Some(why) => Err(Failure::refused(
+            why.strip_prefix("refused: ").unwrap_or(&why).to_owned(),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
     let project = place(daemon, &asked.scope, asked.project)?;
     let kind = type_of(daemon, &asked.kind)?;
@@ -332,6 +352,9 @@ fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
         sources,
         replaces: asked.replaces,
     };
+    if written.project.is_none() {
+        clean(daemon, &written.title, &written.body, &written.fields)?;
+    }
     let entry = daemon.write_all(|store| store.user_write_memory(&written))?;
     Ok(json!({"entry": entry.to_json()}))
 }
@@ -362,6 +385,14 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
             .map(|at| crate::memory::instant(at, false))
             .transpose()?,
     };
+    if entry.project.is_none() {
+        clean(
+            daemon,
+            edited.title.as_ref().unwrap_or(&entry.title),
+            edited.body.as_ref().unwrap_or(&entry.body),
+            edited.fields.as_ref().unwrap_or(&entry.fields),
+        )?;
+    }
     let entry = daemon.write(|store| store.edit_memory(&asked.id, &edited))?;
     Ok(json!({"entry": entry.to_json()}))
 }
@@ -382,6 +413,9 @@ fn move_to(daemon: &Arc<Daemon>, asked: Move) -> Result<Value, Failure> {
             "{} is a {scopes} type: its entries are never of the {} scope",
             entry.kind, asked.scope
         )));
+    }
+    if project.is_none() {
+        clean(daemon, &entry.title, &entry.body, &entry.fields)?;
     }
     let moved = daemon.write(|store| store.move_memory(&asked.id, project.as_deref()))?;
     Ok(json!({"entry": moved.to_json(), "from": asked.id}))
