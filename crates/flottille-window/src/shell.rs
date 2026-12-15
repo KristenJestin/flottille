@@ -668,6 +668,7 @@ fn settings_of(
     let filing = cx.new(|cx| crate::findings::Filing::new(asks.clone(), window, cx));
     let check = cx.new(|_| crate::check::CheckSection::new(asks.clone()));
     let usage = cx.new(|_| crate::usage::UsageSection::new(asks.clone()));
+    let memory = cx.new(|_| crate::memory::MemorySettings::new(asks.clone(), modals.clone()));
     let all_settings = cx.new(|_| crate::all_settings::AllSettings::new(asks.clone()));
     let settings = cx.new(|cx| {
         // Its blocks' marks and the sections of All machines follow what it read.
@@ -693,6 +694,7 @@ fn settings_of(
             filing,
             check,
             usage,
+            memory.clone(),
             all_settings,
         )
         .of_machine(machine.map(str::to_owned))
@@ -776,6 +778,30 @@ fn settings_of(
             |section, window, cx| section.share_dialog(window, cx),
             ConnectionsSection::is_sharing,
             |_, _| None,
+            cx,
+        );
+        modals.add(
+            crate::memory::settings::KEEP_MODAL,
+            &memory,
+            |section, window, cx| section.keep_dialog(window, cx),
+            crate::memory::MemorySettings::keep_is_open,
+            crate::memory::MemorySettings::keep_focus,
+            cx,
+        );
+        modals.add(
+            crate::memory::settings::GIVEN_MODAL,
+            &memory,
+            |section, window, cx| section.given_dialog(window, cx),
+            crate::memory::MemorySettings::given_is_open,
+            crate::memory::MemorySettings::given_focus,
+            cx,
+        );
+        modals.add(
+            crate::memory::settings::TYPE_MODAL,
+            &memory,
+            |section, window, cx| section.type_dialog(window, cx),
+            crate::memory::MemorySettings::type_is_open,
+            crate::memory::MemorySettings::type_focus,
             cx,
         );
     });
@@ -4307,6 +4333,11 @@ impl Shell {
                     routines.update(cx, |routines, cx| routines.changed(cx));
                 }
             }
+            Update::Memory {
+                name,
+                project,
+                data,
+            } => self.memory_changed(&name, project.as_deref(), &data, cx),
             // Another machine's page of a project of that name may be shown.
             Update::Items { .. } if !self.pages_shown() => {}
             Update::Items { project, item } => {
@@ -5259,6 +5290,10 @@ impl Shell {
                 usage.update(cx, |usage, cx| usage.answered(then, answer, cx));
             }
             Outcome::Asked {
+                then: crate::extensions::Then::Memory(then),
+                answer,
+            } => self.memory_answered(then, answer, window, cx),
+            Outcome::Asked {
                 then: crate::extensions::Then::Tunnels(then),
                 answer,
             } => self
@@ -5741,6 +5776,108 @@ impl Shell {
     ) -> Option<Entity<crate::routines::RoutinesTab>> {
         let page = self.main.read(cx).project_page()?.read(cx);
         (page.name() == project).then(|| page.routines().clone())
+    }
+
+    /// The Memory tab of the open project page, when it is `project`'s.
+    fn project_memory_of(
+        &self,
+        project: &str,
+        cx: &App,
+    ) -> Option<Entity<crate::memory::MemoryTab>> {
+        let page = self.main.read(cx).project_page()?.read(cx);
+        (page.name() == project).then(|| page.memory().clone())
+    }
+
+    /// The daemon's answer to a request of the memory: to its tab of Settings, to the Memory tab
+    /// of the project page that asked, or to the project's settings.
+    fn memory_answered(
+        &mut self,
+        then: crate::memory::Then,
+        answer: Result<serde_json::Value, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match then {
+            crate::memory::Then::Settings(then) => {
+                let memory = self.settings.read(cx).memory().clone();
+                memory.update(cx, |memory, cx| memory.answered(then, answer, cx));
+            }
+            crate::memory::Then::Tab(project, then) => {
+                if let Some(tab) = self.project_memory_of(&project, cx) {
+                    tab.update(cx, |tab, cx| tab.answered(then, answer, window, cx));
+                }
+            }
+            crate::memory::Then::Project(project, then) => {
+                if let Some(page) = self.settings_of_project(&project, cx) {
+                    let memory = page.read(cx).memory().clone();
+                    memory.update(cx, |memory, cx| memory.answered(then, answer, cx));
+                }
+            }
+            crate::memory::Then::Session(session, then) => {
+                if let Some(page) = self.main.read(cx).session_page().cloned()
+                    && page.read(cx).id() == session
+                {
+                    page.update(cx, |page, cx| page.memory_answered(then, answer, cx));
+                }
+            }
+        }
+        let _ = window;
+    }
+
+    /// The session page shown follows what becomes of its agents' notes.
+    fn memory_of_sessions(&mut self, name: &str, data: &serde_json::Value, cx: &mut Context<Self>) {
+        if let Some(page) = self.main.read(cx).session_page().cloned() {
+            page.update(cx, |page, cx| page.memory_event(name, data, cx));
+        }
+    }
+
+    /// Opens the project's Memory tab on the entry `entry`, unfolded: a step's `filed as M-230`
+    /// leads there.
+    pub fn open_memory_entry(
+        &mut self,
+        project: &str,
+        entry: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            let entry = entry.to_owned();
+            page.update(cx, |page, cx| page.show_memory_entry(entry, cx));
+        }
+        self.history.show_tab(project, Some(PageTab::Memory));
+    }
+
+    /// An event of the memory: each view that shows what it changes reads it again. One of a
+    /// global entry, or of this machine's switch, is every project's.
+    fn memory_changed(
+        &mut self,
+        name: &str,
+        project: Option<&str>,
+        data: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let memory = self.settings.read(cx).memory().clone();
+        memory.update(cx, |memory, cx| memory.changed(name, project.is_none(), cx));
+        if let Some(page) = self.main.read(cx).project_page().cloned() {
+            let (shown, tab) = {
+                let page = page.read(cx);
+                (page.name().to_owned(), page.memory().clone())
+            };
+            if project.is_none_or(|project| project == shown) {
+                tab.update(cx, |tab, cx| tab.changed(name, data, cx));
+            }
+        }
+        if let Some(page) = self.project_settings.clone() {
+            let shown = page.read(cx).name().to_owned();
+            if name == "memory.settings_changed" && project.is_none_or(|project| project == shown) {
+                let memory = page.read(cx).memory().clone();
+                memory.update(cx, |memory, cx| memory.read(cx));
+            }
+        }
+        self.memory_of_sessions(name, data, cx);
     }
 
     /// The tasks of the open project page, when it is `project`'s.
@@ -7787,6 +7924,61 @@ impl Shell {
         self.history.show_tab(project, Some(PageTab::Routines));
     }
 
+    /// Opens the project's Memory tab on what a session noted: its rail's line asks it.
+    pub fn open_memory_of_session(
+        &mut self,
+        project: &str,
+        session: &str,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            let (session, title) = (session.to_owned(), title.to_owned());
+            page.update(cx, |page, cx| page.show_memory_of(session, title, cx));
+        }
+        self.history.show_tab(project, Some(PageTab::Memory));
+    }
+
+    /// Opens the detail of a pull request or a ticket of the project, by its number or key
+    /// (`#212`, `api#212`, `ABC-41`), as a source of the memory names it: the page's list of its
+    /// kind, its detail over it.
+    pub fn open_item_of(
+        &mut self,
+        project: &str,
+        kind: &str,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.main.read(cx).project_page().cloned() else {
+            return;
+        };
+        if page.read(cx).name() != project {
+            return;
+        }
+        let (word, listed) = match kind {
+            "pull" => ("pull", crate::items::Kind::Pulls),
+            _ => ("ticket", crate::items::Kind::Tickets),
+        };
+        let items = page.read(cx).items().clone();
+        let number = key.rsplit('#').next().unwrap_or(key);
+        let found = items
+            .read(cx)
+            .rows()
+            .into_iter()
+            .find(|row| row.kind == word && (row.key == number || row.label() == key));
+        items.update(cx, |items, cx| items.choose(listed, cx));
+        page.update(cx, |page, cx| page.choose(PageTab::Lists, cx));
+        if let Some(row) = found {
+            items.update(cx, |items, cx| items.open_detail(row, cx));
+        }
+        let _ = window;
+    }
+
     /// Opens the result of the run a routine's notification is about, in place of its session's
     /// page: the notification is read, as opening the session would read it.
     fn open_routine_notified(
@@ -8005,7 +8197,9 @@ impl Shell {
         {
             let tab = match (visit.tab, page.read(cx).tab()) {
                 (Some(tab), _) => Some(tab),
-                (None, PageTab::Progress | PageTab::Routines) => Some(PageTab::Work),
+                (None, PageTab::Progress | PageTab::Routines | PageTab::Memory) => {
+                    Some(PageTab::Work)
+                }
                 (None, _) => None,
             };
             if let Some(tab) = tab {
@@ -8172,7 +8366,7 @@ impl Shell {
     pub fn tab_chosen(&mut self, project: &str, tab: PageTab, cx: &mut Context<Self>) {
         self.history.show_tab(
             project,
-            matches!(tab, PageTab::Progress | PageTab::Routines).then_some(tab),
+            matches!(tab, PageTab::Progress | PageTab::Routines | PageTab::Memory).then_some(tab),
         );
         self.feed_progress(cx);
     }

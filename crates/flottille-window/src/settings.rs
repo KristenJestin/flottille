@@ -1,7 +1,8 @@
-//! The settings page, in eight tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
+//! The settings page, in nine tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
 //! providers, the rules for every project, the long tool results, the sessions), Approvals (the
 //! Auto judge and what it is told), Features (a list of rows, each opening its page: the compaction
-//! here, the others drawn from their declaration, `crate::extensions`), Notifications (what rings,
+//! here, the others drawn from their declaration, `crate::extensions`), Memory (the memory of the
+//! work: `crate::memory::settings`), Notifications (what rings,
 //! the sound, the quiet hours), Vault, Machines (Remote:
 //! whether it is on, where this machine is reached, the hub, the devices, the addresses) and
 //! General (the appearance, the workspaces folder, the developer mode), then Usage (what the
@@ -45,10 +46,11 @@ use crate::workspaces_folder::WorkspacesFolder;
 
 /// The tabs of the page, in order (layout A, #1145): each one's key and label. A new part of
 /// Flottille is a section of one of them until it grows sections of its own (rule 13).
-pub const SECTIONS: [(&str, &str); 8] = [
+pub const SECTIONS: [(&str, &str); 9] = [
     ("agents", "Agents"),
     ("approvals", "Approvals"),
     ("features", "Features"),
+    ("memory", "Memory"),
     ("notifications", "Notifications"),
     ("vault", "Vault"),
     ("machines", "Machines"),
@@ -448,6 +450,8 @@ pub struct SettingsPage {
     check: Entity<crate::check::CheckSection>,
     /// The Usage tab: what the agents used.
     usage: Entity<crate::usage::UsageSection>,
+    /// The Memory tab: the memory of the work (`docs/memory.md`).
+    memory: Entity<crate::memory::MemorySettings>,
     /// A judge chosen, until the daemon lists it.
     judge_pending: bool,
     /// The judge's switch flipped, until the daemon answers: what it was asked to become.
@@ -604,9 +608,11 @@ impl SettingsPage {
         filing: Entity<crate::findings::Filing>,
         check: Entity<crate::check::CheckSection>,
         usage: Entity<crate::usage::UsageSection>,
+        memory: Entity<crate::memory::MemorySettings>,
         all_settings: Entity<AllSettings>,
     ) -> Self {
         Self {
+            memory,
             all_settings,
             of: None,
             sign_in,
@@ -1482,6 +1488,8 @@ impl SettingsPage {
         let api_key = claude.and_then(|claude| claude.api_key.clone());
         self.accounts
             .update(cx, |section, cx| section.set(accounts, api_key, cx));
+        self.memory
+            .update(cx, |memory, cx| memory.set_providers(providers, cx));
         if self.providers != *providers {
             self.providers = providers.clone();
             cx.notify();
@@ -1906,6 +1914,11 @@ impl SettingsPage {
     /// The word on the issue of finding `id`, once read.
     pub fn finding_state(&self, id: u64) -> Option<&str> {
         self.finding_states.get(&id).map(SharedString::as_ref)
+    }
+
+    /// The Memory tab.
+    pub fn memory(&self) -> &Entity<crate::memory::MemorySettings> {
+        &self.memory
     }
 
     /// The Usage tab.
@@ -3589,6 +3602,9 @@ impl Render for SettingsPage {
         if SECTIONS[tab].0 == "usage" {
             self.usage.update(cx, |usage, cx| usage.ensure(cx));
         }
+        if SECTIONS[tab].0 == "memory" {
+            self.memory.update(cx, |memory, cx| memory.ensure(cx));
+        }
         let hub = self.has_hub(cx);
         self.about.update(cx, |about, cx| {
             about.place(all, hub, self.of.clone(), window, cx)
@@ -3667,6 +3683,8 @@ impl Render for SettingsPage {
                 ("guidance", self.judge_guidance.clone().into_any_element()),
             ],
             "features" => vec![("features", self.features_tab(cx))],
+            // The memory of the work (#1906): its sections enter one after the other inside it.
+            "memory" => vec![("memory", self.memory.clone().into_any_element())],
             "vault" => vec![("vault", self.vault.clone().into_any_element())],
             // What rings and when (#1003): the desktop's line, then the kinds, the sound and the
             // quiet hours, each entering after the other.

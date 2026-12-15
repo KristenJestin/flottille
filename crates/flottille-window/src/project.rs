@@ -146,6 +146,8 @@ pub enum PageTab {
     Progress,
     /// The project's routines, their pages and results.
     Routines,
+    /// The memory of its work, while it is on in the project.
+    Memory,
 }
 
 /// What the tabs say of the lists, kept so that the page is drawn again only when it changes.
@@ -156,6 +158,8 @@ struct ListsSaid {
     chosen: Option<Kind>,
     /// The results of its routines not opened yet: the Routines tab's count.
     unread: usize,
+    /// The memory is on in the project: its tab shows.
+    memory: bool,
 }
 
 pub struct ProjectPage {
@@ -186,6 +190,8 @@ pub struct ProjectPage {
     items: Entity<ProjectItems>,
     /// Its routines: read when the page opens, for the count on the tab.
     routines: Entity<RoutinesTab>,
+    /// Its memory: whether it is on is read when the page opens, for its tab.
+    memory: Entity<crate::memory::MemoryTab>,
     /// Whether the project declares a tracker: its Progress tab shows.
     tracked: bool,
     /// What the Progress tab shows, read when the tab is chosen and dropped when it is left.
@@ -237,6 +243,12 @@ impl ProjectPage {
         };
         let reading = routines.clone();
         cx.defer(move |cx| reading.update(cx, |routines, cx| routines.read(cx)));
+        let memory = {
+            let (shell, project) = (shell.clone(), name.clone());
+            cx.new(|cx| crate::memory::MemoryTab::new(shell, project, cx))
+        };
+        let reading = memory.clone();
+        cx.defer(move |cx| reading.update(cx, |memory, cx| memory.read_settings(cx)));
         let ended = {
             let tasks = tasks.downgrade();
             cx.new(|cx| EndedRuns::new(tasks, cx))
@@ -245,6 +257,7 @@ impl ProjectPage {
             cx.observe(&tasks, |page, _, cx| page.runs_moved(cx)),
             cx.observe(&items, |page, _, cx| page.lists_moved(cx)),
             cx.observe(&routines, |page, _, cx| page.lists_moved(cx)),
+            cx.observe(&memory, |page, _, cx| page.lists_moved(cx)),
         ];
         Self {
             shell,
@@ -265,6 +278,7 @@ impl ProjectPage {
             repositories_section,
             items,
             routines,
+            memory,
             tracked: false,
             progress: None,
             tab: PageTab::Work,
@@ -302,6 +316,27 @@ impl ProjectPage {
     /// Its routines.
     pub fn routines(&self) -> &Entity<RoutinesTab> {
         &self.routines
+    }
+
+    /// Its memory.
+    pub fn memory(&self) -> &Entity<crate::memory::MemoryTab> {
+        &self.memory
+    }
+
+    /// Shows the Memory tab on what the session `session` noted: the rail's line asks it.
+    pub fn show_memory_of(&mut self, session: String, title: String, cx: &mut Context<Self>) {
+        self.switched = true;
+        self.choose(PageTab::Memory, cx);
+        self.memory
+            .update(cx, |memory, cx| memory.filter_session(session, title, cx));
+    }
+
+    /// Shows the Memory tab with the entry `entry` unfolded.
+    pub fn show_memory_entry(&mut self, entry: String, cx: &mut Context<Self>) {
+        self.switched = true;
+        self.choose(PageTab::Memory, cx);
+        self.memory
+            .update(cx, |memory, cx| memory.reveal(&entry, cx));
     }
 
     /// Shows the Routines tab on the result of a run.
@@ -572,6 +607,7 @@ impl ProjectPage {
             specs: items.specs_count(cx),
             chosen: items.chosen(cx),
             unread: self.routines.read(cx).unread(),
+            memory: self.memory.read(cx).on(),
         };
         if self.lists != said {
             self.lists = said;
@@ -699,6 +735,12 @@ impl Render for ProjectPage {
         // declares a tracker.
         let progress_at = 3 + usize::from(self.lists.specs.is_some());
         let routines_at = progress_at + usize::from(self.tracked);
+        let memory_at = routines_at + 1;
+        let remembers = self.lists.memory;
+        // A tab that left takes the page back to Work.
+        if self.tab == PageTab::Memory && !remembers {
+            self.tab = PageTab::Work;
+        }
         let chosen = match (self.tab, self.lists.chosen) {
             (PageTab::Work, _) => 0,
             (PageTab::Lists, Some(Kind::Pulls)) => 1,
@@ -706,6 +748,7 @@ impl Render for ProjectPage {
             (PageTab::Lists, None) => 3,
             (PageTab::Progress, _) => progress_at,
             (PageTab::Routines, _) => routines_at,
+            (PageTab::Memory, _) => memory_at,
         };
         let (shell, project) = (self.shell.clone(), self.name.clone());
         let this = cx.entity().downgrade();
@@ -728,11 +771,13 @@ impl Render for ProjectPage {
                     unread => unread.to_string(),
                 },
             )
+            .when(remembers, |tabs| tabs.tab("memory", "Memory"))
             .on_choose(move |at, _, cx| {
                 let tab = match at {
                     0 => PageTab::Work,
                     at if at == progress_at && tracked => PageTab::Progress,
                     at if at == routines_at => PageTab::Routines,
+                    at if at == memory_at && remembers => PageTab::Memory,
                     _ => PageTab::Lists,
                 };
                 match at {
@@ -796,6 +841,7 @@ impl Render for ProjectPage {
                 None => div().into_any_element(),
             },
             PageTab::Routines => self.routines.clone().into_any_element(),
+            PageTab::Memory => self.memory.clone().into_any_element(),
         };
         let shown_key = match chosen {
             0 => "work",
@@ -803,6 +849,7 @@ impl Render for ProjectPage {
             2 => "tickets",
             at if at == progress_at && self.tracked => "progress",
             at if at == routines_at => "routines",
+            at if at == memory_at && remembers => "memory",
             _ => "specs",
         };
         let column = div()

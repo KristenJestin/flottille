@@ -1,0 +1,271 @@
+//! The memory in a project's settings (`docs/memory.md`, "In the window"): the project's own
+//! switch, shown while the memory is on on this machine, and its private words, which a global
+//! entry may never name, edited in a dialog (rule 13). The window writes nothing itself:
+//! `memory.set {project, on}` and `{project, private}` are the daemon's.
+//!
+//! What moves: the section folds away while the memory is off on the machine and unfolds when it
+//! is on; the private words fade in where the former ones were when they change; a refusal unfolds
+//! under the dialog's field; the switch and the buttons fade as the kit's do.
+
+use gpui_design_system::{Button, Field, Modal, Section, Switch, palette, presence, space};
+use gpui_kit::base::input::{Input, InputState};
+use gpui_kit::{
+    App, Context, ElementId, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, px,
+};
+use serde_json::{Value, json};
+
+use crate::actions::Command;
+use crate::commands::{ShellOf, boxed, line_field, perform_later};
+use crate::project_settings::value_row;
+
+/// What the daemon's answers lead to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Then {
+    /// `memory.settings` of the project, the read `asked`.
+    Read { asked: u64 },
+    /// `memory.set` of the project: its switch, or its private words.
+    Set { private: bool },
+}
+
+pub struct ProjectMemory {
+    shell: ShellOf,
+    project: String,
+    asked: u64,
+    /// `memory.settings {project}`, once answered.
+    said: Option<Value>,
+    /// What the switch was asked to become.
+    switching: Option<bool>,
+    editing: bool,
+    field: Option<Entity<InputState>>,
+    problem: Option<SharedString>,
+    saving: bool,
+}
+
+impl ProjectMemory {
+    pub fn new(shell: ShellOf, project: String) -> Self {
+        Self {
+            shell,
+            project,
+            asked: 0,
+            said: None,
+            switching: None,
+            editing: false,
+            field: None,
+            problem: None,
+            saving: false,
+        }
+    }
+
+    fn ask(&self, method: &str, params: Value, then: Then, cx: &mut App) {
+        perform_later(
+            &self.shell,
+            Command::Ask {
+                method: method.to_owned(),
+                params,
+                then: crate::extensions::Then::Memory(super::Then::Project(
+                    self.project.clone(),
+                    then,
+                )),
+            },
+            cx,
+        );
+    }
+
+    /// Reads the project's switch and words.
+    pub fn read(&mut self, cx: &mut App) {
+        self.asked += 1;
+        let asked = self.asked;
+        self.ask(
+            "memory.settings",
+            json!({"project": self.project}),
+            Then::Read { asked },
+            cx,
+        );
+    }
+
+    pub fn answered(&mut self, then: Then, answer: Result<Value, String>, cx: &mut Context<Self>) {
+        match then {
+            Then::Read { asked } => {
+                if asked == self.asked
+                    && let Ok(said) = answer
+                {
+                    self.said = Some(said);
+                    self.switching = None;
+                    cx.notify();
+                }
+            }
+            Then::Set { private } => {
+                self.switching = None;
+                self.saving = false;
+                match answer {
+                    Ok(said) => {
+                        self.said = Some(said);
+                        if private {
+                            self.editing = false;
+                            self.problem = None;
+                        }
+                    }
+                    Err(why) if private => self.problem = Some(why.into()),
+                    Err(why) => gpui_design_system::toast(
+                        gpui_design_system::Toast::failure("The memory was not changed")
+                            .detail(why),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn on(&self) -> bool {
+        self.switching.unwrap_or_else(|| {
+            self.said
+                .as_ref()
+                .is_none_or(|said| said["project"]["on"] != false)
+        })
+    }
+
+    fn private(&self) -> Vec<String> {
+        self.said
+            .as_ref()
+            .and_then(|said| said["project"]["private"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|word| word.as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn flip(&mut self, cx: &mut Context<Self>) {
+        let on = !self.on();
+        self.switching = Some(on);
+        self.ask(
+            "memory.set",
+            json!({"project": self.project, "on": on}),
+            Then::Set { private: false },
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field.is_none() {
+            self.field = Some(line_field("Acme, Orbit", window, cx));
+        }
+        let words = self.private().join(", ");
+        if let Some(field) = &self.field {
+            field.update(cx, |field, cx| field.set_value(&words, window, cx));
+        }
+        self.problem = None;
+        self.editing = true;
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = &self.field else {
+            return;
+        };
+        let words: Vec<String> = field
+            .read(cx)
+            .value()
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.saving = true;
+        self.ask(
+            "memory.set",
+            json!({"project": self.project, "private": words}),
+            Then::Set { private: true },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Its dialog, drawn with the project's settings' others.
+    pub fn dialog(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Modal {
+        let this = cx.entity().downgrade();
+        let modal = crate::dialogs::modal(
+            "project-memory-private-form",
+            "Private words",
+            self.editing,
+            cx,
+        )
+        .sentence(
+            "Words that are this project's own: a client, a product, a person. A global entry \
+             that names one is refused, as one naming the project is.",
+        )
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.editing = false;
+                cx.notify();
+            })
+            .ok();
+        });
+        let Some(field) = &self.field else {
+            return modal;
+        };
+        modal
+            .child(
+                Field::new(
+                    "project-memory-private-field",
+                    "Words",
+                    boxed("project-memory-private-words-box", Input::new(field), cx),
+                )
+                .hint("Separated by commas.")
+                .error(self.problem.clone()),
+            )
+            .action(
+                Button::primary("project-memory-private-save", "Save")
+                    .disabled(self.saving)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            )
+    }
+}
+
+impl Render for ProjectMemory {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        // Shown while the memory is on on this machine: off there, it is off everywhere.
+        let shown = self.said.as_ref().is_some_and(|said| said["on"] != false);
+        let id = |part: &str| ElementId::Name(format!("project-memory-private-{part}").into());
+        let edit = Button::secondary("project-memory-private-edit", "Edit")
+            .disabled(self.said.is_none() || self.saving)
+            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
+        let words = self.private().join(", ");
+        let card = div()
+            .p(space::LG)
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.line)
+            .child(
+                Switch::new(
+                    "project-memory-on",
+                    self.on(),
+                    "Keep the memory of the work",
+                )
+                .hint(
+                    "Off, this project records nothing, its agents note and recall nothing, \
+                         and its sessions start with none of it. Its entries stay.",
+                )
+                .disabled(self.said.is_none() || self.switching.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
+            )
+            .child(div().pt(space::MD).child(Field::new(
+                "project-memory-private",
+                "Private words",
+                value_row(id, &words, "None", edit, cx),
+            )));
+        presence(
+            "project-memory-block",
+            shown,
+            Section::new("project-memory", "Memory")
+                .sentence("What this project's sessions remember of its work.")
+                .child(card),
+        )
+    }
+}
