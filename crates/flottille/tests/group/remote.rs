@@ -43,6 +43,8 @@ mod remote_deliveries;
 mod remote_files;
 #[path = "../remote_ghosts.rs"]
 mod remote_ghosts;
+#[path = "../remote_global_memory.rs"]
+mod remote_global_memory;
 #[path = "../remote_hub.rs"]
 mod remote_hub;
 #[path = "../remote_hub_only.rs"]
