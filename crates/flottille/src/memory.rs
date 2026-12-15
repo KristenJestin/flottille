@@ -955,6 +955,8 @@ struct Asked {
 struct Set {
     project: Option<String>,
     on: Option<bool>,
+    /// The project's private words, in place of those before.
+    private: Option<Vec<String>>,
     /// The memory writer's model; this machine's, never a project's.
     writer: Option<WriterAsked>,
 }
@@ -1005,7 +1007,8 @@ fn settings_of(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure>
         "notes_waiting": waiting});
     if let Some(project) = project {
         let found = crate::projects::load_project(daemon, project)?;
-        answer["project"] = json!({"name": found.name, "on": found.memory.on});
+        answer["project"] =
+            json!({"name": found.name, "on": found.memory.on, "private": found.memory.private});
     }
     Ok(answer)
 }
@@ -1122,11 +1125,20 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
 /// Turns the memory on or off, on this machine or in a project: what is recorded follows from
 /// the events after the change, and the entries stay. Sets the memory writer's model.
 fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
-    if asked.on.is_none() && asked.writer.is_none() {
+    if asked.on.is_none() && asked.writer.is_none() && asked.private.is_none() {
         return Err(Failure::new(
             "invalid-params",
-            "say on, or the memory writer's model (writer)",
+            "say on, a project's private words (private), or the memory writer's model (writer)",
         ));
+    }
+    if let Some(private) = asked.private {
+        let Some(project) = asked.project.as_deref() else {
+            return Err(Failure::new(
+                "invalid-params",
+                "private words are a project's: set them with project",
+            ));
+        };
+        set_private(daemon, project, private)?;
     }
     if let Some(writer) = asked.writer {
         if asked.project.is_some() {
@@ -1170,6 +1182,56 @@ fn set_writer(daemon: &Arc<Daemon>, asked: WriterAsked) -> Result<(), Failure> {
     }
     daemon
         .emit(SETTINGS_CHANGED, json!({"writer": writer.to_json()}))
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    Ok(())
+}
+
+/// Sets the private words of `project` (`[memory] private`), each once, trimmed: the words a
+/// global entry may not name (`docs/memory.md`, "Global or project").
+fn set_private(daemon: &Arc<Daemon>, project: &str, words: Vec<String>) -> Result<(), Failure> {
+    let mut kept: Vec<String> = Vec::new();
+    for word in words {
+        let word = word.trim();
+        if word.is_empty() || word.chars().count() > 100 || word.chars().any(char::is_control) {
+            return Err(Failure::new(
+                "invalid-params",
+                "a private word is one line of 100 characters at most",
+            ));
+        }
+        if !kept.iter().any(|known| known.eq_ignore_ascii_case(word)) {
+            kept.push(word.to_owned());
+        }
+    }
+    let _keeping = KEEPING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    crate::projects::rewrite(daemon, project, |_, document| {
+        if kept.is_empty() {
+            if let Some(table) = document
+                .get_mut("memory")
+                .and_then(toml_edit::Item::as_table_like_mut)
+            {
+                table.remove("private");
+                if table.is_empty() {
+                    document.remove("memory");
+                }
+            }
+            return Ok(());
+        }
+        if !document
+            .get("memory")
+            .is_some_and(toml_edit::Item::is_table)
+        {
+            document.insert("memory", toml_edit::Item::Table(Default::default()));
+        }
+        document["memory"]["private"] = toml_edit::value(kept.iter().collect::<toml_edit::Array>());
+        Ok(())
+    })?;
+    daemon
+        .emit(
+            SETTINGS_CHANGED,
+            json!({"project": project, "private": kept}),
+        )
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
     Ok(())
 }

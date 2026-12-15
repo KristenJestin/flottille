@@ -66,7 +66,7 @@ pub enum MemoryAction {
     /// Turn the memory on or off on this machine, or in a project; choose the memory writer's
     /// model
     #[command(group(clap::ArgGroup::new("what").required(true).multiple(true)
-        .args(["on", "off", "writer"])))]
+        .args(["on", "off", "private", "no_private", "writer"])))]
     Set {
         #[arg(long)]
         project: Option<String>,
@@ -74,6 +74,18 @@ pub enum MemoryAction {
         on: bool,
         #[arg(long)]
         off: bool,
+        /// A private word of the project (a client, a product, a person), once per word: a
+        /// global entry may not name it. Replaces those before
+        #[arg(
+            long,
+            value_name = "WORD",
+            requires = "project",
+            conflicts_with = "no_private"
+        )]
+        private: Vec<String>,
+        /// Clears the project's private words
+        #[arg(long, requires = "project")]
+        no_private: bool,
         /// The memory writer's provider (claude, codex…), this machine's
         #[arg(long, value_name = "PROVIDER", conflicts_with = "project")]
         writer: Option<String>,
@@ -330,6 +342,8 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             project,
             on,
             off,
+            private,
+            no_private,
             writer,
             model,
             effort,
@@ -338,6 +352,9 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             let mut params = json!({"project": project});
             if on || off {
                 params["on"] = json!(on);
+            }
+            if !private.is_empty() || no_private {
+                params["private"] = json!(private);
             }
             if let Some(provider) = writer {
                 params["writer"] = json!({"provider": provider, "model": model, "effort": effort});
@@ -351,6 +368,13 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                     }
                     None => format!("The memory is {} on this machine.", state(&set["on"])),
                 };
+                if let Some(private) = set["project"]["private"].as_array() {
+                    let words: Vec<&str> = private.iter().filter_map(Value::as_str).collect();
+                    text.push_str(&match words.is_empty() {
+                        true => "\nNo private words.".to_owned(),
+                        false => format!("\nPrivate words: {}.", words.join(", ")),
+                    });
+                }
                 if let Some(writer) = set["writer"].as_object() {
                     text.push_str(&format!("\nThe memory writer: {}.", writer_line(writer)));
                 }

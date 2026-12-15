@@ -1670,12 +1670,15 @@ One entry whole: its scope, type, date and author, its title and body, its sourc
 its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
 since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
-### `flottille memory set [--project <project>] [--on | --off] [--writer <provider> [--model <model>] [--effort <effort>]] [--json]`
+### `flottille memory set [--project <project>] [--on | --off] [--private <word>… | --no-private] [--writer <provider> [--model <model>] [--effort <effort>]] [--json]`
 
 Turns the memory on or off on this machine, or in one project (`[memory] on = false` in its
 file). Off, nothing is recorded; the entries stay, and what happens while it is off is never
-recorded later. `--writer` chooses the memory writer's provider, model and effort, this
-machine's: until it is chosen, Flottille picks the smallest model of the first provider ready.
+recorded later. `--private` (with `--project`, once per word) sets the project's private words, a
+client, a product, a person (`[memory] private` in its file): a global entry that names one is
+refused, as one that names the project is; `--no-private` clears them. `--writer` chooses the
+memory writer's provider, model and effort, this machine's: until it is chosen, Flottille picks
+the smallest model of the first provider ready.
 
 ### `flottille memory notes [--project <project>] [--json]`
 
