@@ -58,7 +58,7 @@ fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod routines;
-pub use memory::WriterState;
+pub use memory::{Global, HubCopy, TYPE_PREFIX, WriterState};
 pub use routines::{Listed, NewRun};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1482,6 +1482,26 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     -- The notes an entry the writer filed was filed and updated from (JSON).
     ALTER TABLE memory_entries ADD COLUMN noted_by TEXT NOT NULL DEFAULT '[]';
+",
+    "
+    -- The user's global memory as the hub holds it (`docs/memory.md`, \"Machines and the hub\",
+    -- #1912): for each global entry (`G-…`) or global type (`type.<name>`) this machine gave the
+    -- hub or took from it, the time of that copy, what it held (JSON), the machine that sealed it
+    -- and those it was sealed for (hex keys). A global entry with no row here was never given; a
+    -- row with no entry was removed here, and its removal is given next.
+    CREATE TABLE memory_hub (
+        id         TEXT PRIMARY KEY,
+        at         INTEGER NOT NULL,
+        plain      TEXT NOT NULL,
+        sealer     TEXT NOT NULL,
+        sealed_for TEXT NOT NULL DEFAULT '[]'
+    ) STRICT;
+    -- The hub's mark this machine was last sent its memory up to, and the epoch of that mark.
+    CREATE TABLE memory_hub_mark (
+        id    INTEGER PRIMARY KEY CHECK (id = 1),
+        epoch TEXT NOT NULL,
+        mark  INTEGER NOT NULL
+    ) STRICT;
 ",
 ];
 

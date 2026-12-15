@@ -66,7 +66,8 @@ fn global_lesson() -> Value {
 
 /// The global entries `user` keeps.
 fn globals(user: &User) -> Vec<Value> {
-    user.call("memory.list", json!({"scope": "global"})).unwrap()["entries"]
+    user.call("memory.list", json!({"scope": "global"}))
+        .unwrap()["entries"]
         .as_array()
         .cloned()
         .unwrap_or_default()
@@ -241,13 +242,15 @@ fn a_hub_of_before_is_asked_nothing() {
 
 #[test]
 fn global_entries_kept_before_the_hub_are_given_at_its_first_session_and_to_a_machine_paired_later()
- {
+{
     let pc = Machine::of(writing(vec![global_lesson()]));
     let id = note_until_filed(&pc.user, LESSON);
     let hub = TestHub::new();
 
     set_up(&hub, &pc);
-    eventually("the hub keeps the entry", || kept_by(&hub).0 == vec![id.clone()]);
+    eventually("the hub keeps the entry", || {
+        kept_by(&hub).0 == vec![id.clone()]
+    });
     let server = Machine::of(writing(Vec::new()));
     pair(&hub, &server, "server", "runner");
 
@@ -272,6 +275,8 @@ fn a_global_entry_sealed_by_a_machine_that_left_is_dropped() {
         String::from_utf8_lossy(&removed.stderr)
     );
 
-    eventually("pc dropped it", || global_titled(&pc.user, LESSON).is_none());
+    eventually("pc dropped it", || {
+        global_titled(&pc.user, LESSON).is_none()
+    });
     assert!(pc.log().contains("dropped"), "{}", pc.log());
 }

@@ -2458,6 +2458,28 @@ values of all machines, without reading it, in a file of its own, `memory.json` 
 - **A hub of before** says nothing of it in its welcome (`memory`), and is asked nothing. What it
   sees: ids, times, which machines a copy is sealed for, sizes; never a word of an entry.
 
+Each machine keeps the copies itself (`crates/flottille/src/memory_hub.rs`, the same code on every
+machine), while a session to a hub that keeps them is open and the memory is on there:
+
+- **It asks from its last mark**, kept in its store with the epoch (`memory_hub_mark`), and takes
+  each page: a copy that does not check (`Remembered::check`) is **refused**, one not sealed for it
+  waits for another machine to seal it again for it, and one later than what it has is opened and
+  kept (the text it replaces kept as a revision); a tombstone removes what it has of that id that
+  is not later. A page of another epoch (another hub, or this one reset) has it give everything
+  again.
+- **It gives what changed here**, found by comparing its global entries and types with what it
+  knows the hub holds (`memory_hub`): one the hub lacks or holds older is sealed for every machine
+  of the members and given, one sealed for fewer machines than the members have now is sealed
+  again for them at the same time (a machine paired since), and one the hub holds that this machine
+  no longer has (removed, or moved into a project) is given as a tombstone. A change made with the
+  hub out of reach, or before there was a hub, is given so at the next session. A viewer's machine
+  gives nothing.
+- **What a machine that left sealed is dropped**: once the list no longer has the machine that
+  sealed a copy this machine kept, as a runner's or a controller's, the entry is removed here, as
+  a value of all machines is; one changed here since stays, and is given as this machine's.
+- Only global entries and the types of the global scope that are not built in are read to be
+  given: a project's entry never is.
+
 ## The repository
 
 One monorepo. The crates and folders this milestone adds:
