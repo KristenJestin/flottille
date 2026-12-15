@@ -965,6 +965,8 @@ pub async fn one_turn(
 pub struct Served {
     pub server: crate::acp::Server,
     pub tools: Vec<&'static str>,
+    /// The longest its turn may take: past it the turn is given up, what it used recorded.
+    pub limit: Option<Duration>,
 }
 
 /// [`one_turn`], with Flottille's MCP server when `served` says one: its tools are the only ones
@@ -987,8 +989,11 @@ pub async fn one_turn_served(
     let name = folder;
     let folder = daemon.paths.state.join(folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make its folder: {e}"))?;
-    // Named after its folder: a provider that writes its instructions to a file names it so.
-    let agent = as_agent(&folder, instructions);
+    let served_tools: Vec<&'static str> = served
+        .as_ref()
+        .map(|served| served.tools.clone())
+        .unwrap_or_default();
+    let (agent, meta, allowed) = prepared(provider, &folder, instructions, &served_tools);
     let launch = providers::launch(provider, &daemon.paths, &agent)?;
     let mut command = Command::new(&launch.program);
     for (name, _) in std::env::vars_os() {
@@ -1029,18 +1034,11 @@ pub async fn one_turn_served(
     let saying = said.clone();
     let tool = Arc::new(Mutex::new(false));
     let (calling, asking) = (tool.clone(), tool.clone());
-    let allowed: Vec<String> = served
-        .iter()
-        .flat_map(|served| served.tools.iter())
-        .map(|tool| format!("{}{tool}", provider.tool_prefix))
-        .collect();
+    let limit = served.as_ref().and_then(|served| served.limit);
     let servers: Vec<McpServer> = served
         .map(|served| crate::acp::mcp_server(&served.server))
         .into_iter()
         .collect();
-    let meta = (provider.session_meta)(instructions, &allowed)
-        .as_object()
-        .cloned();
     let asked_tools = allowed.clone();
     let result = Client
         .builder()
@@ -1091,7 +1089,22 @@ pub async fn one_turn_served(
         )
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
             let started_at = flottille_core::store::now_ms();
-            let answer = session(cx, &folder, meta, servers, model, prompt).await;
+            let turn = session(cx, &folder, meta, servers, model, prompt);
+            let answer = match limit {
+                None => turn.await,
+                Some(limit) => match tokio::time::timeout(limit, turn).await {
+                    Ok(answer) => answer,
+                    // What it used is not known, but its turn ran: it is counted, with no counts.
+                    Err(_) => {
+                        let ended = json!({"stopReason": "timeout"});
+                        record(daemon, name, model, counted, started_at, &ended);
+                        return Ok(Err(format!(
+                            "its run passed its time ({} seconds)",
+                            limit.as_secs()
+                        )));
+                    }
+                },
+            };
             if let Ok(answer) = &answer {
                 record(daemon, name, model, counted, started_at, answer);
             }
@@ -1259,6 +1272,31 @@ async fn session(
         .await
         .map_err(|e| format!("its turn failed: {e}"))?;
     Ok(serde_json::to_value(&answer).unwrap_or_default())
+}
+
+/// The agent a model asked one turn is started as, its session's options, and the tools it may
+/// call as its provider names them: `served`, Flottille's tools it is served, if any.
+pub(crate) fn prepared(
+    provider: &providers::Provider,
+    folder: &Path,
+    instructions: &str,
+    served: &[&str],
+) -> (Agent, Option<Map<String, Value>>, Vec<String>) {
+    let allowed: Vec<String> = served
+        .iter()
+        .map(|tool| format!("{}{tool}", provider.tool_prefix))
+        .collect();
+    // Named after its folder: a provider that writes its instructions to a file names it so.
+    // Its tools are the agent's: OpenCode allows by its launch's permissions what Claude and
+    // Codex take from the session's options.
+    let agent = Agent {
+        tools: allowed.clone(),
+        ..as_agent(folder, instructions)
+    };
+    let meta = (provider.session_meta)(instructions, &allowed)
+        .as_object()
+        .cloned();
+    (agent, meta, allowed)
 }
 
 /// A model asked one question, as its provider's bare options take an agent: no tool, its
@@ -1475,6 +1513,54 @@ mod tests {
             state: dir.join("state"),
             config: dir.join("config"),
             data: dir.join("data"),
+        }
+    }
+
+    #[test]
+    fn the_memory_writer_is_allowed_its_tool_on_every_provider() {
+        // The fake agent applies no permission: what each provider is given is checked here.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let folder = dir.path().join("memory writer");
+        for provider in providers::PROVIDERS {
+            let (agent, meta, allowed) =
+                prepared(provider, &folder, "File the notes.", &["memory"]);
+            let tool = format!("{}memory", provider.tool_prefix);
+            assert_eq!(allowed, std::slice::from_ref(&tool), "{}", provider.name);
+            let meta = Value::Object(meta.unwrap_or_default());
+            let env: Vec<(String, String)> = (provider.env)(&paths, &agent)
+                .unwrap()
+                .into_iter()
+                .map(|(name, value)| {
+                    (
+                        name.to_string_lossy().into_owned(),
+                        value.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect();
+            match provider.name {
+                "claude" => {
+                    let options = &meta["claudeCode"]["options"];
+                    assert_eq!(options["tools"], json!([]), "{meta}");
+                    assert_eq!(options["allowedTools"], json!([tool]), "{meta}");
+                }
+                "codex" => assert_eq!(meta["codex"]["tools"], json!([tool]), "{meta}"),
+                "opencode" => {
+                    let config = env
+                        .iter()
+                        .find(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
+                        .map(|(_, value)| serde_json::from_str::<Value>(value).unwrap())
+                        .expect("its configuration");
+                    let permission = config["agent"]
+                        .as_object()
+                        .and_then(|agents| agents.values().next())
+                        .map(|agent| agent["permission"].clone())
+                        .unwrap();
+                    assert_eq!(permission[&tool], "allow", "{permission}");
+                    assert_eq!(permission["*"], "deny", "{permission}");
+                }
+                other => panic!("a provider the writer was never checked on: {other}"),
+            }
         }
     }
 
