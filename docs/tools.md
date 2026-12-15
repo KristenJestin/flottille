@@ -73,13 +73,17 @@ do is the gate's business, not the list's), `skills`, `commands`, `setup` and `p
 ### Guides read on demand
 
 The families an agent rarely calls (`services`, `setup`, `project`, `connections`, `vault`,
-`agent_launch`, `routine` and `memory`), and `workspace` and `tasks`, whose whole text is long, are listed
-short, so that every agent does not read their whole text at every request for a call it may
-never make (`docs/reference/mcp.md` §4, "The budget"). Nothing of them is lost: it is read when
-it is needed, as a skill is read with `skill_read`. `workspace` lists its actions, which are held
-or judged, the rule a first `create` needs (name the branch by the repository's convention, with
-the ticket's key) and a `create` and a `remove`; its guide holds the rest: each argument, the
-removal's card, its `steps` and teardown, and its refusals.
+`agent_launch`, `routine` and `memory`), and `workspace`, `tasks`, `forge` and `tickets`, whose
+whole text is long, are listed short, so that every agent does not read their whole text at every
+request for a call it may never make (`docs/reference/mcp.md` §4, "The budget"). Nothing of them is
+lost: it is read when it is needed, as a skill is read with `skill_read`. `workspace` lists its
+actions, which are held or judged, the rule a first `create` needs (name the branch by the
+repository's convention, with the ticket's key) and a `create` and a `remove`; its guide holds the
+rest: each argument, the removal's card, its `steps` and teardown, and its refusals. `forge` and
+`tickets` list their actions, the rules of a first write (`create` needs the branch pushed and fills
+the project's pull request template; `edit`'s `body` replaces the description, and on Jira its
+`milestone` every fix version; a Jira mention's form) and one call; their guide holds each action's
+detail and each argument's sentence.
 
 - **What is listed**: the description's first part (what the family is, each rule the agent must
   know before its first call, such as `project`'s `set_rules` replacing the whole text, what an
@@ -930,7 +934,7 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
 
 | Tool | |
 |---|---|
-| `forge {action, workspace?, repository?, number?, state?, branch?, query?, detail?, fresh?, title?, body?, draft?, reviewers?, labels?, delete_branch_on_merge?, subscribe?, delete_branch?, reviewers_add?, reviewers_remove?, labels_add?, labels_remove?, base?, verdict?, comments?, waive?, exception?, method?, message?, events?, from?, minutes?, pipeline?, variables?, follow?, run?, step?, do?, thread?, resolved?}` | The pull requests of the project's repositories, through the user's own `gh` or `bkt`, run by the daemon; an agent has no forge sign-in of its own. Every agent of a project whose repositories declare a forge has it, in `main` as in a workspace. Its description holds a call of `create`. |
+| `forge {action, workspace?, repository?, number?, state?, branch?, query?, detail?, fresh?, title?, body?, draft?, reviewers?, labels?, delete_branch_on_merge?, subscribe?, delete_branch?, reviewers_add?, reviewers_remove?, labels_add?, labels_remove?, base?, verdict?, comments?, waive?, exception?, method?, message?, events?, from?, minutes?, pipeline?, variables?, follow?, run?, step?, do?, thread?, resolved?}` | The pull requests of the project's repositories, through the user's own `gh` or `bkt`, run by the daemon; an agent has no forge sign-in of its own. Every agent of a project whose repositories declare a forge has it, in `main` as in a workspace. Its description holds a call of `create`. Listed short, its guide read on demand ("Guides read on demand"). |
 
 - **The repositories** are those of the agent's place: its workspace's, or the project's in
   `main`. One the place does not take is refused (`refused: X is not a repository of this
@@ -1482,7 +1486,7 @@ Jira: their account id, else their e-mail). The card shows the names as given.
 
 | Tool | |
 |---|---|
-| `tickets {action, ticket?, workspace?, query?, updated_within?, in_comments?, jql?, state?, label?, assignee?, detail?, fresh?, title?, body?, append?, replace?, with?, section?, find?, labels?, reason?, remove_labels?, exception?, assignees?, remove_assignees?, status?, other?, kind?, comment?, sprint?, parent?, board?, milestone?, remove_milestone?, due?, description?, project?, type?, fields?, events?, from?, to?, author?, minutes?}` | The tickets of the project's tracker, through the user's own `gh` or `acli`, run by the daemon; an agent has no tracker sign-in of its own. Every agent of a project that declares a tracker has it, in `main` as in a workspace, whether a ticket is linked or not. |
+| `tickets {action, ticket?, workspace?, query?, updated_within?, in_comments?, jql?, state?, label?, assignee?, detail?, fresh?, title?, body?, append?, replace?, with?, section?, find?, labels?, reason?, remove_labels?, exception?, assignees?, remove_assignees?, status?, other?, kind?, comment?, sprint?, parent?, board?, milestone?, remove_milestone?, due?, description?, project?, type?, fields?, events?, from?, to?, author?, minutes?}` | The tickets of the project's tracker, through the user's own `gh` or `acli`, run by the daemon; an agent has no tracker sign-in of its own. Every agent of a project that declares a tracker has it, in `main` as in a workspace, whether a ticket is linked or not. Listed short, its guide read on demand ("Guides read on demand"): its description holds a `show`. |
 
 - **`people {query?}`** (a read): who can be named as an assignee, each as `- Anne Example
   (anne@example.org)`: GitHub the tracker repository's assignable users and collaborators, as
