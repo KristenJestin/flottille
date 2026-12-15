@@ -923,9 +923,9 @@ with says so. Reading another session says the mode of that session's tree too.
 - In **Auto**, it goes to the **judge**, which allows it or asks the user: it cannot refuse, and
   base calls never reach it.
 - In **Full**, nothing is asked: the agent acts as the user. Every call the gate would hold
-  passes at once, base calls included (a forced push, a workspace removed with what it would
-  lose, inline interpreter code, a script the agent wrote), with no request and no judge, but for
-  the first message of a session to another it did not start, whose leave only the user gives
+  passes at once, base calls included (a forced push, inline interpreter code, a script the agent
+  wrote), with no request and no judge, but for a workspace's removal that would lose work, which
+  only the user discards (`docs/workspaces.md`, "Removal"), the first message of a session to another it did not start, whose leave only the user gives
   (§7.2), a tracker change that would send the worklog's token to another site or name
   another entry for it (`docs/tickets.md`, "Logging time"), a worklog deleted
   (`docs/tickets.md`, "Correcting a worklog"), and a change of About you (§8, "Instructions"),
@@ -977,7 +977,7 @@ auth token`, `aws configure get`, `kubectl config view --raw`, `gcloud auth prin
 `secret-tool`, `docker-credential-*`),
 the daemon driven from a command (`flottille`), a brief, a title or a body longer than the judge
 is given whole, a path that goes up out of a folder that is not there, a text the call does not take, a project write that cannot be done
-as asked, the removal of the agent's own workspace or of one another agent works in, and a call
+as asked, the removal of a workspace another agent works in, and a call
 of an agent that was replaced. It is also what would let an agent reach the user's logins, or
 drive Flottille later or from outside its tree of processes, through a file tool or any path a
 line names, every program a wrapper or a runner runs included:
