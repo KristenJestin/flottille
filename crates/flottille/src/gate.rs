@@ -5604,6 +5604,151 @@ mod tests {
     }
 
     #[test]
+    fn git_s_read_only_commands_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git status",
+            "git rev-parse HEAD",
+            "git rev-list --count HEAD",
+            "git merge-base HEAD origin/dev",
+            "git ls-files",
+            "git ls-tree -r HEAD",
+            "git cat-file -p HEAD",
+            "git for-each-ref '--format=%(refname)' refs/heads",
+            "git show-ref --heads",
+            "git name-rev HEAD",
+            "git describe --tags",
+            "git blame src/a.rs",
+            "git grep -n needle",
+            "git shortlog -sn",
+            "git whatchanged -1",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    #[test]
+    fn git_branch_s_listing_forms_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git branch",
+            "git branch -a --contains 1a2b3c4",
+            "git branch -r --contains 1a2b3c4",
+            "git branch --contains=1a2b3c4",
+            "git branch -l 'feat/*'",
+            "git branch --list 'feat/*'",
+            "git branch --merged origin/dev",
+            "git branch --no-merged",
+            "git branch --points-at HEAD",
+            "git branch --sort=-committerdate",
+            "git branch --sort -committerdate -v",
+            "git branch -av",
+            "git branch -vv",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    #[test]
+    fn git_tag_s_listing_forms_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git tag",
+            "git tag --sort=creatordate",
+            "git tag --sort -creatordate",
+            "git tag -l 'v1.*'",
+            "git tag --list",
+            "git tag --contains 1a2b3c4",
+            "git tag --merged origin/dev",
+            "git tag --points-at HEAD",
+            "git tag -n",
+            "git tag -n3 -l",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    #[test]
+    fn git_remote_stash_worktree_and_config_reads_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git remote",
+            "git remote -v",
+            "git remote show origin",
+            "git remote get-url origin",
+            "git stash list",
+            "git worktree list",
+            "git config --get user.name",
+            "git config --list",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    #[test]
+    fn git_lines_that_write_or_can_run_a_program_stay_held_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git branch new-feature",
+            "git branch --sort=refname new-feature",
+            "git branch -a new-feature",
+            "git branch -d x",
+            "git branch -D x",
+            "git branch -m x",
+            "git branch -c x y",
+            "git branch -f x HEAD",
+            "git branch -u origin/x",
+            "git branch --set-upstream-to=origin/x",
+            "git branch -- --contains",
+            "git tag v1",
+            "git tag --sort=creatordate v1",
+            "git tag -d v1",
+            "git tag -a v1 -m x",
+            "git tag -s v1",
+            "git tag -f v1",
+            "git tag -v v1",
+            "git -c core.pager=less branch -a",
+            "git branch -a | head",
+            "git log --ext-diff",
+            "git show --textconv HEAD",
+            "git grep --textconv needle",
+            "git grep -O needle",
+            "git cat-file --textconv HEAD:a",
+            "git remote add x /tmp/x",
+            "git stash",
+            "git worktree add x",
+            "git config user.name x",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                reasons(&verdict).contains("pull request #7"),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_branch_and_tag_that_create_or_delete_are_judged_as_before_outside_a_copy() {
+        let fixture = Fixture::workspace();
+        for line in [
+            "git branch new-feature",
+            "git branch -d x",
+            "git tag v1",
+            "git tag -d v1",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+            assert!(!reasons(&verdict).contains("pull request"), "{line}");
+        }
+        for line in [
+            "git branch -a --contains 1a2b3c4",
+            "git tag --sort=creatordate",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    #[test]
     fn harmless_reading_inside_the_project_passes_in_main_and_in_a_workspace() {
         for fixture in [Fixture::main(), Fixture::workspace()] {
             for tool in ["fs_read", "fs_list", "search"] {
