@@ -24,7 +24,7 @@ pub const ENTRIES_PER_BATCH: usize = 10;
 pub const WRITER_TYPES_MAX: usize = 20;
 /// The entries a write close to them is answered with, at most.
 pub const CANDIDATES: usize = 5;
-/// The paths an entry is about, at most.
+/// The most paths an entry is about.
 pub const FILES_MAX: usize = 20;
 
 /// One entry of the memory.
@@ -147,6 +147,10 @@ pub struct Recorded {
     pub outside: Vec<String>,
     pub sources: Vec<Source>,
     pub filled: bool,
+    /// The paths it is about, per repository: `{"<path>": ["<file>", …]}`; none is `{}`.
+    pub files: Value,
+    /// The commit it was true at, per repository: `{"<path>": "<hash>"}`; none is `{}`.
+    pub commits: Value,
 }
 
 /// What an agent handed the memory (`docs/memory.md`, "Who writes"), until the memory writer
@@ -199,10 +203,29 @@ pub fn note_number(name: &str) -> Option<i64> {
     name.strip_prefix("N-").unwrap_or(name).parse().ok()
 }
 
+/// A global entry's id: `G-` and 8 capitals or digits from the system's random source, so that
+/// two machines writing at once never take the same.
+pub fn global_id() -> std::io::Result<String> {
+    use std::io::Read;
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut bytes = [0u8; 8];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    // 36 does not divide 256: the first letters come a little more often, which costs nothing
+    // to an id.
+    Ok(std::iter::once("G-".to_owned())
+        .chain(
+            bytes
+                .iter()
+                .map(|byte| (ALPHABET[*byte as usize % ALPHABET.len()] as char).to_string()),
+        )
+        .collect())
+}
+
 /// An entry the memory writer files from notes.
 #[derive(Clone, Debug, Default)]
 pub struct Written {
-    pub project: String,
+    /// `None` for a global entry.
+    pub project: Option<String>,
     pub kind: String,
     pub at: u64,
     pub title: String,
@@ -243,24 +266,6 @@ pub struct Edit {
     pub body: Option<String>,
     pub fields: Option<Value>,
     pub at: Option<u64>,
-}
-
-/// A global entry's id: `G-` and 8 capitals or digits from the system's random source, so that
-/// two machines writing at once never take the same.
-pub fn global_id() -> std::io::Result<String> {
-    use std::io::Read;
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut bytes = [0u8; 8];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    // 36 does not divide 256: the first letters come a little more often, which costs nothing
-    // to an id.
-    Ok(std::iter::once("G-".to_owned())
-        .chain(
-            bytes
-                .iter()
-                .map(|byte| (ALPHABET[*byte as usize % ALPHABET.len()] as char).to_string()),
-        )
-        .collect())
 }
 
 /// Whether `name` may name a type: lower-case words joined by `_`, 48 characters at most.
@@ -381,18 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn a_global_id_is_g_and_eight_capitals_or_digits() {
-        let (a, b) = (global_id().unwrap(), global_id().unwrap());
-        let rest = a.strip_prefix("G-").unwrap();
-        assert_eq!(rest.len(), 8);
-        assert!(
-            rest.bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        );
-        assert_ne!(a, b);
-    }
-
-    #[test]
     fn a_type_is_named_in_lower_case_words_joined_by_underscores() {
         for name in ["decision", "flaky_test", "step2"] {
             assert!(type_name_ok(name), "{name}");
@@ -420,6 +413,22 @@ mod tests {
         assert!(!close_enough(shared_words(&a, &c), a.len()));
         assert_eq!(note_number("N-12"), Some(12));
         assert_eq!(note_number("x"), None);
+    }
+
+    #[test]
+    fn a_global_id_is_g_and_eight_capitals_or_digits() {
+        let (a, b) = (global_id().unwrap(), global_id().unwrap());
+        for id in [&a, &b] {
+            assert_eq!(id.len(), 10, "{id}");
+            assert!(id.starts_with("G-"), "{id}");
+            assert!(
+                id[2..]
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
+                "{id}"
+            );
+        }
+        assert_ne!(a, b);
     }
 
     #[test]

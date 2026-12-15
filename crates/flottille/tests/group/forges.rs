@@ -41,6 +41,8 @@ mod stacked_base;
 mod workspace_actions;
 #[path = "../workspace_reads.rs"]
 mod workspace_reads;
+#[path = "../workspace_setup_choice.rs"]
+mod workspace_setup_choice;
 #[path = "../workspace_teardown.rs"]
 mod workspace_teardown;
 #[path = "../workspaces.rs"]

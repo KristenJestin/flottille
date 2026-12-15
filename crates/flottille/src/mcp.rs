@@ -353,21 +353,17 @@ const SERVED: [Definition; 36] = [
     Definition {
         name: "forge",
         title: "Pull requests",
-        description: "PRs and CI via the user's \
-            gh/bkt (no forge sign-in here: never run them). list: by state and branch, \
-            as last read. show: a branch's or number's \
-            with checks (the log's end of each failed job), review state, comment count; \
-            detail full: texts, threads (file, line). Writes, judged, answered at \
-            once, the result maybe later: create, merge \
-            (squash by default; refused with no check, while checks fail or a review asks for changes unless waive gives the \
-            user's words) and checks on a workspace's branch; edit, comment, reply, \
-            resolve (threads), review (approve, request_changes wait for the user), \
-            close (comment first), reopen on number. \
-            subscribe: events wake you till merge/close (maybe already); unsubscribe. CI: pipelines lists what can \
-            be run; run starts one by name (custom: <name>) with its variables, follows it unless \
-            follow: false; follow_run one you did not start; runs, run_view, \
-            run_logs read; run, stop, step judged. {\"action\": \"create\", \"repository\": \
-            \"api\", \"title\": \"fix\", \"body\": \"...\"}",
+        description: "PRs and CI via the user's gh/bkt (no forge sign-in here: never \
+            run them). list and show (checks, review state; detail full: texts, threads) and \
+            people (who can review) read. Writes, judged, answered at once, the result maybe \
+            later: create (push the branch first; fill the project's pull request template in \
+            body), merge (squash by default; refused with no check, while checks fail or a review \
+            asks for changes unless waive gives the user's words), checks, edit (body replaces \
+            the description), comment, reply, resolve, review (approve, request_changes wait for \
+            the user in every mode), close (comment first), reopen. \
+            subscribe: events wake you till merge/close; unsubscribe. CI: pipelines, runs, \
+            run_view, run_logs read; run, follow_run, stop, step. {\"action\": \"create\", \
+            \"repository\": \"api\", \"title\": \"fix\", \"body\": \"...\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -426,20 +422,17 @@ const SERVED: [Definition; 36] = [
     Definition {
         name: "tickets",
         title: "Tickets",
-        description: "The tracker's tickets (GitHub #123, Jira ABC-123), via the user's gh/acli \
-            (never run them). list: by state (default open), label, assignee, updated_within; search (query), \
-            on Jira also in_comments, jql, limit; me: the user's account; show: a workspace's ticket (in \
-            main, name workspace) or ticket, with links; detail full adds comments, \
-            with ids; Jira images and files are named, not shown; \
-            types: a Jira project's work item types; fields: a type's (kind); link_types; \
-            worklogs (Jira: a day's or range's time). \
-            Writes, judged, answered at once, the result maybe later: create, comment, reply, edit, close, \
-            reopen, status, link, unlink, comment_edit, \
-            comment_delete; log_time, worklog_edit, worklog_delete (Jira), \
-            time_spent (this session's, to propose). \
-            Assign only if asked. Jira create: parent, sprint (see sprints), fields. \
-            Milestones (Jira: versions): milestones, progress; GitHub: milestone_create/_edit. \
-            subscribe: a ticket's events wake you until it closes (maybe already); unsubscribe.",
+        description: "The tracker's tickets (GitHub #123, Jira ABC-123), via the user's \
+            gh/acli (never run them). list, search, show (detail full: comments), people, me, \
+            types, fields, link_types, sprints, milestones, progress, worklogs read. Writes, \
+            judged, answered at once, the result maybe later: create (Jira: parent, sprint, \
+            fields), comment, reply, edit (body replaces the description; append, replace and \
+            section change a part; on Jira, milestone replaces every fix version), close, reopen, \
+            status, link, unlink, comment_edit, comment_delete (an agent's comments only), \
+            milestone_create/_edit, log_time, worklog_edit, worklog_delete, \
+            time_spent. Assign only if asked. A Jira mention: [@Display Name](mention:<accountId>) \
+            (people gives the ids). subscribe: a ticket's events wake you until it closes; \
+            unsubscribe. {\"action\": \"show\", \"ticket\": \"ABC-123\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -679,7 +672,7 @@ const SERVED: [Definition; 36] = [
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "create: the branch it starts from in place of the base rule, on the remote: one for every repository, or {path: branch}. Its pull requests target it."},
                 "repository": {"type": "string", "description": "rename_branch: by path; every repository of the workspace when left out."},
                 "ticket": {"type": ["string", "null"], "description": "#123 or ABC-123."},
-                "steps": {"type": "array", "items": {"type": "string"}, "description": "remove: the labels of the teardown steps to run; those checked by default when left out, none when empty."},
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "create: the names of the setup steps to run (setup list says them); remove: the labels of the teardown steps. Those checked by default when left out, none when empty."},
                 "machine": {"type": "string", "description": "remove: the machine of a session or child you started on another machine, whose workspace there it removes, judged there; left out, this machine."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -832,7 +825,8 @@ const SERVED: [Definition; 36] = [
                 "new_workspace": {"type": "string", "description": "With led or handed: the name of a new workspace to make for the session. Not with workspace."},
                 "repositories": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: its repositories, by path; the project's when left out."},
                 "branch": {"type": "string", "description": "With new_workspace: its branch, as workspace create takes it. Name it when the repository has a naming convention (its AGENTS.md, CONTRIBUTING, the branches it has, the project's branch format), with the ticket's key when there is one (feat/ABC-8-pickup-dashboard); the card shows it, and it is the branch made. Left out, <branch prefix>/<name>. An existing branch is resumed."},
-                "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "With new_workspace: the branch it starts from in place of the base rule: one for every repository, or by path ({\"api\": \"develop\"})."}
+                "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "With new_workspace: the branch it starts from in place of the base rule: one for every repository, or by path ({\"api\": \"develop\"})."},
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: the names of the setup steps it runs (setup list says them); those checked by default when left out, none when empty."}
             }, "required": ["kind", "title", "brief"], "additionalProperties": false})
         },
     },
@@ -1119,7 +1113,8 @@ const SETUP_WHOLE: &str = "The steps that prepare each new workspace, in order, 
     them; add (at a number, the last by default), edit, remove and move (to) change them, \
     judged as for tasks, a run step as a run of its line. A step is one of copy (globs), \
     link, root_entries, run (a line) and task (with params, its parameters' values, as run \
-    takes them), in a repository, for_each_repository or the workspace folder. With teardown: true, the same actions change the teardown, the \
+    takes them), in a repository, for_each_repository or the workspace folder; label (what a \
+    creation names it by) and checked (its default at a creation, true). With teardown: true, the same actions change the teardown, the \
     steps run when a workspace is removed, each chosen at the removal: label, run or task, \
     repository or for_each_repository, time_limit, checked (its default, true), on_failure \
     (warn or block). {\"action\": \"add\", \"step\": {\"copy\": [\".env\"], \
@@ -1190,7 +1185,8 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     \"brief\": \"...\", \"new_workspace\": \"api\", \"repositories\": [\"api\"]} \
     machine: another of the user's machines, judged there, in a copy of your place \
     (your uncommitted changes go with it). project: another registered project, always \
-    held for the user. new_workspace: name its branch by the repository's convention. \
+    held for the user. new_workspace: name its branch by the repository's convention; steps \
+    chooses its setup steps, as workspace create does. \
     provider, model and effort are yours when left out, and role is worker.";
 
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
@@ -1281,8 +1277,9 @@ const ROUTINE_WHOLE: &str = "This project's routines: work the daemon starts by 
 
 /// The whole description of `workspace`, its guide (`docs/tools.md`, "Guides read on demand").
 const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them. A root's writes, \
-    judged: create makes one (worktrees, then setup, judged as a run of each step; to resume a \
-    branch, name it; name new ones by the repository's naming convention; one outside the \
+    judged: create makes one (worktrees, then setup, judged as a run of each step; steps, the \
+    names of the setup steps to run (setup list says them), those checked by default when left out, none when empty, \
+    shown on its card, which the user's answer may choose again; to resume a branch, name it; name new ones by the repository's naming convention; one outside the \
     project's branch format is refused), prepare resumes a failed setup, link_ticket links a \
     ticket (null unlinks), rename_branch {branch, repository?} renames the workspace's branch in \
     each of its repositories (or the one named), only while no remote nor pull request has it \
@@ -1297,9 +1294,43 @@ const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them
     git: the workspace follows the branch its worktrees are on. {\"action\": \"create\", \
     \"name\": \"login\"}";
 
+/// The whole description of `forge`, its guide (`docs/tools.md`, "Guides read on demand").
+const FORGE_WHOLE: &str = "PRs and CI via the user's \
+    gh/bkt (no forge sign-in here: never run them). list: by state and branch, \
+    as last read. show: a branch's or number's \
+    with checks (the log's end of each failed job), review state, comment count; \
+    detail full: texts, threads (file, line). Writes, judged, answered at \
+    once, the result maybe later: create, merge \
+    (squash by default; refused with no check, while checks fail or a review asks for changes unless waive gives the \
+    user's words) and checks on a workspace's branch; edit, comment, reply, \
+    resolve (threads), review (approve, request_changes wait for the user), \
+    close (comment first), reopen on number. \
+    subscribe: events wake you till merge/close (maybe already); unsubscribe. CI: pipelines lists what can \
+    be run; run starts one by name (custom: <name>) with its variables, follows it unless \
+    follow: false; follow_run one you did not start; runs, run_view, \
+    run_logs read; run, stop, step judged. {\"action\": \"create\", \"repository\": \
+    \"api\", \"title\": \"fix\", \"body\": \"...\"}";
+
+/// The whole description of `tickets`, its guide (`docs/tools.md`, "Guides read on demand").
+const TICKETS_WHOLE: &str = "The tracker's tickets (GitHub #123, Jira ABC-123), via the user's gh/acli \
+    (never run them). list: by state (default open), label, assignee, updated_within; search (query), \
+    on Jira also in_comments, jql, limit; me: the user's account; show: a workspace's ticket (in \
+    main, name workspace) or ticket, with links; detail full adds comments, \
+    with ids; Jira images and files are named, not shown; \
+    types: a Jira project's work item types; fields: a type's (kind); link_types; \
+    worklogs (Jira: a day's or range's time). \
+    Writes, judged, answered at once, the result maybe later: create, comment, reply, edit, close, \
+    reopen, status, link, unlink, comment_edit, \
+    comment_delete; log_time, worklog_edit, worklog_delete (Jira), \
+    time_spent (this session's, to propose). \
+    Assign only if asked. Jira create: parent, sprint (see sprints), fields. \
+    Milestones (Jira: versions): milestones, progress; GitHub: milestone_create/_edit. \
+    subscribe: a ticket's events wake you until it closes (maybe already); unsubscribe. \
+    {\"action\": \"show\", \"ticket\": \"ABC-123\"}";
+
 /// The families an agent rarely calls, listed short: their whole description, with each
 /// argument's sentence, is their guide, read on demand (`docs/tools.md`, "Guides read on demand").
-const ON_DEMAND: [(&str, &str); 10] = [
+const ON_DEMAND: [(&str, &str); 12] = [
     ("tasks", TASKS_WHOLE),
     ("services", SERVICES_WHOLE),
     ("workspace", WORKSPACE_WHOLE),
@@ -1310,6 +1341,8 @@ const ON_DEMAND: [(&str, &str); 10] = [
     ("agent_launch", AGENT_LAUNCH_WHOLE),
     ("routine", ROUTINE_WHOLE),
     ("memory", MEMORY_WHOLE),
+    ("forge", FORGE_WHOLE),
+    ("tickets", TICKETS_WHOLE),
 ];
 
 /// What a family read on demand says of its guide, after its short description.
@@ -3573,10 +3606,10 @@ fn verdict_of(
     let mut base = Vec::new();
     let mut judge = Vec::new();
     let set = crate::actions::asked("setup");
-    for (at, (step, frozen)) in steps.iter().enumerate() {
+    for (number, step, frozen) in &steps {
         let said = format!(
-            "step {} of the setup, {}",
-            at + 1,
+            "step {number} {}, {}",
+            crate::actions::SETUP_REASON,
             crate::actions::played_said(step, frozen)
         );
         // A step played again runs with the arguments its values froze: judged with them.
@@ -4637,13 +4670,8 @@ mod tests {
 
     #[test]
     fn the_tickets_description_says_images_and_files_are_named_not_shown() {
-        let tickets = SERVED.iter().find(|d| d.name == "tickets").unwrap();
-
-        assert!(
-            tickets
-                .description
-                .contains("Jira images and files are named, not shown")
-        );
+        // Listed short: its whole text is its guide's.
+        assert!(TICKETS_WHOLE.contains("Jira images and files are named, not shown"));
     }
 
     #[test]
@@ -4920,7 +4948,12 @@ mod tests {
     fn text_of(tool: &str, parameter: Option<&str>) -> String {
         let definition = definition(tool).unwrap();
         match parameter {
-            None => definition.description.to_owned(),
+            // A family read on demand says it whole in its guide.
+            None => ON_DEMAND
+                .iter()
+                .find(|(family, _)| *family == tool)
+                .map_or(definition.description, |(_, whole)| whole)
+                .to_owned(),
             Some(name) => (definition.schema)()["properties"][name]["description"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{tool} has no described parameter {name}"))
@@ -4971,7 +5004,8 @@ mod tests {
 
     #[test]
     fn the_forge_description_says_what_the_ci_actions_do() {
-        let forge = definition("forge").unwrap().description;
+        // Listed short: its whole text is its guide's.
+        let forge = FORGE_WHOLE;
         for said in [
             "pipelines lists what can be run",
             "run starts one by name (custom: <name>) with its variables",
@@ -5162,7 +5196,7 @@ mod tests {
             }
             assert!(guide_of(definition).is_some() && !guide.contains("[flottille:"));
         }
-        assert!(guide_of(definition("forge").unwrap()).is_none());
+        assert!(guide_of(definition("run").unwrap()).is_none());
     }
 
     #[test]
@@ -5279,9 +5313,13 @@ mod tests {
         // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13). A task's
         // `then` (#1843) took 131, its sentence in the guide: 58,354, 1,646 left (2026-12-14). A
         // task's `restart_after_stop` (#1886) took 40, its sentence in the guide: 58,394, 1,606
-        // left (2026-12-14). The memory's tool (#1900), which every agent has while the memory
-        // is on, listed short, its sentences in its guide, took 1,427: 59,821, 179 left
-        // (2026-12-14).
+        // left (2026-12-14). The setup steps chosen at a creation (#1844) gave `workspace` and
+        // `agent_launch` their `steps`, the words in their guides: 58,445, 1,555 left (2026-12-14).
+        // The memory's tool (#1900), which every agent has while the memory is on, listed short,
+        // its sentences in its guide, took 1,427: 59,872, 128 left (2026-12-15).
+        // The maintainer chose more families read on demand over a higher limit (#1917): `forge`
+        // (8,565) and `tickets` (9,695), the two that took a tenth of the list alone, are listed
+        // short since, which made 48,355, 11,645 left (2026-12-15).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
@@ -5301,7 +5339,15 @@ mod tests {
                 .into_iter()
                 .map(|name| {
                     let tool = serde_json::to_string(&tool_of(definition(name).unwrap(), true));
-                    tool.unwrap().len()
+                    let chars = tool.unwrap().len();
+                    // A family that takes a tenth of the list alone is read on demand.
+                    assert!(
+                        chars <= TOKENS * CHARS_A_TOKEN / 10,
+                        "{name} is listed in {chars} characters, at most {}: list it short, \
+                         its guide read on demand (docs/tools.md, \"Guides read on demand\")",
+                        TOKENS * CHARS_A_TOKEN / 10
+                    );
+                    chars
                 })
                 .sum::<usize>();
             biggest = biggest.max(chars);

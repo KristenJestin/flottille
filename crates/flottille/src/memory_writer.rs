@@ -650,17 +650,41 @@ const QUOTE_WORDS: usize = 3;
 /// The user's messages of a session a quote is looked for in, at most, newest first.
 const SESSION_MESSAGES: usize = 1_000;
 
+/// The fewest characters of a quote in a script written without spaces between words.
+const QUOTE_CHARS_UNSPACED: usize = 4;
+
+/// Whether `c` is of a script written without spaces between words: Chinese, Japanese, Thai, Lao,
+/// Khmer, Myanmar.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{0e00}'..='\u{0eff}'
+        | '\u{1780}'..='\u{17ff}'
+        | '\u{1000}'..='\u{109f}')
+}
+
+/// Whether a quote is long enough to be the user's words: three words, or, in a script written
+/// without spaces, four of its characters.
+fn long_enough(said: &str) -> bool {
+    said.split_whitespace().count() >= QUOTE_WORDS
+        || said.chars().filter(|c| unspaced(*c)).count() >= QUOTE_CHARS_UNSPACED
+}
+
 /// The user's own words, `said`, checked against every message the user wrote in the session of
 /// each note's agent (its root's too, for a child), whitespace folded (`docs/memory.md`, "The
 /// user's own words", D5): the message it is part of, or why not.
 fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String> {
     let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let said = fold(said.trim_matches(|c| c == '"' || c == '“' || c == '”'));
-    if said.split(' ').filter(|word| !word.is_empty()).count() < QUOTE_WORDS {
+    if !long_enough(&said) {
         return Err(format!(
             "refused: user_said is too short to be the user's words: quote at least \
-             {QUOTE_WORDS} words of a message of theirs, or file the note as the agent's own \
-             reading (without user_said)"
+             {QUOTE_WORDS} words of a message of theirs ({QUOTE_CHARS_UNSPACED} characters in a \
+             script written without spaces), or file the note as the agent's own reading \
+             (without user_said)"
         ));
     }
     let mut agents: Vec<String> = Vec::new();
@@ -724,24 +748,21 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         return Outcome::Refused(format!("refused: the type {kind} is retired"));
     }
     let scope = asked.scope.clone().unwrap_or_else(|| "project".to_owned());
-    match scope.as_str() {
-        "project" => {}
-        // The clean check comes with the rule of global or project (#1901): until then nothing
-        // could keep a project's names out of an entry read in every project.
-        "global" => {
-            return Outcome::Refused(
-                "refused: a global entry is not written yet: write it in the project (scope \
-                 project)"
-                    .into(),
-            );
-        }
+    let global = match scope.as_str() {
+        "project" => false,
+        "global" => true,
         other => {
             return Outcome::Invalid(format!("write: scope is project or global, not {other}"));
         }
-    }
+    };
     let scopes = found["scopes"].as_str().unwrap_or("both");
-    if scopes == "global" {
+    if scopes == "global" && !global {
         return Outcome::Refused(format!("refused: {kind} is a global type"));
+    }
+    if scopes == "project" && global {
+        return Outcome::Refused(format!(
+            "refused: {kind} is a type of the project: write it with scope project"
+        ));
     }
     let title = title_of(asked.title.as_deref().unwrap_or_default());
     if title.is_empty() {
@@ -789,6 +810,19 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             return Outcome::Invalid(format!("write: {kind} needs its field {name}"));
         }
     }
+    if global {
+        if asked.files.as_ref().is_some_and(|files| !files.is_empty()) {
+            return Outcome::Invalid(
+                "write: a global entry has no files: they are a project's".into(),
+            );
+        }
+        // A global entry is read in every project: it names nothing proper to one (D9).
+        let mut texts = vec![title.as_str(), body.as_str()];
+        texts.extend(fields.values().filter_map(Value::as_str));
+        if let Some(why) = crate::memory_clean::refused(daemon, &texts) {
+            return Outcome::Refused(why);
+        }
+    }
     let mut sources: Vec<Source> = match memory_tool::sources_of(asked.sources.unwrap_or_default())
     {
         Ok(sources) => sources,
@@ -810,7 +844,11 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     }
     sources.dedup();
     let mut files: Vec<String> = asked.files.clone().unwrap_or_default();
-    for note in &notes {
+    if global {
+        // Its sources are inside the project it was learned in, which does not travel either.
+        sources.clear();
+    }
+    for note in notes.iter().filter(|_| !global) {
         files.extend(
             note.sources
                 .iter()
@@ -825,7 +863,7 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     }
     let masked = |text: &str| crate::forge::masked(text);
     let written = Written {
-        project: project.clone(),
+        project: (!global).then(|| project.clone()),
         kind: kind.clone(),
         at: notes.iter().map(|note| note.at).min().unwrap_or_default(),
         title: masked(&title),
@@ -845,6 +883,10 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         noted_by: notes
             .iter()
             .map(|note| {
+                if global {
+                    // Its session, place, branch and the note's text are the project's.
+                    return json!({"role": note.noted_by["role"], "at": note.at});
+                }
                 let mut by = note.noted_by.clone();
                 by["note"] = json!({"id": note.name(), "text": note.text, "why": note.why});
                 by["at"] = note.at.into();
@@ -854,9 +896,12 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         related: asked.related.clone().unwrap_or_default(),
         replaces: None,
     };
+    // An entry links, updates and replaces only entries of its own scope.
+    let own = written.project.clone();
     let in_project = |id: &str| -> Result<flottille_core::memory::Entry, Outcome> {
         match daemon.read(|store| store.memory_entry(id)) {
-            Ok(Some(entry)) if entry.project.as_deref() == Some(project.as_str()) => Ok(entry),
+            Ok(Some(entry)) if entry.project == own => Ok(entry),
+            Ok(_) if global => Err(Outcome::Invalid(format!("there is no global entry {id}"))),
             Ok(_) => Err(Outcome::Invalid(format!(
                 "there is no entry {id} in this project"
             ))),
@@ -917,7 +962,13 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     } else if asked.distinct_from.is_none() {
         // Search first: what the memory holds of the same thing is answered, nothing written.
         let found = daemon.read(|store| {
-            store.memory_candidates(&project, &kind, &written.title, &written.sources, &files)
+            store.memory_candidates(
+                written.project.as_deref(),
+                &kind,
+                &written.title,
+                &written.sources,
+                &files,
+            )
         });
         let found = match found {
             Ok(found) => found,
@@ -1100,17 +1151,8 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         );
     }
     let scopes = asked.scopes.unwrap_or_else(|| "project".to_owned());
-    match scopes.as_str() {
-        "project" => {}
-        // A global type travels as a global entry does, under the clean check (#1901).
-        "global" | "both" => {
-            return Outcome::Refused(
-                "refused: a global type is not defined yet: define it for the project (scopes \
-                 project)"
-                    .into(),
-            );
-        }
-        _ => return Outcome::Invalid("define_type: scopes is project, global or both".into()),
+    if !matches!(scopes.as_str(), "project" | "global" | "both") {
+        return Outcome::Invalid("define_type: scopes is project, global or both".into());
     }
     let given = asked.fields.unwrap_or_default();
     if given.len() > TYPE_FIELDS_MAX {
@@ -1121,11 +1163,11 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     // `{"why": true}`: each field by its name, whether it is required.
     let mut fields = Vec::new();
     for (field, required) in given {
+        let field = crate::forge::masked(&field);
         if !is_word(&field) {
             return Outcome::Invalid(format!(
                 "define_type: a field is named in lower-case, one word or words joined by _, \
-                 not {}",
-                crate::forge::masked(&field)
+                 not {field}"
             ));
         }
         let Some(required) = required.as_bool() else {
@@ -1134,6 +1176,22 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             );
         };
         fields.push(json!({"name": field, "required": required}));
+    }
+    // A type of the global scope is read in every project, as its entries are (D9).
+    if scopes != "project" {
+        // A name's words are joined by `_`: each is looked for as a word.
+        let mut names = vec![name.replace('_', " ")];
+        names.extend(
+            fields
+                .iter()
+                .filter_map(|field| field["name"].as_str())
+                .map(|field| field.replace('_', " ")),
+        );
+        let mut texts: Vec<&str> = names.iter().map(String::as_str).collect();
+        texts.push(&when);
+        if let Some(why) = crate::memory_clean::refused(daemon, &texts) {
+            return Outcome::Refused(why);
+        }
     }
     let types = daemon
         .read(|store| store.memory_types())
@@ -1189,6 +1247,32 @@ mod tests {
             sources: Vec::new(),
             links: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_writers_guide_says_global_or_project() {
+        for said in [
+            "## Global or project",
+            "anything that names or depends on this project",
+            "only what is about the user and would hold in any project",
+            "When in doubt, it is of the project.",
+            "in general words",
+        ] {
+            assert!(INSTRUCTIONS.contains(said), "{said}");
+        }
+        assert!(!INSTRUCTIONS.contains("for now"));
+    }
+
+    #[test]
+    fn a_quote_is_long_enough_in_words_or_in_a_script_without_spaces() {
+        assert!(long_enough("never squash my commits"));
+        assert!(!long_enough("yes, go on".split_once(',').unwrap().0));
+        assert!(!long_enough("go on"));
+        // Chinese, Japanese and Thai are written without spaces between words.
+        assert!(long_enough("推送之前一定要先变基"));
+        assert!(long_enough("プッシュの前にリベース"));
+        assert!(long_enough("รีเบสก่อนพุชเสมอ"));
+        assert!(!long_enough("好的"));
     }
 
     #[test]

@@ -210,7 +210,10 @@ fn create_is_held_in_ask_done_on_approval_and_not_on_refusal() {
     assert_eq!(asked["class"], "judge", "{asked}");
     let says = asked["says"].to_string();
     assert!(says.contains("Create the workspace login"), "{says}");
-    assert!(says.contains("1. copy .env.example"), "{says}");
+    assert!(
+        says.contains("Setup step, checked: “copy .env.example”: copy .env.example"),
+        "{says}"
+    );
     assert!(workspace(&user, "login").is_err(), "made before the answer");
     let body = answer(&user, "deny", number).body;
     assert!(!body.contains("has now done it"), "{body}");

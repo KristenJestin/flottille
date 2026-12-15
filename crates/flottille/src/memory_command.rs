@@ -165,7 +165,8 @@ pub enum MemoryAction {
     /// Turn the memory on or off on this machine, or in a project; choose the memory writer's
     /// model; say how long it keeps its entries
     #[command(group(clap::ArgGroup::new("what").required(true).multiple(true)
-        .args(["on", "off", "writer", "recorded_days", "written_days", "entries", "notes"])))]
+        .args(["on", "off", "private", "no_private", "writer", "recorded_days", "written_days",
+            "entries", "notes"])))]
     Set {
         #[arg(long)]
         project: Option<String>,
@@ -173,6 +174,18 @@ pub enum MemoryAction {
         on: bool,
         #[arg(long)]
         off: bool,
+        /// A private word of the project (a client, a product, a person), once per word: a
+        /// global entry may not name it. Replaces those before
+        #[arg(
+            long,
+            value_name = "WORD",
+            requires = "project",
+            conflicts_with = "no_private"
+        )]
+        private: Vec<String>,
+        /// Clears the project's private words
+        #[arg(long, requires = "project")]
+        no_private: bool,
         /// The memory writer's provider (claude, codex…), this machine's
         #[arg(long, value_name = "PROVIDER", conflicts_with = "project")]
         writer: Option<String>,
@@ -223,13 +236,81 @@ fn local(at: &Value) -> String {
 }
 
 fn line(entry: &Value) -> String {
+    let mark = match (&entry["stale"]["stale"], &entry["stale"]["gone"]) {
+        (_, Value::Bool(true)) => "  (its commit is gone or not fetched yet)",
+        (Value::Bool(true), _) => "  (stale)",
+        _ => "",
+    };
     format!(
-        "{:<7}{}  {:<9}{}",
+        "{:<7}{}  {:<9}{}{mark}",
         entry["id"].as_str().unwrap_or_default(),
         local(&entry["at"]),
         entry["type"].as_str().unwrap_or_default(),
         entry["title"].as_str().unwrap_or_default()
     )
+}
+
+/// What the stale check read of each repository of an entry: `stale: 2 commits of origin/main
+/// changed its files since`, `its commit is gone from api`.
+fn stale_lines(entry: &Value) -> Vec<String> {
+    let Some(repositories) = entry["stale"]["repositories"].as_array() else {
+        return Vec::new();
+    };
+    repositories
+        .iter()
+        .filter_map(|read| {
+            let path = read["path"].as_str().unwrap_or(".");
+            let base = read["base"].as_str().unwrap_or_default();
+            let place = match path {
+                "." => String::new(),
+                path => format!(" ({path})"),
+            };
+            if read["gone"] == true {
+                return Some(format!(
+                    "its commit is gone{place}: not in the repository, removed or not fetched yet"
+                ));
+            }
+            match read["commits"].as_u64()? {
+                0 => None,
+                1 => Some(format!(
+                    "stale: 1 commit of {base}{place} changed its files since"
+                )),
+                n => Some(format!(
+                    "stale: {n} commits of {base}{place} changed its files since"
+                )),
+            }
+        })
+        .collect()
+}
+
+/// An entry's files and commits per repository, one line each.
+fn place_lines(entry: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    let prefix = |path: &str| match path {
+        "." => String::new(),
+        path => format!("{path}: "),
+    };
+    if let Some(files) = entry["files"].as_object() {
+        for (path, files) in files {
+            let files: Vec<&str> = files
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            lines.push(format!("files: {}{}", prefix(path), files.join(", ")));
+        }
+    }
+    if let Some(commits) = entry["commits"].as_object() {
+        for (path, commit) in commits {
+            lines.push(format!(
+                "commit: {}{}",
+                prefix(path),
+                commit.as_str().unwrap_or_default()
+            ));
+        }
+    }
+    lines
 }
 
 fn by(entry: &Value) -> String {
@@ -285,6 +366,9 @@ fn shown(entry: &Value) -> String {
     let links = listed("links");
     if !links.is_empty() {
         out.push_str(&format!("\n  links: {}", links.join(", ")));
+    }
+    for line in place_lines(entry).into_iter().chain(stale_lines(entry)) {
+        out.push_str(&format!("\n  {line}"));
     }
     let mut marks = Vec::new();
     if entry["filled"] == true {
@@ -370,6 +454,8 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             project,
             on,
             off,
+            private,
+            no_private,
             writer,
             model,
             effort,
@@ -382,6 +468,9 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             let mut params = json!({"project": project});
             if on || off {
                 params["on"] = json!(on);
+            }
+            if !private.is_empty() || no_private {
+                params["private"] = json!(private);
             }
             if let Some(provider) = writer {
                 params["writer"] = json!({"provider": provider, "model": model, "effort": effort});
@@ -410,6 +499,13 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                     }
                     None => format!("The memory is {} on this machine.", state(&set["on"])),
                 };
+                if let Some(private) = set["project"]["private"].as_array() {
+                    let words: Vec<&str> = private.iter().filter_map(Value::as_str).collect();
+                    text.push_str(&match words.is_empty() {
+                        true => "\nNo private words.".to_owned(),
+                        false => format!("\nPrivate words: {}.", words.join(", ")),
+                    });
+                }
                 if let Some(writer) = set["writer"].as_object() {
                     text.push_str(&format!("\nThe memory writer: {}.", writer_line(writer)));
                 }

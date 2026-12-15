@@ -1864,7 +1864,8 @@ impl Store {
                     step.position,
                     step.repository,
                     serde_json::to_string(&step.action)?,
-                    StepState::Pending.as_str(),
+                    // Pending, or skipped when the creation left the step out.
+                    step.state.as_str(),
                 ],
             )?;
         }
@@ -2062,7 +2063,8 @@ impl Store {
     pub fn replace_pending_steps(&mut self, workspace: i64, steps: &[Step]) -> Result<bool> {
         let transaction = self.connection.transaction()?;
         let started: u32 = transaction.query_row(
-            "SELECT COUNT(*) FROM workspace_steps WHERE workspace = ?1 AND state != 'pending' \
+            "SELECT COUNT(*) FROM workspace_steps WHERE workspace = ?1 \
+             AND state NOT IN ('pending', 'skipped') \
              AND json_extract(action, '$.kind') IS NOT 'worktree'",
             params![workspace],
             |row| row.get(0),
@@ -2089,7 +2091,8 @@ impl Store {
                     next + at as u32,
                     step.repository,
                     serde_json::to_string(&step.action)?,
-                    StepState::Pending.as_str(),
+                    // Pending, or skipped when the creation left the step out.
+                    step.state.as_str(),
                 ],
             )?;
         }
@@ -4865,7 +4868,8 @@ impl Store {
     }
 
     /// Keeps `list`, the sessions the machine of key `machine` (named `name`) told at `at`, in
-    /// place of the one it told before. The projects it told apart (`keep_machine_projects`) stay.
+    /// place of the one it told before. The projects it told apart (`keep_machine_projects`), and
+    /// their pilots and words (`keep_machine_part`), stay.
     pub fn keep_machine_sessions(
         &mut self,
         machine: &str,
@@ -4884,7 +4888,7 @@ impl Store {
             .optional()?;
         // What the machine says beside its sessions stays until it says it again.
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots"] {
+        for part in ["projects", "pilots", "words"] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);
@@ -8500,6 +8504,51 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn a_step_a_creation_left_out_stays_skipped_when_the_setup_is_laid_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let step = |position, state| Step {
+            position,
+            repository: None,
+            action: Action::Run {
+                line: format!("make {position}"),
+                args: Vec::new(),
+                refused: None,
+                task: None,
+                time_limit: 60,
+            },
+            state,
+            failure: None,
+            started_at: None,
+            ended_at: None,
+            duration_ms: None,
+        };
+        let mut workspace = a_workspace();
+        workspace.steps.push(step(2, StepState::Skipped));
+        let (id, _) = store
+            .create_workspace(&workspace, ("workspace.created", json!({})))
+            .unwrap();
+        assert_eq!(
+            store.workspace_by_id(id).unwrap().steps[2].state,
+            StepState::Skipped,
+            "written as the creation chose"
+        );
+
+        // A step skipped is no step started: the setup is laid again, as chosen.
+        let laid = [step(0, StepState::Pending), step(1, StepState::Skipped)];
+        assert!(store.replace_pending_steps(id, &laid).unwrap());
+
+        let states: Vec<StepState> = store
+            .workspace_by_id(id)
+            .unwrap()
+            .steps
+            .into_iter()
+            .skip(1)
+            .map(|step| step.state)
+            .collect();
+        assert_eq!(states, [StepState::Pending, StepState::Skipped]);
     }
 
     #[test]
@@ -12506,14 +12555,19 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let projects = json!([{"name": "app", "remotes": ["github.com/acme/app"]}]);
         // Its projects may come first: its list then holds no session yet.
+        let words = json!([{"name": "app", "private": ["Globex"], "keys": [], "branches": []}]);
         store
             .keep_machine_projects("aa", "server", &projects, 1)
+            .unwrap();
+        store
+            .keep_machine_part("aa", "server", "words", &words, 1)
             .unwrap();
         store
             .keep_machine_sessions("aa", "server", &json!({"sessions": [{"id": "s1"}]}), 2)
             .unwrap();
         let kept = store.machine_sessions().unwrap();
         assert_eq!(kept[0].2["projects"], projects);
+        assert_eq!(kept[0].2["words"], words, "the words stay too");
         assert_eq!(kept[0].2["sessions"], json!([{"id": "s1"}]));
         assert_eq!(kept[0].3, 2);
         // A machine of before says none: its list holds no projects.

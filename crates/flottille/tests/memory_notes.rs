@@ -1058,30 +1058,6 @@ fn a_quote_too_short_to_be_the_users_is_refused() {
     assert!(of_type(&user, "preference").is_empty());
 }
 
-#[test]
-fn the_writer_writes_no_global_entry_yet() {
-    let user = user(json!({"turns": [
-        {"when": BATCH, "do": [
-            writes(json!({"action": "write", "type": "lesson", "scope": "global",
-                "title": "Fake programs are built before a test binary alone",
-                "notes": ["N-1"]})),
-            writes(json!({"action": "drop", "notes": ["N-1"], "why": "refused"}))]},
-        {"when": "NOTE", "do": [note("Build the fakes first"), {"say": "ok"}]}
-    ]}));
-    project(&user, "app");
-    root(&user, "app", "NOTE");
-
-    eventually("the batch filed", || {
-        events_named(&user, "memory.filed").len() == 1
-    });
-    assert!(
-        answered(&user, "a global entry is not written yet"),
-        "{:?}",
-        answers(&user)
-    );
-    assert!(of_type(&user, "lesson").is_empty());
-}
-
 /// A token shaped as GitHub's: what the masking knows for a secret wherever it stands.
 const SECRET: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -1092,8 +1068,6 @@ fn a_type_the_writer_defines_is_checked_and_masked() {
     let user = user(json!({"turns": [
         {"when": BATCH, "do": [
             writes(json!({"action": "types"})),
-            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "both",
-                "when": "A measure of speed."})),
             writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
                 "when": "A measure of speed.", "fields": {"Bad Name": true}})),
             writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
@@ -1112,11 +1086,7 @@ fn a_type_the_writer_defines_is_checked_and_masked() {
         events_named(&user, "memory.filed").len() == 1
     });
     let answers = answers(&user);
-    for said in [
-        "a global type is not defined yet",
-        "a field is named in lower-case",
-        "10 fields at most",
-    ] {
+    for said in ["a field is named in lower-case", "10 fields at most"] {
         assert!(
             answers.iter().any(|a| a.contains(said)),
             "{said}: {answers:?}"
@@ -1446,4 +1416,135 @@ fn the_batches_of_a_project_are_filed_one_at_a_time() {
     let prompts = writer_prompts(&user);
     assert_eq!(prompts.len(), 2, "{prompts:?}");
     assert!(prompts[1].contains("N-2 ·") && !prompts[1].contains("N-1 ·"));
+}
+
+/// An entry the user wrote, put in the store as their correction would (#1904): its id.
+fn users_decision(user: &User, title: &str) -> String {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let n: i64 = store
+        .query_row(
+            "INSERT INTO memory_entries (id, project, type, at, written_at, updated_at, by, \
+             title, fields) VALUES ('M-user', 'app', 'decision', 1000, 1000, 1000, '\"user\"', \
+             ?1, '{\"why\": \"the user said so\"}') RETURNING n",
+            [title],
+            |row| row.get(0),
+        )
+        .unwrap();
+    store
+        .execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])
+        .unwrap();
+    format!("M-{n}")
+}
+
+#[test]
+fn the_writer_cannot_replace_a_decision_the_user_wrote() {
+    let user = user(json!({"turns": [
+        {"when": "NOTE", "do": [note("Exponential backoff after all"), {"say": "ok"}]},
+        {"when": "HELLO", "do": [{"say": "hello"}]}
+    ]}));
+    project(&user, "app");
+    let id = root(&user, "app", "HELLO");
+    let theirs = users_decision(&user, "A fixed backoff of 20 s for the upload retry");
+    // The writer (a process of its own) is told the entry's id.
+    user.fake_script(json!({"turns": [
+        {"when": BATCH, "do": [
+            writes(json!({"action": "write", "type": "decision", "replaces": theirs,
+                "title": "An exponential backoff for the upload retry",
+                "fields": {"why": "the limit was raised"}, "notes": ["N-1"]})),
+            writes(json!({"action": "drop", "notes": ["N-1"], "why": "refused"}))]}
+    ]}));
+    send(&user, &id, "NOTE");
+    eventually("the note dropped", || {
+        events_named(&user, "memory.filed").len() == 1
+    });
+
+    assert!(
+        answered(
+            &user,
+            "was written by the user: the memory writer replaces only"
+        ),
+        "{:?}",
+        answers(&user)
+    );
+    assert_eq!(show(&user, &theirs)["entry"]["state"], "current");
+    assert_eq!(of_type(&user, "decision").len(), 1);
+}
+
+#[test]
+fn a_quote_from_another_session_is_refused() {
+    let user = user(json!({"turns": [
+        {"when": BATCH, "do": [
+            writes(json!({"action": "write", "type": "preference",
+                "title": "Commits are never squashed by hand",
+                "fields": {"user_said": "never squash my commits by hand"}, "notes": ["N-1"]})),
+            writes(json!({"action": "drop", "notes": ["N-1"], "why": "refused"}))]},
+        {"when": "NOTE", "do": [note("The user squashes at the merge"), {"say": "ok"}]},
+        {"when": "SAY", "do": [{"say": "heard"}]},
+        {"when": "HELLO", "do": [{"say": "hello"}]}
+    ]}));
+    project(&user, "app");
+    let other = root(&user, "app", "HELLO");
+    send(&user, &other, &format!("SAY {SAID}"));
+    eventually("its turn", || state(&user, &other) == "idle");
+    // Another session of the same project notes; the user never said it there.
+    root(&user, "app", "NOTE");
+
+    eventually("the note dropped", || {
+        events_named(&user, "memory.filed").len() == 1
+    });
+    assert!(
+        answered(&user, "user_said is not words the user wrote"),
+        "{:?}",
+        answers(&user)
+    );
+    assert!(of_type(&user, "preference").is_empty());
+}
+
+#[test]
+fn a_quote_from_a_parents_brief_is_refused() {
+    let user = user(json!({"turns": [
+        {"when": BATCH, "do": [
+            writes(json!({"action": "write", "type": "preference",
+                "title": "Branches are rebased before they are pushed",
+                "fields": {"user_said": "always rebase before you push the branch"},
+                "notes": ["N-1"]})),
+            writes(json!({"action": "drop", "notes": ["N-1"], "why": "refused"}))]},
+        {"when": "CHILD-NOTE", "do": [note("Rebase before pushing"),
+            {"mcp": {"tool": "report", "arguments": {"text": "done"}}}]},
+        {"when": "LAUNCH", "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "title": "worker",
+                "brief": "CHILD-NOTE: always rebase before you push the branch"}}},
+            {"say": "launched"}]}
+    ]}));
+    project(&user, "app");
+    root(&user, "app", "LAUNCH");
+
+    eventually("the note dropped", || {
+        events_named(&user, "memory.filed").len() == 1
+    });
+    // The parent's words to its child are not the user's.
+    assert!(
+        answered(&user, "user_said is not words the user wrote"),
+        "{:?}",
+        answers(&user)
+    );
+    assert!(of_type(&user, "preference").is_empty());
+}
+
+#[test]
+fn a_quote_in_a_script_without_spaces_is_measured_in_characters() {
+    let user = user(json!({"turns": [
+        {"when": BATCH, "do": [writes(json!({"action": "write", "type": "preference",
+            "title": "Branches are rebased before they are pushed",
+            "fields": {"user_said": "推送之前一定要先变基"}, "notes": ["N-1"]}))]},
+        {"when": "PREF", "do": [note("The user rebases before pushing"), {"say": "ok"}]},
+        {"when": "HELLO", "do": [{"say": "hello"}]}
+    ]}));
+    project(&user, "app");
+    let id = root(&user, "app", "HELLO");
+    send(&user, &id, "PREF 推送之前一定要先变基分支");
+
+    entries_once(&user, "preference", 1);
+    no_note_waiting(&user);
 }

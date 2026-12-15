@@ -135,20 +135,48 @@ fn noted_by(daemon: &Daemon, grant: &Grant) -> Value {
 }
 
 /// Whether the agent read a text from outside Flottille in the turn it is in: a call of a tool
-/// that brings one, done since its last turn ended.
+/// that brings one, done since its last turn ended, or the answer of such a call held for
+/// approval and done, which this turn reads.
 fn read_outside(daemon: &Daemon, agent: &str) -> bool {
-    let since = daemon
+    let ended = daemon
         .read(|store| store.last_agent_events(agent, "agent.turn_ended", 1))
         .ok()
-        .and_then(|events| events.first().map(|event| event.seq))
-        .unwrap_or(0);
-    daemon
+        .and_then(|events| events.first().map(|event| (event.seq, event.at)));
+    let (since, ended_at) = ended.unwrap_or((0, 0));
+    let called = daemon
         .read(|store| store.last_agent_events(agent, "agent.tool_served", 200))
         .unwrap_or_default()
         .iter()
         .filter(|event| event.seq > since)
         .any(|event| {
             event.data["outcome"] == "ok" && event.data["tool"].as_str().is_some_and(reads_outside)
+        });
+    if called {
+        return true;
+    }
+    // A held call is done when the user allows it, maybe in an earlier turn: its answer is read
+    // in the turn whose prompt carried it.
+    let answers = daemon
+        .read(|store| store.last_deliveries_of(agent, "approval", 50))
+        .unwrap_or_default();
+    let settled = daemon
+        .read(|store| store.last_agent_events(agent, "approval.settled", 50))
+        .unwrap_or_default();
+    answers
+        .iter()
+        .filter(|answer| {
+            answer.state == "sending" || answer.sent_at.is_some_and(|at| at >= ended_at)
+        })
+        .filter_map(|answer| answer.id.strip_prefix("approval-")?.parse::<u64>().ok())
+        .any(|number| {
+            let done = settled
+                .iter()
+                .any(|event| event.data["number"] == number && event.data["outcome"] == "done");
+            done && daemon
+                .read(|store| store.request(number))
+                .ok()
+                .flatten()
+                .is_some_and(|request| reads_outside(&request.tool))
         })
 }
 

@@ -33,6 +33,10 @@ mod memory_corrections;
 mod memory_notes;
 #[path = "../memory_records.rs"]
 mod memory_records;
+#[path = "../memory_scope.rs"]
+mod memory_scope;
+#[path = "../memory_stale.rs"]
+mod memory_stale;
 #[path = "../new_session.rs"]
 mod new_session;
 #[path = "../pilot.rs"]

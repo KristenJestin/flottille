@@ -620,7 +620,7 @@ pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Val
 
 /// The folder of a repository of the project; none when it is not its own repository: git would
 /// answer for the one around it.
-fn checkout_of(project: &Project, path: &str) -> Option<PathBuf> {
+pub(crate) fn checkout_of(project: &Project, path: &str) -> Option<PathBuf> {
     let folder = match path {
         "." => project.folder.clone(),
         path => project.folder.join(path),

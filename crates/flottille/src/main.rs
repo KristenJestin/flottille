@@ -68,6 +68,7 @@ mod link;
 mod locks;
 mod mcp;
 mod memory;
+mod memory_clean;
 mod memory_command;
 mod memory_corrections;
 mod memory_tool;
@@ -280,10 +281,11 @@ enum Command {
         #[arg(long)]
         discard: bool,
         /// For a workspace's removal: run this teardown step, by its label, once per step, in
-        /// place of those the request checked
+        /// place of those the request checked; for its creation, this setup step
         #[arg(long = "step", value_name = "LABEL", conflicts_with = "no_steps")]
         steps: Vec<String>,
-        /// For a workspace's removal: run none of its teardown steps
+        /// For a workspace's removal: run none of its teardown steps; for its creation, none of
+        /// its setup steps
         #[arg(long)]
         no_steps: bool,
     },

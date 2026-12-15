@@ -1120,6 +1120,7 @@ async fn place_travels(
         bases: BTreeMap::new(),
         offline: true,
         ticket: None,
+        steps: None,
     };
     let travelled = Travelled {
         from: name.to_owned(),

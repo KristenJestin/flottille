@@ -859,6 +859,7 @@ pub async fn create_from(
     if let Some(why) = flottille_core::workspace::reserved(&asked.name) {
         return Err(Failure::refused(why));
     }
+    let chosen = chosen_setup(&project, asked.steps.as_deref())?;
     let taken = taken_repositories(&project, asked.repositories.as_deref())?;
     if let Some(other) = asked.bases.keys().find(|path| !taken.contains(path)) {
         return Err(Failure::refused(format!(
@@ -1021,7 +1022,7 @@ pub async fn create_from(
 
     // Another machine's code runs nothing here but as part of a launch this machine's gate
     // judged, which brings its setup: its worktrees alone otherwise.
-    let mut steps = snapshot(&project, &taken);
+    let mut steps = snapshot(&project, &taken, &chosen);
     let mut teardown = teardown_snapshot(&project, &taken);
     if travelled.as_ref().is_some_and(|travelled| !travelled.setup) {
         steps.retain(|step| matches!(step.action, Action::Worktree));
@@ -1572,7 +1573,9 @@ pub(crate) fn resnapshot(daemon: &Daemon, id: i64) -> Result<(), String> {
         .iter()
         .map(|r| r.path.clone())
         .collect();
-    let mut steps = snapshot(&project, &taken);
+    // A launch from another machine chooses no step: the defaults run.
+    let chosen = chosen_setup(&project, None).map_err(|f| f.message)?;
+    let mut steps = snapshot(&project, &taken, &chosen);
     steps.retain(|step| !matches!(step.action, Action::Worktree));
     daemon
         .write(|store| {
@@ -1584,12 +1587,42 @@ pub(crate) fn resnapshot(daemon: &Daemon, id: i64) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// The setup steps a creation runs, one flag per step of the project's setup: those `labels`
+/// names (a step's label, or its name when it has none), or those checked by default when it
+/// names none. A label the project has no step for is refused, naming its steps, before anything
+/// is made.
+pub fn chosen_setup(project: &Project, labels: Option<&[String]>) -> Result<Vec<bool>, Failure> {
+    let Some(labels) = labels else {
+        return Ok(project.setup.iter().map(|step| step.checked).collect());
+    };
+    let names = flottille_core::project::setup_names(&project.setup);
+    if let Some(label) = labels.iter().find(|label| !names.contains(label)) {
+        let its = match names.is_empty() {
+            true => "it has no setup".to_owned(),
+            false => format!(
+                "its setup steps are {}",
+                names
+                    .iter()
+                    .map(|name| format!("\"{name}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        return Err(Failure::refused(format!(
+            "project {} has no setup step \"{label}\", nothing was made: {its}",
+            project.name
+        )));
+    }
+    Ok(names.iter().map(|name| labels.contains(name)).collect())
+}
+
 /// The steps of a new workspace: a worktree per repository, then the setup as it is now, a step
-/// for each repository expanded into one per repository.
-fn snapshot(project: &Project, taken: &[String]) -> Vec<Step> {
-    let mut steps: Vec<(Option<String>, Action)> = taken
+/// for each repository expanded into one per repository; a step `chosen` leaves out is skipped,
+/// every place of it.
+fn snapshot(project: &Project, taken: &[String], chosen: &[bool]) -> Vec<Step> {
+    let mut steps: Vec<(Option<String>, Action, StepState)> = taken
         .iter()
-        .map(|path| (Some(path.clone()), Action::Worktree))
+        .map(|path| (Some(path.clone()), Action::Worktree, StepState::Pending))
         .collect();
     let in_order: Vec<String> = project
         .in_dependency_order()
@@ -1597,7 +1630,11 @@ fn snapshot(project: &Project, taken: &[String]) -> Vec<Step> {
         .map(|r| r.path.clone())
         .filter(|path| taken.contains(path))
         .collect();
-    for step in &project.setup {
+    for (step, chosen) in project.setup.iter().zip(chosen) {
+        let state = match chosen {
+            true => StepState::Pending,
+            false => StepState::Skipped,
+        };
         let action = action_of(project, step);
         let places: Vec<Option<String>> = if step.for_each_repository {
             in_order.iter().cloned().map(Some).collect()
@@ -1608,16 +1645,20 @@ fn snapshot(project: &Project, taken: &[String]) -> Vec<Step> {
                 _ => vec![None],
             }
         };
-        steps.extend(places.into_iter().map(|place| (place, action.clone())));
+        steps.extend(
+            places
+                .into_iter()
+                .map(|place| (place, action.clone(), state)),
+        );
     }
     steps
         .into_iter()
         .enumerate()
-        .map(|(position, (repository, action))| Step {
+        .map(|(position, (repository, action, state))| Step {
             position: position as u32,
             repository,
             action,
-            state: StepState::Pending,
+            state,
             failure: None,
             started_at: None,
             ended_at: None,
@@ -4116,7 +4157,7 @@ mod tests {
     #[test]
     fn a_step_whose_values_no_longer_fit_its_task_fails_rather_than_run_the_bare_line() {
         let project = unfitting();
-        let steps = snapshot(&project, &[".".into()]);
+        let steps = snapshot(&project, &[".".into()], &[true]);
         match &steps[1].action {
             Action::Run { refused, args, .. } => {
                 assert!(args.is_empty());

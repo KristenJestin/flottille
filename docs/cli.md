@@ -1070,6 +1070,10 @@ branch (`<branch prefix>/<name>` otherwise, the name alone when the prefix is em
 starts a repository from that branch in place of its base rule, `--offline` fetches nothing,
 `--ticket <ticket>`
 links it to a ticket (`#123`, `123` or a Jira key such as `ABC-123`, [`tickets.md`](tickets.md)).
+`--step <label>` (once per step) runs those setup steps alone, in the setup's order, and
+`--no-steps` none, the worktrees alone; left out, the steps checked by default run
+(`docs/projects.md`, "The setup"). A label the project has no step for is refused before anything
+is made, naming its steps.
 
 ```
 $ flottille workspace create shop login
@@ -1647,7 +1651,8 @@ pull requests, tickets, requests and answers, dated, with no agent and no token.
 ### `flottille memory list [--project <project>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
 
 The entries, newest first (best matched first with `--words`), each on a line: its id, its date
-in local time, its type and its title. With `--project`, the project's entries and the global
+in local time, its type and its title, then `(stale)` when a commit of its base changed one of its
+files since, or `(its commit is gone or not fetched yet)`. With `--project`, the project's entries and the global
 ones (`--global` alone: the global ones only); without, the global ones. `--since` and `--until`
 take a day (`2026-11-01`, in UTC) or an instant (`2026-11-12T13:00Z`); `--all` adds the replaced
 entries. A page holds 50 entries (`--limit`, 200 at most); the next page's cursor is said under
@@ -1662,7 +1667,8 @@ M-205  2026-11-08 10:41  pull     Merged #205 "Upload client keeps one connectio
 ### `flottille memory show <id> [--json]`
 
 One entry whole: its scope, type, date and author, its title and body, its sources and links,
-and its marks (`filled in`, `outside` for a title from a forge or a tracker).
+its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
+since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
 ### `flottille memory write (--project <project> | --global) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
 
@@ -1713,12 +1719,15 @@ Adds a type, or edits one: of a built-in type, its sentence only. `--field` name
 own, `!` at its end when it is required (`--field cause!`). `--retire` retires a type you or the
 memory writer defined: it takes no new entry, its entries stay.
 
-### `flottille memory set [--project <project>] [--on | --off] [--writer <provider> [--model <model>] [--effort <effort>]] [--recorded-days <n>] [--written-days <n>] [--entries <n>] [--notes <n>] [--json]`
+### `flottille memory set [--project <project>] [--on | --off] [--private <word>… | --no-private] [--writer <provider> [--model <model>] [--effort <effort>]] [--recorded-days <n>] [--written-days <n>] [--entries <n>] [--notes <n>] [--json]`
 
 Turns the memory on or off on this machine, or in one project (`[memory] on = false` in its
 file). Off, nothing is recorded; the entries stay, and what happens while it is off is never
-recorded later. `--writer` chooses the memory writer's provider, model and effort, this
-machine's: until it is chosen, Flottille picks the smallest model of the first provider ready.
+recorded later. `--private` (with `--project`, once per word) sets the project's private words, a
+client, a product, a person (`[memory] private` in its file): a global entry that names one is
+refused, as one that names the project is; `--no-private` clears them. `--writer` chooses the
+memory writer's provider, model and effort, this machine's: until it is chosen, Flottille picks
+the smallest model of the first provider ready.
 How long it keeps, this machine's: `--recorded-days` (365), `--written-days` (until removed; `0`
 goes back to it), `--entries` a project keeps at most (20000; above, the oldest recorded go
 first, then the oldest written, never a pinned one), `--notes` an agent and a session may take
@@ -1955,8 +1964,9 @@ Allows the request: its call is checked again, performed, and its result handed 
 allows that call once; nothing is remembered for the next one, but for a request that asks an
 exception, whose rule no longer stops that session (`flottille exception list`). `--discard`, for an agent's removal
 of a workspace only, removes it even with the work its card says would be lost. `--step` (once
-per step) and `--no-steps`, for an agent's removal of a workspace only, choose the teardown steps
-that run in place of those its card checked.
+per step) and `--no-steps`, for an agent's removal of a workspace, choose the teardown steps
+that run in place of those its card checked; for an agent's creation of a workspace (`workspace`
+`create`, `agent_launch` with `new_workspace`), its setup steps.
 
 ```
 $ flottille approve 1

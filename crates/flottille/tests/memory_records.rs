@@ -631,7 +631,11 @@ fn with_memory_off_in_a_project_nothing_is_recorded_there() {
     let set = user
         .call("memory.set", json!({"project": "app", "on": false}))
         .unwrap();
-    assert_eq!(set["project"], json!({"name": "app", "on": false}), "{set}");
+    assert_eq!(
+        set["project"],
+        json!({"name": "app", "on": false, "private": []}),
+        "{set}"
+    );
     let file = std::fs::read_to_string(user.project_file("app")).unwrap();
     assert!(file.contains("[memory]"), "{file}");
 

@@ -449,9 +449,10 @@ where a note goes:
   inside a project or the home, a branch, a ticket or pull request number (`#212`, `WEB-41`), a
   commit, a URL or a host of a forge, tracker or remote, a vault entry's name, and each project's
   own private words (below), in every field, the user's quoted words included. A global write that
-  holds one is **refused, saying what it found and why**: "names `web/src/upload` and `#212`, which
-  belong to project web: a global entry is read in every project. Write it in the project (scope
-  `project`), or in general words." Nothing is written anywhere; the writer files it again, in the
+  holds one is **refused, saying what it found, by its kind, and why**: "names `web/src/upload` (a
+  path of a project) and `#212` (a ticket or pull request): a global entry is read in every
+  project. Write it in the project (scope `project`), or in general words." It never says whose
+  a thing is, so that it names no other project. Nothing is written anywhere; the writer files it again, in the
   project or reworded, in the same run. The user is refused the same way: a name in a global entry
   would reach the hub and every project, whoever wrote it. It catches the plain cases; it is not a
   proof.
@@ -597,8 +598,11 @@ A memory carried from session to session can be wrong (an agent misread), or sto
 2. **Stale is read from git (D12, to confirm).** A project entry with `files` and `commits` is stale
    once a commit of the repository's base, after the entry's commit, touched one of its files (`git
    rev-list --count <commit>..<base> -- <files>`, the user's own `git`, without a shell). It is read
-   when an entry is shown, and kept per entry and base tip. A commit the repository no longer has
-   says `its commit is gone`. Stale is a mark, never a removal.
+   when an entry is shown, and kept per entry and base tip. The base is the branch a pull request
+   was merged into, else the first branch of the repository's base rule, with a tracking ref, as
+   last fetched, else as the repository has it itself: a read never fetches. A merge's files are
+   read from its commit once the repository has it. A commit the repository no longer has (or has not fetched yet) says `its
+   commit is gone`. Stale is a mark, never a removal.
 3. **Updated or replaced, never lost (D14, to confirm).** An update keeps the text it replaced as a
    revision; a replaced decision stays, linked to the one that replaced it.
 4. **The user corrects.** The user edits, moves or removes any entry ("In the window"); an entry

@@ -65,7 +65,7 @@ const SSH_TIME: Duration = Duration::from_secs(5);
 const COMMENT_CHARS: usize = 2000;
 /// What `gh pr view` is asked for.
 const FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
-    isCrossRepository,url,mergeable,reviewDecision,statusCheckRollup,comments,reviews,body,mergedBy,mergedAt,\
+    mergeCommit,isCrossRepository,url,mergeable,reviewDecision,statusCheckRollup,comments,reviews,body,mergedBy,mergedAt,\
     reviewRequests";
 /// The ways `forge` `merge` merges a pull request, the first by default.
 pub const MERGE_METHODS: [&str; 3] = ["squash", "merge", "rebase"];
@@ -274,6 +274,8 @@ pub struct Pull {
     pub head: String,
     /// The commit its branch was at, as a hash, when the forge says it.
     pub head_commit: Option<String>,
+    /// The commit its merge made on its base, as a hash, once merged and when the forge says it.
+    pub merge_commit: Option<String>,
     pub base: String,
     /// Whether its branch is in another repository than the one it merges into (a fork), as
     /// GitHub says it (`isCrossRepository`) and Bitbucket by its source repository.
@@ -474,6 +476,7 @@ impl Pull {
             },
             head: text(&value["headRefName"]),
             head_commit: commit_hash(&value["headRefOid"]),
+            merge_commit: commit_hash(&value["mergeCommit"]["oid"]),
             base: text(&value["baseRefName"]),
             cross: value["isCrossRepository"] == true,
             url: text(&value["url"]),
@@ -4386,7 +4389,7 @@ fn threads_text(text: &mut String, pull: &Pull, full: bool, again: &str) {
 /// alone. The checks, reviews and comments nested in a list of a whole history are what makes
 /// GitHub's GraphQL time out; they are read one pull request at a time (`Pulls::detail`).
 const LIST_FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
-    isCrossRepository,url,author,assignees,labels,updatedAt,createdAt,reviewRequests";
+    mergeCommit,isCrossRepository,url,author,assignees,labels,updatedAt,createdAt,reviewRequests";
 /// The most pull requests or issues one list asks `gh` for.
 pub(crate) const ALL: &str = "1000";
 const ALL_COUNT: usize = 1000;
@@ -4675,6 +4678,9 @@ fn fetched_pull(path: &str, source: &str, pull: &Pull, detailed: bool) -> crate:
         "head_commit": pull.head_commit,
         "cross": pull.cross,
     });
+    if let Some(merge) = &pull.merge_commit {
+        details["merge_commit"] = json!(merge);
+    }
     // Bitbucket's list says the description, GitHub's does not.
     if detailed || source == "bitbucket" {
         details["description"] = json!(pull.description);

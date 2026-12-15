@@ -24,6 +24,9 @@ use tokio::sync::{broadcast, watch};
 use crate::daemon::Daemon;
 use crate::projects::Failure;
 
+mod stale;
+use stale::files_of_commits;
+
 /// How far back the first start fills the memory in.
 const FILLED_DAYS: u64 = 30;
 const DAY: u64 = 24 * 3_600_000;
@@ -500,6 +503,7 @@ fn keep_batch(daemon: &Arc<Daemon>) -> Option<bool> {
                 continue;
             }
             recorded.filled = event.seq <= filled_upto;
+            files_of_commits(daemon, &mut recorded);
             let written = daemon
                 .write(|store| Ok(((), store.record_memory(&recorded)?.map(|(_, event)| event))));
             if let Err(error) = written {
@@ -671,6 +675,8 @@ fn session(store: &Store, event: &Event) -> Option<Recorded> {
         outside: Vec::new(),
         sources,
         filled: false,
+        files: Value::Null,
+        commits: Value::Null,
     })
 }
 
@@ -730,6 +736,7 @@ fn item(store: &Store, event: &Event) -> Option<Recorded> {
     let mut sources = vec![Source::new(kind, named.clone())];
     let mut body = Vec::new();
     let mut title = format!("{what} {named} \"{title}\"");
+    let mut commits = Value::Null;
     if kind == "pull" {
         let base = detail("base");
         let head = detail("head");
@@ -750,6 +757,15 @@ fn item(store: &Store, event: &Event) -> Option<Recorded> {
         if let Some(commit) = detail("head_commit") {
             body.push(format!("Head commit: {commit}"));
         }
+        // What the merge made is what the entry was true at; its files are read from it.
+        if let ("Merged", Some(merge)) = (what, detail("merge_commit")) {
+            body.push(format!("Merge commit: {merge}"));
+            let path = match repository {
+                "" => ".",
+                path => path,
+            };
+            commits = json!({ path: merge });
+        }
     }
     if let Some(url) = found.as_ref().and_then(|item| item.url.clone()) {
         body.push(format!("Link: {url}"));
@@ -767,6 +783,8 @@ fn item(store: &Store, event: &Event) -> Option<Recorded> {
         outside: vec!["title".into()],
         sources,
         filled: false,
+        files: Value::Null,
+        commits,
     })
 }
 
@@ -843,6 +861,8 @@ fn request(store: &Store, event: &Event) -> Option<Recorded> {
         outside: Vec::new(),
         sources,
         filled: false,
+        files: Value::Null,
+        commits: Value::Null,
     })
 }
 
@@ -917,6 +937,8 @@ fn answer_entry(agent: &Agent, asked: &Event, answers: &[String], at: u64) -> Re
         outside: Vec::new(),
         sources: vec![Source::new("session", agent.id.clone())],
         filled: false,
+        files: Value::Null,
+        commits: Value::Null,
     }
 }
 
@@ -1014,6 +1036,8 @@ struct Asked {
 struct Set {
     project: Option<String>,
     on: Option<bool>,
+    /// The project's private words, in place of those before.
+    private: Option<Vec<String>>,
     /// The memory writer's model; this machine's, never a project's.
     writer: Option<WriterAsked>,
     /// How long the memory keeps its entries; this machine's. `written_days` 0: until removed.
@@ -1069,7 +1093,26 @@ fn settings_of(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure>
         "notes_waiting": waiting, "keep": keep.to_json()});
     if let Some(project) = project {
         let found = crate::projects::load_project(daemon, project)?;
-        answer["project"] = json!({"name": found.name, "on": found.memory.on});
+        answer["project"] =
+            json!({"name": found.name, "on": found.memory.on, "private": found.memory.private});
+    }
+    Ok(answer)
+}
+
+/// Answers a `memory.*` request of the user's, `memory.list` and `memory.show` each entry with
+/// its stale mark, read from git.
+pub async fn read(daemon: Arc<Daemon>, method: &str, asked: Value) -> Result<Value, Failure> {
+    let mut answer = call(&daemon, method, asked)?;
+    match method {
+        "memory.list" => {
+            if let Some(entries) = answer["entries"].as_array_mut() {
+                stale::mark_all(&daemon, entries).await;
+            }
+        }
+        "memory.show" => {
+            stale::mark_all(&daemon, std::slice::from_mut(&mut answer["entry"])).await;
+        }
+        _ => {}
     }
     Ok(answer)
 }
@@ -1179,10 +1222,15 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
 /// Turns the memory on or off, on this machine or in a project: what is recorded follows from
 /// the events after the change, and the entries stay. Sets the memory writer's model.
 fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
-    if asked.on.is_none() && asked.writer.is_none() && asked.keep.is_none() {
+    if asked.on.is_none()
+        && asked.writer.is_none()
+        && asked.private.is_none()
+        && asked.keep.is_none()
+    {
         return Err(Failure::new(
             "invalid-params",
-            "say on, the memory writer's model (writer), or how long it keeps (keep)",
+            "say on, a project's private words (private), the memory writer's model (writer), or \
+             how long it keeps (keep)",
         ));
     }
     if let Some(keep) = asked.keep {
@@ -1194,6 +1242,15 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
             ));
         }
         set_keep(daemon, keep)?;
+    }
+    if let Some(private) = asked.private {
+        let Some(project) = asked.project.as_deref() else {
+            return Err(Failure::new(
+                "invalid-params",
+                "private words are a project's: set them with project",
+            ));
+        };
+        set_private(daemon, project, private)?;
     }
     if let Some(writer) = asked.writer {
         if asked.project.is_some() {
@@ -1286,6 +1343,56 @@ fn set_writer(daemon: &Arc<Daemon>, asked: WriterAsked) -> Result<(), Failure> {
     }
     daemon
         .emit(SETTINGS_CHANGED, json!({"writer": writer.to_json()}))
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    Ok(())
+}
+
+/// Sets the private words of `project` (`[memory] private`), each once, trimmed: the words a
+/// global entry may not name (`docs/memory.md`, "Global or project").
+fn set_private(daemon: &Arc<Daemon>, project: &str, words: Vec<String>) -> Result<(), Failure> {
+    let mut kept: Vec<String> = Vec::new();
+    for word in words {
+        let word = word.trim();
+        if word.is_empty() || word.chars().count() > 100 || word.chars().any(char::is_control) {
+            return Err(Failure::new(
+                "invalid-params",
+                "a private word is one line of 100 characters at most",
+            ));
+        }
+        if !kept.iter().any(|known| known.eq_ignore_ascii_case(word)) {
+            kept.push(word.to_owned());
+        }
+    }
+    let _keeping = KEEPING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    crate::projects::rewrite(daemon, project, |_, document| {
+        if kept.is_empty() {
+            if let Some(table) = document
+                .get_mut("memory")
+                .and_then(toml_edit::Item::as_table_like_mut)
+            {
+                table.remove("private");
+                if table.is_empty() {
+                    document.remove("memory");
+                }
+            }
+            return Ok(());
+        }
+        if !document
+            .get("memory")
+            .is_some_and(toml_edit::Item::is_table)
+        {
+            document.insert("memory", toml_edit::Item::Table(Default::default()));
+        }
+        document["memory"]["private"] = toml_edit::value(kept.iter().collect::<toml_edit::Array>());
+        Ok(())
+    })?;
+    daemon
+        .emit(
+            SETTINGS_CHANGED,
+            json!({"project": project, "private": kept}),
+        )
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
     Ok(())
 }

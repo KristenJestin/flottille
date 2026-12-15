@@ -57,6 +57,8 @@ mod remote_led;
 mod remote_link;
 #[path = "../remote_listed_state.rs"]
 mod remote_listed_state;
+#[path = "../remote_memory.rs"]
+mod remote_memory;
 #[path = "../remote_phone.rs"]
 mod remote_phone;
 #[path = "../remote_project_needs.rs"]
