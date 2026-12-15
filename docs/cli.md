@@ -1670,7 +1670,56 @@ One entry whole: its scope, type, date and author, its title and body, its sourc
 its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
 since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
-### `flottille memory set [--project <project>] [--on | --off] [--private <word>… | --no-private] [--writer <provider> [--model <model>] [--effort <effort>]] [--json]`
+### `flottille memory write (--project <project> | --global) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
+
+Writes an entry of your own, of any type you write (`memo`, `decision`, `lesson`, `preference`,
+or one added), in a project or global. `--field` gives a field of its type (`why=…`,
+`set_aside=…`, `user_said=…`), `--source` what it is about (`ticket=#208`, `pull=#212`,
+`file=src/upload/retry.ts`, `commit=4e1c9a0`, `session=<agent>`), a project entry's only.
+`--replaces` names the decision it changes, which is then replaced.
+
+```
+$ flottille memory write --project web --type memo --title "The demo is on Fridays"
+Written: M-231  2026-11-15 10:12  memo     The demo is on Fridays
+```
+
+### `flottille memory edit <id> [--title <title>] [--body <text>] [--field <name>=<text>]… [--at <day>] [--json]`
+
+Corrects an entry: what it said is kept as a revision (`memory show --json` gives them), and the
+memory writer no longer updates it. An entry Flottille recorded is never edited: remove it.
+
+### `flottille memory move <id> (--project <project> | --global) [--json]`
+
+Moves an entry you or the memory writer wrote to another project, or to the global entries, or
+back. It leaves its sources, files and links, which were its old place's; to the other scope it
+takes a new id, and the old one still shows it.
+
+### `flottille memory rm <id> [--json]`
+
+Removes an entry: it is deleted, with the texts it replaced.
+
+### `flottille memory pin <id> [--off] [--json]`
+
+Pins an entry, or unpins it with `--off`.
+
+### `flottille memory types [--json]`
+
+The types, each with when to use it, who writes it, its scopes, who defined it and whether it is
+retired.
+
+```
+$ flottille memory types
+session       A root session started, reported, ended or failed.  (flottille, project, by built-in)
+decision      A choice that engages what follows, with why and what was set aside. …  (agents, both, by built-in)
+```
+
+### `flottille memory type <name> (--when <sentence> [--writers agents|user] [--scopes project|global|both] [--field <name>[!]]… | --retire) [--json]`
+
+Adds a type, or edits one: of a built-in type, its sentence only. `--field` names a field of its
+own, `!` at its end when it is required (`--field cause!`). `--retire` retires a type you or the
+memory writer defined: it takes no new entry, its entries stay.
+
+### `flottille memory set [--project <project>] [--on | --off] [--private <word>… | --no-private] [--writer <provider> [--model <model>] [--effort <effort>]] [--recorded-days <n>] [--written-days <n>] [--entries <n>] [--notes <n>] [--json]`
 
 Turns the memory on or off on this machine, or in one project (`[memory] on = false` in its
 file). Off, nothing is recorded; the entries stay, and what happens while it is off is never
@@ -1679,6 +1728,10 @@ client, a product, a person (`[memory] private` in its file): a global entry tha
 refused, as one that names the project is; `--no-private` clears them. `--writer` chooses the
 memory writer's provider, model and effort, this machine's: until it is chosen, Flottille picks
 the smallest model of the first provider ready.
+How long it keeps, this machine's: `--recorded-days` (365), `--written-days` (until removed; `0`
+goes back to it), `--entries` a project keeps at most (20000; above, the oldest recorded go
+first, then the oldest written, never a pinned one), `--notes` an agent and a session may take
+(20). The cut runs about once an hour.
 
 ### `flottille memory notes [--project <project>] [--json]`
 

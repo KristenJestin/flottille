@@ -1,6 +1,7 @@
 //! The memory of the work (`docs/memory.md`): what Flottille records itself from the events of
 //! the core, with no agent and no token, the switches that turn it off globally or in a project,
-//! and the methods that read it (`memory.list`, `memory.show`, `memory.settings`, `memory.set`).
+//! and the methods that read it (`memory.list`, `memory.show`, `memory.settings`, `memory.set`);
+//! the user's corrections are `memory_corrections`.
 //!
 //! The recorder follows the stored events from a cursor, as the notification centre does: one
 //! that lags or a daemon that stops misses nothing, and its first start fills the last 30 days in
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use flottille_core::agent::Agent;
-use flottille_core::memory::{BODY_MAX, Filter, Recorded, Source, cut, title_of};
+use flottille_core::memory::{BODY_MAX, Filter, NOTES_PER_AGENT, Recorded, Source, cut, title_of};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
 use flottille_core::store::{Store, now_ms};
@@ -64,6 +65,69 @@ struct Settings {
     on: bool,
     /// The memory writer's model, as the user chose it or Flottille picked it.
     writer: Option<Writer>,
+    keep: Keep,
+}
+
+/// How long the memory keeps its entries, and how many (`[keep]` of `memory.toml`,
+/// `docs/memory.md`, "On disk"): this machine's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keep {
+    /// The days a recorded entry is kept.
+    pub recorded_days: u64,
+    /// The days a written entry is kept; `None`: until the user removes it.
+    pub written_days: Option<u64>,
+    /// The entries a project keeps at most.
+    pub entries: u64,
+    /// The notes an agent, and a session, may take.
+    pub notes: u64,
+}
+
+impl Default for Keep {
+    fn default() -> Keep {
+        Keep {
+            recorded_days: 365,
+            written_days: None,
+            entries: 20_000,
+            notes: NOTES_PER_AGENT,
+        }
+    }
+}
+
+/// The bounds of each setting of `[keep]`.
+const KEEP_BOUNDS: [(&str, u64, u64); 4] = [
+    ("recorded_days", 1, 3_650),
+    ("written_days", 1, 3_650),
+    ("entries", 100, 1_000_000),
+    ("notes", 1, 200),
+];
+
+impl Keep {
+    pub fn to_json(self) -> Value {
+        json!({"recorded_days": self.recorded_days, "written_days": self.written_days,
+            "entries": self.entries, "notes": self.notes})
+    }
+
+    fn set(&mut self, key: &str, value: u64) -> Result<(), String> {
+        let Some((_, least, most)) = KEEP_BOUNDS.iter().find(|(name, ..)| *name == key) else {
+            return Err(format!("unknown key `keep.{key}`"));
+        };
+        if !(*least..=*most).contains(&value) {
+            return Err(format!("keep.{key} is {least} to {most}, not {value}"));
+        }
+        match key {
+            "recorded_days" => self.recorded_days = value,
+            "written_days" => self.written_days = Some(value),
+            "entries" => self.entries = value,
+            _ => self.notes = value,
+        }
+        Ok(())
+    }
+}
+
+/// How long the memory keeps its entries, as `memory.toml` says; `None` when the file cannot be
+/// used, so that nothing is cut by settings the user did not choose.
+pub fn retention(paths: &Paths) -> Option<Keep> {
+    settings(paths).ok().map(|settings| settings.keep)
 }
 
 /// The memory writer's provider, model and effort (`[writer]` of `memory.toml`): the memory's own,
@@ -118,7 +182,7 @@ fn settings(paths: &Paths) -> Result<Settings, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Settings {
                 on: true,
-                writer: None,
+                ..Settings::default()
             });
         }
         Err(error) => return Err(format!("memory.toml: {error}")),
@@ -128,7 +192,7 @@ fn settings(paths: &Paths) -> Result<Settings, String> {
         .map_err(|error: toml_edit::TomlError| format!("memory.toml: {}", error.message()))?;
     let mut settings = Settings {
         on: true,
-        writer: None,
+        ..Settings::default()
     };
     for (key, item) in document.iter() {
         match key {
@@ -138,10 +202,27 @@ fn settings(paths: &Paths) -> Result<Settings, String> {
                     .ok_or_else(|| "memory.toml: on: must be true or false".to_owned())?;
             }
             "writer" => settings.writer = Some(writer_of(item)?),
+            "keep" => settings.keep = keep_of(item)?,
             key => return Err(format!("memory.toml: unknown key `{key}`")),
         }
     }
     Ok(settings)
+}
+
+fn keep_of(item: &toml_edit::Item) -> Result<Keep, String> {
+    let table = item
+        .as_table_like()
+        .ok_or_else(|| "memory.toml: keep is a table".to_owned())?;
+    let mut keep = Keep::default();
+    for (key, item) in table.iter() {
+        let value = item
+            .as_integer()
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or_else(|| format!("memory.toml: keep.{key} is a number"))?;
+        keep.set(key, value)
+            .map_err(|why| format!("memory.toml: {why}"))?;
+    }
+    Ok(keep)
 }
 
 fn writer_of(item: &toml_edit::Item) -> Result<Writer, String> {
@@ -959,6 +1040,8 @@ struct Set {
     private: Option<Vec<String>>,
     /// The memory writer's model; this machine's, never a project's.
     writer: Option<WriterAsked>,
+    /// How long the memory keeps its entries; this machine's. `written_days` 0: until removed.
+    keep: Option<HashMap<String, u64>>,
 }
 
 #[derive(Deserialize)]
@@ -1002,9 +1085,12 @@ fn params<T: for<'a> Deserialize<'a> + Default>(params: Value) -> Result<T, Fail
 
 fn settings_of(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
     let waiting = daemon.read(|store| store.memory_notes(project))?.len();
+    let keep = settings(&daemon.paths)
+        .map_err(|why| Failure::new("invalid-config", why))?
+        .keep;
     let mut answer = json!({"on": is_on(&daemon.paths),
         "writer": writer(daemon).map(|writer| writer.to_json()),
-        "notes_waiting": waiting});
+        "notes_waiting": waiting, "keep": keep.to_json()});
     if let Some(project) = project {
         let found = crate::projects::load_project(daemon, project)?;
         answer["project"] =
@@ -1093,11 +1179,25 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
         }
         "memory.show" => {
             let asked: Show = serde_json::from_value(asked)?;
-            let entry = daemon
-                .read(|store| store.memory_entry(&asked.id))?
-                .ok_or_else(|| Failure::new("not-found", format!("no entry {}", asked.id)))?;
+            // An id the user moved to the other scope leads to the entry it is now.
+            let (entry, moved) = daemon.read(|store| {
+                if let Some(entry) = store.memory_entry(&asked.id)? {
+                    return Ok((Some(entry), false));
+                }
+                let now = store.memory_moved_to(&asked.id)?;
+                Ok((
+                    now.map(|id| store.memory_entry(&id)).transpose()?.flatten(),
+                    true,
+                ))
+            })?;
+            let entry =
+                entry.ok_or_else(|| Failure::new("not-found", format!("no entry {}", asked.id)))?;
             let revisions = daemon.read(|store| store.memory_revisions(&entry.id))?;
-            Ok(json!({"entry": entry.to_json(), "revisions": revisions}))
+            let mut shown = json!({"entry": entry.to_json(), "revisions": revisions});
+            if moved {
+                shown["moved_from"] = json!(asked.id);
+            }
+            Ok(shown)
         }
         "memory.settings" => {
             let asked: Asked = params(asked)?;
@@ -1115,21 +1215,33 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
             let _: Asked = params(asked)?;
             crate::memory_writer::file_now(daemon)
         }
-        _ => Err(Failure::new(
-            "unknown-method",
-            format!("unknown method `{method}`"),
-        )),
+        _ => crate::memory_corrections::call(daemon, method, asked),
     }
 }
 
 /// Turns the memory on or off, on this machine or in a project: what is recorded follows from
 /// the events after the change, and the entries stay. Sets the memory writer's model.
 fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
-    if asked.on.is_none() && asked.writer.is_none() && asked.private.is_none() {
+    if asked.on.is_none()
+        && asked.writer.is_none()
+        && asked.private.is_none()
+        && asked.keep.is_none()
+    {
         return Err(Failure::new(
             "invalid-params",
-            "say on, a project's private words (private), or the memory writer's model (writer)",
+            "say on, a project's private words (private), the memory writer's model (writer), or \
+             how long it keeps (keep)",
         ));
+    }
+    if let Some(keep) = asked.keep {
+        if asked.project.is_some() {
+            return Err(Failure::new(
+                "invalid-params",
+                "how long the memory keeps is this machine's, never a project's: set it without \
+                 project",
+            ));
+        }
+        set_keep(daemon, keep)?;
     }
     if let Some(private) = asked.private {
         let Some(project) = asked.project.as_deref() else {
@@ -1153,6 +1265,55 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
         switch(daemon, asked.project.as_deref(), on)?;
     }
     settings_of(daemon, asked.project.as_deref())
+}
+
+fn set_keep(daemon: &Arc<Daemon>, asked: HashMap<String, u64>) -> Result<(), Failure> {
+    let keep = {
+        let _keeping = KEEPING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut keep = settings(&daemon.paths)
+            .map_err(|why| Failure::new("invalid-config", why))?
+            .keep;
+        for (key, value) in &asked {
+            match (key.as_str(), value) {
+                ("written_days", 0) => keep.written_days = None,
+                (key, value) => keep
+                    .set(key, *value)
+                    .map_err(|why| Failure::new("invalid-params", why))?,
+            }
+        }
+        edit(&daemon.paths, |document| {
+            let mut table = toml_edit::Table::new();
+            let default = Keep::default();
+            let values = [
+                ("recorded_days", keep.recorded_days, default.recorded_days),
+                ("entries", keep.entries, default.entries),
+                ("notes", keep.notes, default.notes),
+            ];
+            for (name, value, default) in values {
+                if value != default {
+                    table.insert(name, toml_edit::value(value as i64));
+                }
+            }
+            if let Some(days) = keep.written_days {
+                table.insert("written_days", toml_edit::value(days as i64));
+            }
+            match table.is_empty() {
+                true => {
+                    document.remove("keep");
+                }
+                false => {
+                    document.insert("keep", toml_edit::Item::Table(table));
+                }
+            }
+        })?;
+        keep
+    };
+    daemon
+        .emit(SETTINGS_CHANGED, json!({"keep": keep.to_json()}))
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    Ok(())
 }
 
 fn set_writer(daemon: &Arc<Daemon>, asked: WriterAsked) -> Result<(), Failure> {

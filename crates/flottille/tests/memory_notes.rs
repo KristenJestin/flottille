@@ -1548,3 +1548,49 @@ fn a_quote_in_a_script_without_spaces_is_measured_in_characters() {
     entries_once(&user, "preference", 1);
     no_note_waiting(&user);
 }
+
+#[test]
+fn an_entry_the_user_edited_is_refused_to_the_writers_update() {
+    let user = user(json!({"turns": [
+        {"when": "N-1 ·", "do": [writes(json!({"action": "write", "type": "lesson",
+            "title": "The upload tests fail unless the fake storage server is built first",
+            "body": "Build fake-storage first.", "notes": ["N-1"]}))]},
+        {"when": "NOTE-ONE", "do": [note("Upload tests need fake-storage"), {"say": "ok"}]},
+        {"when": "NOTE-TWO", "do": [note("Seen again with the release build"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    let session = root(&user, "app", "NOTE-ONE");
+    let id = entries_once(&user, "lesson", 1)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    no_note_waiting(&user);
+    user.call(
+        "memory.edit",
+        json!({"id": id, "body": "Build fake-storage before any test binary alone."}),
+    )
+    .unwrap();
+    user.fake_script(json!({"turns": [
+        {"when": "N-2 ·", "do": [
+            writes(json!({"action": "write", "type": "lesson", "update": id,
+                "title": "The upload tests fail unless the fake storage server is built first",
+                "body": "Seen again with the release build.", "notes": ["N-2"]})),
+            writes(json!({"action": "drop", "notes": ["N-2"], "why": "the user corrected it"}))]},
+        {"when": "NOTE-TWO", "do": [note("Seen again with the release build"), {"say": "ok"}]}
+    ]}));
+    send(&user, &session, "NOTE-TWO");
+    eventually("the second batch", || {
+        events_named(&user, "memory.filed").len() == 2
+    });
+    assert!(
+        answered(&user, "corrected by the user"),
+        "{:?}",
+        answers(&user)
+    );
+    let after = show(&user, &id)["entry"].clone();
+    assert_eq!(
+        after["body"], "Build fake-storage before any test binary alone.",
+        "the user's words stay: {after}"
+    );
+    assert_eq!(after["corrected"], true);
+}
