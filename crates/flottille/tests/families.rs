@@ -210,7 +210,65 @@ fn pulls() -> Value {
             "baseRefName": "main", "url": "https://github.com/acme/app/pull/7"}}}})
 }
 
+/// A family read on demand, as the agent lists it: its description names its guide and holds an
+/// example, its arguments have no sentence and `guide` is one of its actions
+/// (`docs/tools.md`, "Guides read on demand").
+fn listed_short(mcp: &Mcp, family: &str) -> String {
+    let tools = mcp.tools();
+    let tool = tools.iter().find(|tool| tool["name"] == family).unwrap();
+    let description = tool["description"].as_str().unwrap().to_owned();
+    assert!(
+        description.contains("{\"action\": \"guide\"}"),
+        "{description}"
+    );
+    let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+    for (name, property) in properties {
+        assert!(property["description"].is_null(), "{family} {name}");
+    }
+    let actions = properties["action"]["enum"].as_array().unwrap();
+    assert_eq!(actions.last().unwrap(), "guide", "{actions:?}");
+    description
+}
+
 // The forge.
+
+#[test]
+fn the_forge_family_is_listed_short_and_gives_its_guide_with_its_first_call() {
+    let user = user();
+    on_github(&user);
+    user.gh_script(pulls());
+    let (_, mcp) = root_in(&user, None);
+
+    // What a first call needs stays listed: the actions, the rules a write needs, an example.
+    let description = listed_short(&mcp, "forge");
+    for said in [
+        "never run them",
+        "{\"action\": \"create\", \"repository\": \"api\"",
+        "push the branch first",
+        "fill the project's pull request template",
+        "body replaces the description",
+        "approve, request_changes wait for the user",
+    ] {
+        assert!(description.contains(said), "{said}: {description}");
+    }
+
+    // The first call works and brings the guide whole: each argument's sentence.
+    let (first, guide) = mcp.call_with_guide("forge", json!({"action": "list"}));
+    assert!(!first.error, "{}", first.text);
+    assert!(first.text.contains("#12"), "{}", first.text);
+    let guide = guide.expect("the first call brings the guide");
+    for said in [
+        "pipelines lists what can be run",
+        "waive: merge: the user's words letting a blocked pull request be merged",
+        "reviewers: create: reviewers asked when it is opened",
+        "comments.line: The line in the new file.",
+    ] {
+        assert!(guide.contains(said), "{said}: {guide}");
+    }
+    let (again, guide) = mcp.call_with_guide("forge", json!({"action": "list"}));
+    assert!(!again.error, "{}", again.text);
+    assert_eq!(guide, None, "given once");
+}
 
 #[test]
 fn forge_list_lists_the_pull_requests_by_state_and_branch() {
@@ -1153,6 +1211,46 @@ fn tickets_search_finds_the_tickets_holding_its_words() {
         "{}",
         refused.text
     );
+}
+
+#[test]
+fn the_tickets_family_is_listed_short_and_gives_its_guide_with_its_first_call() {
+    let user = user();
+    on_github(&user);
+    many_issues(&user);
+    let (_, mcp) = root_in(&user, None);
+
+    // What a first call needs stays listed: the actions, the rules a write needs, an example.
+    let description = listed_short(&mcp, "tickets");
+    for said in [
+        "never run them",
+        "Assign only if asked",
+        "{\"action\": \"show\", \"ticket\": \"ABC-123\"}",
+        "body replaces the description",
+        "[@Display Name](mention:<accountId>)",
+    ] {
+        assert!(description.contains(said), "{said}: {description}");
+    }
+
+    // The first call works and brings the guide whole: each argument's sentence.
+    let (first, guide) = mcp.call_with_guide("tickets", json!({"action": "show", "ticket": "#1"}));
+    assert!(!first.error, "{}", first.text);
+    assert!(
+        first.text.starts_with("Ticket #1 of acme/app"),
+        "{}",
+        first.text
+    );
+    let guide = guide.expect("the first call brings the guide");
+    for said in [
+        "Milestones (Jira: versions)",
+        "replace: edit: one passage of the description, quoted exactly as show gives it",
+        "jql: search on Jira: a JQL query",
+    ] {
+        assert!(guide.contains(said), "{said}: {guide}");
+    }
+    let (again, guide) = mcp.call_with_guide("tickets", json!({"action": "show", "ticket": "#1"}));
+    assert!(!again.error, "{}", again.text);
+    assert_eq!(guide, None, "given once");
 }
 
 #[test]
@@ -2399,11 +2497,12 @@ fn the_tickets_tool_says_how_to_mention_on_jira() {
     let user = user();
     on_jira(&user);
     let (_, mcp) = root_in(&user, None);
-    let tools = mcp.tools();
-    let tickets = tools.iter().find(|tool| tool["name"] == "tickets").unwrap();
+    // Listed short: the sentences of the fields are in its guide.
+    let guide = mcp.call("tickets", json!({"action": "guide"})).text;
     let field = |name: &str| {
-        tickets["inputSchema"]["properties"][name]["description"]
-            .as_str()
+        guide
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("- {name}: ")))
             .unwrap_or_default()
             .to_owned()
     };
@@ -2420,6 +2519,8 @@ fn the_tickets_tool_says_how_to_mention_on_jira() {
     let query = field("query");
     assert!(query.contains("account id"), "{query}");
     // The tool's own description stays short: the details are the fields'.
+    let tools = mcp.tools();
+    let tickets = tools.iter().find(|tool| tool["name"] == "tickets").unwrap();
     let description = tickets["description"].as_str().unwrap();
     assert!(description.len() < 1_000, "{}", description.len());
 }
