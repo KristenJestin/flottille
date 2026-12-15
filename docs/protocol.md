@@ -3935,8 +3935,9 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
   most), and `cursor` is the next page's, `null` after the last. `not-found` for a project there
   is none of, `invalid-params` for a scope, a state, a date or a cursor that is not one.
 - `memory.show {id}` answers `{"entry", "revisions"}`, whole, `revisions` the texts updates
-  replaced, oldest first (`{at, by, title, body, fields}`); `not-found` when there is no such
-  entry.
+  replaced, oldest first (`{at, by, title, body, fields}`; `by` says who wrote that text,
+  `{"by", "noted_by"}`, and `"edited": true` when the user's edit replaced it); `not-found` when
+  there is no such entry.
 - `memory.settings {project?}` answers `{"on"}`, whether the memory is on on this machine
   (`memory.toml` of the configuration folder, `on = false` when it is off), and with `project`
   `{"project": {"name", "on", "private"}}`, the project's own switch (`[memory] on = false` in

@@ -777,15 +777,17 @@ fn session(
             .map_err(|error| error.to_string())?;
     }
     // The digest of its project's memory goes just before its message.
-    crate::memory::digest::give_now(daemon, &agent);
-    deliveries::deliver(
-        daemon,
-        &agent.id,
-        "user",
-        Some(format!("brief-{}-0", agent.id)),
-        &message,
-        approval::BETWEEN_TURNS,
-    );
+    let (id, key) = (agent.id.clone(), format!("brief-{}-0", agent.id));
+    crate::memory::digest::give_then(daemon, &agent, move |daemon| {
+        deliveries::deliver(
+            daemon,
+            &id,
+            "user",
+            Some(key),
+            &message,
+            approval::BETWEEN_TURNS,
+        );
+    });
     Ok(agent.id)
 }
 

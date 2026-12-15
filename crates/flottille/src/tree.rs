@@ -783,16 +783,14 @@ pub const EXTENSION_DEPTH_LIMIT: u32 = 2;
 /// an agent or an extension started for the user.
 pub fn brief(daemon: &Arc<Daemon>, child: &Agent) {
     let (kind, body) = first_message(daemon, child);
-    // A session started for the user is given the digest of its project's memory just before.
-    crate::memory::digest::give_now(daemon, child);
-    deliveries::deliver(
-        daemon,
-        &child.id,
-        kind,
-        Some(format!("brief-{}-{}", child.id, child.epoch)),
-        &body,
-        approval::BETWEEN_TURNS,
+    let (id, key) = (
+        child.id.clone(),
+        format!("brief-{}-{}", child.id, child.epoch),
     );
+    // A session started for the user is given the digest of its project's memory just before.
+    crate::memory::digest::give_then(daemon, child, move |daemon| {
+        deliveries::deliver(daemon, &id, kind, Some(key), &body, approval::BETWEEN_TURNS);
+    });
 }
 
 /// Whether the first message of `agent` was delivered.

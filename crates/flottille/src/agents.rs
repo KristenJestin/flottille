@@ -2943,7 +2943,7 @@ impl acp::Events for Recorder {
             .iter()
             .filter(|id| crate::memory::digest::is_digest(&self.agent, id))
             .filter_map(|id| self.daemon.read(|store| store.delivery(id)).ok().flatten())
-            .map(|delivery| delivery.body.len())
+            .map(|delivery| delivery.body.chars().count())
             .sum();
         crate::filled::prompted(&self.daemon, &self.agent, text, digest);
         let mut data = json!({"text": text, "deliveries": deliveries});
