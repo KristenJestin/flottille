@@ -10,11 +10,11 @@ use crate::remote::{Machine, TestHub, eventually, pair, pc_and_server_on, set_up
 use common::User;
 use serde_json::{Value, json};
 
-const BATCH: &str = "File the notes of this batch";
-const LESSON: &str = "Commits are squashed at the merge only";
+pub(crate) const BATCH: &str = "File the notes of this batch";
+pub(crate) const LESSON: &str = "Commits are squashed at the merge only";
 
 /// A project `name` over a throwaway repository of `user`.
-fn project(user: &User, name: &str) {
+pub(crate) fn project(user: &User, name: &str) {
     let folder = user.path(&format!("work/{name}"));
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "x\n").unwrap();
@@ -27,7 +27,7 @@ fn project(user: &User, name: &str) {
 /// A user whose memory writer files each batch with `writes` (each a `write` of the memory's tool,
 /// the batch's note named), and whose agents note what they are told after `NOTE`, or recall what
 /// they are told after `RECALL`. Remote on, its project `app` added.
-fn writing(writes: Vec<Value>) -> User {
+pub(crate) fn writing(writes: Vec<Value>) -> User {
     let user = User::with_fake_agent();
     let config = user.path("config/flottille");
     std::fs::create_dir_all(&config).unwrap();
@@ -65,7 +65,7 @@ fn global_lesson() -> Value {
 }
 
 /// The global entries `user` keeps.
-fn globals(user: &User) -> Vec<Value> {
+pub(crate) fn globals(user: &User) -> Vec<Value> {
     user.call("memory.list", json!({"scope": "global"}))
         .unwrap()["entries"]
         .as_array()
@@ -74,7 +74,7 @@ fn globals(user: &User) -> Vec<Value> {
 }
 
 /// The id of the global entry titled `title` that `user` keeps.
-fn global_titled(user: &User, title: &str) -> Option<String> {
+pub(crate) fn global_titled(user: &User, title: &str) -> Option<String> {
     globals(user)
         .into_iter()
         .find(|entry| entry["title"] == title)
@@ -94,7 +94,7 @@ fn note_until_filed(user: &User, title: &str) -> String {
 }
 
 /// The ids of what the hub keeps of the user's memory, and those it holds as removed.
-fn kept_by(hub: &TestHub) -> (Vec<String>, Vec<String>) {
+pub(crate) fn kept_by(hub: &TestHub) -> (Vec<String>, Vec<String>) {
     let pages = hub.with_hub(|hub| hub.memory_pages(0, ""));
     let (mut kept, mut removed) = (Vec::new(), Vec::new());
     for page in pages {
@@ -112,7 +112,7 @@ fn kept_by(hub: &TestHub) -> (Vec<String>, Vec<String>) {
 }
 
 /// What the tools answered the fake's calls, each as its text, oldest first.
-fn answers(user: &User) -> Vec<String> {
+pub(crate) fn answers(user: &User) -> Vec<String> {
     user.received()
         .into_iter()
         .filter_map(|entry| entry.get("mcp").map(|mcp| mcp["body"].to_string()))
