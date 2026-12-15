@@ -1,5 +1,5 @@
-//! `flottille memory`: the memory of the work (`docs/cli.md`, "The memory"): its entries listed
-//! and shown, and its switches.
+//! `flottille memory`: the memory of the work (`docs/cli.md`, "The memory"): its entries listed,
+//! shown, written, edited, moved, pinned and removed, its types, and its settings.
 
 use clap::Subcommand;
 use flottille_core::paths::Paths;
@@ -63,10 +63,109 @@ pub enum MemoryAction {
         #[arg(long)]
         json: bool,
     },
+    /// Write an entry of your own
+    #[command(group(clap::ArgGroup::new("scope").required(true).args(["project", "global"])))]
+    Write {
+        /// This project's entry
+        #[arg(long)]
+        project: Option<String>,
+        /// A global entry, read in every project
+        #[arg(long)]
+        global: bool,
+        /// Its type (memo, decision, lesson, preference, or one added)
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        body: Option<String>,
+        /// A field of its type, as name=text (why=…, set_aside=…, user_said=…)
+        #[arg(long = "field", value_name = "NAME=TEXT")]
+        fields: Vec<String>,
+        /// When what it says happened: a day (2026-11-01) or an instant; now when left out
+        #[arg(long)]
+        at: Option<String>,
+        /// What it is about, as kind=value (ticket=#208, pull=#212, file=src/a.rs, commit=…)
+        #[arg(long = "source", value_name = "KIND=VALUE")]
+        sources: Vec<String>,
+        /// The decision it replaces
+        #[arg(long)]
+        replaces: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Correct an entry: what it had is kept as a revision, and the memory writer no longer
+    /// updates it
+    Edit {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        /// A field of its type, as name=text
+        #[arg(long = "field", value_name = "NAME=TEXT")]
+        fields: Vec<String>,
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move an entry to another project, or to the global scope
+    #[command(group(clap::ArgGroup::new("to").required(true).args(["project", "global"])))]
+    Move {
+        id: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        global: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove an entry: it is deleted, with what it replaced
+    Rm {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pin an entry, or unpin it with --off
+    Pin {
+        id: String,
+        #[arg(long)]
+        off: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The types, each with when to use it
+    Types {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a type, edit one, or retire one
+    #[command(group(clap::ArgGroup::new("what").required(true).args(["when", "retire"])))]
+    Type {
+        name: String,
+        /// What it is for, and when to use it
+        #[arg(long)]
+        when: Option<String>,
+        /// Who writes it: agents (filed from their notes, and you) or user
+        #[arg(long, conflicts_with = "retire")]
+        writers: Option<String>,
+        /// project, global or both
+        #[arg(long, conflicts_with = "retire")]
+        scopes: Option<String>,
+        /// A field of its own, its name ending with ! when it is required (user_said!)
+        #[arg(long = "field", value_name = "NAME", conflicts_with = "retire")]
+        fields: Vec<String>,
+        /// It takes no new entry; its entries stay
+        #[arg(long)]
+        retire: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Turn the memory on or off on this machine, or in a project; choose the memory writer's
-    /// model
+    /// model; say how long it keeps its entries
     #[command(group(clap::ArgGroup::new("what").required(true).multiple(true)
-        .args(["on", "off", "writer"])))]
+        .args(["on", "off", "writer", "recorded_days", "written_days", "entries", "notes"])))]
     Set {
         #[arg(long)]
         project: Option<String>,
@@ -83,6 +182,18 @@ pub enum MemoryAction {
         /// The memory writer's effort; its model's default when left out
         #[arg(long, requires = "writer")]
         effort: Option<String>,
+        /// The days a recorded entry is kept (365)
+        #[arg(long, conflicts_with = "project")]
+        recorded_days: Option<u64>,
+        /// The days a written entry is kept; 0: until removed, as it is unless set
+        #[arg(long, conflicts_with = "project")]
+        written_days: Option<u64>,
+        /// The entries a project keeps at most (20000)
+        #[arg(long, conflicts_with = "project")]
+        entries: Option<u64>,
+        /// The notes an agent, and a session, may take (20)
+        #[arg(long, conflicts_with = "project")]
+        notes: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -262,6 +373,10 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             writer,
             model,
             effort,
+            recorded_days,
+            written_days,
+            entries,
+            notes,
             json,
         } => {
             let mut params = json!({"project": project});
@@ -270,6 +385,21 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             }
             if let Some(provider) = writer {
                 params["writer"] = json!({"provider": provider, "model": model, "effort": effort});
+            }
+            let mut keep = Map::new();
+            let values = [
+                ("recorded_days", recorded_days),
+                ("written_days", written_days),
+                ("entries", entries),
+                ("notes", notes),
+            ];
+            for (name, value) in values {
+                if let Some(value) = value {
+                    keep.insert(name.into(), json!(value));
+                }
+            }
+            if !keep.is_empty() {
+                params["keep"] = Value::Object(keep);
             }
             let set = client()?.request("memory.set", params)?;
             say(json, &set, || {
@@ -283,8 +413,155 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                 if let Some(writer) = set["writer"].as_object() {
                     text.push_str(&format!("\nThe memory writer: {}.", writer_line(writer)));
                 }
+                if set["keep"].is_object() {
+                    text.push_str(&format!("\n{}", keep_line(&set["keep"])));
+                }
                 text
             });
+        }
+        MemoryAction::Write {
+            project,
+            global,
+            kind,
+            title,
+            body,
+            fields,
+            at,
+            sources,
+            replaces,
+            json,
+        } => {
+            let mut params = json!({
+                "scope": if global { "global" } else { "project" },
+                "type": kind,
+                "title": title,
+                "fields": fields_of(&fields)?,
+            });
+            let optional = [
+                ("project", project),
+                ("body", body),
+                ("at", at),
+                ("replaces", replaces),
+            ];
+            for (key, value) in optional {
+                if let Some(value) = value {
+                    params[key] = json!(value);
+                }
+            }
+            if !sources.is_empty() {
+                let sources = pairs(&sources, "--source")?;
+                params["sources"] = Value::Array(
+                    sources
+                        .into_iter()
+                        .map(|(kind, value)| json!({"kind": kind, "value": value}))
+                        .collect(),
+                );
+            }
+            let written = client()?.request("memory.write", params)?;
+            say(json, &written, || {
+                format!("Written: {}", line(&written["entry"]))
+            });
+        }
+        MemoryAction::Edit {
+            id,
+            title,
+            body,
+            fields,
+            at,
+            json,
+        } => {
+            let mut params = json!({"id": id});
+            for (key, value) in [("title", title), ("body", body), ("at", at)] {
+                if let Some(value) = value {
+                    params[key] = json!(value);
+                }
+            }
+            if !fields.is_empty() {
+                params["fields"] = fields_of(&fields)?;
+            }
+            let edited = client()?.request("memory.edit", params)?;
+            say(json, &edited, || shown(&edited["entry"]));
+        }
+        MemoryAction::Move {
+            id,
+            project,
+            global,
+            json,
+        } => {
+            let params = match global {
+                true => json!({"id": id, "scope": "global"}),
+                false => json!({"id": id, "scope": "project", "project": project}),
+            };
+            let moved = client()?.request("memory.move", params)?;
+            say(json, &moved, || {
+                let entry = &moved["entry"];
+                let place = match entry["project"].as_str() {
+                    Some(project) => format!("project {project}"),
+                    None => "the global entries".to_owned(),
+                };
+                format!(
+                    "{id} is {} in {place}.",
+                    entry["id"].as_str().unwrap_or_default()
+                )
+            });
+        }
+        MemoryAction::Rm { id, json } => {
+            let removed = client()?.request("memory.remove", json!({"id": id}))?;
+            say(json, &removed, || format!("{id} is removed."));
+        }
+        MemoryAction::Pin { id, off, json } => {
+            let pinned = client()?.request("memory.pin", json!({"id": id, "pinned": !off}))?;
+            say(json, &pinned, || match off {
+                true => format!("{id} is unpinned."),
+                false => format!("{id} is pinned."),
+            });
+        }
+        MemoryAction::Types { json } => {
+            let types = client()?.request("memory.types", json!({}))?;
+            say(json, &types, || {
+                types["types"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(type_line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        MemoryAction::Type {
+            name,
+            when,
+            writers,
+            scopes,
+            fields,
+            retire,
+            json,
+        } => {
+            let answer = match retire {
+                true => client()?.request("memory.type_retire", json!({"name": name}))?,
+                false => {
+                    let mut params = json!({"name": name, "when": when});
+                    if let Some(writers) = writers {
+                        params["writers"] = json!(writers);
+                    }
+                    if let Some(scopes) = scopes {
+                        params["scopes"] = json!(scopes);
+                    }
+                    if !fields.is_empty() {
+                        params["fields"] = Value::Array(
+                            fields
+                                .iter()
+                                .map(|field| match field.strip_suffix('!') {
+                                    Some(name) => json!({"name": name, "required": true}),
+                                    None => json!({"name": field, "required": false}),
+                                })
+                                .collect(),
+                        );
+                    }
+                    client()?.request("memory.type_set", params)?
+                }
+            };
+            say(json, &answer, || type_line(&answer["type"]));
         }
         MemoryAction::Notes { project, json } => {
             let notes = client()?.request("memory.notes", json!({"project": project}))?;
@@ -337,6 +614,57 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `name=text` pairs, each split at its first `=`.
+fn pairs(items: &[String], flag: &str) -> Result<Vec<(String, String)>> {
+    items
+        .iter()
+        .map(|item| {
+            let (name, text) = item
+                .split_once('=')
+                .ok_or_else(|| format!("{flag} is name=text, not {item}"))?;
+            Ok((name.to_owned(), text.to_owned()))
+        })
+        .collect()
+}
+
+fn fields_of(items: &[String]) -> Result<Value> {
+    Ok(Value::Object(
+        pairs(items, "--field")?
+            .into_iter()
+            .map(|(name, text)| (name, json!(text)))
+            .collect(),
+    ))
+}
+
+fn type_line(kind: &Value) -> String {
+    let mut marks = vec![
+        kind["writers"].as_str().unwrap_or_default().to_owned(),
+        kind["scopes"].as_str().unwrap_or_default().to_owned(),
+        format!("by {}", kind["by"].as_str().unwrap_or_default()),
+    ];
+    if kind["retired"] == true {
+        marks.push("retired".to_owned());
+    }
+    format!(
+        "{:<14}{}  ({})",
+        kind["name"].as_str().unwrap_or_default(),
+        kind["when"].as_str().unwrap_or_default(),
+        marks.join(", ")
+    )
+}
+
+fn keep_line(keep: &Value) -> String {
+    let written = match keep["written_days"].as_u64() {
+        Some(days) => format!("{days} days"),
+        None => "until removed".to_owned(),
+    };
+    format!(
+        "Kept: recorded entries {} days, written entries {written}, {} entries a project, {} \
+         notes a session.",
+        keep["recorded_days"], keep["entries"], keep["notes"]
+    )
 }
 
 fn writer_line(writer: &Map<String, Value>) -> String {

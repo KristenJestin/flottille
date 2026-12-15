@@ -1,0 +1,838 @@
+//! The user's corrections and the types (`docs/memory.md`, "The order of the work" 6, #1904):
+//! `memory.write`, `.edit`, `.move`, `.remove`, `.pin`, the revisions an edit keeps, `corrected`,
+//! the types the user adds, edits and retires (a type the memory writer defined among them), the
+//! settings of retention and the cut. Temporary folders, a throwaway repository, never a real
+//! agent.
+
+use crate::common;
+
+use std::time::{Duration, Instant};
+
+use common::User;
+use serde_json::{Value, json};
+
+const DAY: u64 = 24 * 3_600_000;
+
+fn user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "NOTE-THREE", "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "note", "text": "first"}}},
+            {"mcp": {"tool": "memory", "arguments": {"action": "note", "text": "second"}}},
+            {"mcp": {"tool": "memory", "arguments": {"action": "note", "text": "third"}}},
+            {"say": "noted"}]},
+        {"when": "GREET", "do": [{"say": "hello from the fake"}]}
+    ]}));
+    user
+}
+
+/// A project `name` over a throwaway repository.
+fn project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The entry `memory.write` made of `params`.
+fn write(user: &User, params: Value) -> Value {
+    user.call("memory.write", params).unwrap()["entry"].clone()
+}
+
+/// The code a refused call answered, and its message.
+fn refused(user: &User, method: &str, params: Value) -> (String, String) {
+    user.call(method, params).unwrap_err()
+}
+
+fn show(user: &User, id: &str) -> Value {
+    user.call("memory.show", json!({"id": id})).unwrap()
+}
+
+fn ids(user: &User, params: Value) -> Vec<String> {
+    user.call("memory.list", params).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The stored events named `name`.
+fn events_named(user: &User, name: &str) -> Vec<Value> {
+    user.watch(&["--after", "0"])
+        .within(Duration::from_millis(1500))
+        .into_iter()
+        .filter(|event| event["name"] == name)
+        .collect()
+}
+
+fn memo(user: &User, title: &str) -> Value {
+    write(
+        user,
+        json!({"project": "app", "scope": "project", "type": "memo", "title": title}),
+    )
+}
+
+/// The type `name` as `memory.types` lists it.
+fn type_named(user: &User, name: &str) -> Option<Value> {
+    user.call("memory.types", json!({})).unwrap()["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["name"] == name)
+        .cloned()
+}
+
+fn db(user: &User) -> rusqlite::Connection {
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// An entry put straight in the store of a stopped daemon: recorded (`by` flottille) or written
+/// by the user, `days` back. Its id.
+fn stored(db: &rusqlite::Connection, recorded: bool, days: u64, title: &str) -> String {
+    let at = now() - days * DAY;
+    let (kind, by, key) = match recorded {
+        true => ("session", "\"flottille\"", Some(format!("session:{title}"))),
+        false => ("memo", "\"user\"", None),
+    };
+    let n: i64 = db
+        .query_row(
+            "INSERT INTO memory_entries (id, project, type, at, written_at, updated_at, by, \
+             title, recorded) VALUES ('M-new', 'app', ?1, ?2, ?2, ?2, ?3, ?4, ?5) RETURNING n",
+            rusqlite::params![kind, at, by, title, key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])
+        .unwrap();
+    format!("M-{n}")
+}
+
+#[test]
+fn the_user_writes_an_entry_of_a_type_open_to_them() {
+    let user = user();
+    project(&user, "app");
+    let entry = write(
+        &user,
+        json!({"project": "app", "scope": "project", "type": "decision",
+            "title": "A fixed backoff of 20 s for the upload retry",
+            "body": "The storage API limits each key to 30 requests a minute.",
+            "fields": {"why": "an exponential backoff reaches its first long wait too late",
+                "set_aside": "a token bucket"},
+            "at": "2026-11-12T13:41:00Z",
+            "sources": [{"kind": "ticket", "value": "#208"}]}),
+    );
+    assert!(entry["id"].as_str().unwrap().starts_with("M-"), "{entry}");
+    assert_eq!(entry["by"], "user");
+    assert_eq!(entry["project"], "app");
+    assert_eq!(entry["at"], 1_794_490_860_000u64);
+    assert_eq!(entry["fields"]["set_aside"], "a token bucket");
+    assert_eq!(
+        entry["sources"],
+        json!([{"kind": "ticket", "value": "#208"}])
+    );
+    assert_eq!(entry["corrected"], false);
+    let written = events_named(&user, "memory.written");
+    assert!(
+        written
+            .iter()
+            .any(|event| event["data"]["id"] == entry["id"] && event["data"]["by"] == "user"),
+        "{written:?}"
+    );
+    assert_eq!(
+        ids(&user, json!({"project": "app", "words": "backoff"})),
+        [entry["id"].as_str().unwrap()]
+    );
+}
+
+#[test]
+fn a_global_entry_of_the_user_is_numbered_g_and_eight_characters() {
+    let user = user();
+    let entry = write(
+        &user,
+        json!({"scope": "global", "type": "preference",
+            "title": "Commits are never squashed by hand",
+            "fields": {"user_said": "never squash my commits by hand"}}),
+    );
+    let id = entry["id"].as_str().unwrap();
+    let rest = id.strip_prefix("G-").unwrap();
+    assert_eq!(rest.len(), 8, "{id}");
+    assert!(
+        rest.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    );
+    assert_eq!(entry["project"], Value::Null);
+    assert_eq!(entry["scope"], "global");
+    assert_eq!(ids(&user, json!({})), [id]);
+}
+
+#[test]
+fn the_user_cannot_write_a_recorded_type_a_missing_field_or_out_of_its_scopes() {
+    let user = user();
+    project(&user, "app");
+    let (code, why) = refused(
+        &user,
+        "memory.write",
+        json!({"project": "app", "scope": "project", "type": "pull", "title": "Merged #1"}),
+    );
+    assert_eq!(code, "refused", "{why}");
+    assert!(why.contains("recorded"), "{why}");
+    let (code, why) = refused(
+        &user,
+        "memory.write",
+        json!({"project": "app", "scope": "project", "type": "decision", "title": "No why"}),
+    );
+    assert_eq!(code, "invalid-params");
+    assert!(why.contains("why"), "{why}");
+    let (code, why) = refused(
+        &user,
+        "memory.write",
+        json!({"project": "app", "scope": "project", "type": "memo", "title": "x",
+            "fields": {"mood": "good"}}),
+    );
+    assert_eq!(code, "invalid-params");
+    assert!(why.contains("mood"), "{why}");
+    user.call(
+        "memory.type_set",
+        json!({"name": "habit", "when": "How the user works, anywhere.", "scopes": "global"}),
+    )
+    .unwrap();
+    let (code, why) = refused(
+        &user,
+        "memory.write",
+        json!({"project": "app", "scope": "project", "type": "habit", "title": "x"}),
+    );
+    assert_eq!(code, "refused");
+    assert!(why.contains("global"), "{why}");
+    let (code, why) = refused(
+        &user,
+        "memory.write",
+        json!({"scope": "global", "type": "memo", "title": "x",
+            "sources": [{"kind": "ticket", "value": "#3"}]}),
+    );
+    assert_eq!(code, "invalid-params");
+    assert!(why.contains("project"), "{why}");
+    assert!(ids(&user, json!({"project": "app"})).is_empty());
+}
+
+#[test]
+fn an_edit_keeps_the_old_text_as_a_revision_and_marks_the_entry_corrected() {
+    let user = user();
+    project(&user, "app");
+    let entry = memo(&user, "Uploads retry three times");
+    let id = entry["id"].as_str().unwrap();
+    let edited = user
+        .call(
+            "memory.edit",
+            json!({"id": id, "title": "Uploads retry five times", "body": "Since November."}),
+        )
+        .unwrap()["entry"]
+        .clone();
+    assert_eq!(edited["id"], id, "an edit keeps the id");
+    assert_eq!(edited["title"], "Uploads retry five times");
+    assert_eq!(edited["corrected"], true);
+    assert_eq!(
+        edited["at"], entry["at"],
+        "an edit keeps its date unless told"
+    );
+    let shown = show(&user, id);
+    let revisions = shown["revisions"].as_array().unwrap();
+    assert_eq!(revisions.len(), 1, "{shown}");
+    assert_eq!(revisions[0]["title"], "Uploads retry three times");
+    assert_eq!(revisions[0]["by"]["by"], "user");
+    assert!(ids(&user, json!({"project": "app", "words": "three"})).is_empty());
+    assert_eq!(ids(&user, json!({"project": "app", "words": "five"})), [id]);
+    let changed = events_named(&user, "memory.changed");
+    assert!(
+        changed
+            .iter()
+            .any(|event| event["data"]["id"] == id && event["data"]["change"] == "edited"),
+        "{changed:?}"
+    );
+    let (code, _) = refused(&user, "memory.edit", json!({"id": id}));
+    assert_eq!(code, "invalid-params", "an edit says what changes");
+}
+
+#[test]
+fn a_recorded_entry_is_never_edited_nor_moved_but_removed() {
+    let user = user();
+    project(&user, "app");
+    user.status();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let id = stored(&db(&user), true, 1, "Retry the uploads");
+    let (code, why) = refused(&user, "memory.edit", json!({"id": id, "title": "Other"}));
+    assert_eq!(code, "refused", "{why}");
+    assert!(why.contains("recorded"), "{why}");
+    let (code, _) = refused(&user, "memory.move", json!({"id": id, "scope": "global"}));
+    assert_eq!(code, "refused");
+    user.call("memory.remove", json!({"id": id})).unwrap();
+    assert!(ids(&user, json!({"project": "app"})).is_empty());
+}
+
+#[test]
+fn a_moved_entry_takes_a_new_id_and_the_old_one_leads_to_it() {
+    let user = user();
+    project(&user, "app");
+    let entry = write(
+        &user,
+        json!({"project": "app", "scope": "project", "type": "lesson",
+            "title": "Build the fakes before a test binary alone",
+            "sources": [{"kind": "ticket", "value": "#40"}]}),
+    );
+    let old = entry["id"].as_str().unwrap();
+    let moved = user
+        .call("memory.move", json!({"id": old, "scope": "global"}))
+        .unwrap()["entry"]
+        .clone();
+    let new = moved["id"].as_str().unwrap();
+    assert!(new.starts_with("G-"), "{moved}");
+    assert_eq!(moved["project"], Value::Null);
+    assert_eq!(
+        moved["sources"],
+        json!([]),
+        "a global entry has no source inside a project"
+    );
+    assert_eq!(moved["title"], entry["title"]);
+    assert_eq!(
+        ids(&user, json!({"project": "app", "scope": "project"})),
+        Vec::<String>::new()
+    );
+    assert_eq!(ids(&user, json!({})), [new]);
+    let led = show(&user, old);
+    assert_eq!(led["entry"]["id"], new, "the old id leads to the new one");
+    assert_eq!(led["moved_from"], old);
+    let changed = events_named(&user, "memory.changed");
+    assert!(
+        changed.iter().any(|event| event["data"]["id"] == old
+            && event["data"]["change"] == "moved"
+            && event["data"]["to"] == new),
+        "{changed:?}"
+    );
+
+    // Back to a project: a project id again, and both former ids lead to it.
+    project(&user, "api");
+    let back = user
+        .call(
+            "memory.move",
+            json!({"id": new, "scope": "project", "project": "api"}),
+        )
+        .unwrap()["entry"]
+        .clone();
+    let last = back["id"].as_str().unwrap();
+    assert!(last.starts_with("M-"), "{back}");
+    assert_eq!(back["project"], "api");
+    assert_eq!(show(&user, old)["entry"]["id"], last);
+    assert_eq!(show(&user, new)["entry"]["id"], last);
+    let (code, _) = refused(
+        &user,
+        "memory.move",
+        json!({"id": last, "scope": "project", "project": "api"}),
+    );
+    assert_eq!(code, "invalid-params", "a move goes somewhere else");
+}
+
+#[test]
+fn an_entry_moved_to_another_project_keeps_its_id() {
+    let user = user();
+    project(&user, "app");
+    project(&user, "api");
+    let entry = memo(&user, "The staging database is reset on Mondays");
+    let id = entry["id"].as_str().unwrap();
+    let moved = user
+        .call(
+            "memory.move",
+            json!({"id": id, "scope": "project", "project": "api"}),
+        )
+        .unwrap()["entry"]
+        .clone();
+    assert_eq!(moved["id"], id);
+    assert_eq!(moved["project"], "api");
+    assert!(ids(&user, json!({"project": "app", "scope": "project"})).is_empty());
+    assert_eq!(
+        ids(&user, json!({"project": "api", "scope": "project"})),
+        [id]
+    );
+}
+
+#[test]
+fn a_removed_entry_leaves_the_store_with_its_revisions_and_words() {
+    let user = user();
+    project(&user, "app");
+    let entry = memo(&user, "Thumbnails are resized on the server");
+    let id = entry["id"].as_str().unwrap().to_owned();
+    user.call("memory.edit", json!({"id": id, "body": "With a queue."}))
+        .unwrap();
+    let removed = user.call("memory.remove", json!({"id": id})).unwrap();
+    assert_eq!(removed["removed"], id.as_str());
+    let (code, _) = refused(&user, "memory.show", json!({"id": id}));
+    assert_eq!(code, "not-found");
+    assert!(
+        ids(&user, json!({"project": "app", "words": "thumbnails"})).is_empty(),
+        "its words leave the index"
+    );
+    let changed = events_named(&user, "memory.changed");
+    assert!(
+        changed
+            .iter()
+            .any(|event| event["data"]["id"] == id.as_str() && event["data"]["change"] == "removed")
+    );
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let revisions: i64 = db(&user)
+        .query_row("SELECT count(*) FROM memory_revisions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        revisions, 0,
+        "a removal is a deletion, its revisions with it"
+    );
+}
+
+#[test]
+fn a_pinned_entry_says_so_and_unpinning_takes_it_back() {
+    let user = user();
+    project(&user, "app");
+    let id = memo(&user, "The release is cut on Thursdays")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pinned = user
+        .call("memory.pin", json!({"id": id, "pinned": true}))
+        .unwrap()["entry"]
+        .clone();
+    assert_eq!(pinned["pinned"], true);
+    assert_eq!(show(&user, &id)["entry"]["pinned"], true);
+    let unpinned = user
+        .call("memory.pin", json!({"id": id, "pinned": false}))
+        .unwrap()["entry"]
+        .clone();
+    assert_eq!(unpinned["pinned"], false);
+    let changes: Vec<Value> = events_named(&user, "memory.changed")
+        .into_iter()
+        .map(|event| event["data"]["change"].clone())
+        .collect();
+    assert_eq!(changes, [json!("pinned"), json!("unpinned")]);
+}
+
+#[test]
+fn a_replacing_decision_of_the_user_cites_the_one_it_replaces() {
+    let user = user();
+    project(&user, "app");
+    let decision = |title: &str, replaces: Option<&str>| {
+        write(
+            &user,
+            json!({"project": "app", "scope": "project", "type": "decision", "title": title,
+                "fields": {"why": "the API's limit"}, "replaces": replaces}),
+        )
+    };
+    let old = decision("A fixed backoff for uploads", None);
+    let old_id = old["id"].as_str().unwrap();
+    let new = decision("An exponential backoff for uploads", Some(old_id));
+    assert_eq!(
+        new["links"],
+        json!([{"kind": "replaces", "entry": old_id, "way": "to"}])
+    );
+    assert_eq!(show(&user, old_id)["entry"]["state"], "replaced");
+    assert_eq!(
+        ids(&user, json!({"project": "app"})),
+        [new["id"].as_str().unwrap()]
+    );
+}
+
+#[test]
+fn the_user_adds_a_type_and_writes_with_it() {
+    let user = user();
+    project(&user, "app");
+    let added = user
+        .call(
+            "memory.type_set",
+            json!({"name": "incident", "when": "Something broke in production, and why.",
+                "writers": "agents", "scopes": "project",
+                "fields": [{"name": "cause", "required": true}]}),
+        )
+        .unwrap()["type"]
+        .clone();
+    assert_eq!(added["by"], "user");
+    assert_eq!(
+        type_named(&user, "incident").unwrap()["when"],
+        added["when"]
+    );
+    let entry = write(
+        &user,
+        json!({"project": "app", "scope": "project", "type": "incident",
+            "title": "Uploads failed for an hour", "fields": {"cause": "an expired key"}}),
+    );
+    assert_eq!(entry["type"], "incident");
+    let (code, why) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "Bad Name", "when": "x"}),
+    );
+    assert_eq!(code, "invalid-params", "{why}");
+    let (code, _) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "audit", "when": "x", "writers": "flottille"}),
+    );
+    assert_eq!(code, "invalid-params", "flottille's types are its own");
+    let changed = events_named(&user, "memory.type_changed");
+    assert!(
+        changed
+            .iter()
+            .any(|event| event["data"]["name"] == "incident" && event["data"]["change"] == "added"),
+        "{changed:?}"
+    );
+}
+
+#[test]
+fn a_built_in_types_sentence_is_edited_never_its_writers_nor_retired() {
+    let user = user();
+    let edited = user
+        .call(
+            "memory.type_set",
+            json!({"name": "lesson", "when": "A trap of the code, learned the hard way."}),
+        )
+        .unwrap()["type"]
+        .clone();
+    assert_eq!(edited["when"], "A trap of the code, learned the hard way.");
+    assert_eq!(edited["by"], "built-in");
+    let (code, _) = refused(
+        &user,
+        "memory.type_set",
+        json!({"name": "lesson", "when": "x", "writers": "user"}),
+    );
+    assert_eq!(code, "refused");
+    let (code, _) = refused(&user, "memory.type_retire", json!({"name": "lesson"}));
+    assert_eq!(code, "refused");
+    assert_eq!(type_named(&user, "lesson").unwrap()["retired"], false);
+}
+
+#[test]
+fn a_retired_type_takes_no_new_entry_and_its_entries_stay() {
+    let user = user();
+    project(&user, "app");
+    user.call(
+        "memory.type_set",
+        json!({"name": "standup", "when": "What the team said at the standup."}),
+    )
+    .unwrap();
+    let entry = write(
+        &user,
+        json!({"project": "app", "scope": "project", "type": "standup", "title": "Monday"}),
+    );
+    let retired = user
+        .call("memory.type_retire", json!({"name": "standup"}))
+        .unwrap()["type"]
+        .clone();
+    assert_eq!(retired["retired"], true);
+    let (code, why) = refused(
+        &user,
+        "memory.write",
+        json!({"project": "app", "scope": "project", "type": "standup", "title": "Tuesday"}),
+    );
+    assert_eq!(code, "refused");
+    assert!(why.contains("retired"), "{why}");
+    assert_eq!(
+        ids(&user, json!({"project": "app"})),
+        [entry["id"].as_str().unwrap()]
+    );
+}
+
+#[test]
+fn the_user_edits_and_retires_a_type_the_writer_defined() {
+    let user = user();
+    user.status();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    db(&user)
+        .execute(
+            "INSERT INTO memory_types (name, use_when, writers, scopes, made_by) \
+             VALUES ('flaky_test', 'A test that fails now and then.', 'agents', 'project', \
+             'writer')",
+            [],
+        )
+        .unwrap();
+    let listed = type_named(&user, "flaky_test").unwrap();
+    assert_eq!(listed["by"], "writer");
+    assert_eq!(listed["when"], "A test that fails now and then.");
+    let edited = user
+        .call(
+            "memory.type_set",
+            json!({"name": "flaky_test", "when": "A test that fails under load only."}),
+        )
+        .unwrap()["type"]
+        .clone();
+    assert_eq!(edited["when"], "A test that fails under load only.");
+    assert_eq!(edited["by"], "writer", "who defined it stays said");
+    user.call("memory.type_retire", json!({"name": "flaky_test"}))
+        .unwrap();
+    assert_eq!(type_named(&user, "flaky_test").unwrap()["retired"], true);
+}
+
+#[test]
+fn the_settings_of_retention_are_read_and_set() {
+    let user = user();
+    let keep = |answer: &Value| answer["keep"].clone();
+    assert_eq!(
+        keep(&user.call("memory.settings", json!({})).unwrap()),
+        json!({"recorded_days": 365, "written_days": null, "entries": 20000, "notes": 20})
+    );
+    let set = user
+        .call(
+            "memory.set",
+            json!({"keep": {"recorded_days": 90, "written_days": 730, "entries": 5000}}),
+        )
+        .unwrap();
+    assert_eq!(
+        keep(&set),
+        json!({"recorded_days": 90, "written_days": 730, "entries": 5000, "notes": 20})
+    );
+    let back = user
+        .call("memory.set", json!({"keep": {"written_days": 0}}))
+        .unwrap();
+    assert_eq!(keep(&back)["written_days"], Value::Null, "0: until removed");
+    let (code, _) = refused(&user, "memory.set", json!({"keep": {"recorded_days": 0}}));
+    assert_eq!(code, "invalid-params");
+    let (code, _) = refused(&user, "memory.set", json!({"keep": {"entries": 10}}));
+    assert_eq!(code, "invalid-params");
+    let text = std::fs::read_to_string(user.path("config/flottille/memory.toml")).unwrap();
+    assert!(text.contains("recorded_days = 90"), "{text}");
+}
+
+#[test]
+fn the_notes_per_session_follow_their_setting() {
+    let user = user();
+    project(&user, "app");
+    user.call("memory.set", json!({"keep": {"notes": 2}}))
+        .unwrap();
+    let id = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "NOTE-THREE"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its turn", || {
+        user.received()
+            .iter()
+            .filter(|entry| entry.get("mcp").is_some())
+            .count()
+            >= 3
+    });
+    let refusal = user
+        .received()
+        .into_iter()
+        .filter_map(|entry| entry.get("mcp").map(|mcp| mcp["body"].to_string()))
+        .nth(2)
+        .unwrap();
+    assert!(refusal.contains("noted 2 things"), "{refusal}");
+    let noted = events_named(&user, "memory.noted");
+    assert_eq!(noted.len(), 2, "{id}: {noted:?}");
+}
+
+#[test]
+fn recorded_entries_older_than_their_days_are_cut_unless_pinned_or_linked() {
+    let user = user();
+    project(&user, "app");
+    user.status();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    let old = stored(&db, true, 400, "old");
+    let pinned = stored(&db, true, 400, "pinned");
+    db.execute(
+        "UPDATE memory_entries SET pinned = 1 WHERE id = ?1",
+        [&pinned],
+    )
+    .unwrap();
+    let linked = stored(&db, true, 400, "linked");
+    let lesson = stored(&db, false, 400, "a lesson about it");
+    db.execute(
+        "INSERT INTO memory_links (from_entry, to_entry, kind) VALUES \
+         ((SELECT n FROM memory_entries WHERE id = ?1), \
+          (SELECT n FROM memory_entries WHERE id = ?2), 'related')",
+        [&lesson, &linked],
+    )
+    .unwrap();
+    let recent = stored(&db, true, 300, "recent");
+    drop(db);
+    user.status();
+    eventually("the cut", || !events_named(&user, "memory.cut").is_empty());
+    let mut kept = ids(&user, json!({"project": "app"}));
+    kept.sort();
+    let mut expected = vec![pinned, linked, lesson, recent];
+    expected.sort();
+    assert_eq!(kept, expected, "{old} alone is cut");
+    let cut = events_named(&user, "memory.cut");
+    assert_eq!(cut.len(), 1, "said once: {cut:?}");
+    assert_eq!(cut[0]["data"]["project"], "app");
+    assert_eq!(cut[0]["data"]["aged"], 1);
+    assert_eq!(cut[0]["data"]["over_cap"], 0);
+}
+
+#[test]
+fn written_entries_are_kept_until_removed_unless_their_days_are_set() {
+    let user = user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    project(&user, "app");
+    user.status();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    let ancient = stored(&db, false, 3_000, "ancient");
+    let older = stored(&db, false, 800, "older");
+    let young = stored(&db, false, 100, "young");
+    drop(db);
+    user.status();
+    // A sweep ran with nothing to cut: no event, everything kept.
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(events_named(&user, "memory.cut").is_empty());
+    assert_eq!(ids(&user, json!({"project": "app"})).len(), 3);
+
+    user.call("memory.set", json!({"keep": {"written_days": 730}}))
+        .unwrap();
+    // The cut runs once an hour.
+    user.call("test.advance", json!({"ms": 3_600_000})).unwrap();
+    eventually("the cut", || !events_named(&user, "memory.cut").is_empty());
+    assert_eq!(ids(&user, json!({"project": "app"})), [young]);
+    assert!(!ids(&user, json!({"project": "app"})).contains(&ancient));
+    assert!(!ids(&user, json!({"project": "app"})).contains(&older));
+}
+
+#[test]
+fn above_the_cap_the_oldest_recorded_go_first_then_the_oldest_written() {
+    let user = user();
+    project(&user, "app");
+    user.call("memory.set", json!({"keep": {"entries": 100}}))
+        .unwrap();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    let recorded: Vec<String> = (0..3)
+        .map(|n| stored(&db, true, 200 - n, &format!("recorded {n}")))
+        .collect();
+    let pinned_recorded = stored(&db, true, 250, "recorded and pinned");
+    let pinned_written = stored(&db, false, 250, "written and pinned");
+    for id in [&pinned_recorded, &pinned_written] {
+        db.execute("UPDATE memory_entries SET pinned = 1 WHERE id = ?1", [id])
+            .unwrap();
+    }
+    // 101 written, the oldest first: with the 5 above, 106, 6 over the cap.
+    let written: Vec<String> = (0..101)
+        .map(|n| stored(&db, false, 180 - n, &format!("written {n}")))
+        .collect();
+    drop(db);
+    user.status();
+    eventually("the cut", || !events_named(&user, "memory.cut").is_empty());
+    let kept = {
+        let mut kept = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = user
+                .call(
+                    "memory.list",
+                    json!({"project": "app", "limit": 200, "cursor": cursor}),
+                )
+                .unwrap();
+            for entry in page["entries"].as_array().unwrap() {
+                kept.push(entry["id"].as_str().unwrap().to_owned());
+            }
+            match page["cursor"].as_str() {
+                Some(next) => cursor = Some(next.to_owned()),
+                None => break,
+            }
+        }
+        kept
+    };
+    assert_eq!(kept.len(), 100);
+    for gone in recorded.iter().chain(&written[..3]) {
+        assert!(!kept.contains(gone), "{gone} goes");
+    }
+    for stays in [&pinned_recorded, &pinned_written, &written[3]] {
+        assert!(kept.contains(stays), "{stays} stays");
+    }
+    let cut = events_named(&user, "memory.cut");
+    assert_eq!(cut[0]["data"]["over_cap"], 6, "{cut:?}");
+}
+
+#[test]
+fn the_command_line_corrects_the_memory_and_its_types() {
+    let user = user();
+    project(&user, "app");
+    let run = |args: &[&str]| {
+        let output = user.run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let written: Value = serde_json::from_str(&run(&[
+        "memory",
+        "write",
+        "--project",
+        "app",
+        "--type",
+        "memo",
+        "--title",
+        "The demo is on Fridays",
+        "--json",
+    ]))
+    .unwrap();
+    let id = written["entry"]["id"].as_str().unwrap().to_owned();
+    let edited = run(&["memory", "edit", &id, "--title", "The demo is on Thursdays"]);
+    assert!(edited.contains("The demo is on Thursdays"), "{edited}");
+    run(&["memory", "pin", &id]);
+    assert_eq!(show(&user, &id)["entry"]["pinned"], true);
+    run(&["memory", "pin", &id, "--off"]);
+    assert_eq!(show(&user, &id)["entry"]["pinned"], false);
+    let moved = run(&["memory", "move", &id, "--global"]);
+    let global = ids(&user, json!({}));
+    assert_eq!(global.len(), 1);
+    assert!(moved.contains(&global[0]), "{moved}");
+    run(&["memory", "rm", &global[0]]);
+    assert!(ids(&user, json!({})).is_empty());
+
+    run(&[
+        "memory",
+        "type",
+        "habit",
+        "--when",
+        "How the user works.",
+        "--scopes",
+        "global",
+        "--field",
+        "user_said!",
+    ]);
+    let habit = type_named(&user, "habit").unwrap();
+    assert_eq!(habit["scopes"], "global");
+    assert_eq!(
+        habit["fields"],
+        json!([{"name": "user_said", "required": true}])
+    );
+    let types = run(&["memory", "types"]);
+    assert!(
+        types.contains("habit") && types.contains("How the user works."),
+        "{types}"
+    );
+    run(&["memory", "type", "habit", "--retire"]);
+    assert_eq!(type_named(&user, "habit").unwrap()["retired"], true);
+
+    let kept = run(&["memory", "set", "--recorded-days", "30", "--notes", "5"]);
+    assert!(kept.contains("30 days"), "{kept}");
+    let settings = user.call("memory.settings", json!({})).unwrap();
+    assert_eq!(settings["keep"]["recorded_days"], 30);
+    assert_eq!(settings["keep"]["notes"], 5);
+}

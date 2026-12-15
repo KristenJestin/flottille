@@ -5,9 +5,7 @@
 
 use std::sync::Arc;
 
-use flottille_core::memory::{
-    Entry, Filter, NOTE_TEXT_MAX, NOTE_WHY_MAX, NOTES_PER_AGENT, Note, Source, cut,
-};
+use flottille_core::memory::{Entry, Filter, NOTE_TEXT_MAX, NOTE_WHY_MAX, Note, Source, cut};
 use flottille_core::store::now_ms;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -185,9 +183,12 @@ fn note(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         outside: read_outside(daemon, &grant.agent),
         batch: None,
     };
+    let cap = crate::memory::retention(&daemon.paths)
+        .unwrap_or_default()
+        .notes;
     // Kept before it is answered: a note is never lost.
     let kept = daemon.write(|store| {
-        let kept = store.add_memory_note(&note, NOTES_PER_AGENT)?;
+        let kept = store.add_memory_note(&note, cap)?;
         Ok(match kept {
             Some((note, event)) => (Some(note), Some(event)),
             None => (None, None),
@@ -199,8 +200,8 @@ fn note(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             note.name()
         )),
         Ok(None) => Outcome::Refused(format!(
-            "refused: you have noted {NOTES_PER_AGENT} things in this session: put what is left \
-             in your report"
+            "refused: you have noted {cap} things in this session: put what is left in your \
+             report"
         )),
         Err(error) => Outcome::Failed(format!("the note could not be kept: {error}")),
     }

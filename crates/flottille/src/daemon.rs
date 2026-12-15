@@ -445,6 +445,8 @@ pub struct Daemon {
     pub timings: crate::timings::Timings,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
     pub inactive_checked: AtomicU64,
+    /// When the memory was last cut (`memory_corrections::cut`); 0 before the first.
+    pub memory_cut: AtomicU64,
     /// When the next run of a routine is due, as the store last said (`routines::check`): the
     /// one deadline of every routine, read by the sweep; 0 to read the store again, `u64::MAX`
     /// when none is due.
@@ -628,6 +630,7 @@ impl Daemon {
             developer: developer::Log::open(paths),
             timings: crate::timings::Timings::new(paths, developer::timings(paths)),
             inactive_checked: AtomicU64::new(0),
+            memory_cut: AtomicU64::new(0),
             routine_due: AtomicU64::new(0),
             unanswered: Default::default(),
             phone: crate::phone::Phone::default(),
