@@ -143,6 +143,9 @@ struct Launch {
     /// With `new_workspace`: the base branch of a repository, by path, or one for every
     /// repository taken, in place of the rule.
     base: Option<workspaces::BaseChoice>,
+    /// With `new_workspace`: the labels of the setup steps it runs, those checked by default when
+    /// left out, as `workspace create` takes them.
+    steps: Option<Vec<String>>,
     /// Which agent the launch starts (`docs/tools.md`, "The tree's tools"): never guessed.
     kind: Option<LaunchKind>,
     /// With `led` or `handed`: the registered project the session is started in, the caller's
@@ -199,6 +202,7 @@ enum WorkspaceChoice {
         repositories: Option<Vec<String>>,
         branch: Option<String>,
         base: Option<workspaces::BaseChoice>,
+        steps: Option<Vec<String>>,
     },
 }
 
@@ -295,6 +299,7 @@ impl Launch {
             ("repositories", self.repositories.is_some()),
             ("branch", self.branch.is_some()),
             ("base", self.base.is_some()),
+            ("steps", self.steps.is_some()),
             ("project", self.project.is_some()),
         ];
         match given.iter().find(|(_, given)| *given) {
@@ -331,6 +336,7 @@ impl Launch {
             && let Some(field) = [
                 ("branch", self.branch.is_some()),
                 ("base", self.base.is_some()),
+                ("steps", self.steps.is_some()),
             ]
             .iter()
             .find_map(|(field, given)| given.then_some(field))
@@ -360,6 +366,7 @@ impl Launch {
                 repositories: repositories.clone(),
                 branch: self.branch.clone(),
                 base: self.base.clone(),
+                steps: self.steps.clone(),
             }),
             (None, None, None) => Ok(WorkspaceChoice::Own),
         }
@@ -452,6 +459,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             repositories,
             branch,
             base,
+            steps,
         } => {
             let bases = match base {
                 Some(base) => base
@@ -464,7 +472,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
                 "workspace.create",
                 json!({"project": project.name, "name": name,
                     "repositories": repositories, "branch": branch,
-                    "bases": bases}),
+                    "bases": bases, "steps": steps}),
             )
             .await
             .map_err(|f| {

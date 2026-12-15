@@ -24,7 +24,7 @@ pub const ENTRIES_PER_BATCH: usize = 10;
 pub const WRITER_TYPES_MAX: usize = 20;
 /// The entries a write close to them is answered with, at most.
 pub const CANDIDATES: usize = 5;
-/// The paths an entry is about, at most.
+/// The most paths an entry is about.
 pub const FILES_MAX: usize = 20;
 
 /// One entry of the memory.
@@ -147,6 +147,10 @@ pub struct Recorded {
     pub outside: Vec<String>,
     pub sources: Vec<Source>,
     pub filled: bool,
+    /// The paths it is about, per repository: `{"<path>": ["<file>", …]}`; none is `{}`.
+    pub files: Value,
+    /// The commit it was true at, per repository: `{"<path>": "<hash>"}`; none is `{}`.
+    pub commits: Value,
 }
 
 /// What an agent handed the memory (`docs/memory.md`, "Who writes"), until the memory writer

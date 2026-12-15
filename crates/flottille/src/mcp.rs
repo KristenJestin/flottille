@@ -679,7 +679,7 @@ const SERVED: [Definition; 36] = [
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "create: the branch it starts from in place of the base rule, on the remote: one for every repository, or {path: branch}. Its pull requests target it."},
                 "repository": {"type": "string", "description": "rename_branch: by path; every repository of the workspace when left out."},
                 "ticket": {"type": ["string", "null"], "description": "#123 or ABC-123."},
-                "steps": {"type": "array", "items": {"type": "string"}, "description": "remove: the labels of the teardown steps to run; those checked by default when left out, none when empty."},
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "create: the names of the setup steps to run (setup list says them); remove: the labels of the teardown steps. Those checked by default when left out, none when empty."},
                 "machine": {"type": "string", "description": "remove: the machine of a session or child you started on another machine, whose workspace there it removes, judged there; left out, this machine."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -832,7 +832,8 @@ const SERVED: [Definition; 36] = [
                 "new_workspace": {"type": "string", "description": "With led or handed: the name of a new workspace to make for the session. Not with workspace."},
                 "repositories": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: its repositories, by path; the project's when left out."},
                 "branch": {"type": "string", "description": "With new_workspace: its branch, as workspace create takes it. Name it when the repository has a naming convention (its AGENTS.md, CONTRIBUTING, the branches it has, the project's branch format), with the ticket's key when there is one (feat/ABC-8-pickup-dashboard); the card shows it, and it is the branch made. Left out, <branch prefix>/<name>. An existing branch is resumed."},
-                "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "With new_workspace: the branch it starts from in place of the base rule: one for every repository, or by path ({\"api\": \"develop\"})."}
+                "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "With new_workspace: the branch it starts from in place of the base rule: one for every repository, or by path ({\"api\": \"develop\"})."},
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: the names of the setup steps it runs (setup list says them); those checked by default when left out, none when empty."}
             }, "required": ["kind", "title", "brief"], "additionalProperties": false})
         },
     },
@@ -1119,7 +1120,8 @@ const SETUP_WHOLE: &str = "The steps that prepare each new workspace, in order, 
     them; add (at a number, the last by default), edit, remove and move (to) change them, \
     judged as for tasks, a run step as a run of its line. A step is one of copy (globs), \
     link, root_entries, run (a line) and task (with params, its parameters' values, as run \
-    takes them), in a repository, for_each_repository or the workspace folder. With teardown: true, the same actions change the teardown, the \
+    takes them), in a repository, for_each_repository or the workspace folder; label (what a \
+    creation names it by) and checked (its default at a creation, true). With teardown: true, the same actions change the teardown, the \
     steps run when a workspace is removed, each chosen at the removal: label, run or task, \
     repository or for_each_repository, time_limit, checked (its default, true), on_failure \
     (warn or block). {\"action\": \"add\", \"step\": {\"copy\": [\".env\"], \
@@ -1190,7 +1192,8 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     \"brief\": \"...\", \"new_workspace\": \"api\", \"repositories\": [\"api\"]} \
     machine: another of the user's machines, judged there, in a copy of your place \
     (your uncommitted changes go with it). project: another registered project, always \
-    held for the user. new_workspace: name its branch by the repository's convention. \
+    held for the user. new_workspace: name its branch by the repository's convention; steps \
+    chooses its setup steps, as workspace create does. \
     provider, model and effort are yours when left out, and role is worker.";
 
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
@@ -1281,8 +1284,9 @@ const ROUTINE_WHOLE: &str = "This project's routines: work the daemon starts by 
 
 /// The whole description of `workspace`, its guide (`docs/tools.md`, "Guides read on demand").
 const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them. A root's writes, \
-    judged: create makes one (worktrees, then setup, judged as a run of each step; to resume a \
-    branch, name it; name new ones by the repository's naming convention; one outside the \
+    judged: create makes one (worktrees, then setup, judged as a run of each step; steps, the \
+    names of the setup steps to run (setup list says them), those checked by default when left out, none when empty, \
+    shown on its card, which the user's answer may choose again; to resume a branch, name it; name new ones by the repository's naming convention; one outside the \
     project's branch format is refused), prepare resumes a failed setup, link_ticket links a \
     ticket (null unlinks), rename_branch {branch, repository?} renames the workspace's branch in \
     each of its repositories (or the one named), only while no remote nor pull request has it \
@@ -3573,10 +3577,10 @@ fn verdict_of(
     let mut base = Vec::new();
     let mut judge = Vec::new();
     let set = crate::actions::asked("setup");
-    for (at, (step, frozen)) in steps.iter().enumerate() {
+    for (number, step, frozen) in &steps {
         let said = format!(
-            "step {} of the setup, {}",
-            at + 1,
+            "step {number} {}, {}",
+            crate::actions::SETUP_REASON,
             crate::actions::played_said(step, frozen)
         );
         // A step played again runs with the arguments its values froze: judged with them.
@@ -5279,9 +5283,10 @@ mod tests {
         // declarations: `tasks` is listed short since, which made 58,223 (2026-12-13). A task's
         // `then` (#1843) took 131, its sentence in the guide: 58,354, 1,646 left (2026-12-14). A
         // task's `restart_after_stop` (#1886) took 40, its sentence in the guide: 58,394, 1,606
-        // left (2026-12-14). The memory's tool (#1900), which every agent has while the memory
-        // is on, listed short, its sentences in its guide, took 1,427: 59,821, 179 left
-        // (2026-12-14).
+        // left (2026-12-14). The setup steps chosen at a creation (#1844) gave `workspace` and
+        // `agent_launch` their `steps`, the words in their guides: 58,445, 1,555 left (2026-12-14).
+        // The memory's tool (#1900), which every agent has while the memory is on, listed short,
+        // its sentences in its guide, took 1,427: MEASURED, LEFT left (2026-12-15).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),

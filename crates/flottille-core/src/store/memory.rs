@@ -17,6 +17,11 @@ const ENTRY: &str = "e.n, e.id, e.project, e.type, e.at, e.written_at, e.updated
     e.body, e.fields, e.files, e.commits, e.state, e.corrected, e.outside, e.filled, e.pinned, \
     e.noted_by";
 
+/// Whether two texts are the same JSON, whatever their spacing and the order of their keys.
+fn same_json(one: &str, other: &str) -> bool {
+    serde_json::from_str::<Value>(one).ok() == serde_json::from_str::<Value>(other).ok()
+}
+
 fn json_of(text: String) -> Value {
     serde_json::from_str(&text).unwrap_or(Value::Null)
 }
@@ -125,9 +130,14 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
         let outside = serde_json::to_string(&recorded.outside)?;
-        let known: Option<(i64, String, String, u64, String)> = transaction
+        let object = |value: &Value| match value {
+            Value::Null => "{}".to_owned(),
+            value => value.to_string(),
+        };
+        let (files, commits) = (object(&recorded.files), object(&recorded.commits));
+        let known: Option<(i64, String, String, u64, String, String, String)> = transaction
             .query_row(
-                "SELECT n, title, body, at, outside FROM memory_entries \
+                "SELECT n, title, body, at, outside, files, commits FROM memory_entries \
                  WHERE project = ?1 AND recorded = ?2",
                 params![recorded.project, recorded.key],
                 |row| {
@@ -137,16 +147,20 @@ impl Store {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
                     ))
                 },
             )
             .optional()?;
         let (n, name) = match known {
-            Some((n, title, body, at, was_outside))
+            Some((n, title, body, at, was_outside, was_files, was_commits))
                 if title == recorded.title
                     && body == recorded.body
                     && at == recorded.at
-                    && was_outside == outside =>
+                    && was_outside == outside
+                    && same_json(&was_files, &files)
+                    && same_json(&was_commits, &commits) =>
             {
                 // Its sources may still grow: a session that a pull request's branch names later.
                 add_sources(&transaction, n, &recorded.sources)?;
@@ -156,17 +170,26 @@ impl Store {
             Some((n, ..)) => {
                 transaction.execute(
                     "UPDATE memory_entries SET title = ?2, body = ?3, at = ?4, outside = ?5, \
-                     updated_at = ?6 WHERE n = ?1",
-                    params![n, recorded.title, recorded.body, recorded.at, outside, now],
+                     updated_at = ?6, files = ?7, commits = ?8 WHERE n = ?1",
+                    params![
+                        n,
+                        recorded.title,
+                        recorded.body,
+                        recorded.at,
+                        outside,
+                        now,
+                        files,
+                        commits
+                    ],
                 )?;
                 (n, "memory.changed")
             }
             None => {
                 let n: i64 = transaction.query_row(
                     "INSERT INTO memory_entries (id, project, type, at, written_at, updated_at, by, \
-                     title, body, outside, filled, recorded) \
-                     VALUES ('M-new', ?1, ?2, ?3, ?4, ?4, '\"flottille\"', ?5, ?6, ?7, ?8, ?9) \
-                     RETURNING n",
+                     title, body, outside, filled, recorded, files, commits) \
+                     VALUES ('M-new', ?1, ?2, ?3, ?4, ?4, '\"flottille\"', ?5, ?6, ?7, ?8, ?9, \
+                     ?10, ?11) RETURNING n",
                     params![
                         recorded.project,
                         recorded.kind,
@@ -176,7 +199,9 @@ impl Store {
                         recorded.body,
                         outside,
                         recorded.filled,
-                        recorded.key
+                        recorded.key,
+                        files,
+                        commits
                     ],
                     |row| row.get(0),
                 )?;
@@ -201,6 +226,28 @@ impl Store {
         let event = append_event(&transaction, name, data)?;
         transaction.commit()?;
         Ok(Some((entry, event)))
+    }
+
+    /// Gives the entry `id`, whose commits' files were never read, the files read since, and
+    /// `said` as a line of its body: its body as it is then, `None` when it had files already.
+    /// What its commits changed is no change of what it says: no event.
+    pub fn memory_files_found(
+        &self,
+        id: &str,
+        files: &Value,
+        said: Option<&str>,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE memory_entries SET files = ?2, body = CASE \
+                 WHEN ?3 IS NULL THEN body WHEN body = '' THEN ?3 \
+                 ELSE body || char(10) || ?3 END \
+                 WHERE id = ?1 AND files = '{}' RETURNING body",
+                params![id, files.to_string(), said],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// The entry recorded of `key` in `project`, if any.
@@ -1028,6 +1075,8 @@ mod tests {
             outside: Vec::new(),
             sources: vec![Source::new("session", "a-1")],
             filled: false,
+            files: Value::Null,
+            commits: Value::Null,
         }
     }
 
@@ -1089,6 +1138,28 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_ne!(other.id, made.id);
+    }
+
+    #[test]
+    fn an_entry_keeps_its_files_and_commits_per_repository() {
+        let (_dir, mut store) = store();
+        let (made, _) = store
+            .record_memory(&recorded("pull:github::212", "Opened #212"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(made.files, json!({}));
+        assert_eq!(made.commits, json!({}));
+        let mut merged = recorded("pull:github::212", "Opened #212");
+        merged.files = json!({".": ["src/upload/retry.rs"]});
+        merged.commits = json!({".": "4e1c9a0"});
+        let (updated, event) = store.record_memory(&merged).unwrap().unwrap();
+        assert_eq!(
+            event.name, "memory.changed",
+            "files and commits are a change"
+        );
+        assert_eq!(updated.files, json!({".": ["src/upload/retry.rs"]}));
+        assert_eq!(updated.commits, json!({".": "4e1c9a0"}));
+        assert!(store.record_memory(&merged).unwrap().is_none());
     }
 
     #[test]

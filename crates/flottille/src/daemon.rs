@@ -1344,6 +1344,9 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 "project.progress",
                 "task.run",
                 "developer.report_issues",
+                // They read from git whether each entry is stale.
+                "memory.list",
+                "memory.show",
             ]
             .contains(&request.method.as_str())
             || extensions::answers(&request.method)
@@ -1413,6 +1416,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         tasks::run(&daemon, request.params).await
                     } else if request.method == "developer.report_issues" {
                         crate::finding_issues::call(daemon, request.params).await
+                    } else if request.method.starts_with("memory.") {
+                        crate::memory::read(daemon, &request.method, request.params).await
                     } else if extensions::answers(&request.method) {
                         extensions::call(daemon, &request.method, request.params).await
                     } else {

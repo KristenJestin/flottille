@@ -2057,7 +2057,7 @@ cannot be used.
 
 #### `workspace.create`
 
-`{"project", "name", "repositories"?, "branch"?, "bases"?, "offline"?, "ticket"?}`. Fetches the
+`{"project", "name", "repositories"?, "branch"?, "bases"?, "offline"?, "ticket"?, "steps"?}`. Fetches the
 base of each repository, writes the workspace, makes the worktrees and answers the workspace; the
 rest of the setup goes on in the background. `repositories` is the project's default set when left
 out, `branch` is `<branch prefix>/<name>` when left out (the name alone when the project's prefix is empty), and a branch that exists already is checked
@@ -2066,7 +2066,10 @@ the branch it starts from in place of its base rule, `offline: true` fetches not
 or a Jira key) links the workspace to a ticket (`tickets.md`); the workspace's `ticket` says it, in
 every answer that shows a workspace, `null` when it has none. A branch outside the project's
 branch format is `refused`, naming the pattern, unless every repository resumes it
-(`docs/projects.md`, "Branch format"); so is `workspace.rename_branch` to one.
+(`docs/projects.md`, "Branch format"); so is `workspace.rename_branch` to one. `steps`, the labels
+(or names) of the setup steps to run (`docs/projects.md`, "The setup"): those checked by default
+when left out, none when empty, the others snapshotted `skipped`; a label the project has no step
+for is `refused`, nothing made, naming its steps.
 
 `refused`, with nothing written nor made, when the name is not one, the ticket is not one, a
 repository is not the project's, a base is chosen for a repository it does not take or is not a
@@ -2477,7 +2480,10 @@ as `[[setup]]` tables, in order. A step in a result is the step's keys as the fi
 where they stand: a step keeps the comments above it, and moves with them. Each answers
 `{"project", "steps": [...]}`, the whole setup after it. `not-found` for a project or a number it
 does not have, `refused` for a step the file would refuse, `invalid-config` when the file's setup
-is not `[[setup]]` tables.
+is not `[[setup]]` tables. A setup step may hold `label` and `checked` (`docs/projects.md`, "The
+setup"); a label is no other step's name. Each listed step says `checked` and its `name`, its
+label or, without one, its kind, target and repository (`copy .env`, `run make in api`, a second
+alike numbered), what a creation names it by.
 
 Each method but `setup.list` takes `"teardown": true` to change the teardown instead, the
 `[[teardown]]` steps run when a workspace is removed (`docs/projects.md`, "The teardown"): a step
@@ -3861,7 +3867,7 @@ user (`global`). Recorded, always of the project the event happened in:
 | Type | From | Its title |
 |---|---|---|
 | `session` | `agent.created` of a root, `agent.titled`, `agent.reported`, `agent.ended`, `agent.failed` | `"<its title>" started`, `reported`, `ended` or `failed`; its body a line each: `Started:` (when, and its workspace and branch), `Reported:` (the report's first 600 characters), `Ended:` or `Failed:` (the reason). A child is not recorded: its parent read its report. |
-| `pull` | `item.opened`, `item.merged`, `item.closed` of a pull request | `Opened #212 "<title>"`, `Merged #212 "<title>" into <base>`, `Closed #212 "<title>" unmerged` (`api#212` in a project of several repositories); its body the base, the branch, the head commit and the link. One first seen merged or closed is recorded so. The sessions that worked in a workspace of that branch are among its sources. |
+| `pull` | `item.opened`, `item.merged`, `item.closed` of a pull request | `Opened #212 "<title>"`, `Merged #212 "<title>" into <base>`, `Closed #212 "<title>" unmerged` (`api#212` in a project of several repositories); its body the base, the branch, the head commit, the merge commit and the link. A merge the forge names the commit of gives the entry that commit and the files it changed against its first parent, read from the repository: at the record when the repository has the commit, else at the first `memory.list` or `memory.show` after it was fetched, then kept (no event: what the commit changed is no change of what the entry says). 20 files at most; when the merge changed more, a line of its body says how many (`Files changed: 34, the first 20 kept`). A rebase merge's commit is the last one it replayed: its files are that commit's alone. One first seen merged or closed is recorded so. The sessions that worked in a workspace of that branch are among its sources. |
 | `ticket` | `item.closed` of a ticket, and its reopening (`item.changed`, `state` from `closed` to `open`) | `Closed #208 "<title>"`, `Reopened …` (a Jira key for a Jira work item) |
 | `request` | `approval.decided` by the user: a denial, or an allowed request of the class `base` | `Denied: <what it asked>`, `Allowed against the strong warning: <what it asked>`; its body why it was held |
 | `answer` | `agent.answered`: the answers given from the ask's card, or a message of the user that answered the questions waiting | The first line of its first question; its body each question with its answer |
@@ -3889,6 +3895,26 @@ An entry:
 says happened (a merge's time as the forge says it), in milliseconds; `by` is `"flottille"` for a
 recorded entry. `sources` are `{kind, value}`: `session` (an agent's id), `pull` and `ticket`
 (`#212`, `api#212`, `ABC-41`), `request` (its number). `links` are `{kind, entry, way}`.
+`files` are the paths it is about per repository (`{".": ["src/upload/retry.ts"]}`), `commits` the
+commit it was true at per repository (`{".": "4e1c9a0…"}`).
+
+`memory.list` and `memory.show` give each entry its `stale` mark, read from git at each read and
+never stored (`docs/memory.md`, "Stale and wrong entries"): `null` for an entry with no files and
+commits, a global one, or one whose repositories git cannot read; else
+
+```json
+{"stale": true, "gone": false,
+ "repositories": [{"path": ".", "base": "origin/main", "commits": 2}]}
+```
+
+For each repository of its commits: its base (for a recorded pull request, the branch it was
+merged into first, then the repository's base rule: the first of those with a tracking ref, as
+last fetched, else the first the repository has itself; nothing is fetched, and each base is read
+once per call) and how many
+commits of the base after the entry's touched one of its files (`git rev-list --count
+<commit>..<base> -- <files>`), or `"gone": true` when the repository does not have the entry's
+commit (removed, or not fetched yet). `stale` is whether one of them counts any. What git said is
+kept per entry and tip of the base, in the daemon's memory alone. A stale entry stays as it is.
 
 - `memory.list {project?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?,
   state?, limit?, cursor?}` answers `{"entries": [...], "cursor"}`: newest first, or best matched
@@ -4002,9 +4028,10 @@ launched to last (a led session), at any depth, are of it (#1696).
 
 `{"number", "discard"?, "steps"?}`. Allows the request, once: nothing it answers allows a later call.
 `discard`, `true` for a workspace's removal only (`refused` for any other request), removes it
-even with what would be lost (`docs/workspaces.md`, "Removal"). `steps`, for a workspace's removal
-only, the labels of the teardown steps to run in place of those its card checked; a label the
-workspace has no step for is `refused` and the request still waits. Answered `{"request"}` once it
+even with what would be lost (`docs/workspaces.md`, "Removal"). `steps`, for a workspace's removal,
+the labels of the teardown steps to run in place of those its card checked, and for a workspace's
+creation (`workspace` `create`, `agent_launch` with `new_workspace`), of its setup steps; a label
+with no step is `refused` and the request still waits; `refused` for any other request. Answered `{"request"}` once it
 is decided; the call is then checked again, performed in the background, and its answer stored for
 the agent (`approval.settled`), except a `connections` write, which the call waits for (the user's
 own Save does the same, up to 30 seconds for a server's tools) and whose answer then also says what
