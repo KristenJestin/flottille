@@ -3865,7 +3865,7 @@ user (`global`). Recorded, always of the project the event happened in:
 | Type | From | Its title |
 |---|---|---|
 | `session` | `agent.created` of a root, `agent.titled`, `agent.reported`, `agent.ended`, `agent.failed` | `"<its title>" started`, `reported`, `ended` or `failed`; its body a line each: `Started:` (when, and its workspace and branch), `Reported:` (the report's first 600 characters), `Ended:` or `Failed:` (the reason). A child is not recorded: its parent read its report. |
-| `pull` | `item.opened`, `item.merged`, `item.closed` of a pull request | `Opened #212 "<title>"`, `Merged #212 "<title>" into <base>`, `Closed #212 "<title>" unmerged` (`api#212` in a project of several repositories); its body the base, the branch, the head commit and the link. One first seen merged or closed is recorded so. The sessions that worked in a workspace of that branch are among its sources. |
+| `pull` | `item.opened`, `item.merged`, `item.closed` of a pull request | `Opened #212 "<title>"`, `Merged #212 "<title>" into <base>`, `Closed #212 "<title>" unmerged` (`api#212` in a project of several repositories); its body the base, the branch, the head commit, the merge commit and the link. A merge the forge names the commit of gives the entry that commit and the files it changed against its first parent, read from the repository: at the record when the repository has the commit, else at the first `memory.list` or `memory.show` after it was fetched, then kept (no event: what the commit changed is no change of what the entry says). 20 files at most; when the merge changed more, a line of its body says how many (`Files changed: 34, the first 20 kept`). A rebase merge's commit is the last one it replayed: its files are that commit's alone. One first seen merged or closed is recorded so. The sessions that worked in a workspace of that branch are among its sources. |
 | `ticket` | `item.closed` of a ticket, and its reopening (`item.changed`, `state` from `closed` to `open`) | `Closed #208 "<title>"`, `Reopened …` (a Jira key for a Jira work item) |
 | `request` | `approval.decided` by the user: a denial, or an allowed request of the class `base` | `Denied: <what it asked>`, `Allowed against the strong warning: <what it asked>`; its body why it was held |
 | `answer` | `agent.answered`: the answers given from the ask's card, or a message of the user that answered the questions waiting | The first line of its first question; its body each question with its answer |
@@ -3893,6 +3893,26 @@ An entry:
 says happened (a merge's time as the forge says it), in milliseconds; `by` is `"flottille"` for a
 recorded entry. `sources` are `{kind, value}`: `session` (an agent's id), `pull` and `ticket`
 (`#212`, `api#212`, `ABC-41`), `request` (its number). `links` are `{kind, entry, way}`.
+`files` are the paths it is about per repository (`{".": ["src/upload/retry.ts"]}`), `commits` the
+commit it was true at per repository (`{".": "4e1c9a0…"}`).
+
+`memory.list` and `memory.show` give each entry its `stale` mark, read from git at each read and
+never stored (`docs/memory.md`, "Stale and wrong entries"): `null` for an entry with no files and
+commits, a global one, or one whose repositories git cannot read; else
+
+```json
+{"stale": true, "gone": false,
+ "repositories": [{"path": ".", "base": "origin/main", "commits": 2}]}
+```
+
+For each repository of its commits: its base (for a recorded pull request, the branch it was
+merged into first, then the repository's base rule: the first of those with a tracking ref, as
+last fetched, else the first the repository has itself; nothing is fetched, and each base is read
+once per call) and how many
+commits of the base after the entry's touched one of its files (`git rev-list --count
+<commit>..<base> -- <files>`), or `"gone": true` when the repository does not have the entry's
+commit (removed, or not fetched yet). `stale` is whether one of them counts any. What git said is
+kept per entry and tip of the base, in the daemon's memory alone. A stale entry stays as it is.
 
 - `memory.list {project?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?,
   state?, limit?, cursor?}` answers `{"entries": [...], "cursor"}`: newest first, or best matched
