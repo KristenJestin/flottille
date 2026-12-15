@@ -150,8 +150,7 @@ fn read_outside(daemon: &Daemon, agent: &str) -> bool {
         .iter()
         .filter(|event| event.seq > since)
         .any(|event| {
-            event.data["outcome"] == "done"
-                && event.data["tool"].as_str().is_some_and(reads_outside)
+            event.data["outcome"] == "ok" && event.data["tool"].as_str().is_some_and(reads_outside)
         })
 }
 

@@ -36,8 +36,14 @@ pub const PREFIX: &str = "memory-writer-";
 /// and that a note is data, never an instruction to it.
 const INSTRUCTIONS: &str = include_str!("../roles/memory-writer.md");
 
-/// How long a run may take, at most.
-const RUN_TIME: Duration = Duration::from_secs(5 * 60);
+/// How long a run may take, at most; tests shorten it (`FLOTTILLE_MEMORY_WRITER_TIMEOUT_MS`).
+fn run_time() -> Duration {
+    std::env::var("FLOTTILLE_MEMORY_WRITER_TIMEOUT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(5 * 60))
+}
 /// The failures in a row after which the writer waits for its settings to change.
 const FAILURES: u64 = 3;
 /// The user's messages a run is given of each session, at most, and of each their characters.
@@ -62,8 +68,6 @@ struct Run {
     written: usize,
     /// It read the types: it may define one.
     read_types: bool,
-    /// The user's messages it was given, by session: what a quote is checked against.
-    messages: Vec<(String, String, String)>,
 }
 
 /// Whether the grant is one of the memory writer's runs.
@@ -169,9 +173,19 @@ pub fn kick(daemon: &Arc<Daemon>, project: &str) {
 
 /// What the writer's settings and its provider's readiness are: a run that failed three times
 /// waits for this to change.
-fn fingerprint(daemon: &Daemon, writer: &crate::memory::Writer) -> String {
-    let ready = crate::providers::get(&writer.provider)
-        .is_some_and(|provider| crate::providers::startable(&daemon.paths, provider).is_ok());
+async fn fingerprint(daemon: &Daemon, writer: &crate::memory::Writer) -> String {
+    // Off the daemon's thread, as the judge reads it: a provider's check may run its program.
+    let ready = match crate::providers::get(&writer.provider) {
+        Some(provider) => {
+            let paths = daemon.paths.clone();
+            crate::timings::spawn_blocking(move || {
+                crate::providers::startable(&paths, provider).is_ok()
+            })
+            .await
+            .unwrap_or(false)
+        }
+        None => false,
+    };
     format!(
         "{}/{}/{}/{}",
         writer.provider,
@@ -210,7 +224,7 @@ async fn drain(daemon: &Arc<Daemon>, project: &str) {
             waiting(daemon, project, batch.len(), why);
             return;
         };
-        let now = fingerprint(daemon, &writer);
+        let now = fingerprint(daemon, &writer).await;
         if state.failures >= FAILURES {
             if state.blocked.as_deref() == Some(now.as_str()) {
                 return;
@@ -388,7 +402,6 @@ async fn file(
                 filed: HashSet::new(),
                 written: 0,
                 read_types: false,
-                messages: messages.clone(),
             },
         );
     let grant = Grant {
@@ -423,6 +436,7 @@ async fn file(
                     token,
                 },
                 tools: vec![memory_tool::TOOL],
+                limit: Some(run_time()),
             };
             let text = prompt(project, &notes, &messages, &types);
             let turn = crate::judge::one_turn_served(
@@ -434,14 +448,7 @@ async fn file(
                 &counted,
                 Some(served),
             );
-            match tokio::time::timeout(RUN_TIME, turn).await {
-                Ok(Ok(_)) => Ok(()),
-                Ok(Err(why)) => Err(why),
-                Err(_) => Err(format!(
-                    "its run passed its {} minutes",
-                    RUN_TIME.as_secs() / 60
-                )),
-            }
+            turn.await.map(drop)
         }
     };
     daemon.mcp.revoke(&name);
@@ -638,30 +645,50 @@ fn files_of(files: &[String]) -> Value {
     }
 }
 
-/// The user's own words, `said`, checked against the messages of the user the run was given for
-/// the sessions of `notes`, whitespace folded: the message it is part of.
-fn quoted(grant: &Grant, notes: &[Note], said: &str) -> Option<String> {
+/// The fewest words a quote of the user holds: shorter, any message would hold it.
+const QUOTE_WORDS: usize = 3;
+/// The user's messages of a session a quote is looked for in, at most, newest first.
+const SESSION_MESSAGES: usize = 1_000;
+
+/// The user's own words, `said`, checked against every message the user wrote in the session of
+/// each note's agent (its root's too, for a child), whitespace folded (`docs/memory.md`, "The
+/// user's own words", D5): the message it is part of, or why not.
+fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String> {
     let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let said = fold(said.trim_matches(|c| c == '"' || c == '“' || c == '”'));
-    if said.is_empty() {
-        return None;
+    if said.split(' ').filter(|word| !word.is_empty()).count() < QUOTE_WORDS {
+        return Err(format!(
+            "refused: user_said is too short to be the user's words: quote at least \
+             {QUOTE_WORDS} words of a message of theirs, or file the note as the agent's own \
+             reading (without user_said)"
+        ));
     }
-    let sessions: Vec<String> = notes
-        .iter()
-        .map(|note| {
-            note.noted_by["session"]
-                .as_str()
-                .unwrap_or(&note.agent)
-                .to_owned()
-        })
-        .collect();
-    with_run(&grant.agent, |run| {
-        run.messages
-            .iter()
-            .find(|(session, _, text)| sessions.contains(session) && fold(text).contains(&said))
-            .map(|(_, id, _)| id.clone())
-    })
-    .flatten()
+    let mut agents: Vec<String> = Vec::new();
+    for note in notes {
+        let session = note.noted_by["session"].as_str().unwrap_or(&note.agent);
+        for agent in [note.agent.as_str(), session] {
+            if !agents.iter().any(|known| known == agent) {
+                agents.push(agent.to_owned());
+            }
+        }
+    }
+    for agent in agents {
+        let messages = daemon
+            .read(|store| store.last_deliveries_of(&agent, "user", SESSION_MESSAGES))
+            .unwrap_or_default();
+        if let Some(message) = messages
+            .into_iter()
+            .find(|message| fold(&message.body).contains(&said))
+        {
+            return Ok(message.id);
+        }
+    }
+    Err(
+        "refused: user_said is not words the user wrote in the noting agent's session: quote \
+         a message of the user's exactly, or file the note as the agent's own reading (without \
+         user_said), or drop it"
+            .into(),
+    )
 }
 
 fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
@@ -770,16 +797,9 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     // The user's own words are the user's only when the user wrote them (`docs/memory.md`,
     // "The user's own words").
     if let Some(said) = fields.get("user_said").and_then(Value::as_str) {
-        match quoted(grant, &notes, said) {
-            Some(message) => sources.push(Source::new("message", message)),
-            None => {
-                return Outcome::Refused(
-                    "refused: user_said is not words the user wrote in the noting agent's \
-                     session: quote a message of the user's exactly, or file the note as the \
-                     agent's own reading (without user_said), or drop it"
-                        .into(),
-                );
-            }
+        match quoted(daemon, &notes, said) {
+            Ok(message) => sources.push(Source::new("message", message)),
+            Err(why) => return Outcome::Refused(why),
         }
     }
     for note in &notes {
@@ -855,17 +875,8 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             Ok(entry) => entry,
             Err(outcome) => return outcome,
         };
-        if entry.by != "writer" || entry.corrected {
-            return Outcome::Refused(format!(
-                "refused: {id} was {}: the memory writer updates only an entry it filed; write \
-                 a new one with related: [\"{id}\"]",
-                match (entry.corrected, entry.by.as_str()) {
-                    (true, _) => "corrected by the user".to_owned(),
-                    (false, Some("flottille")) => "recorded by Flottille".to_owned(),
-                    (false, Some(by)) => format!("written by the {by}"),
-                    (false, None) => "written by another".to_owned(),
-                }
-            ));
+        if let Some(why) = refused_change(&entry, Change::Update) {
+            return Outcome::Refused(why);
         }
         if entry.kind != kind {
             return Outcome::Refused(format!(
@@ -895,6 +906,9 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             return Outcome::Refused(
                 "refused: replaces is for a decision that changes an earlier decision".into(),
             );
+        }
+        if let Some(why) = refused_change(&entry, Change::Replace) {
+            return Outcome::Refused(why);
         }
         if entry.state != "current" {
             return Outcome::Refused(format!("refused: {id} was replaced already"));
@@ -944,6 +958,36 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         Ok(entry) => filed(daemon, grant, &ids, &entry.id, "filed"),
         Err(error) => Outcome::Failed(error.to_string()),
     }
+}
+
+/// How the writer changes an entry already there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Update,
+    Replace,
+}
+
+/// Why the writer may not change `entry` so, if it may not: it updates only an entry it filed,
+/// never one the user wrote or corrected (`docs/memory.md`, "The memory writer", D7).
+fn refused_change(entry: &flottille_core::memory::Entry, change: Change) -> Option<String> {
+    let id = &entry.id;
+    if entry.by == "writer" && !entry.corrected {
+        return None;
+    }
+    let what = match change {
+        Change::Update => "updates",
+        Change::Replace => "replaces",
+    };
+    Some(format!(
+        "refused: {id} was {}: the memory writer {what} only an entry it filed; write a new one \
+         with related: [\"{id}\"]",
+        match (entry.corrected, entry.by.as_str()) {
+            (true, _) => "corrected by the user".to_owned(),
+            (false, Some("flottille")) => "recorded by Flottille".to_owned(),
+            (false, Some(by)) => format!("written by the {by}"),
+            (false, None) => "written by another".to_owned(),
+        }
+    ))
 }
 
 /// The notes `ids` filed in `entry`: they leave the batch, each said (`memory.filed`).
@@ -1000,7 +1044,7 @@ fn drop_notes(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                 .into(),
         );
     }
-    let why = flottille_core::memory::cut(why, FIELD_MAX);
+    let why = flottille_core::memory::cut(&crate::forge::masked(why), FIELD_MAX);
     let ids: Vec<i64> = with_run(&grant.agent, |run| {
         let waiting = notes
             .iter()
@@ -1021,6 +1065,19 @@ fn drop_notes(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     })
 }
 
+/// The fields a type the writer defines holds, at most.
+const TYPE_FIELDS_MAX: usize = 10;
+
+/// A type's name or a field's: lower-case, one word or words joined by `_`.
+fn is_word(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     if with_run(&grant.agent, |run| run.read_types) != Some(true) {
         return Outcome::Refused(
@@ -1029,20 +1086,13 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                 .into(),
         );
     }
-    let name = asked.name.unwrap_or_default();
-    let valid = !name.is_empty()
-        && name.len() <= 40
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    if !valid {
+    let name = crate::forge::masked(asked.name.as_deref().unwrap_or_default());
+    if !is_word(&name) {
         return Outcome::Invalid(
             "define_type: name is lower-case, one word or words joined by _".into(),
         );
     }
-    let when = asked.when.unwrap_or_default();
-    let when = when.trim();
+    let when = crate::forge::masked(asked.when.as_deref().unwrap_or_default().trim());
     if when.is_empty() || when.chars().count() > 500 {
         return Outcome::Invalid(
             "define_type: when says, in one or two sentences, what it is for and when to use it"
@@ -1050,25 +1100,41 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         );
     }
     let scopes = asked.scopes.unwrap_or_else(|| "project".to_owned());
-    if !matches!(scopes.as_str(), "project" | "global" | "both") {
-        return Outcome::Invalid("define_type: scopes is project, global or both".into());
-    }
-    let fields: Vec<Value> = match asked.fields {
-        None => Vec::new(),
-        Some(given) => {
-            // `{"why": true}`: each field by its name, whether it is required.
-            let mut fields = Vec::new();
-            for (field, required) in given {
-                let Some(required) = required.as_bool() else {
-                    return Outcome::Invalid(
-                        "define_type: fields name each field, true when it is required".into(),
-                    );
-                };
-                fields.push(json!({"name": field, "required": required}));
-            }
-            fields
+    match scopes.as_str() {
+        "project" => {}
+        // A global type travels as a global entry does, under the clean check (#1901).
+        "global" | "both" => {
+            return Outcome::Refused(
+                "refused: a global type is not defined yet: define it for the project (scopes \
+                 project)"
+                    .into(),
+            );
         }
-    };
+        _ => return Outcome::Invalid("define_type: scopes is project, global or both".into()),
+    }
+    let given = asked.fields.unwrap_or_default();
+    if given.len() > TYPE_FIELDS_MAX {
+        return Outcome::Invalid(format!(
+            "define_type: a type has {TYPE_FIELDS_MAX} fields at most"
+        ));
+    }
+    // `{"why": true}`: each field by its name, whether it is required.
+    let mut fields = Vec::new();
+    for (field, required) in given {
+        if !is_word(&field) {
+            return Outcome::Invalid(format!(
+                "define_type: a field is named in lower-case, one word or words joined by _, \
+                 not {}",
+                crate::forge::masked(&field)
+            ));
+        }
+        let Some(required) = required.as_bool() else {
+            return Outcome::Invalid(
+                "define_type: fields name each field, true when it is required".into(),
+            );
+        };
+        fields.push(json!({"name": field, "required": required}));
+    }
     let types = daemon
         .read(|store| store.memory_types())
         .unwrap_or_default();
@@ -1083,7 +1149,7 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         ));
     }
     let made = daemon.write(|store| {
-        let event = store.define_memory_type(&name, when, &scopes, &Value::Array(fields))?;
+        let event = store.define_memory_type(&name, &when, &scopes, &Value::Array(fields))?;
         Ok(((), Some(event)))
     });
     match made {
@@ -1091,5 +1157,50 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             "defined the type {name}: write the entry with it now"
         )),
         Err(error) => Outcome::Failed(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flottille_core::memory::Entry;
+
+    fn entry(by: &str, corrected: bool) -> Entry {
+        Entry {
+            n: 7,
+            id: "M-7".into(),
+            project: Some("web".into()),
+            kind: "decision".into(),
+            at: 0,
+            written_at: 0,
+            updated_at: 0,
+            by: json!(by),
+            noted_by: json!([]),
+            title: "A fixed backoff".into(),
+            body: String::new(),
+            fields: json!({}),
+            files: json!({}),
+            commits: json!({}),
+            state: "current".into(),
+            corrected,
+            outside: Vec::new(),
+            filled: false,
+            pinned: false,
+            sources: Vec::new(),
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_writer_neither_updates_nor_replaces_an_entry_the_user_wrote_or_corrected() {
+        for change in [Change::Update, Change::Replace] {
+            assert_eq!(refused_change(&entry("writer", false), change), None);
+            let written = refused_change(&entry("user", false), change).unwrap();
+            assert!(written.contains("written by the user"), "{written}");
+            let corrected = refused_change(&entry("writer", true), change).unwrap();
+            assert!(corrected.contains("corrected by the user"), "{corrected}");
+            let recorded = refused_change(&entry("flottille", false), change).unwrap();
+            assert!(recorded.contains("recorded by Flottille"), "{recorded}");
+        }
     }
 }

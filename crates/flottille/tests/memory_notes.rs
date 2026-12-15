@@ -930,3 +930,520 @@ fn the_writer_is_chosen_from_the_command_line() {
         .is_err()
     );
 }
+
+/// `user`, with `name` set to `value` in the daemon's environment.
+fn user_with(script: Value, name: &str, value: &str) -> User {
+    let user = User::with_fake_agent().with_env(name, value);
+    user.fake_script(script);
+    let config = user.path("config/flottille");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("memory.toml"),
+        "[writer]\nprovider = \"claude\"\n",
+    )
+    .unwrap();
+    user
+}
+
+/// The writer on a provider that is not enabled: its runs fail until it is.
+fn writer_not_ready(user: &User) {
+    std::fs::write(
+        user.path("config/flottille/memory.toml"),
+        "[writer]\nprovider = \"opencode\"\n",
+    )
+    .unwrap();
+}
+
+/// The writer's turn that drops the note `N-<n>`, when its batch holds it.
+fn drops(n: u32) -> Value {
+    json!({"when": format!("N-{n} ·"), "do": [writes(json!({"action": "drop",
+        "notes": [format!("N-{n}")], "why": "a test's note"}))]})
+}
+
+/// The quote of the user's message the preference tests send.
+const SAID: &str = "never squash my commits by hand, I squash at the merge";
+
+#[test]
+fn a_quote_from_an_earlier_message_of_the_session_is_the_users() {
+    let user = user(json!({"turns": [
+        drops(1),
+        {"when": "N-2 ·", "do": [writes(json!({"action": "write", "type": "preference",
+            "title": "Commits are never squashed by hand: the user squashes at the merge",
+            "fields": {"user_said": "never squash my commits by hand"}, "notes": ["N-2"]}))]},
+        {"when": "SQUASH", "do": [note("The user squashes at the merge"), {"say": "ok"}]},
+        {"when": "NOTE-PREF", "do": [note("Again: the user squashes"), {"say": "ok"}]},
+        {"when": "HELLO", "do": [{"say": "hello"}]}
+    ]}));
+    project(&user, "app");
+    let id = root(&user, "app", "HELLO");
+    // Its message goes with a first batch, filed before the one that quotes it.
+    send(&user, &id, &format!("SQUASH {SAID}"));
+    eventually("the first batch", || {
+        events_named(&user, "memory.filed").len() == 1
+    });
+    send(&user, &id, "NOTE-PREF");
+
+    let preferences = entries_once(&user, "preference", 1);
+    assert!(
+        preferences[0]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|source| source["kind"] == "message"),
+        "{preferences:?}"
+    );
+}
+
+#[test]
+fn a_preference_is_updated_in_a_later_batch_with_the_users_words() {
+    let user = user(json!({"turns": [
+        {"when": "N-1 ·", "do": [writes(json!({"action": "write", "type": "preference",
+            "title": "Commits are never squashed by hand",
+            "fields": {"user_said": "never squash my commits by hand"}, "notes": ["N-1"]}))]},
+        {"when": "NOTE-ONE", "do": [note("The user squashes at the merge"), {"say": "ok"}]},
+        {"when": "NOTE-TWO", "do": [note("The user squashes at the merge, still"),
+            {"say": "ok"}]},
+        {"when": "HELLO", "do": [{"say": "hello"}]}
+    ]}));
+    project(&user, "app");
+    let id = root(&user, "app", "HELLO");
+    send(&user, &id, &format!("NOTE-ONE {SAID}"));
+    let first = entries_once(&user, "preference", 1)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    no_note_waiting(&user);
+    // The writer of the next batch (a process of its own) is told the entry's id.
+    user.fake_script(json!({"turns": [
+        {"when": "N-2 ·", "do": [writes(json!({"action": "write", "type": "preference",
+            "update": first, "title": "Commits are never squashed by hand: the user squashes at \
+            the merge", "fields": {"user_said": "never squash my commits by hand"},
+            "notes": ["N-2"]}))]}
+    ]}));
+    send(&user, &id, "NOTE-TWO");
+
+    eventually("the second batch", || {
+        events_named(&user, "memory.filed").len() == 2
+    });
+    let filed = events_named(&user, "memory.filed");
+    assert_eq!(filed[1]["data"]["how"], "updated", "{filed:?}");
+    assert_eq!(
+        show(&user, &first)["entry"]["noted_by"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_quote_too_short_to_be_the_users_is_refused() {
+    let user = user(json!({"turns": [
+        {"when": BATCH, "do": [
+            writes(json!({"action": "write", "type": "preference", "title": "Yes",
+                "fields": {"user_said": "yes"}, "notes": ["N-1"]})),
+            writes(json!({"action": "drop", "notes": ["N-1"], "why": "no quote"}))]},
+        {"when": "AGREE", "do": [note("The user agreed"), {"say": "ok"}]},
+        {"when": "HELLO", "do": [{"say": "hello"}]}
+    ]}));
+    project(&user, "app");
+    let id = root(&user, "app", "HELLO");
+    send(&user, &id, "AGREE yes, go on");
+
+    no_note_waiting(&user);
+    eventually("the batch filed", || {
+        events_named(&user, "memory.filed").len() == 1
+    });
+    assert!(answered(&user, "too short"), "{:?}", answers(&user));
+    assert!(of_type(&user, "preference").is_empty());
+}
+
+#[test]
+fn the_writer_writes_no_global_entry_yet() {
+    let user = user(json!({"turns": [
+        {"when": BATCH, "do": [
+            writes(json!({"action": "write", "type": "lesson", "scope": "global",
+                "title": "Fake programs are built before a test binary alone",
+                "notes": ["N-1"]})),
+            writes(json!({"action": "drop", "notes": ["N-1"], "why": "refused"}))]},
+        {"when": "NOTE", "do": [note("Build the fakes first"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    root(&user, "app", "NOTE");
+
+    eventually("the batch filed", || {
+        events_named(&user, "memory.filed").len() == 1
+    });
+    assert!(
+        answered(&user, "a global entry is not written yet"),
+        "{:?}",
+        answers(&user)
+    );
+    assert!(of_type(&user, "lesson").is_empty());
+}
+
+/// A token shaped as GitHub's: what the masking knows for a secret wherever it stands.
+const SECRET: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+#[test]
+fn a_type_the_writer_defines_is_checked_and_masked() {
+    let many: serde_json::Map<String, Value> =
+        (1..=11).map(|n| (format!("f{n}"), json!(false))).collect();
+    let user = user(json!({"turns": [
+        {"when": BATCH, "do": [
+            writes(json!({"action": "types"})),
+            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "both",
+                "when": "A measure of speed."})),
+            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
+                "when": "A measure of speed.", "fields": {"Bad Name": true}})),
+            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
+                "when": "A measure of speed.", "fields": many})),
+            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
+                "when": format!("A measure of speed, token {SECRET}.")})),
+            writes(json!({"action": "types"})),
+            writes(json!({"action": "drop", "notes": ["N-1"],
+                "why": format!("it held {SECRET}")}))]},
+        {"when": "NOTE", "do": [note("1 GB uploads in 41 s"), {"say": "noted"}]}
+    ]}));
+    project(&user, "app");
+    root(&user, "app", "NOTE");
+
+    eventually("the batch filed", || {
+        events_named(&user, "memory.filed").len() == 1
+    });
+    let answers = answers(&user);
+    for said in [
+        "a global type is not defined yet",
+        "a field is named in lower-case",
+        "10 fields at most",
+    ] {
+        assert!(
+            answers.iter().any(|a| a.contains(said)),
+            "{said}: {answers:?}"
+        );
+    }
+    assert!(
+        answers
+            .iter()
+            .any(|a| a.contains("- benchmark (written by agents")),
+        "{answers:?}"
+    );
+    assert!(!answers.iter().any(|a| a.contains(SECRET)), "{answers:?}");
+    let filed = events_named(&user, "memory.filed");
+    assert!(
+        !filed[0]["data"]["dropped"].to_string().contains(SECRET),
+        "{filed:?}"
+    );
+}
+
+#[test]
+fn the_notes_of_an_agent_and_of_its_session_are_capped_together() {
+    let mut root_steps: Vec<Value> = (1..=6).map(|n| note(&format!("root {n}"))).collect();
+    root_steps.push(
+        json!({"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+        "title": "worker", "brief": "CHILD-NOTES"}}}),
+    );
+    root_steps.push(json!({"say": "launched"}));
+    let mut child_steps: Vec<Value> = (1..=15).map(|n| note(&format!("child {n}"))).collect();
+    child_steps.push(json!({"mcp": {"tool": "report", "arguments": {"text": "done"}}}));
+    let root_notes: Vec<String> = (1..=6).map(|n| format!("N-{n}")).collect();
+    let child_notes: Vec<String> = (7..=20).map(|n| format!("N-{n}")).collect();
+    let user = user(json!({"turns": [
+        {"when": "N-1 ·", "do": [writes(json!({"action": "drop", "notes": root_notes,
+            "why": "a test's notes"}))]},
+        {"when": "N-7 ·", "do": [writes(json!({"action": "drop", "notes": child_notes,
+            "why": "a test's notes"}))]},
+        {"when": "CHILD-NOTES", "do": child_steps},
+        {"when": "ROOT-NOTES", "do": root_steps}
+    ]}));
+    project(&user, "app");
+    root(&user, "app", "ROOT-NOTES");
+
+    eventually("the child's refusal", || {
+        answered(&user, "you have noted 20 things in this session")
+    });
+    eventually("every note filed", || {
+        events_named(&user, "memory.filed").len() == 20
+    });
+    assert_eq!(events_named(&user, "memory.noted").len(), 20);
+}
+
+#[test]
+fn a_run_past_its_time_fails_and_still_records_its_usage() {
+    let user = user_with(
+        json!({"turns": [
+            {"when": BATCH, "do": [{"hang": true}]},
+            {"when": "NOTE", "do": [note("Half done"), {"say": "noted"}]}
+        ]}),
+        "FLOTTILLE_MEMORY_WRITER_TIMEOUT_MS",
+        "1500",
+    );
+    project(&user, "app");
+    root(&user, "app", "NOTE");
+
+    eventually("the run past its time", || {
+        waiting(&user)["projects"]["app"]["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("passed its time"))
+    });
+    let rows: Vec<_> =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.purpose.as_deref() == Some("memory"))
+            .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].stop_reason, "timeout");
+    assert_eq!(waiting(&user)["notes"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_writer_is_picked_once_and_said_once() {
+    // Claude installed (the fake `claude`) and signed in: the smallest of its models.
+    let user = User::with_fake_claude();
+    let settings = user.call("memory.settings", json!({})).unwrap();
+    assert_eq!(
+        settings["writer"],
+        json!({"provider": "claude", "model": "haiku", "effort": null, "picked": true})
+    );
+    let text = std::fs::read_to_string(user.path("config/flottille/memory.toml")).unwrap();
+    assert!(text.contains("Picked by Flottille"), "{text}");
+    user.call("memory.settings", json!({})).unwrap();
+    let picked: Vec<Value> = events_named(&user, "memory.settings_changed")
+        .into_iter()
+        .filter(|event| event["data"]["writer"]["picked"] == true)
+        .collect();
+    assert_eq!(picked.len(), 1, "said once: {picked:?}");
+}
+
+/// Four turns of a root, each noting, while the writer cannot run: three failures, then a wait.
+fn three_failures(user: &User) -> String {
+    writer_not_ready(user);
+    project(user, "app");
+    let id = root(user, "app", "NOTE");
+    for n in 2..=4 {
+        send(user, &id, "NOTE");
+        eventually("its turn", || {
+            events_named(user, "memory.noted").len() == n && state(user, &id) == "idle"
+        });
+    }
+    eventually("three failures", || {
+        events_named(user, "memory.writer_waiting").len() == 3
+    });
+    // The fourth batch tries nothing: the writer waits for its settings or its provider.
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(events_named(user, "memory.writer_waiting").len(), 3);
+    assert_eq!(waiting(user)["projects"]["app"]["waits_for_settings"], true);
+    id
+}
+
+fn four_drops() -> Value {
+    json!({"turns": [drops(1), drops(2), drops(3), drops(4),
+        {"when": "NOTE", "do": [note("a note"), {"say": "ok"}]}]})
+}
+
+#[test]
+fn three_failures_wait_for_the_writers_settings_to_change() {
+    let user = user(four_drops());
+    three_failures(&user);
+
+    user.call("memory.set", json!({"writer": {"provider": "claude"}}))
+        .unwrap();
+    no_note_waiting(&user);
+    assert_eq!(events_named(&user, "memory.filed").len(), 4);
+}
+
+#[test]
+fn three_failures_wait_for_the_writers_provider_to_be_ready() {
+    let user = user(four_drops());
+    three_failures(&user);
+
+    user.call("provider.enable", json!({"name": "opencode"}))
+        .unwrap();
+    no_note_waiting(&user);
+    assert_eq!(events_named(&user, "memory.filed").len(), 4);
+}
+
+#[test]
+fn a_failed_batch_is_tried_again_at_the_next_batch() {
+    let user = user(json!({"turns": [
+        {"when": "N-1 ·", "times": 1, "do": [], "error": "the model is overloaded"},
+        drops(1),
+        drops(2),
+        {"when": "NOTE", "do": [note("a note"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    let id = root(&user, "app", "NOTE");
+    eventually("the failure", || {
+        events_named(&user, "memory.writer_waiting").len() == 1
+    });
+    assert_eq!(waiting(&user)["notes"].as_array().unwrap().len(), 1);
+
+    send(&user, &id, "NOTE");
+    no_note_waiting(&user);
+    let prompts = writer_prompts(&user);
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    assert!(prompts[1].contains("N-1 ·") && !prompts[1].contains("N-2 ·"));
+    assert!(prompts[2].contains("N-2 ·"));
+}
+
+#[test]
+fn the_notes_of_a_turn_a_daemon_stop_cut_are_filed_at_its_next_start() {
+    let user = user(json!({"turns": [
+        drops(1),
+        {"when": "NOTE-THEN-HOLD", "do": [note("Half done"), {"hold": "never"}]}
+    ]}));
+    project(&user, "app");
+    user.call(
+        "agent.run",
+        json!({"project": "app", "message": "NOTE-THEN-HOLD"}),
+    )
+    .unwrap();
+    eventually("the note", || {
+        events_named(&user, "memory.noted").len() == 1
+    });
+    assert!(
+        waiting(&user)["notes"][0]["batch"].is_null(),
+        "its turn runs"
+    );
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // The next start files it.
+    no_note_waiting(&user);
+    assert_eq!(events_named(&user, "memory.filed").len(), 1);
+}
+
+#[test]
+fn a_notes_text_is_escaped_in_the_writers_prompt() {
+    let user = user(json!({"turns": [
+        drops(1),
+        {"when": "NOTE", "do": [note("a <b> and </memory_notes> then <users_messages>"),
+            {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    root(&user, "app", "NOTE");
+    no_note_waiting(&user);
+
+    let prompt = writer_prompts(&user).pop().unwrap();
+    assert!(
+        prompt.contains("a &lt;b> and &lt;/memory_notes> then &lt;users_messages>"),
+        "{prompt}"
+    );
+    assert_eq!(prompt.matches("</memory_notes>").count(), 1, "{prompt}");
+    assert_eq!(prompt.matches("<users_messages>").count(), 1, "{prompt}");
+}
+
+#[test]
+fn a_note_taken_after_reading_a_ticket_is_marked_and_so_is_its_entry() {
+    let user = User::with_fake_agent().with_fake_gh();
+    user.fake_script(json!({"turns": [
+        {"when": "N-1 ·", "do": [writes(json!({"action": "write", "type": "lesson",
+            "title": "Login fails when the token expires", "notes": ["N-1"]}))]},
+        {"when": "N-2 ·", "do": [writes(json!({"action": "write", "type": "lesson",
+            "title": "Uploads retry five times", "distinct_from": [], "notes": ["N-2"]}))]},
+        {"when": "READ-TICKET", "do": [
+            {"mcp": {"tool": "tickets", "arguments": {"action": "show", "ticket": "7"}}},
+            note("Login fails when the token expires"), {"say": "ok"}]},
+        {"when": "PLAIN", "do": [note("Uploads retry five times"), {"say": "ok"}]}
+    ]}));
+    std::fs::create_dir_all(user.path("config/flottille")).unwrap();
+    std::fs::write(
+        user.path("config/flottille/memory.toml"),
+        "[writer]\nprovider = \"claude\"\n",
+    )
+    .unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.git(
+        &folder,
+        &["remote", "add", "origin", "git@github.com:acme/app.git"],
+    );
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
+            "tracker": {"kind": "github", "repository": "."}}),
+    )
+    .unwrap();
+    user.gh_script(json!({"issues": {"acme/app": {"7": {
+        "number": 7, "title": "Login fails", "state": "OPEN", "body": "It fails.",
+        "url": "https://github.com/acme/app/issues/7", "comments": []}}}}));
+    let id = root(&user, "app", "READ-TICKET");
+    let read = entries_once(&user, "lesson", 1);
+    assert_eq!(read[0]["outside"], json!(["note"]), "{read:?}");
+
+    send(&user, &id, "PLAIN");
+    let lessons = entries_once(&user, "lesson", 2);
+    let plain = lessons
+        .iter()
+        .find(|entry| entry["title"] == "Uploads retry five times")
+        .unwrap();
+    assert_eq!(plain["outside"], json!([]), "{plain}");
+    let prompts = writer_prompts(&user);
+    assert!(prompts[0].contains("written after reading outside text"));
+    assert!(
+        prompts[1].contains("no outside text read"),
+        "{}",
+        prompts[1]
+    );
+}
+
+#[test]
+fn with_the_memory_off_the_notes_wait_and_are_filed_once_it_is_on() {
+    let user = user(json!({"turns": [
+        drops(1),
+        {"when": "NOTE", "do": [note("a note"), {"say": "ok"}]}
+    ]}));
+    writer_not_ready(&user);
+    project(&user, "app");
+    root(&user, "app", "NOTE");
+    eventually("the failure", || {
+        events_named(&user, "memory.writer_waiting").len() == 1
+    });
+    user.call("memory.set", json!({"project": "app", "on": false}))
+        .unwrap();
+    // Ready, but off: nothing is filed, nothing is lost.
+    user.call("provider.enable", json!({"name": "opencode"}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(waiting(&user)["notes"].as_array().unwrap().len(), 1);
+    assert!(writer_prompts(&user).is_empty());
+
+    user.call("memory.set", json!({"project": "app", "on": true}))
+        .unwrap();
+    no_note_waiting(&user);
+    assert_eq!(events_named(&user, "memory.filed").len(), 1);
+}
+
+#[test]
+fn the_batches_of_a_project_are_filed_one_at_a_time() {
+    let user = user(json!({"turns": [
+        {"when": "N-1 ·", "do": [{"hold": "go"}, writes(json!({"action": "drop",
+            "notes": ["N-1"], "why": "a test's note"}))]},
+        drops(2),
+        {"when": "NOTE-A", "do": [note("a"), {"say": "ok"}]},
+        {"when": "NOTE-B", "do": [note("b"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    root(&user, "app", "NOTE-A");
+    eventually("the first run", || writer_prompts(&user).len() == 1);
+    let other = root(&user, "app", "NOTE-B");
+    assert_eq!(state(&user, &other), "idle");
+    // The second batch waits for the first run.
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(writer_prompts(&user).len(), 1);
+    assert_eq!(waiting(&user)["notes"].as_array().unwrap().len(), 2);
+
+    std::fs::write(user.path("fake/go"), "").unwrap();
+    no_note_waiting(&user);
+    let prompts = writer_prompts(&user);
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(prompts[1].contains("N-2 ·") && !prompts[1].contains("N-1 ·"));
+}

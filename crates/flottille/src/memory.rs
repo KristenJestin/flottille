@@ -91,7 +91,17 @@ const PICKED: &str = "# Picked by Flottille as the memory writer: the smallest m
 /// Whether the memory is on on this machine: `memory.toml`, on when there is none. A file that
 /// cannot be read leaves it on.
 pub fn is_on(paths: &Paths) -> bool {
-    settings(paths).map_or(true, |settings| settings.on)
+    // The switch alone: a `[writer]` the daemon cannot take never turns the memory on.
+    let Ok(text) = std::fs::read_to_string(file(paths)) else {
+        return true;
+    };
+    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
+        return true;
+    };
+    document
+        .get("on")
+        .and_then(toml_edit::Item::as_bool)
+        .unwrap_or(true)
 }
 
 /// Whether the memory is on in `project`: on this machine, and in the project's file.
@@ -240,11 +250,19 @@ pub fn writer(daemon: &Daemon) -> Option<Writer> {
         }
         document.insert("writer", table);
     });
-    if let Err(failure) = written {
-        eprintln!(
-            "flottille daemon: the memory writer's pick: {}",
-            failure.message
-        );
+    match written {
+        Err(failure) => {
+            eprintln!(
+                "flottille daemon: the memory writer's pick: {}",
+                failure.message
+            );
+        }
+        // Said once: the notice that opens the memory's tab hangs on it, as the compactor's.
+        Ok(()) => {
+            if let Err(error) = daemon.emit(SETTINGS_CHANGED, json!({"writer": writer.to_json()})) {
+                eprintln!("flottille daemon: the memory writer's pick: {error}");
+            }
+        }
     }
     Some(writer)
 }
@@ -1180,4 +1198,39 @@ fn switch(daemon: &Arc<Daemon>, project: Option<&str>, on: bool) -> Result<(), F
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths_in(dir: &std::path::Path) -> Paths {
+        Paths {
+            runtime: dir.join("runtime"),
+            state: dir.join("state"),
+            config: dir.join("config"),
+            data: dir.join("data"),
+        }
+    }
+
+    #[test]
+    fn an_invalid_writer_leaves_the_memory_off_as_the_file_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        std::fs::create_dir_all(&paths.config).unwrap();
+        std::fs::write(
+            file(&paths),
+            "on = false\n[writer]\nprovider = \"nowhere\"\n",
+        )
+        .unwrap();
+        assert!(
+            !is_on(&paths),
+            "the switch is read whatever the writer says"
+        );
+        std::fs::write(file(&paths), "on = false\nwriter = 3\n").unwrap();
+        assert!(!is_on(&paths));
+        // A file that cannot be read at all leaves it on, as before.
+        std::fs::write(file(&paths), "on = [").unwrap();
+        assert!(is_on(&paths));
+    }
 }
