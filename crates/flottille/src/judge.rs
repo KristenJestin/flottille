@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
-    ContentBlock, Implementation, InitializeRequest, NewSessionRequest, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SessionConfigOptionValue, SessionNotification, SetSessionConfigOptionRequest, TextContent,
+    ContentBlock, Implementation, InitializeRequest, McpServer, NewSessionRequest,
+    PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOptionValue,
+    SessionNotification, SetSessionConfigOptionRequest, TextContent,
 };
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, Lines};
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
@@ -956,6 +957,29 @@ pub async fn one_turn(
     prompt: &str,
     counted: &Counted<'_>,
 ) -> Result<Turned, String> {
+    one_turn_served(daemon, model, folder, instructions, prompt, counted, None).await
+}
+
+/// Flottille's MCP server as one turn of a model is served it: its address and token, and the
+/// tools it may call, by Flottille's names (the memory writer's, `crate::memory_writer`).
+pub struct Served {
+    pub server: crate::acp::Server,
+    pub tools: Vec<&'static str>,
+    /// The longest its turn may take: past it the turn is given up, what it used recorded.
+    pub limit: Option<Duration>,
+}
+
+/// [`one_turn`], with Flottille's MCP server when `served` says one: its tools are the only ones
+/// the model may call, and its requests to call them are allowed; any other is refused.
+pub async fn one_turn_served(
+    daemon: &Daemon,
+    model: &Model<'_>,
+    folder: &str,
+    instructions: &str,
+    prompt: &str,
+    counted: &Counted<'_>,
+    served: Option<Served>,
+) -> Result<Turned, String> {
     let provider = providers::get(model.provider)
         .ok_or_else(|| format!("there is no provider {}", model.provider))?;
     let paths = daemon.paths.clone();
@@ -965,8 +989,11 @@ pub async fn one_turn(
     let name = folder;
     let folder = daemon.paths.state.join(folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make its folder: {e}"))?;
-    // Named after its folder: a provider that writes its instructions to a file names it so.
-    let agent = as_agent(&folder, instructions);
+    let served_tools: Vec<&'static str> = served
+        .as_ref()
+        .map(|served| served.tools.clone())
+        .unwrap_or_default();
+    let (agent, meta, allowed) = prepared(provider, &folder, instructions, &served_tools);
     let launch = providers::launch(provider, &daemon.paths, &agent)?;
     let mut command = Command::new(&launch.program);
     for (name, _) in std::env::vars_os() {
@@ -1007,9 +1034,12 @@ pub async fn one_turn(
     let saying = said.clone();
     let tool = Arc::new(Mutex::new(false));
     let (calling, asking) = (tool.clone(), tool.clone());
-    let meta = (provider.session_meta)(instructions, &[])
-        .as_object()
-        .cloned();
+    let limit = served.as_ref().and_then(|served| served.limit);
+    let servers: Vec<McpServer> = served
+        .map(|served| crate::acp::mcp_server(&served.server))
+        .into_iter()
+        .collect();
+    let asked_tools = allowed.clone();
     let result = Client
         .builder()
         .name("flottille-judge")
@@ -1031,18 +1061,50 @@ pub async fn one_turn(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            // The judge has no tool: whatever it asks to run is refused.
-            async move |_request: RequestPermissionRequest, responder, _cx| {
-                *asking.lock().unwrap() = true;
-                responder.respond(RequestPermissionResponse::new(
-                    RequestPermissionOutcome::Cancelled,
-                ))
+            // The judge has no tool: whatever it asks to run is refused. A model served
+            // Flottille's tools is allowed those, and nothing else.
+            async move |request: RequestPermissionRequest, responder, _cx| {
+                let call = serde_json::to_value(&request.tool_call).unwrap_or_default();
+                let named = (provider.stated_tool)(&call);
+                let allowed = named.is_some_and(|name| asked_tools.iter().any(|tool| tool == name));
+                let option = request
+                    .options
+                    .iter()
+                    .find(|option| option.kind == PermissionOptionKind::AllowOnce);
+                match (allowed, option) {
+                    (true, Some(option)) => responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                            option.option_id.clone(),
+                        )),
+                    )),
+                    _ => {
+                        *asking.lock().unwrap() = true;
+                        responder.respond(RequestPermissionResponse::new(
+                            RequestPermissionOutcome::Cancelled,
+                        ))
+                    }
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
             let started_at = flottille_core::store::now_ms();
-            let answer = session(cx, &folder, meta, model, prompt).await;
+            let turn = session(cx, &folder, meta, servers, model, prompt);
+            let answer = match limit {
+                None => turn.await,
+                Some(limit) => match tokio::time::timeout(limit, turn).await {
+                    Ok(answer) => answer,
+                    // What it used is not known, but its turn ran: it is counted, with no counts.
+                    Err(_) => {
+                        let ended = json!({"stopReason": "timeout"});
+                        record(daemon, name, model, counted, started_at, &ended);
+                        return Ok(Err(format!(
+                            "its run passed its time ({} seconds)",
+                            limit.as_secs()
+                        )));
+                    }
+                },
+            };
             if let Ok(answer) = &answer {
                 record(daemon, name, model, counted, started_at, answer);
             }
@@ -1134,6 +1196,7 @@ async fn session(
     cx: ConnectionTo<AcpAgent>,
     folder: &Path,
     meta: Option<serde_json::Map<String, Value>>,
+    servers: Vec<McpServer>,
     chosen: &Model<'_>,
     prompt: &str,
 ) -> Result<Value, String> {
@@ -1144,11 +1207,11 @@ async fn session(
     .block_task()
     .await
     .map_err(|e| format!("it refused to start: {e}"))?;
-    // No MCP server: the judge has nothing to call.
+    // No MCP server for the judge, which has nothing to call; the memory writer's, its tools.
     let opened = cx
         .send_request(
             NewSessionRequest::new(folder)
-                .mcp_servers(Vec::new())
+                .mcp_servers(servers)
                 .meta(meta),
         )
         .block_task()
@@ -1209,6 +1272,31 @@ async fn session(
         .await
         .map_err(|e| format!("its turn failed: {e}"))?;
     Ok(serde_json::to_value(&answer).unwrap_or_default())
+}
+
+/// The agent a model asked one turn is started as, its session's options, and the tools it may
+/// call as its provider names them: `served`, Flottille's tools it is served, if any.
+pub(crate) fn prepared(
+    provider: &providers::Provider,
+    folder: &Path,
+    instructions: &str,
+    served: &[&str],
+) -> (Agent, Option<Map<String, Value>>, Vec<String>) {
+    let allowed: Vec<String> = served
+        .iter()
+        .map(|tool| format!("{}{tool}", provider.tool_prefix))
+        .collect();
+    // Named after its folder: a provider that writes its instructions to a file names it so.
+    // Its tools are the agent's: OpenCode allows by its launch's permissions what Claude and
+    // Codex take from the session's options.
+    let agent = Agent {
+        tools: allowed.clone(),
+        ..as_agent(folder, instructions)
+    };
+    let meta = (provider.session_meta)(instructions, &allowed)
+        .as_object()
+        .cloned();
+    (agent, meta, allowed)
 }
 
 /// A model asked one question, as its provider's bare options take an agent: no tool, its
@@ -1425,6 +1513,54 @@ mod tests {
             state: dir.join("state"),
             config: dir.join("config"),
             data: dir.join("data"),
+        }
+    }
+
+    #[test]
+    fn the_memory_writer_is_allowed_its_tool_on_every_provider() {
+        // The fake agent applies no permission: what each provider is given is checked here.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let folder = dir.path().join("memory writer");
+        for provider in providers::PROVIDERS {
+            let (agent, meta, allowed) =
+                prepared(provider, &folder, "File the notes.", &["memory"]);
+            let tool = format!("{}memory", provider.tool_prefix);
+            assert_eq!(allowed, std::slice::from_ref(&tool), "{}", provider.name);
+            let meta = Value::Object(meta.unwrap_or_default());
+            let env: Vec<(String, String)> = (provider.env)(&paths, &agent)
+                .unwrap()
+                .into_iter()
+                .map(|(name, value)| {
+                    (
+                        name.to_string_lossy().into_owned(),
+                        value.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect();
+            match provider.name {
+                "claude" => {
+                    let options = &meta["claudeCode"]["options"];
+                    assert_eq!(options["tools"], json!([]), "{meta}");
+                    assert_eq!(options["allowedTools"], json!([tool]), "{meta}");
+                }
+                "codex" => assert_eq!(meta["codex"]["tools"], json!([tool]), "{meta}"),
+                "opencode" => {
+                    let config = env
+                        .iter()
+                        .find(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
+                        .map(|(_, value)| serde_json::from_str::<Value>(value).unwrap())
+                        .expect("its configuration");
+                    let permission = config["agent"]
+                        .as_object()
+                        .and_then(|agents| agents.values().next())
+                        .map(|agent| agent["permission"].clone())
+                        .unwrap();
+                    assert_eq!(permission[&tool], "allow", "{permission}");
+                    assert_eq!(permission["*"], "deny", "{permission}");
+                }
+                other => panic!("a provider the writer was never checked on: {other}"),
+            }
         }
     }
 

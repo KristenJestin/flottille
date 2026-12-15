@@ -620,10 +620,12 @@ fn a_lead_lists_the_agent_tools_ask_and_approval_answer_and_a_worker_none_of_the
     ] {
         assert!(names.iter().any(|n| n == family), "{family}");
     }
-    assert_eq!(names.len(), 29);
+    // With `memory`, while the memory is on in the project.
+    assert_eq!(names.len(), 30);
 
     let names = worker.names();
-    assert_eq!(names.len(), 16, "{names:?}");
+    assert_eq!(names.len(), 17, "{names:?}");
+    assert!(names.iter().any(|n| n == "memory"));
     assert!(!names.iter().any(|n| n.starts_with("agent_")));
     assert!(!names.iter().any(|n| n == "approval_answer"));
     assert!(!names.iter().any(|n| n == "ask_user"));

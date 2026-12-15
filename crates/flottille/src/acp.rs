@@ -672,7 +672,7 @@ async fn drive(
 
 /// Flottille's MCP server, the session's only one, with the process's token in a header (which
 /// keeps it out of the prompt cache's way).
-fn mcp_server(server: &Server) -> McpServer {
+pub(crate) fn mcp_server(server: &Server) -> McpServer {
     let mut http = McpServerHttp::new(MCP_SERVER, server.url.clone());
     http.headers = vec![HttpHeader::new(
         "Authorization",

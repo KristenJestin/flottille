@@ -73,13 +73,17 @@ do is the gate's business, not the list's), `skills`, `commands`, `setup` and `p
 ### Guides read on demand
 
 The families an agent rarely calls (`services`, `setup`, `project`, `connections`, `vault`,
-`agent_launch` and `routine`), and `workspace` and `tasks`, whose whole text is long, are listed
-short, so that every agent does not read their whole text at every request for a call it may
-never make (`docs/reference/mcp.md` §4, "The budget"). Nothing of them is lost: it is read when
-it is needed, as a skill is read with `skill_read`. `workspace` lists its actions, which are held
-or judged, the rule a first `create` needs (name the branch by the repository's convention, with
-the ticket's key) and a `create` and a `remove`; its guide holds the rest: each argument, the
-removal's card, its `steps` and teardown, and its refusals.
+`agent_launch`, `routine` and `memory`), and `workspace`, `tasks`, `forge` and `tickets`, whose
+whole text is long, are listed short, so that every agent does not read their whole text at every
+request for a call it may never make (`docs/reference/mcp.md` §4, "The budget"). Nothing of them is
+lost: it is read when it is needed, as a skill is read with `skill_read`. `workspace` lists its
+actions, which are held or judged, the rule a first `create` needs (name the branch by the
+repository's convention, with the ticket's key) and a `create` and a `remove`; its guide holds the
+rest: each argument, the removal's card, its `steps` and teardown, and its refusals. `forge` and
+`tickets` list their actions, the rules of a first write (`create` needs the branch pushed and fills
+the project's pull request template; `edit`'s `body` replaces the description, and on Jira its
+`milestone` every fix version; a Jira mention's form) and one call; their guide holds each action's
+detail and each argument's sentence.
 
 - **What is listed**: the description's first part (what the family is, each rule the agent must
   know before its first call, such as `project`'s `set_rules` replacing the whole text, what an
@@ -930,7 +934,7 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
 
 | Tool | |
 |---|---|
-| `forge {action, workspace?, repository?, number?, state?, branch?, query?, detail?, fresh?, title?, body?, draft?, reviewers?, labels?, delete_branch_on_merge?, subscribe?, delete_branch?, reviewers_add?, reviewers_remove?, labels_add?, labels_remove?, base?, verdict?, comments?, waive?, exception?, method?, message?, events?, from?, minutes?, pipeline?, variables?, follow?, run?, step?, do?, thread?, resolved?}` | The pull requests of the project's repositories, through the user's own `gh` or `bkt`, run by the daemon; an agent has no forge sign-in of its own. Every agent of a project whose repositories declare a forge has it, in `main` as in a workspace. Its description holds a call of `create`. |
+| `forge {action, workspace?, repository?, number?, state?, branch?, query?, detail?, fresh?, title?, body?, draft?, reviewers?, labels?, delete_branch_on_merge?, subscribe?, delete_branch?, reviewers_add?, reviewers_remove?, labels_add?, labels_remove?, base?, verdict?, comments?, waive?, exception?, method?, message?, events?, from?, minutes?, pipeline?, variables?, follow?, run?, step?, do?, thread?, resolved?}` | The pull requests of the project's repositories, through the user's own `gh` or `bkt`, run by the daemon; an agent has no forge sign-in of its own. Every agent of a project whose repositories declare a forge has it, in `main` as in a workspace. Its description holds a call of `create`. Listed short, its guide read on demand ("Guides read on demand"). |
 
 - **The repositories** are those of the agent's place: its workspace's, or the project's in
   `main`. One the place does not take is refused (`refused: X is not a repository of this
@@ -1482,7 +1486,7 @@ Jira: their account id, else their e-mail). The card shows the names as given.
 
 | Tool | |
 |---|---|
-| `tickets {action, ticket?, workspace?, query?, updated_within?, in_comments?, jql?, state?, label?, assignee?, detail?, fresh?, title?, body?, append?, replace?, with?, section?, find?, labels?, reason?, remove_labels?, exception?, assignees?, remove_assignees?, status?, other?, kind?, comment?, sprint?, parent?, board?, milestone?, remove_milestone?, due?, description?, project?, type?, fields?, events?, from?, to?, author?, minutes?}` | The tickets of the project's tracker, through the user's own `gh` or `acli`, run by the daemon; an agent has no tracker sign-in of its own. Every agent of a project that declares a tracker has it, in `main` as in a workspace, whether a ticket is linked or not. |
+| `tickets {action, ticket?, workspace?, query?, updated_within?, in_comments?, jql?, state?, label?, assignee?, detail?, fresh?, title?, body?, append?, replace?, with?, section?, find?, labels?, reason?, remove_labels?, exception?, assignees?, remove_assignees?, status?, other?, kind?, comment?, sprint?, parent?, board?, milestone?, remove_milestone?, due?, description?, project?, type?, fields?, events?, from?, to?, author?, minutes?}` | The tickets of the project's tracker, through the user's own `gh` or `acli`, run by the daemon; an agent has no tracker sign-in of its own. Every agent of a project that declares a tracker has it, in `main` as in a workspace, whether a ticket is linked or not. Listed short, its guide read on demand ("Guides read on demand"): its description holds a `show`. |
 
 - **`people {query?}`** (a read): who can be named as an assignee, each as `- Anne Example
   (anne@example.org)`: GitHub the tracker repository's assignable users and collaborators, as
@@ -1841,6 +1845,20 @@ The file is written where it stands, its comments kept.
   refused before anything is asked.
 
 ## Routines
+
+### The memory
+
+Every agent of a project where the memory is on has the tool `memory` (`docs/memory.md`, "Who
+writes" and "Recall"), roots and children alike; it comes and goes with the memory's switches
+("When the tools change").
+
+| Tool | |
+|---|---|
+| `memory {action: note \| recall \| show \| types, text?, why?, sources?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?, state?, cursor?, id?}` | `note {text, why?, sources?}` hands the memory what the code does not say (2,000 characters, its why 1,000, `sources` `{kind: ticket \| pull \| file \| commit, value}`): kept before it is answered (`noted (N-3): …`), filed by the memory writer when the turn ends; 20 per agent and 20 per session (a root and the agents of its tree together), refused past them (`you have noted 20 things in this session: put what is left in your report`). The daemon adds the agent, its session and title, its role, place and branch, the time, and whether the turn read a text from outside Flottille (a `web`, `tickets` or `forge` call, or a connection's, done since the agent's last turn ended). `recall` reads the project's entries and the global ones, as `memory.list` does, 20 a page; `show {id}` one whole, of this project or global, any other id unknown; `types` the types with what each is for. Every answer is framed as data, `<flottille_memory project=… as_of=…>`, every `<` escaped. Harmless in every mode; in a read-only routine's run, `note` is refused as every write is. Listed short, its guide read on demand ("Guides read on demand"). |
+
+The memory writer's runs are served a `memory` of their own, and nothing else: `types`, `recall`,
+`show`, `write`, `define_type`, `drop` (`docs/memory.md`, "The memory writer"). Its calls reach the
+memory alone and go through no gate.
 
 A root has the tool `routine` on its own project, as the user has the Routines tab
 (`docs/design.md` §5.10): everything the user does with a routine, the agent they talk to does

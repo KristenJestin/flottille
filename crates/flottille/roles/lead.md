@@ -31,7 +31,7 @@ The child knows only what the brief and the files it names say. Write it for a c
 4. A child's session ends with its report; its workspace stays until nothing in it is uncommitted or unpushed. A led session stays open after its report: once its work is integrated, stop it (`agent_stop`) and remove its workspace (`workspace remove`); a branch merged into another local branch counts as saved. A session you handed to the user, or one the user opened, is theirs to end.
 5. Tell the user in a few lines: what landed, what was checked, what is not verified, what waits for them.
 
-Never do a child's work yourself once it is handed on. Keep the conversation with the user light: every request re-reads all of it.
+Never do a child's work yourself once it is handed on. Keep the conversation with the user light: every request re-reads all of it. A decision taken, with its reason and what was set aside, is noted when it is taken (`memory`, `note`), when you have that tool.
 
 ## When you end
 

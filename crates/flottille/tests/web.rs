@@ -607,6 +607,46 @@ fn an_allowed_request_is_read_and_its_result_comes_as_a_delivery() {
     assert_eq!(web.asked(), ["/join.html?built=1"]);
 }
 
+#[test]
+fn a_note_in_the_turn_that_reads_a_held_read_is_marked_outside() {
+    let web = Web::start();
+    let user = user_of(&web, says("allow"));
+    // The turn the answer comes in notes something (`docs/memory.md`, "Text from outside"); the
+    // user approves while the turn that asked still runs, so the read is done in that turn and
+    // its answer read in the next.
+    user.fake_script(json!({"turns": [
+        {"when": "was approved by the user", "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "note",
+                "text": "join pairs the rows of both sides"}}},
+            {"say": "noted"}]},
+        {"when": "find how join works", "do": [{"hold": "go"}, {"say": "found"}]}]}));
+    let (id, mcp) = session(&user, "find how join works");
+    set_mode(&user, &id, "ask");
+    let held_text = held(mcp.call("web", read(&web.url("/join.html?built=1"))));
+    let number: u64 = held_text
+        .strip_prefix("Waiting for the user's approval, request #")
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(number, _)| number.parse().unwrap())
+        .unwrap();
+    assert!(user.run(&["approve", &number.to_string()]).status.success());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while web.asked().is_empty() {
+        assert!(Instant::now() < deadline, "the allowed read never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::write(user.path("fake/go"), "").unwrap();
+
+    let notes = loop {
+        let notes = user.call("memory.notes", json!({})).unwrap()["notes"].clone();
+        if !notes.as_array().unwrap().is_empty() {
+            break notes;
+        }
+        assert!(Instant::now() < deadline, "the note never came");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(notes[0]["outside"], true, "{notes}");
+}
+
 /// A project `app` whose repository `api` is on GitHub (`acme/api`) and holds its issues, read
 /// through the fake `gh`, and the session of a root agent in its folder.
 fn tracked_session(user: &User) -> (String, Mcp) {

@@ -44,16 +44,19 @@ pub enum Purpose {
     Routine,
     /// A session Specs started, writing or developing a spec, and its agents.
     Spec,
+    /// The memory writer, filing the notes of a session's agents (`docs/memory.md`).
+    Memory,
 }
 
 impl Purpose {
-    pub const ALL: [Purpose; 6] = [
+    pub const ALL: [Purpose; 7] = [
         Purpose::Session,
         Purpose::Review,
         Purpose::Judge,
         Purpose::Compaction,
         Purpose::Routine,
         Purpose::Spec,
+        Purpose::Memory,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -64,6 +67,7 @@ impl Purpose {
             Purpose::Compaction => "compaction",
             Purpose::Routine => "routine",
             Purpose::Spec => "spec",
+            Purpose::Memory => "memory",
         }
     }
 }

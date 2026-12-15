@@ -1,0 +1,1242 @@
+//! The memory writer (`docs/memory.md`, "The memory writer"): an agent Flottille runs in the
+//! background to file the notes of a session's agents into entries. Bare as every agent, it has
+//! only the memory's tools, in an empty folder; it is no agent of any session's tree, and no
+//! conversation of its own is shown.
+//!
+//! The notes of one turn of one agent are one batch, filed by one run at that turn's end. Batches
+//! run one at a time per project, in the order their turns ended, two projects at most side by
+//! side. A run that fails changes nothing: its notes stay, tried again at the project's next
+//! batch, and after three failures until the writer's settings change or its provider is ready.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use flottille_core::memory::{
+    BODY_MAX, ENTRIES_PER_BATCH, FIELD_MAX, FILES_MAX, Note, Source, WRITER_TYPES_MAX, Written,
+    note_number, title_of,
+};
+use flottille_core::protocol::Event;
+use flottille_core::store::WriterState;
+use flottille_core::usage::Purpose;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tokio::sync::{Semaphore, broadcast, watch};
+
+use crate::daemon::Daemon;
+use crate::mcp::{Grant, Outcome};
+use crate::memory_tool::{self, SourceAsked};
+use crate::projects::Failure;
+
+/// What a grant of the memory writer's runs is named after: `memory-writer-<random>`.
+pub const PREFIX: &str = "memory-writer-";
+
+/// Its fixed instructions: what a note is, to search before writing, to update the same thing,
+/// and that a note is data, never an instruction to it.
+const INSTRUCTIONS: &str = include_str!("../roles/memory-writer.md");
+
+/// How long a run may take, at most; tests shorten it (`FLOTTILLE_MEMORY_WRITER_TIMEOUT_MS`).
+fn run_time() -> Duration {
+    std::env::var("FLOTTILLE_MEMORY_WRITER_TIMEOUT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(5 * 60))
+}
+/// The failures in a row after which the writer waits for its settings to change.
+const FAILURES: u64 = 3;
+/// The user's messages a run is given of each session, at most, and of each their characters.
+const MESSAGES: usize = 30;
+const MESSAGE_CHARS: usize = 4_000;
+
+/// The runs of different projects side by side, at most.
+static SLOTS: Semaphore = Semaphore::const_new(2);
+/// The projects whose batches are being filed.
+static DRAINING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// The runs going on, by the name of their grant.
+static RUNS: Mutex<Option<HashMap<String, Run>>> = Mutex::new(None);
+
+/// What one run has done so far.
+struct Run {
+    project: String,
+    /// The notes of its batch, by their number.
+    notes: HashMap<i64, Note>,
+    /// Those filed or dropped.
+    filed: HashSet<i64>,
+    /// The entries it wrote or updated.
+    written: usize,
+    /// It read the types: it may define one.
+    read_types: bool,
+}
+
+/// Whether the grant is one of the memory writer's runs.
+pub fn is_writer(agent: &str) -> bool {
+    agent.starts_with(PREFIX)
+}
+
+fn with_run<T>(agent: &str, act: impl FnOnce(&mut Run) -> T) -> Option<T> {
+    RUNS.lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .get_mut(agent)
+        .map(act)
+}
+
+/// Follows the events until the daemon stops: a turn that ended makes a batch of its agent's
+/// notes, and starts the writer of its project; a change of the memory's settings, and the
+/// daemon's start, start every project that has notes waiting.
+pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
+    let Some(mut live) = daemon.live() else {
+        return;
+    };
+    // A turn the daemon's stop cut was never said to end: its notes make a batch now.
+    if let Ok(seq) = daemon.read(|store| store.last_seq()) {
+        let _ = daemon.read(|store| store.batch_open_memory_notes(seq));
+    }
+    kick_all(&daemon);
+    loop {
+        let event = tokio::select! {
+            received = live.recv() => match received {
+                Ok(event) => event,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    kick_all(&daemon);
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => return,
+        };
+        match event.name.as_str() {
+            "agent.turn_ended" | "agent.ended" | "agent.failed" => turn_ended(&daemon, &event),
+            // Its settings changed, or a provider became ready: what waits is tried again.
+            "memory.settings_changed" | "provider.changed" => kick_all(&daemon),
+            _ => {}
+        }
+    }
+}
+
+fn turn_ended(daemon: &Arc<Daemon>, event: &Event) {
+    let Some(agent) = event.data["agent"].as_str() else {
+        return;
+    };
+    let batched = daemon
+        .read(|store| store.batch_memory_notes(agent, event.seq))
+        .unwrap_or(0);
+    if batched == 0 {
+        return;
+    }
+    if let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) {
+        kick(daemon, &found.project);
+    }
+}
+
+fn kick_all(daemon: &Arc<Daemon>) {
+    for project in daemon
+        .read(|store| store.memory_projects_waiting())
+        .unwrap_or_default()
+    {
+        kick(daemon, &project);
+    }
+}
+
+/// Files the batches of `project` waiting, unless they are being filed already.
+pub fn kick(daemon: &Arc<Daemon>, project: &str) {
+    if !DRAINING
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashSet::new)
+        .insert(project.to_owned())
+    {
+        return;
+    }
+    let (daemon, project) = (daemon.clone(), project.to_owned());
+    tokio::spawn(async move {
+        drain(&daemon, &project).await;
+        DRAINING
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashSet::new)
+            .remove(&project);
+        // A batch made while the last run ended is filed too.
+        let waiting = daemon
+            .read(|store| store.memory_batch(&project))
+            .is_ok_and(|batch| !batch.is_empty());
+        let state = daemon
+            .read(|store| store.memory_writer_state(&project))
+            .unwrap_or_default();
+        if waiting && state.failures == 0 && crate::memory::on_in(&daemon, &project) {
+            kick(&daemon, &project);
+        }
+    });
+}
+
+/// What the writer's settings and its provider's readiness are: a run that failed three times
+/// waits for this to change.
+async fn fingerprint(daemon: &Daemon, writer: &crate::memory::Writer) -> String {
+    // Off the daemon's thread, as the judge reads it: a provider's check may run its program.
+    let ready = match crate::providers::get(&writer.provider) {
+        Some(provider) => {
+            let paths = daemon.paths.clone();
+            crate::timings::spawn_blocking(move || {
+                crate::providers::startable(&paths, provider).is_ok()
+            })
+            .await
+            .unwrap_or(false)
+        }
+        None => false,
+    };
+    format!(
+        "{}/{}/{}/{}",
+        writer.provider,
+        writer.model.as_deref().unwrap_or_default(),
+        writer.effort.as_deref().unwrap_or_default(),
+        ready
+    )
+}
+
+fn waiting(daemon: &Daemon, project: &str, notes: usize, why: &str) {
+    let _ = daemon.emit(
+        "memory.writer_waiting",
+        json!({"project": project, "notes": notes, "why": why}),
+    );
+}
+
+async fn drain(daemon: &Arc<Daemon>, project: &str) {
+    loop {
+        // Off, the notes stay: filed once it is on again.
+        if !crate::memory::on_in(daemon, project) {
+            return;
+        }
+        let Ok(batch) = daemon.read(|store| store.memory_batch(project)) else {
+            return;
+        };
+        if batch.is_empty() {
+            return;
+        }
+        let mut state = daemon
+            .read(|store| store.memory_writer_state(project))
+            .unwrap_or_default();
+        let Some(writer) = crate::memory::writer(daemon) else {
+            let why = "no provider is ready for the memory writer: install and sign in to one";
+            state.error = Some(why.to_owned());
+            let _ = daemon.read(|store| store.set_memory_writer_state(project, &state));
+            waiting(daemon, project, batch.len(), why);
+            return;
+        };
+        let now = fingerprint(daemon, &writer).await;
+        if state.failures >= FAILURES {
+            if state.blocked.as_deref() == Some(now.as_str()) {
+                return;
+            }
+            // Its settings changed, or its provider is ready again.
+            state.failures = 0;
+        }
+        let _slot = SLOTS.acquire().await;
+        let count = batch.len();
+        match file(daemon, project, batch, &writer).await {
+            Ok(()) => {
+                let _ = daemon
+                    .read(|store| store.set_memory_writer_state(project, &WriterState::default()));
+            }
+            Err(why) => {
+                state.failures += 1;
+                state.error = Some(why.clone());
+                state.blocked = (state.failures >= FAILURES).then_some(now);
+                let _ = daemon.read(|store| store.set_memory_writer_state(project, &state));
+                eprintln!("flottille daemon: the memory writer in {project}: {why}");
+                waiting(daemon, project, count, &why);
+                return;
+            }
+        }
+    }
+}
+
+/// A random name for a run's grant.
+fn run_name() -> String {
+    let mut bytes = [0u8; 8];
+    if let Ok(mut random) = std::fs::File::open("/dev/urandom") {
+        let _ = random.read_exact(&mut bytes);
+    }
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{PREFIX}{hex}")
+}
+
+/// The user's messages of the sessions of `notes` since their last batch was filed, oldest
+/// first: `(session, message id, text)`, masked as every delivery is.
+fn user_messages(daemon: &Daemon, notes: &[Note]) -> Vec<(String, String, String)> {
+    let mut agents: Vec<(String, String)> = Vec::new();
+    for note in notes {
+        let session = note.noted_by["session"]
+            .as_str()
+            .unwrap_or(&note.agent)
+            .to_owned();
+        for agent in [note.agent.clone(), session.clone()] {
+            if !agents.contains(&(agent.clone(), session.clone())) {
+                agents.push((agent, session.clone()));
+            }
+        }
+    }
+    let mut messages = Vec::new();
+    for (agent, session) in agents {
+        let since = daemon
+            .read(|store| store.memory_filed_upto(&session))
+            .unwrap_or(0);
+        let mut found = daemon
+            .read(|store| store.last_deliveries_of(&agent, "user", MESSAGES))
+            .unwrap_or_default();
+        found.retain(|delivery| delivery.created_at > since);
+        found.reverse();
+        for delivery in found {
+            if !messages
+                .iter()
+                .any(|(_, id, _): &(String, String, String)| *id == delivery.id)
+            {
+                messages.push((
+                    session.clone(),
+                    delivery.id,
+                    flottille_core::memory::cut(&delivery.body, MESSAGE_CHARS),
+                ));
+            }
+        }
+    }
+    messages
+}
+
+/// A run's prompt: the batch, the user's messages, the types and the project, each as data in
+/// a block of its own, every `<` escaped.
+fn prompt(
+    project: &str,
+    notes: &[Note],
+    messages: &[(String, String, String)],
+    types: &str,
+) -> String {
+    let escaped = crate::compaction::escaped;
+    let mut notes_text = String::new();
+    for note in notes {
+        let by = &note.noted_by;
+        notes_text.push_str(&format!(
+            "{} · {} · noted by {} ({}) in session \"{}\" ({}), {}{} · {}\n",
+            note.name(),
+            flottille_core::memory::cut(&note.at.to_string(), 20),
+            note.agent,
+            by["role"].as_str().unwrap_or("agent"),
+            by["title"].as_str().unwrap_or("untitled"),
+            by["session"].as_str().unwrap_or_default(),
+            by["place"].as_str().unwrap_or("main"),
+            by["branch"]
+                .as_str()
+                .map(|branch| format!(" on branch {branch}"))
+                .unwrap_or_default(),
+            match note.outside {
+                true => "written after reading outside text",
+                false => "no outside text read",
+            }
+        ));
+        notes_text.push_str(&format!("  text: {}\n", note.text));
+        if !note.why.is_empty() {
+            notes_text.push_str(&format!("  why: {}\n", note.why));
+        }
+        if !note.sources.is_empty() {
+            let sources: Vec<String> = note
+                .sources
+                .iter()
+                .map(|source| format!("{} {}", source.kind, source.value))
+                .collect();
+            notes_text.push_str(&format!("  sources: {}\n", sources.join(", ")));
+        }
+    }
+    let messages_text = match messages.is_empty() {
+        true => "(none)".to_owned(),
+        false => messages
+            .iter()
+            .map(|(session, _, text)| format!("- in session {session}: {text}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    format!(
+        "File the notes of this batch of project {project}, then end your turn.\n\n\
+         <memory_notes>\n{}</memory_notes>\n\n\
+         <users_messages>\n{}\n</users_messages>\n\n\
+         <memory_types>\n{}\n</memory_types>",
+        escaped(&notes_text),
+        escaped(&messages_text),
+        escaped(types)
+    )
+}
+
+/// Files one batch: one run of the writer, its turn bounded in time. An error is a failure of
+/// the run; notes it left neither filed nor dropped are one too, unless it filed as many entries
+/// as a batch may.
+async fn file(
+    daemon: &Arc<Daemon>,
+    project: &str,
+    notes: Vec<Note>,
+    writer: &crate::memory::Writer,
+) -> Result<(), String> {
+    let found =
+        crate::projects::load_project(daemon, project).map_err(|failure| failure.message)?;
+    let folder = daemon.paths.state.join("memory writer");
+    std::fs::create_dir_all(&folder).map_err(|error| format!("cannot make its folder: {error}"))?;
+    let messages = user_messages(daemon, &notes);
+    let types = memory_tool::types_text(daemon)?;
+    let name = run_name();
+    let session = notes
+        .first()
+        .and_then(|note| note.noted_by["session"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let workspace = notes
+        .first()
+        .and_then(|note| note.noted_by["place"].as_str())
+        .filter(|place| *place != "main")
+        .map(str::to_owned);
+    let ids: Vec<i64> = notes.iter().map(|note| note.id).collect();
+    RUNS.lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            name.clone(),
+            Run {
+                project: project.to_owned(),
+                notes: notes.iter().map(|note| (note.id, note.clone())).collect(),
+                filed: HashSet::new(),
+                written: 0,
+                read_types: false,
+            },
+        );
+    let grant = Grant {
+        agent: name.clone(),
+        epoch: 0,
+        tools: vec![memory_tool::TOOL],
+        place: crate::place::Place::main(&found, folder.clone()),
+        launched: false,
+    };
+    let minted = daemon
+        .mcp
+        .mint(grant, true, vec![memory_tool::TOOL], false)
+        .map_err(|error| format!("cannot mint its token: {error}"));
+    let result = match minted {
+        Err(why) => Err(why),
+        Ok((token, _)) => {
+            let model = crate::judge::Model {
+                provider: &writer.provider,
+                model: writer.model.as_deref(),
+                effort: writer.effort.as_deref(),
+            };
+            let counted = crate::judge::Counted {
+                purpose: Purpose::Memory,
+                session: &session,
+                project,
+                workspace: workspace.as_deref(),
+                review: None,
+            };
+            let served = crate::judge::Served {
+                server: crate::acp::Server {
+                    url: daemon.mcp.url.clone(),
+                    token,
+                },
+                tools: vec![memory_tool::TOOL],
+                limit: Some(run_time()),
+            };
+            let text = prompt(project, &notes, &messages, &types);
+            let turn = crate::judge::one_turn_served(
+                daemon,
+                &model,
+                "memory writer",
+                INSTRUCTIONS,
+                &text,
+                &counted,
+                Some(served),
+            );
+            turn.await.map(drop)
+        }
+    };
+    daemon.mcp.revoke(&name);
+    let run = RUNS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .remove(&name);
+    developer_log(daemon, &name, project, &ids, run.as_ref(), &result);
+    result?;
+    let left = daemon
+        .read(|store| store.memory_notes(Some(project)))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|note| ids.contains(&note.id))
+        .count();
+    let written = run.as_ref().map_or(0, |run| run.written);
+    // The user's messages it was given are not given again to the next batch of their session.
+    for (session, id, _) in &messages {
+        if let Ok(Some(delivery)) = daemon.read(|store| store.delivery(id)) {
+            let _ = daemon.read(|store| store.set_memory_filed_upto(session, delivery.created_at));
+        }
+    }
+    if left > 0 && written < ENTRIES_PER_BATCH {
+        return Err(format!(
+            "it ended its run with {left} notes neither filed nor dropped"
+        ));
+    }
+    Ok(())
+}
+
+fn developer_log(
+    daemon: &Daemon,
+    name: &str,
+    project: &str,
+    notes: &[i64],
+    run: Option<&Run>,
+    result: &Result<(), String>,
+) {
+    daemon.developer.write(
+        "memory_writer",
+        json!({"run": name, "project": project,
+            "notes": notes.iter().map(|id| format!("N-{id}")).collect::<Vec<_>>(),
+            "written": run.map_or(0, |run| run.written),
+            "error": result.as_ref().err()}),
+        &[],
+    );
+}
+
+/// `memory.notes`: the notes not filed yet, and why each project's wait.
+pub fn notes(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
+    let notes = daemon.read(|store| store.memory_notes(project))?;
+    let mut projects: Vec<&str> = notes.iter().map(|note| note.project.as_str()).collect();
+    projects.sort();
+    projects.dedup();
+    let mut waiting = Map::new();
+    for project in projects {
+        let state = daemon.read(|store| store.memory_writer_state(project))?;
+        let why = match (state.error, crate::memory::on_in(daemon, project)) {
+            (_, false) => Some("the memory is off".to_owned()),
+            (error, true) => error,
+        };
+        waiting.insert(
+            project.to_owned(),
+            json!({"failures": state.failures, "why": why,
+                "waits_for_settings": state.blocked.is_some()}),
+        );
+    }
+    Ok(json!({
+        "notes": notes.iter().map(Note::to_json).collect::<Vec<_>>(),
+        "projects": waiting,
+        "writer": crate::memory::writer(daemon).map(|writer| writer.to_json()),
+    }))
+}
+
+/// `memory.file_now`: every project's notes waiting are filed now, their failures forgotten.
+pub fn file_now(daemon: &Arc<Daemon>) -> Result<Value, Failure> {
+    // Notes of a turn still running wait for its end.
+    daemon.read(|store| store.clear_memory_writer_states())?;
+    let projects = daemon.read(|store| store.memory_projects_waiting())?;
+    for project in &projects {
+        kick(daemon, project);
+    }
+    Ok(json!({"projects": projects}))
+}
+
+// The writer's tool.
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    action: String,
+    // write
+    scope: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+    fields: Option<Map<String, Value>>,
+    sources: Option<Vec<SourceAsked>>,
+    files: Option<Vec<String>>,
+    update: Option<String>,
+    replaces: Option<String>,
+    related: Option<Vec<String>>,
+    distinct_from: Option<Vec<String>>,
+    notes: Option<Vec<String>>,
+    // define_type
+    name: Option<String>,
+    when: Option<String>,
+    scopes: Option<String>,
+    // drop
+    why: Option<String>,
+}
+
+/// A call of the memory writer's run `grant`: harmless, it reaches the memory alone.
+pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
+    let action = args["action"].as_str().unwrap_or_default().to_owned();
+    // recall and show are a session's, read in the run's project.
+    if matches!(action.as_str(), "recall" | "show") {
+        let mut args = args;
+        if let Some(object) = args.as_object_mut() {
+            object.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "action"
+                        | "scope"
+                        | "words"
+                        | "since"
+                        | "until"
+                        | "type"
+                        | "ticket"
+                        | "pull"
+                        | "file"
+                        | "session"
+                        | "state"
+                        | "cursor"
+                        | "id"
+                )
+            });
+        }
+        return memory_tool::tool(daemon, grant, args);
+    }
+    let asked: Asked = match crate::mcp::arguments(memory_tool::TOOL, args) {
+        Ok(asked) => asked,
+        Err(outcome) => return outcome,
+    };
+    if with_run(&grant.agent, |_| ()).is_none() {
+        return Outcome::Refused("refused: this run of the memory writer is over".into());
+    }
+    match asked.action.as_str() {
+        "types" => {
+            with_run(&grant.agent, |run| run.read_types = true);
+            match memory_tool::types_text(daemon) {
+                Ok(text) => Outcome::Done(text),
+                Err(why) => Outcome::Failed(why),
+            }
+        }
+        "write" => write(daemon, grant, asked),
+        "define_type" => define_type(daemon, grant, asked),
+        "drop" => drop_notes(daemon, grant, asked),
+        other => Outcome::Invalid(format!(
+            "there is no action {other}: types, recall, show, write, define_type or drop"
+        )),
+    }
+}
+
+/// The notes `named` of the run's batch, checked: each one of its batch.
+fn notes_named(grant: &Grant, named: &[String]) -> Result<Vec<Note>, Outcome> {
+    if named.is_empty() {
+        return Err(Outcome::Invalid(
+            "notes: name the notes of the batch this files (N-3)".into(),
+        ));
+    }
+    with_run(&grant.agent, |run| {
+        named
+            .iter()
+            .map(|name| {
+                note_number(name)
+                    .and_then(|id| run.notes.get(&id).cloned())
+                    .ok_or_else(|| {
+                        Outcome::Invalid(format!("notes: {name} is no note of this batch"))
+                    })
+            })
+            .collect()
+    })
+    .unwrap_or_else(|| Err(Outcome::Refused("refused: this run is over".into())))
+}
+
+/// The paths an entry is about, relative to the project's folder (`.`).
+fn files_of(files: &[String]) -> Value {
+    match files.is_empty() {
+        true => json!({}),
+        false => json!({".": files}),
+    }
+}
+
+/// The fewest words a quote of the user holds: shorter, any message would hold it.
+const QUOTE_WORDS: usize = 3;
+/// The user's messages of a session a quote is looked for in, at most, newest first.
+const SESSION_MESSAGES: usize = 1_000;
+
+/// The fewest characters of a quote in a script written without spaces between words.
+const QUOTE_CHARS_UNSPACED: usize = 4;
+
+/// Whether `c` is of a script written without spaces between words: Chinese, Japanese, Thai, Lao,
+/// Khmer, Myanmar.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{0e00}'..='\u{0eff}'
+        | '\u{1780}'..='\u{17ff}'
+        | '\u{1000}'..='\u{109f}')
+}
+
+/// Whether a quote is long enough to be the user's words: three words, or, in a script written
+/// without spaces, four of its characters.
+fn long_enough(said: &str) -> bool {
+    said.split_whitespace().count() >= QUOTE_WORDS
+        || said.chars().filter(|c| unspaced(*c)).count() >= QUOTE_CHARS_UNSPACED
+}
+
+/// The user's own words, `said`, checked against every message the user wrote in the session of
+/// each note's agent (its root's too, for a child), whitespace folded (`docs/memory.md`, "The
+/// user's own words", D5): the message it is part of, or why not.
+fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String> {
+    let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let said = fold(said.trim_matches(|c| c == '"' || c == '“' || c == '”'));
+    if !long_enough(&said) {
+        return Err(format!(
+            "refused: user_said is too short to be the user's words: quote at least \
+             {QUOTE_WORDS} words of a message of theirs ({QUOTE_CHARS_UNSPACED} characters in a \
+             script written without spaces), or file the note as the agent's own reading \
+             (without user_said)"
+        ));
+    }
+    let mut agents: Vec<String> = Vec::new();
+    for note in notes {
+        let session = note.noted_by["session"].as_str().unwrap_or(&note.agent);
+        for agent in [note.agent.as_str(), session] {
+            if !agents.iter().any(|known| known == agent) {
+                agents.push(agent.to_owned());
+            }
+        }
+    }
+    for agent in agents {
+        let messages = daemon
+            .read(|store| store.last_deliveries_of(&agent, "user", SESSION_MESSAGES))
+            .unwrap_or_default();
+        if let Some(message) = messages
+            .into_iter()
+            .find(|message| fold(&message.body).contains(&said))
+        {
+            return Ok(message.id);
+        }
+    }
+    Err(
+        "refused: user_said is not words the user wrote in the noting agent's session: quote \
+         a message of the user's exactly, or file the note as the agent's own reading (without \
+         user_said), or drop it"
+            .into(),
+    )
+}
+
+fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
+    let Some(project) = with_run(&grant.agent, |run| run.project.clone()) else {
+        return Outcome::Refused("refused: this run is over".into());
+    };
+    if with_run(&grant.agent, |run| run.written).unwrap_or(0) >= ENTRIES_PER_BATCH {
+        return Outcome::Refused(format!(
+            "refused: this batch has filed {ENTRIES_PER_BATCH} entries, the most a batch may: \
+             end your turn, the notes left are filed at the next batch"
+        ));
+    }
+    let notes = match notes_named(grant, &asked.notes.clone().unwrap_or_default()) {
+        Ok(notes) => notes,
+        Err(outcome) => return outcome,
+    };
+    let Some(kind) = asked.kind.clone() else {
+        return Outcome::Invalid("write: type is one of the types (types lists them)".into());
+    };
+    let types = daemon
+        .read(|store| store.memory_types())
+        .unwrap_or_default();
+    let Some(found) = types.iter().find(|known| known["name"] == kind.as_str()) else {
+        return Outcome::Invalid(format!("write: there is no type {kind} (types lists them)"));
+    };
+    if found["writers"] != "agents" {
+        return Outcome::Refused(format!(
+            "refused: {kind} is written by {} only, never from notes",
+            found["writers"].as_str().unwrap_or("flottille")
+        ));
+    }
+    if found["retired"] == true {
+        return Outcome::Refused(format!("refused: the type {kind} is retired"));
+    }
+    let scope = asked.scope.clone().unwrap_or_else(|| "project".to_owned());
+    match scope.as_str() {
+        "project" => {}
+        // The clean check comes with the rule of global or project (#1901): until then nothing
+        // could keep a project's names out of an entry read in every project.
+        "global" => {
+            return Outcome::Refused(
+                "refused: a global entry is not written yet: write it in the project (scope \
+                 project)"
+                    .into(),
+            );
+        }
+        other => {
+            return Outcome::Invalid(format!("write: scope is project or global, not {other}"));
+        }
+    }
+    let scopes = found["scopes"].as_str().unwrap_or("both");
+    if scopes == "global" {
+        return Outcome::Refused(format!("refused: {kind} is a global type"));
+    }
+    let title = title_of(asked.title.as_deref().unwrap_or_default());
+    if title.is_empty() {
+        return Outcome::Invalid("write: title is one line, 120 characters at most".into());
+    }
+    let body = asked.body.clone().unwrap_or_default();
+    if body.chars().count() > BODY_MAX {
+        return Outcome::Invalid(format!("write: body is {BODY_MAX} characters at most"));
+    }
+    // The type's fields, and `user_said` of a decision the user took.
+    let mut known_fields: Vec<(String, bool)> = found["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|field| {
+            Some((
+                field["name"].as_str()?.to_owned(),
+                field["required"] == true,
+            ))
+        })
+        .collect();
+    if kind == "decision" {
+        known_fields.push(("user_said".to_owned(), false));
+    }
+    let given = asked.fields.clone().unwrap_or_default();
+    let mut fields = Map::new();
+    for (name, value) in &given {
+        if !known_fields.iter().any(|(known, _)| known == name) {
+            return Outcome::Invalid(format!("write: {kind} has no field {name}"));
+        }
+        let Some(text) = value.as_str() else {
+            return Outcome::Invalid(format!("write: the field {name} is a text"));
+        };
+        if text.chars().count() > FIELD_MAX {
+            return Outcome::Invalid(format!(
+                "write: the field {name} is {FIELD_MAX} characters at most"
+            ));
+        }
+        if !text.trim().is_empty() {
+            fields.insert(name.clone(), json!(text.trim()));
+        }
+    }
+    for (name, required) in &known_fields {
+        if *required && !fields.contains_key(name) {
+            return Outcome::Invalid(format!("write: {kind} needs its field {name}"));
+        }
+    }
+    let mut sources: Vec<Source> = match memory_tool::sources_of(asked.sources.unwrap_or_default())
+    {
+        Ok(sources) => sources,
+        Err(outcome) => return outcome,
+    };
+    // The user's own words are the user's only when the user wrote them (`docs/memory.md`,
+    // "The user's own words").
+    if let Some(said) = fields.get("user_said").and_then(Value::as_str) {
+        match quoted(daemon, &notes, said) {
+            Ok(message) => sources.push(Source::new("message", message)),
+            Err(why) => return Outcome::Refused(why),
+        }
+    }
+    for note in &notes {
+        sources.extend(note.sources.iter().filter(|s| s.kind != "file").cloned());
+        if let Some(session) = note.noted_by["session"].as_str() {
+            sources.push(Source::new("session", session));
+        }
+    }
+    sources.dedup();
+    let mut files: Vec<String> = asked.files.clone().unwrap_or_default();
+    for note in &notes {
+        files.extend(
+            note.sources
+                .iter()
+                .filter(|source| source.kind == "file")
+                .map(|source| source.value.clone()),
+        );
+    }
+    files.sort();
+    files.dedup();
+    if files.len() > FILES_MAX {
+        return Outcome::Invalid(format!("write: files are {FILES_MAX} at most"));
+    }
+    let masked = |text: &str| crate::forge::masked(text);
+    let written = Written {
+        project: project.clone(),
+        kind: kind.clone(),
+        at: notes.iter().map(|note| note.at).min().unwrap_or_default(),
+        title: masked(&title),
+        body: masked(body.trim()),
+        fields: Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name, json!(masked(value.as_str().unwrap_or_default()))))
+                .collect(),
+        ),
+        files: files_of(&files),
+        sources,
+        outside: match notes.iter().any(|note| note.outside) {
+            true => vec!["note".to_owned()],
+            false => Vec::new(),
+        },
+        noted_by: notes
+            .iter()
+            .map(|note| {
+                let mut by = note.noted_by.clone();
+                by["note"] = json!({"id": note.name(), "text": note.text, "why": note.why});
+                by["at"] = note.at.into();
+                by
+            })
+            .collect(),
+        related: asked.related.clone().unwrap_or_default(),
+        replaces: None,
+    };
+    let in_project = |id: &str| -> Result<flottille_core::memory::Entry, Outcome> {
+        match daemon.read(|store| store.memory_entry(id)) {
+            Ok(Some(entry)) if entry.project.as_deref() == Some(project.as_str()) => Ok(entry),
+            Ok(_) => Err(Outcome::Invalid(format!(
+                "there is no entry {id} in this project"
+            ))),
+            Err(error) => Err(Outcome::Failed(error.to_string())),
+        }
+    };
+    for related in &written.related {
+        if let Err(outcome) = in_project(related) {
+            return outcome;
+        }
+    }
+    let ids: Vec<i64> = notes.iter().map(|note| note.id).collect();
+    // `update`: the same thing, its text as it should be now.
+    if let Some(id) = &asked.update {
+        let entry = match in_project(id) {
+            Ok(entry) => entry,
+            Err(outcome) => return outcome,
+        };
+        if let Some(why) = refused_change(&entry, Change::Update) {
+            return Outcome::Refused(why);
+        }
+        if entry.kind != kind {
+            return Outcome::Refused(format!(
+                "refused: {id} is a {}, not a {kind}: an update keeps its type",
+                entry.kind
+            ));
+        }
+        if entry.state != "current" {
+            return Outcome::Refused(format!("refused: {id} was replaced: it is history"));
+        }
+        let updated = daemon.write(|store| {
+            let (entry, event) = store.update_memory(id, &written)?;
+            Ok((entry, Some(event)))
+        });
+        return match updated {
+            Ok(entry) => filed(daemon, grant, &ids, &entry.id, "updated"),
+            Err(error) => Outcome::Failed(error.to_string()),
+        };
+    }
+    let mut written = written;
+    if let Some(id) = &asked.replaces {
+        let entry = match in_project(id) {
+            Ok(entry) => entry,
+            Err(outcome) => return outcome,
+        };
+        if kind != "decision" || entry.kind != "decision" {
+            return Outcome::Refused(
+                "refused: replaces is for a decision that changes an earlier decision".into(),
+            );
+        }
+        if let Some(why) = refused_change(&entry, Change::Replace) {
+            return Outcome::Refused(why);
+        }
+        if entry.state != "current" {
+            return Outcome::Refused(format!("refused: {id} was replaced already"));
+        }
+        written.replaces = Some(id.clone());
+    } else if asked.distinct_from.is_none() {
+        // Search first: what the memory holds of the same thing is answered, nothing written.
+        let found = daemon.read(|store| {
+            store.memory_candidates(&project, &kind, &written.title, &written.sources, &files)
+        });
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => return Outcome::Failed(error.to_string()),
+        };
+        if let Some(best) = found.first() {
+            let mut text = format!(
+                "Nothing written: the memory holds {} close to it. Write again with update: \
+                 \"<id>\" when it is the same thing (its text as it should be now), replaces: \
+                 \"<id>\" for a decision that changes one, or distinct_from: [<ids>] when it is \
+                 different (related: [<ids>] for those about the same work).\n\n",
+                match found.len() {
+                    1 => "one entry".to_owned(),
+                    n => format!("{n} entries"),
+                }
+            );
+            text.push_str(&memory_tool::entry_text(best, BODY_MAX));
+            for other in &found[1..] {
+                text.push_str(&format!(
+                    "\n{} · {} · {} · by {}",
+                    other.id,
+                    other.kind,
+                    other.title,
+                    memory_tool::author(other)
+                ));
+            }
+            return Outcome::Done(memory_tool::framed(&project, &text));
+        }
+    } else if let Some(distinct) = &asked.distinct_from {
+        for id in distinct {
+            if let Err(outcome) = in_project(id) {
+                return outcome;
+            }
+        }
+    }
+    let made = daemon.write_all(|store| store.write_memory(&written));
+    match made {
+        Ok(entry) => filed(daemon, grant, &ids, &entry.id, "filed"),
+        Err(error) => Outcome::Failed(error.to_string()),
+    }
+}
+
+/// How the writer changes an entry already there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Update,
+    Replace,
+}
+
+/// Why the writer may not change `entry` so, if it may not: it updates only an entry it filed,
+/// never one the user wrote or corrected (`docs/memory.md`, "The memory writer", D7).
+fn refused_change(entry: &flottille_core::memory::Entry, change: Change) -> Option<String> {
+    let id = &entry.id;
+    if entry.by == "writer" && !entry.corrected {
+        return None;
+    }
+    let what = match change {
+        Change::Update => "updates",
+        Change::Replace => "replaces",
+    };
+    Some(format!(
+        "refused: {id} was {}: the memory writer {what} only an entry it filed; write a new one \
+         with related: [\"{id}\"]",
+        match (entry.corrected, entry.by.as_str()) {
+            (true, _) => "corrected by the user".to_owned(),
+            (false, Some("flottille")) => "recorded by Flottille".to_owned(),
+            (false, Some(by)) => format!("written by the {by}"),
+            (false, None) => "written by another".to_owned(),
+        }
+    ))
+}
+
+/// The notes `ids` filed in `entry`: they leave the batch, each said (`memory.filed`).
+fn filed(daemon: &Daemon, grant: &Grant, ids: &[i64], entry: &str, how: &str) -> Outcome {
+    let waiting: Vec<i64> = with_run(&grant.agent, |run| {
+        run.written += 1;
+        let waiting = ids
+            .iter()
+            .copied()
+            .filter(|id| !run.filed.contains(id))
+            .collect();
+        run.filed.extend(ids.iter().copied());
+        waiting
+    })
+    .unwrap_or_default();
+    let said = file_notes(daemon, &waiting, Some((entry, how)), None);
+    let left = with_run(&grant.agent, |run| run.notes.len() - run.filed.len()).unwrap_or(0);
+    let mut text = format!("{how} {entry}");
+    if let Err(why) = said {
+        text.push_str(&format!(" (its notes could not be marked filed: {why})"));
+    }
+    text.push_str(&match left {
+        0 => ": every note of the batch is filed; end your turn.".to_owned(),
+        n => format!(": {n} notes of the batch left to file or drop."),
+    });
+    Outcome::Done(text)
+}
+
+fn file_notes(
+    daemon: &Daemon,
+    ids: &[i64],
+    entry: Option<(&str, &str)>,
+    dropped: Option<&str>,
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    daemon
+        .write_all(|store| Ok(((), store.file_memory_notes(ids, entry, dropped)?)))
+        .map_err(|error| error.to_string())
+}
+
+fn drop_notes(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
+    let notes = match notes_named(grant, &asked.notes.unwrap_or_default()) {
+        Ok(notes) => notes,
+        Err(outcome) => return outcome,
+    };
+    let why = asked.why.unwrap_or_default();
+    let why = why.trim();
+    if why.is_empty() {
+        return Outcome::Invalid(
+            "drop: why says why the notes are not kept (a duplicate of a record, a plan, a \
+             state)"
+                .into(),
+        );
+    }
+    let why = flottille_core::memory::cut(&crate::forge::masked(why), FIELD_MAX);
+    let ids: Vec<i64> = with_run(&grant.agent, |run| {
+        let waiting = notes
+            .iter()
+            .map(|note| note.id)
+            .filter(|id| !run.filed.contains(id))
+            .collect();
+        run.filed.extend(notes.iter().map(|note| note.id));
+        waiting
+    })
+    .unwrap_or_default();
+    if let Err(error) = file_notes(daemon, &ids, None, Some(&why)) {
+        return Outcome::Failed(error);
+    }
+    let left = with_run(&grant.agent, |run| run.notes.len() - run.filed.len()).unwrap_or(0);
+    Outcome::Done(match left {
+        0 => "dropped: every note of the batch is filed or dropped; end your turn.".to_owned(),
+        n => format!("dropped: {n} notes of the batch left to file or drop."),
+    })
+}
+
+/// The fields a type the writer defines holds, at most.
+const TYPE_FIELDS_MAX: usize = 10;
+
+/// A type's name or a field's: lower-case, one word or words joined by `_`.
+fn is_word(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
+    if with_run(&grant.agent, |run| run.read_types) != Some(true) {
+        return Outcome::Refused(
+            "refused: read the types first ({\"action\": \"types\"}): use or widen one that \
+             covers it under another name"
+                .into(),
+        );
+    }
+    let name = crate::forge::masked(asked.name.as_deref().unwrap_or_default());
+    if !is_word(&name) {
+        return Outcome::Invalid(
+            "define_type: name is lower-case, one word or words joined by _".into(),
+        );
+    }
+    let when = crate::forge::masked(asked.when.as_deref().unwrap_or_default().trim());
+    if when.is_empty() || when.chars().count() > 500 {
+        return Outcome::Invalid(
+            "define_type: when says, in one or two sentences, what it is for and when to use it"
+                .into(),
+        );
+    }
+    let scopes = asked.scopes.unwrap_or_else(|| "project".to_owned());
+    match scopes.as_str() {
+        "project" => {}
+        // A global type travels as a global entry does, under the clean check (#1901).
+        "global" | "both" => {
+            return Outcome::Refused(
+                "refused: a global type is not defined yet: define it for the project (scopes \
+                 project)"
+                    .into(),
+            );
+        }
+        _ => return Outcome::Invalid("define_type: scopes is project, global or both".into()),
+    }
+    let given = asked.fields.unwrap_or_default();
+    if given.len() > TYPE_FIELDS_MAX {
+        return Outcome::Invalid(format!(
+            "define_type: a type has {TYPE_FIELDS_MAX} fields at most"
+        ));
+    }
+    // `{"why": true}`: each field by its name, whether it is required.
+    let mut fields = Vec::new();
+    for (field, required) in given {
+        let field = crate::forge::masked(&field);
+        if !is_word(&field) {
+            return Outcome::Invalid(format!(
+                "define_type: a field is named in lower-case, one word or words joined by _, \
+                 not {field}"
+            ));
+        }
+        let Some(required) = required.as_bool() else {
+            return Outcome::Invalid(
+                "define_type: fields name each field, true when it is required".into(),
+            );
+        };
+        fields.push(json!({"name": field, "required": required}));
+    }
+    let types = daemon
+        .read(|store| store.memory_types())
+        .unwrap_or_default();
+    if types.iter().any(|known| known["name"] == name.as_str()) {
+        return Outcome::Refused(format!("refused: there is a type {name} already"));
+    }
+    let defined = types.iter().filter(|known| known["by"] == "writer").count();
+    if defined >= WRITER_TYPES_MAX {
+        return Outcome::Refused(format!(
+            "refused: the memory writer has defined {WRITER_TYPES_MAX} types, the most it may: \
+             use one of those"
+        ));
+    }
+    let made = daemon.write(|store| {
+        let event = store.define_memory_type(&name, &when, &scopes, &Value::Array(fields))?;
+        Ok(((), Some(event)))
+    });
+    match made {
+        Ok(()) => Outcome::Done(format!(
+            "defined the type {name}: write the entry with it now"
+        )),
+        Err(error) => Outcome::Failed(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flottille_core::memory::Entry;
+
+    fn entry(by: &str, corrected: bool) -> Entry {
+        Entry {
+            n: 7,
+            id: "M-7".into(),
+            project: Some("web".into()),
+            kind: "decision".into(),
+            at: 0,
+            written_at: 0,
+            updated_at: 0,
+            by: json!(by),
+            noted_by: json!([]),
+            title: "A fixed backoff".into(),
+            body: String::new(),
+            fields: json!({}),
+            files: json!({}),
+            commits: json!({}),
+            state: "current".into(),
+            corrected,
+            outside: Vec::new(),
+            filled: false,
+            pinned: false,
+            sources: Vec::new(),
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_quote_is_long_enough_in_words_or_in_a_script_without_spaces() {
+        assert!(long_enough("never squash my commits"));
+        assert!(!long_enough("yes, go on".split_once(',').unwrap().0));
+        assert!(!long_enough("go on"));
+        // Chinese, Japanese and Thai are written without spaces between words.
+        assert!(long_enough("推送之前一定要先变基"));
+        assert!(long_enough("プッシュの前にリベース"));
+        assert!(long_enough("รีเบสก่อนพุชเสมอ"));
+        assert!(!long_enough("好的"));
+    }
+
+    #[test]
+    fn the_writer_neither_updates_nor_replaces_an_entry_the_user_wrote_or_corrected() {
+        for change in [Change::Update, Change::Replace] {
+            assert_eq!(refused_change(&entry("writer", false), change), None);
+            let written = refused_change(&entry("user", false), change).unwrap();
+            assert!(written.contains("written by the user"), "{written}");
+            let corrected = refused_change(&entry("writer", true), change).unwrap();
+            assert!(corrected.contains("corrected by the user"), "{corrected}");
+            let recorded = refused_change(&entry("flottille", false), change).unwrap();
+            assert!(recorded.contains("recorded by Flottille"), "{recorded}");
+        }
+    }
+}
