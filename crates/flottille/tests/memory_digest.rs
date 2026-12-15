@@ -314,3 +314,69 @@ fn a_replaced_session_keeps_its_digest() {
     let brief = again.find("add the login page FULL").unwrap();
     assert!(digest < brief, "{again}");
 }
+
+/// What the memory writer's prompt starts with: the turns of the fake that play it match it.
+const BATCH: &str = "File the notes of this batch";
+
+/// The user's preference, filed as a global entry from the user's own words, opens the digest of
+/// a session of another project (`docs/memory.md`, "The digest": "The user").
+#[test]
+fn a_global_preference_in_the_users_words_opens_the_digest_of_every_project() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": BATCH, "do": [{"mcp": {"tool": "memory", "arguments": {"action": "write",
+            "type": "preference", "scope": "global",
+            "title": "Commits are squashed at the merge, never by hand",
+            "fields": {"user_said": "never squash my commits by hand"},
+            "notes": ["N-1"]}}}]},
+        {"when": "NOTE-PREFERENCE", "do": [{"mcp": {"tool": "memory", "arguments": {
+            "action": "note", "text": "The user squashes at the merge, never by hand"}}},
+            {"say": "noted"}]},
+        {"when": "", "do": [{"say": "done"}]}
+    ]}));
+    let config = user.path("config/flottille");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("memory.toml"),
+        "[writer]\nprovider = \"claude\"\n",
+    )
+    .unwrap();
+    project(&user);
+    let folder = user.path("work/orbit");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "orbit\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "orbit"}))
+        .unwrap();
+
+    root(
+        &user,
+        "NOTE-PREFERENCE: never squash my commits by hand, I squash at the merge",
+    );
+    eventually("the global preference", || {
+        user.call("memory.list", json!({"scope": "global"}))
+            .unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["type"] == "preference")
+    });
+
+    user.call(
+        "agent.run",
+        json!({"project": "orbit", "message": "ORBIT-TASK"}),
+    )
+    .unwrap();
+    let prompt = prompt_with(&user, "ORBIT-TASK");
+    assert!(
+        prompt.contains("<flottille_memory project=\"orbit\""),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("The user\n- 20")
+            && prompt
+                .contains(" · preference · Commits are squashed at the merge, never by hand\n"),
+        "{prompt}"
+    );
+}

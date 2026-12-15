@@ -42,8 +42,9 @@ pub fn is_digest(agent: &str, id: &str) -> bool {
 
 /// Whether an entry is solid enough to be said at a session's start: what Flottille recorded,
 /// what the user wrote or corrected (given as the user left it), and what the writer filed of the
-/// user's own words, checked (a `message` source), read from no outside text. Never an agent's own
-/// reading, nor a replaced entry.
+/// user's own words, read from no outside text. The writer stores `user_said` only once it found
+/// those words in the user's message (a global entry keeps the field but, as every source inside a
+/// project, not the message). Never an agent's own reading, nor a replaced entry.
 pub fn solid(entry: &Entry) -> bool {
     if entry.state != "current" {
         return false;
@@ -54,7 +55,11 @@ pub fn solid(entry: &Entry) -> bool {
     match entry.by.as_str() {
         Some("flottille" | "user") => true,
         Some("writer") => {
-            entry.outside.is_empty() && entry.sources.iter().any(|source| source.kind == "message")
+            let quoted = entry.fields["user_said"]
+                .as_str()
+                .is_some_and(|said| !said.trim().is_empty())
+                || entry.sources.iter().any(|source| source.kind == "message");
+            entry.outside.is_empty() && quoted
         }
         _ => false,
     }
@@ -375,6 +380,11 @@ mod tests {
         let mut quoted = entry("M-5", "preference", "writer", "Never squash by hand");
         quoted.sources.push(Source::new("message", "d-1"));
         assert!(solid(&quoted));
+        // A global entry keeps the user's words it quoted, not their message.
+        let mut global = entry("G-ABCD1234", "preference", "writer", "Never squash by hand");
+        global.project = None;
+        global.fields = json!({"user_said": "never squash my commits by hand"});
+        assert!(solid(&global));
         // Written after reading outside text.
         let mut outside = quoted.clone();
         outside.outside = vec!["note".into()];
