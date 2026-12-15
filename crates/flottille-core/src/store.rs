@@ -59,6 +59,7 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
+mod memory_corrections;
 mod routines;
 pub use memory::WriterState;
 pub use routines::{Listed, NewRun};
@@ -1484,6 +1485,15 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     -- The notes an entry the writer filed was filed and updated from (JSON).
     ALTER TABLE memory_entries ADD COLUMN noted_by TEXT NOT NULL DEFAULT '[]';
+",
+    "
+    -- The ids an entry the user moved to the other scope had (`docs/memory.md`, \"Entries\",
+    -- #1904): each leads to the entry it is now.
+    CREATE TABLE memory_moved (
+        old   TEXT PRIMARY KEY,
+        entry INTEGER NOT NULL REFERENCES memory_entries (n) ON DELETE CASCADE
+    ) STRICT;
+    CREATE INDEX memory_moved_by_entry ON memory_moved (entry);
 ",
     "
     -- What the digest of the memory filled of the agent's context (`docs/memory.md`, \"What it

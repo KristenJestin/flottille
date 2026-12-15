@@ -220,6 +220,34 @@ pub const COMMANDS: &[(&str, Place)] = &[
         "memory file",
         Script("until #1906 gives it File now in the memory's tab of Settings"),
     ),
+    (
+        "memory write",
+        Script("until #1906 gives it New entry in the project's Memory tab"),
+    ),
+    (
+        "memory edit",
+        Script("until #1906 gives it Edit of an entry's row"),
+    ),
+    (
+        "memory move",
+        Script("until #1906 gives it Move of an entry's row"),
+    ),
+    (
+        "memory rm",
+        Script("until #1906 gives it Remove of an entry's row"),
+    ),
+    (
+        "memory pin",
+        Script("until #1906 gives it Pin of an entry's row"),
+    ),
+    (
+        "memory types",
+        Script("until #1906 gives it the Types of the memory's tab of Settings"),
+    ),
+    (
+        "memory type",
+        Script("until #1906 gives it New type, Edit and Retire in the memory's tab of Settings"),
+    ),
     ("inbox", Window(&["notifications.list"])),
     ("notifications", Window(&["notifications.list"])),
     ("notifications read", Window(&["notifications.read"])),
@@ -363,14 +391,14 @@ fn every_cli_command_has_its_place_in_the_window() {
     }
 
     // The script-only list stays short: a command is for scripts when it is not a user's act.
-    // The five of the memory wait for its window (#1906), which takes them out and this back to
-    // 12.
+    // The twelve of the memory wait for its window (#1906), which takes them out and this back
+    // to 12.
     let scripts = COMMANDS
         .iter()
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 17,
+        scripts <= 24,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }

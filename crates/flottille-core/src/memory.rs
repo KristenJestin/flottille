@@ -243,6 +243,43 @@ pub struct Written {
     pub replaces: Option<String>,
 }
 
+/// An entry the user writes (`memory.write`): any type open to them, in any scope.
+#[derive(Clone, Debug, Default)]
+pub struct UserWritten {
+    /// `None` for a global entry.
+    pub project: Option<String>,
+    pub kind: String,
+    pub at: u64,
+    pub title: String,
+    pub body: String,
+    /// The type's own fields, by name.
+    pub fields: Value,
+    pub sources: Vec<Source>,
+    /// The decision it changes, which becomes `replaced`.
+    pub replaces: Option<String>,
+}
+
+/// What the user's edit of an entry changes (`memory.edit`); `None` keeps it as it is.
+#[derive(Clone, Debug, Default)]
+pub struct Edit {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub fields: Option<Value>,
+    pub at: Option<u64>,
+}
+
+/// Whether `name` may name a type: lower-case words joined by `_`, 48 characters at most.
+pub fn type_name_ok(name: &str) -> bool {
+    (1..=48).contains(&name.len())
+        && name.split('_').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+        && name.as_bytes()[0].is_ascii_lowercase()
+}
+
 /// The words of a title that say something, lower-cased: what two titles of the same thing share.
 pub fn title_words(title: &str) -> Vec<String> {
     const SMALL: &[&str] = &[
@@ -348,6 +385,25 @@ mod tests {
             Some("\"token\"* \"format\"* \"OR\"* \"x\"*")
         );
         assert_eq!(words_query("  -- "), None);
+    }
+
+    #[test]
+    fn a_type_is_named_in_lower_case_words_joined_by_underscores() {
+        for name in ["decision", "flaky_test", "step2"] {
+            assert!(type_name_ok(name), "{name}");
+        }
+        for name in [
+            "",
+            "Bad",
+            "bad name",
+            "_x",
+            "x_",
+            "a__b",
+            "2step",
+            &"x".repeat(49),
+        ] {
+            assert!(!type_name_ok(name), "{name}");
+        }
     }
 
     #[test]

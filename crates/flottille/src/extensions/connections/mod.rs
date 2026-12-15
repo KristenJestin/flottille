@@ -14,6 +14,7 @@ mod live;
 pub mod network;
 mod oauth;
 pub mod requests;
+mod responses;
 mod schema;
 mod system_browser;
 pub mod views;
@@ -1659,6 +1660,20 @@ fn setting_of<'a>(row: &'a Row, action: &str) -> &'a str {
         })
 }
 
+/// Whether the adapter's own action `own` is offered: always, or once the user turned it on
+/// while the server serves what it reads through.
+fn offered(row: &Row, pin: &Listing, adapter: &adapters::Adapter, own: &adapters::Own) -> bool {
+    !own.switched || (setting_of(row, own.name) != "off" && unserved(pin, adapter, own).is_none())
+}
+
+/// Why the adapter's own action `own` cannot be on with the server of `listing`: what it reads
+/// through is not served as it relies on.
+fn unserved(listing: &Listing, adapter: &adapters::Adapter, own: &adapters::Own) -> Option<String> {
+    (own.name == responses::RESPONSES)
+        .then(|| responses::unserved(listing, adapter.kind))
+        .flatten()
+}
+
 // ── The tool ─────────────────────────────────────────────────────────────────────────────────
 
 /// The definitions made so far, each once: a definition is `'static`, and a connection's changes
@@ -1709,7 +1724,14 @@ fn description(declaration: &Declaration, pin: &Listing, row: &Row) -> String {
 /// and that no action of the adapter's takes the name of.
 fn enabled<'a>(pin: &'a Listing, row: &Row) -> Vec<&'a str> {
     let own: Vec<&str> = adapters::applying(pin)
-        .map(|adapter| adapter.actions.iter().map(|own| own.name).collect())
+        .map(|adapter| {
+            adapter
+                .actions
+                .iter()
+                .filter(|own| offered(row, pin, adapter, own))
+                .map(|own| own.name)
+                .collect()
+        })
         .unwrap_or_default();
     let server = pin
         .actions
@@ -1948,7 +1970,15 @@ fn decide<'a>(
     }
     let arguments = Value::Object(called.arguments.clone().unwrap_or_default());
     let adapter = adapters::applying(pin);
-    if let Some(own) = adapter.and_then(|adapter| adapter.own(&called.action)) {
+    if let Some((adapter, own)) =
+        adapter.and_then(|adapter| Some((adapter, adapter.own(&called.action)?)))
+    {
+        if !offered(row, pin, adapter, own) {
+            return Err(format!(
+                "{tool}'s action {} is off: the user has not turned it on (the connection's review)",
+                own.name
+            ));
+        }
         let action = own_action(own);
         schema::fits(&action.schema, &arguments, "arguments").map_err(|why| {
             format!(
@@ -1957,9 +1987,12 @@ fn decide<'a>(
             )
         })?;
         limits(declaration, &action, &arguments)?;
-        // Flottille's own action is judged as any is: it uses a secret on the page the agent
-        // chose.
-        return Ok(Some("judged"));
+        // Flottille's own action is judged as any is: login uses a secret on the page the agent
+        // chose. One the user turns on has the setting they gave it.
+        return Ok(Some(match own.switched {
+            true => setting_of(row, own.name),
+            false => "judged",
+        }));
     }
     let Some(action) = pin.action(&called.action) else {
         return Err(format!(
@@ -2101,7 +2134,10 @@ fn tool_call(
             return help(&declaration, &row, called.of.as_deref(), &entries);
         }
         let arguments = called.arguments.unwrap_or_default();
-        if let Some(adapter) = adapter.filter(|adapter| adapter.own(&called.action).is_some()) {
+        // Flottille's read goes to the server as an action does, its browser started if need be.
+        if let Some(adapter) = adapter.filter(|adapter| {
+            adapter.own(&called.action).is_some() && called.action != responses::RESPONSES
+        }) {
             return match adapter.kind {
                 adapters::Kind::Playwright => {
                     adapters::perform(&daemon, &grant, &declaration, arguments).await
@@ -2132,8 +2168,9 @@ fn help(declaration: &Declaration, row: &Row, of: Option<&str>, entries: &[Strin
         None => {
             let own: Vec<String> = adapter
                 .into_iter()
-                .flat_map(|adapter| adapter.actions)
-                .map(|own| format!("- {}: {}", own.name, own.description))
+                .flat_map(|adapter| adapter.actions.iter().map(move |own| (adapter, own)))
+                .filter(|(adapter, own)| offered(row, pin, adapter, own))
+                .map(|(_, own)| format!("- {}: {}", own.name, own.description))
                 .collect();
             let lines: Vec<String> = pin
                 .actions
@@ -2754,11 +2791,13 @@ fn connection_json(daemon: &Daemon, declaration: &Declaration, on: bool) -> Valu
         .as_ref()
         .map_or(Value::Null, |pin| pin.server.clone());
     entry["actions"] = row.pin.as_ref().map_or(json!([]), |pin| {
+        let own = switched(adapters::applying(pin)).map(|(_, own)| own.name);
         json!(
             pin.actions
                 .iter()
-                .map(|action| json!({"name": action.name,
-                    "setting": setting_of(&row, &action.name)}))
+                .map(|action| action.name.as_str())
+                .chain(own)
+                .map(|action| json!({"name": action, "setting": setting_of(&row, action)}))
                 .collect::<Vec<_>>()
         )
     });
@@ -3250,6 +3289,15 @@ fn diff(
                 "pinned": whole(action), "now": null, "setting": null}));
         }
     }
+    // The adapter's own actions the user turns on, each a switch as a server's action is.
+    for (adapter, own) in switched(adapter) {
+        let action = own_action(own);
+        actions.push(json!({"name": own.name,
+            "change": if row.pin.is_some() { "unchanged" } else { "added" },
+            "pinned": row.pin.as_ref().map(|_| whole(&action)), "now": whole(&action),
+            "setting": proposed.get(own.name), "locked": unserved(now, adapter, own),
+            "unserved": unserved(now, adapter, own).is_some()}));
+    }
     let limits: Vec<Value> = declaration
         .only
         .iter()
@@ -3473,6 +3521,16 @@ fn gained(had: &Action, now: &Action) -> Vec<String> {
         .collect()
 }
 
+/// The adapter's own actions that are off until the user turns them on.
+fn switched(
+    adapter: Option<&'static adapters::Adapter>,
+) -> impl Iterator<Item = (&'static adapters::Adapter, &'static adapters::Own)> {
+    adapter
+        .into_iter()
+        .flat_map(|adapter| adapter.actions.iter().map(move |own| (adapter, own)))
+        .filter(|(_, own)| own.switched)
+}
+
 /// The settings `accept` writes for `listing`: kept where the action did not change from the pin
 /// of `row`, judged where it is new or changed (or as the adapter that applies says, at every pin
 /// the same: off for an action it keeps off, runs a script or writes a file by design, or does not
@@ -3506,6 +3564,18 @@ fn settings_of_accept(
         };
         settings.insert(action.name.clone(), setting);
     }
+    // The adapter's own that the user turns on: kept, off at first and while the server does not
+    // serve what it reads through.
+    for (adapter, own) in switched(adapter) {
+        let kept = row
+            .settings
+            .get(own.name)
+            .filter(|_| unserved(listing, adapter, own).is_none());
+        settings.insert(
+            own.name.to_owned(),
+            kept.cloned().unwrap_or_else(|| "off".to_owned()),
+        );
+    }
     for (action, setting) in params["actions"].as_object().into_iter().flatten() {
         let setting = setting
             .as_str()
@@ -3516,10 +3586,17 @@ fn settings_of_accept(
                     SETTINGS.join(", ")
                 ))
             })?;
-        if listing.action(action).is_none() {
+        let own = switched(adapter).find(|(_, own)| own.name == action);
+        if listing.action(action).is_none() && own.is_none() {
             return Err(Failure::refused(format!(
                 "actions.{action}: the server announces no such action"
             )));
+        }
+        if let Some((adapter, own)) = own
+            && setting != "off"
+            && let Some(why) = unserved(listing, adapter, own)
+        {
+            return Err(Failure::refused(format!("actions.{action}: {why}")));
         }
         if let Some(adapter) = adapter
             && let Some(why) = adapter.locked_reason(action)

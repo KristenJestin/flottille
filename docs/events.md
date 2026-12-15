@@ -532,18 +532,19 @@ Flottille recorded a new entry of the memory (`docs/protocol.md`, "The memory me
 | `project` | Its project; `null` for a global entry. |
 | `scope` | `project` or `global`. |
 | `type` | Its type (`session`, `pull`, `ticket`, `request`, `answer`, or a type of the writer's). |
-| `by` | Who wrote it: `"flottille"` for a recorded entry, `"writer"` for one the memory writer filed. |
+| `by` | Who wrote it: `"flottille"` for a recorded entry, `"writer"` for one the memory writer filed, `"user"` for the user's. |
 
 ### `memory.changed`
 
 An entry of the memory changed: a recorded entry is updated as what it records goes on (a
-session that reported, a pull request merged).
+session that reported, a pull request merged), or the user corrected it.
 
 | Field | |
 |---|---|
-| `id`, `project`, `scope` | As in `memory.written`. |
-| `change` | `updated`, or `replaced` (a decision the memory writer replaced). |
+| `id`, `project`, `scope` | As in `memory.written`; for `moved`, `id` is the id it had, `project` and `scope` where it is now. |
+| `change` | `updated`, `replaced` (a decision replaced by another), `edited`, `moved`, `removed`, `pinned` or `unpinned` (the user's), `current` (a replaced entry whose replacer was removed or moved). |
 | `by` | `replaced`: the entry that replaces it. |
+| `to` | `moved`: its id now. |
 
 ### `memory.settings_changed`
 
@@ -559,6 +560,7 @@ changed.
 | `writer` | Instead of `on` and `was`: the memory writer's model, as `memory.set` chose it. |
 | `digest` | Instead of `on` and `was`: the digest's size in tokens, as `memory.set` set it. |
 | `private` | Instead of `on` and `was`, with `project`: the project's private words, as `memory.set` set them. |
+| `keep` | Instead of `on` and `was`: how long the memory keeps its entries, as `memory.set` set it. |
 
 ### `memory.noted`
 
@@ -595,11 +597,23 @@ A batch of notes could not be filed: they wait, none lost.
 
 ### `memory.type_changed`
 
-The memory writer defined a type.
+A type of the memory was defined, added, edited or retired.
 
 | Field | |
 |---|---|
 | `name` | Its name. |
+| `change` | `defined` (by the memory writer), `added` or `edited` (by the user, `memory.type_set`), `retired`. |
+
+### `memory.cut`
+
+The cut of the memory's retention removed entries of a project (`docs/memory.md`, "On disk"): said
+once a cut, so that the window can say how many went.
+
+| Field | |
+|---|---|
+| `project` | The project. |
+| `aged` | How many went for being older than their days. |
+| `over_cap` | How many went for the project being above its entries. |
 
 ### `routine.changed`
 

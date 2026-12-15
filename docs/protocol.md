@@ -375,6 +375,14 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `memory.set` | drive |
 | `memory.notes` | read |
 | `memory.file_now` | drive |
+| `memory.write` | drive |
+| `memory.edit` | drive |
+| `memory.move` | drive |
+| `memory.remove` | drive |
+| `memory.pin` | drive |
+| `memory.types` | read |
+| `memory.type_set` | drive |
+| `memory.type_retire` | drive |
 | `provider.list` | read |
 | `provider.enable` | drive |
 | `provider.disable` | drive |
@@ -3954,9 +3962,70 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
 - `memory.file_now` files every project's notes waiting now, their failures forgotten, and answers
   `{"projects"}`, those it files.
 
+**The user's corrections** (`docs/memory.md`, "Who writes", "Stale and wrong entries"). Each
+answers `not-found` for an entry there is none of, and emits the event it says.
+
+- `memory.write {scope, project?, type, title, body?, fields?, at?, sources?, replaces?}` writes an
+  entry of the user's, `by` `"user"`, and answers `{"entry"}` (`memory.written`). `scope` is
+  `project` (with `project`) or `global` (with none: its id is `G-` and 8 random capitals or
+  digits). The type is one the user writes (`writers` `agents` or `user`), not retired, of that
+  scope; `fields` are its own, each a text of 1,000 characters at most, its required ones there.
+  `at` is a day or an instant, now when left out; `sources` are `{kind, value}` (`session`,
+  `ticket`, `pull`, `file`, `commit`), a project entry's only. `replaces` names an entry of the
+  same type and scope, then `replaced` (`memory.changed` `replaced`). `refused` for a recorded
+  type, a retired one, or one of the other scope; `invalid-params` otherwise. A global entry passes the
+  clean check, as the writer's (`refused`, `names …`, each thing found by its kind).
+- `memory.edit {id, title?, body?, fields?, at?}` changes what it says: the text it had is kept as
+  a revision (`memory.show`), and it is `corrected`, which the memory writer never updates
+  (`memory.changed` `edited`). `fields` named replace those of the same name. `refused` for a
+  recorded entry: what Flottille saw is removed, never edited, and for a global entry that would
+  then name what is proper to a project (the clean check).
+- `memory.move {id, scope, project?}` moves a written entry to another project or to the other
+  scope, and answers `{"entry", "from"}`. It leaves its sources, files, commits and links, which
+  were its old place's. To the other scope it takes a new id (`G-…`, or `M-<n>` back in a
+  project), and `memory.show` of the old one answers the entry with `"moved_from"`
+  (`memory.changed` `moved`, `id` the old, `to` the new). Wherever it goes, it keeps of each note
+  only its agent's role and time, and drops its revisions, which were its old place's text; moved
+  to global, it passes the clean check first. `refused` for a recorded entry, a type of the other
+  scope, or what the clean check finds.
+- `memory.remove {id}` deletes the entry, its revisions, links, sources and words, and answers
+  `{"removed"}` (`memory.changed` `removed`).
+- An entry a removed or moved one replaced, which nothing else replaces now, is `current` again
+  (`memory.changed` `current`). A `replaces` link goes one way, from the new entry to the one it
+  replaces; `links` shows it on both, `way` `to` on the new one and `from` on the old.
+- `memory.pin {id, pinned}` pins or unpins it, and answers `{"entry"}` (`memory.changed`
+  `pinned`, `unpinned`).
+- `memory.types` answers `{"types": [{name, when, writers, scopes, fields, by, retired}]}`, the
+  built-in ones first; `by` is `built-in`, `user` or `writer`.
+- `memory.type_set {name, when, writers?, scopes?, fields?}` adds a type (`by` `user`; `writers`
+  `agents` by default, or `user`; `scopes` `both` by default; `fields` `[{name, required}]`), or
+  edits one: a built-in one's sentence only (`refused` for anything else), any part of one the user
+  or the writer defined. A name is lower-case words joined by `_`. A type whose scopes are not
+  `project` alone goes with every global entry: its name, its fields' names and its sentence pass
+  the clean check, as the writer's do, when it is added, edited or widened (`refused`, `names …`).
+  Its scopes are not narrowed while it has entries of the scope they would leave out (`refused`).
+  Answers `{"type"}` (`memory.type_changed` `added`, `edited`).
+- `memory.type_retire {name}`: the type takes no new entry, its entries stay (`refused` for a
+  built-in type). Answers `{"type"}` (`memory.type_changed` `retired`).
+
+**Retention and the cut** (`docs/memory.md`, "On disk"). `memory.settings` also answers
+`"keep"`: `{"recorded_days": 365, "written_days": null, "entries": 20000, "notes": 20}`, this
+machine's, `[keep]` of `memory.toml`. `memory.set {keep: {recorded_days?, written_days?, entries?,
+notes?}}` sets them (1 to 3,650 days, `written_days` 0 for until removed; 100 to 1,000,000
+entries; 1 to 200 notes per agent and per session), with `memory.settings_changed` `{keep}`. When
+the daemon starts and then once an hour, from the sweep, in each project where the memory is on,
+its written entries older than their days go when their days are set, then its recorded ones
+older than theirs, unless pinned, linked to another entry, or, for a recorded one, named as a
+source by a written entry of the project (the same session, pull request, ticket or request);
+then, above `entries` in a project, its oldest recorded entries go first, then its oldest written
+ones, never a pinned one, one another entry links to, nor one that replaces another. A project
+that lost any emits `memory.cut`. Nothing is cut while the memory is off, on this machine or in
+the project, nor while `memory.toml` cannot be read.
+
 **Notes and the memory writer** (`docs/memory.md`, "Who writes", "The memory writer"). A session's
 agent calls `memory {action: "note"}`: the note is kept before the call is answered
-(`memory.noted`), 20 per agent and 20 per session at most. When its turn ends, its notes are one
+(`memory.noted`), 20 per agent and 20 per session at most
+(`keep.notes`). When its turn ends, its notes are one
 batch, which one run of the memory writer files: an ACP session of the writer's model, bare, in an
 empty folder of the state folder (`memory writer`), served Flottille's MCP server with its own
 `memory` tool alone (`types`, `recall`, `show`, `write`, `define_type`, `drop`), 5 minutes at most

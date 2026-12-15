@@ -53,6 +53,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::items::poll(daemon);
     agents::forget_kept_sessions(daemon);
     crate::inactive::check(daemon);
+    crate::memory_corrections::cut(daemon);
     crate::quota::check(daemon);
     crate::routines::check(daemon);
     crate::unanswered::check(daemon);

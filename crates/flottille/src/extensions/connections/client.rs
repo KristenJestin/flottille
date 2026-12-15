@@ -2230,16 +2230,29 @@ pub async fn call(
     });
     // A cut that ended no call (an event stream that went on after it) is not this call's.
     running.cut.take();
-    let answered = tokio::time::timeout(
-        CALL_LIMIT,
-        called_past_a_chooser(
-            &running.service,
-            adapter,
-            action,
-            arguments,
-            output.as_deref(),
-        ),
-    )
+    let answered = tokio::time::timeout(CALL_LIMIT, async {
+        match adapter.filter(|_| action == super::responses::RESPONSES) {
+            Some(adapter) => Ok(responses_read(
+                running,
+                adapter.kind,
+                super::responses::static_argument(&pin),
+                &arguments,
+                &grant.place,
+                output.as_deref(),
+            )
+            .await),
+            None => {
+                called_past_a_chooser(
+                    &running.service,
+                    adapter,
+                    action,
+                    arguments,
+                    output.as_deref(),
+                )
+                .await
+            }
+        }
+    })
     .await;
     // The copies stay: the browser reads a file when the page sends it, maybe at a later action.
     // They go with the output folder, when the browser closes and at the daemon's start.
@@ -2476,6 +2489,31 @@ async fn called_past_a_chooser(
             let again = CallToolRequestParams::new(action.to_owned()).with_arguments(arguments);
             service.call_tool(again).await
         }
+    }
+}
+
+/// Flottille's read of the page's requests (`responses.rs`), through the daemon's own calls of the
+/// server's: an answer as a server's is, masked and framed by `answer`.
+async fn responses_read(
+    running: &Running,
+    kind: Kind,
+    statics: Option<&str>,
+    arguments: &Map<String, Value>,
+    place: &crate::place::Place,
+    output: Option<&std::path::Path>,
+) -> rmcp::model::CallToolResult {
+    use rmcp::model::{CallToolResult, ContentBlock};
+    let read = super::responses::read(kind, arguments, place, statics, |action, arguments| {
+        own_call_within(running, action, arguments, LOOK_LIMIT)
+    })
+    .await;
+    // The snapshots of the daemon's own calls are no answer of the agent's.
+    if let Some(output) = output {
+        super::adapters::left_snapshots(output);
+    }
+    match read {
+        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
     }
 }
 
