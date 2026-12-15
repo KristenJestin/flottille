@@ -58,6 +58,7 @@ fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod routines;
+pub use memory::WriterState;
 pub use routines::{Listed, NewRun};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1439,6 +1440,48 @@ const MIGRATIONS: &[&str] = &[
         seq         INTEGER NOT NULL,
         filled_upto INTEGER NOT NULL
     ) STRICT;
+",
+    "
+    -- The notes agents hand the memory (`docs/memory.md`, \"Who writes\", #1900), kept until the
+    -- memory writer files them in an entry or drops them: a note is never lost. `batch` is the
+    -- event that ended the turn it was taken in, null while that turn runs.
+    CREATE TABLE memory_notes (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        project  TEXT NOT NULL,
+        agent    TEXT NOT NULL,
+        -- JSON: {agent, session, title, role, place, branch}.
+        noted_by TEXT NOT NULL,
+        at       INTEGER NOT NULL,
+        text     TEXT NOT NULL,
+        why      TEXT NOT NULL DEFAULT '',
+        sources  TEXT NOT NULL DEFAULT '[]',
+        outside  INTEGER NOT NULL DEFAULT 0,
+        batch    INTEGER
+    ) STRICT;
+    CREATE INDEX memory_notes_by_batch ON memory_notes (project, batch, id);
+    CREATE INDEX memory_notes_by_agent ON memory_notes (agent, batch);
+    -- How many notes each agent, and each session, took, filed or not: their caps. `key` is
+    -- `agent:<id>` or `session:<root's id>`.
+    CREATE TABLE memory_noted (
+        key   TEXT PRIMARY KEY,
+        count INTEGER NOT NULL
+    ) STRICT;
+    -- The memory writer's failures in a project, its last error, and, after three, the settings
+    -- it waits to see changed before it runs again.
+    CREATE TABLE memory_writer (
+        project  TEXT PRIMARY KEY,
+        failures INTEGER NOT NULL DEFAULT 0,
+        error    TEXT,
+        blocked  TEXT
+    ) STRICT;
+    -- The last message of the user each session's notes were filed with: the writer is given
+    -- those after it.
+    CREATE TABLE memory_filed (
+        session TEXT PRIMARY KEY,
+        upto    INTEGER NOT NULL
+    ) STRICT;
+    -- The notes an entry the writer filed was filed and updated from (JSON).
+    ALTER TABLE memory_entries ADD COLUMN noted_by TEXT NOT NULL DEFAULT '[]';
 ",
 ];
 
@@ -6079,12 +6122,12 @@ impl Store {
     }
 
     /// The turns of a session, each once whatever the models it used: its agent and its start and
-    /// end, in milliseconds. A judgement of its calls or a compaction of its agents is counted in
-    /// it but is none of its agents' turns.
+    /// end, in milliseconds. A judgement of its calls, a compaction of its agents or the memory
+    /// writer filing their notes is counted in it but is none of its agents' turns.
     pub fn turns_of_session(&self, session: &str) -> Result<Vec<(String, u64, u64)>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT agent, started_at, ended_at FROM turn_usage WHERE session = ?1 \
-             AND coalesce(purpose, '') NOT IN ('judge', 'compaction') \
+             AND coalesce(purpose, '') NOT IN ('judge', 'compaction', 'memory') \
              GROUP BY agent, started_at, ended_at ORDER BY started_at",
         )?;
         let rows = statement.query_map(params![session], |row| {
@@ -12068,6 +12111,7 @@ mod tests {
                 row("s1", "session", 10),
                 row("judge", "judge", 11),
                 row("compactor", "compaction", 20),
+                row("memory writer", "memory", 30),
             ])
             .unwrap();
 

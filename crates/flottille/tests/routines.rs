@@ -439,6 +439,44 @@ fn a_read_only_routine_cannot_write_whatever_its_prompt_says() {
 }
 
 #[test]
+fn a_read_only_routine_cannot_note() {
+    let user = user();
+    project(&user);
+    add(
+        &user,
+        json!({"name": "Reader", "schedule": "every day 07:00", "zone": "UTC",
+            "mode": "read_only", "prompt": IDLE}),
+    );
+    let opened = user.received_requests("session/new").len();
+    let run = user
+        .call("routine.run", json!({"routine": "Reader"}))
+        .unwrap()["run"]
+        .clone();
+    let session = run["session"].as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    eventually("its first turn", || {
+        agent(&user, &session)["state"] == "idle"
+    });
+
+    // A note is a write of the memory (`docs/memory.md`, "The gate"); reading it is not.
+    refused(
+        mcp.call("memory", json!({"action": "note", "text": "a note"})),
+        "a note",
+    );
+    for action in ["recall", "types"] {
+        let read = mcp.call("memory", json!({"action": action}));
+        assert!(!read.error, "{action}: {}", read.text);
+    }
+    assert!(
+        user.call("memory.notes", json!({})).unwrap()["notes"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_read_only_run_writes_nothing_once_its_routine_is_removed() {
     let user = user();
     project(&user);

@@ -1651,6 +1651,15 @@ pub fn tools_of(
         let ask = format!("{}ask", provider.tool_prefix);
         tools.retain(|tool| *tool != ask);
     }
+    // The memory's tool, while it is on in the project (`docs/memory.md`, "In the core"): read
+    // from the project given, whose lock the caller may hold.
+    if crate::memory::is_on(&daemon.paths) && project.memory.on {
+        tools.push(format!(
+            "{}{}",
+            provider.tool_prefix,
+            crate::memory_tool::TOOL
+        ));
+    }
     tools.extend(
         given
             .into_iter()

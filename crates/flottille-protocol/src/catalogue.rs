@@ -305,6 +305,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("memory.show", Read),
     ("memory.settings", Read),
     ("memory.set", Drive),
+    ("memory.notes", Read),
+    ("memory.file_now", Drive),
     ("provider.list", Read),
     ("provider.enable", Drive),
     ("provider.disable", Drive),
