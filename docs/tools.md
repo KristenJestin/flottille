@@ -74,15 +74,16 @@ do is the gate's business, not the list's), `skills`, `commands`, `setup` and `p
 
 The families an agent rarely calls (`services`, `setup`, `project`, `connections`, `vault`,
 `agent_launch` and `routine`), and `workspace`, `tasks`, `forge` and `tickets`, whose whole text is
-long, are listed short, so that every agent does not read their whole text at every request for a call it may
-never make (`docs/reference/mcp.md` §4, "The budget"). Nothing of them is lost: it is read when
-it is needed, as a skill is read with `skill_read`. `workspace` lists its actions, which are held
-or judged, the rule a first `create` needs (name the branch by the repository's convention, with
-the ticket's key) and a `create` and a `remove`; its guide holds the rest: each argument, the
+long, are listed short, so that every agent does not read their whole text at every request for a
+call it may never make (`docs/reference/mcp.md` §4, "The budget"). Nothing of them is lost: it is
+read when it is needed, as a skill is read with `skill_read`. `workspace` lists its actions, which
+are held or judged, the rule a first `create` needs (name the branch by the repository's convention,
+with the ticket's key) and a `create` and a `remove`; its guide holds the rest: each argument, the
 removal's card, its `steps` and teardown, and its refusals. `forge` and `tickets` list their
 actions, the rules of a first write (`create` needs the branch pushed and fills the project's pull
-request template; `edit`'s `body` replaces the description; a Jira mention's form) and one call;
-their guide holds each action's detail and each argument's sentence.
+request template; `edit`'s `body` replaces the description, and on Jira its `milestone` every fix
+version; a Jira mention's form) and one call; their guide holds each action's detail and each
+argument's sentence.
 
 - **What is listed**: the description's first part (what the family is, each rule the agent must
   know before its first call, such as `project`'s `set_rules` replacing the whole text, what an

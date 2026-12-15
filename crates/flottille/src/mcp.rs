@@ -354,12 +354,13 @@ const SERVED: [Definition; 35] = [
         name: "forge",
         title: "Pull requests",
         description: "PRs and CI via the user's gh/bkt (no forge sign-in here: never \
-            run them). list and show (checks, review state; detail full: texts, threads) read. \
-            Writes, judged, answered at once, the result maybe later: create (push the branch \
-            first; fill the project's pull request template in body), merge (squash by default; \
-            refused with no check, while checks fail or a review asks for changes unless waive \
-            gives the user's words), checks, edit (body replaces the description), comment, \
-            reply, resolve, review (approve, request_changes wait for the user), close, reopen. \
+            run them). list and show (checks, review state; detail full: texts, threads) and \
+            people (who can review) read. Writes, judged, answered at once, the result maybe \
+            later: create (push the branch first; fill the project's pull request template in \
+            body), merge (squash by default; refused with no check, while checks fail or a review \
+            asks for changes unless waive gives the user's words), checks, edit (body replaces \
+            the description), comment, reply, resolve, review (approve, request_changes wait for \
+            the user in every mode), close (comment first), reopen. \
             subscribe: events wake you till merge/close; unsubscribe. CI: pipelines, runs, \
             run_view, run_logs read; run, follow_run, stop, step. {\"action\": \"create\", \
             \"repository\": \"api\", \"title\": \"fix\", \"body\": \"...\"}",
@@ -426,8 +427,9 @@ const SERVED: [Definition; 35] = [
             types, fields, link_types, sprints, milestones, progress, worklogs read. Writes, \
             judged, answered at once, the result maybe later: create (Jira: parent, sprint, \
             fields), comment, reply, edit (body replaces the description; append, replace and \
-            section change a part), close, reopen, status, link, unlink, comment_edit, \
-            comment_delete, milestone_create/_edit, log_time, worklog_edit, worklog_delete, \
+            section change a part; on Jira, milestone replaces every fix version), close, reopen, \
+            status, link, unlink, comment_edit, comment_delete (an agent's comments only), \
+            milestone_create/_edit, log_time, worklog_edit, worklog_delete, \
             time_spent. Assign only if asked. A Jira mention: [@Display Name](mention:<accountId>) \
             (people gives the ids). subscribe: a ticket's events wake you until it closes; \
             unsubscribe. {\"action\": \"show\", \"ticket\": \"ABC-123\"}",
@@ -5151,7 +5153,7 @@ mod tests {
         // `agent_launch` their `steps`, the words in their guides: 58,445, 1,555 left (2026-12-14).
         // The maintainer chose more families read on demand over a higher limit (#1917): `forge`
         // (8,565) and `tickets` (9,695), the two that took a tenth of the list alone, are listed
-        // short since, which made 46,796, 13,204 left (2026-12-15).
+        // short since, which made 46,928, 13,072 left (2026-12-15).
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),

@@ -247,7 +247,9 @@ fn the_forge_family_is_listed_short_and_gives_its_guide_with_its_first_call() {
         "push the branch first",
         "fill the project's pull request template",
         "body replaces the description",
-        "approve, request_changes wait for the user",
+        "approve, request_changes wait for the user in every mode",
+        "close (comment first)",
+        "people (who can review)",
     ] {
         assert!(description.contains(said), "{said}: {description}");
     }
@@ -1228,6 +1230,8 @@ fn the_tickets_family_is_listed_short_and_gives_its_guide_with_its_first_call() 
         "{\"action\": \"show\", \"ticket\": \"ABC-123\"}",
         "body replaces the description",
         "[@Display Name](mention:<accountId>)",
+        "on Jira, milestone replaces every fix version",
+        "comment_edit, comment_delete (an agent's comments only)",
     ] {
         assert!(description.contains(said), "{said}: {description}");
     }
@@ -2518,7 +2522,7 @@ fn the_tickets_tool_says_how_to_mention_on_jira() {
     assert!(body.contains("@login"), "{body}");
     let query = field("query");
     assert!(query.contains("account id"), "{query}");
-    // The tool's own description stays short: the details are the fields'.
+    // The tool's own description stays short.
     let tools = mcp.tools();
     let tickets = tools.iter().find(|tool| tool["name"] == "tickets").unwrap();
     let description = tickets["description"].as_str().unwrap();
