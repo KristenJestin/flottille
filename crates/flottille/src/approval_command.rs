@@ -18,8 +18,8 @@ pub fn approvals(paths: &Paths, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `steps`, the teardown steps of a workspace's removal the user chose; those the request
-/// checked when none.
+/// `steps`, the teardown steps of a workspace's removal, or the setup steps of its creation, the
+/// user chose; those the request checked when none.
 pub fn approve(
     paths: &Paths,
     number: u64,

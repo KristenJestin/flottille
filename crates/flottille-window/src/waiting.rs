@@ -223,8 +223,8 @@ pub struct Waiting {
     runs: HashMap<RequestKey, Run>,
     /// The cards allowed with their files, which show their marks a moment before they fold away.
     lingering: HashSet<RequestKey>,
-    /// The boxes of a removal's teardown steps the user changed, by card: the card's own
-    /// otherwise.
+    /// The boxes of a removal's teardown steps, or of a creation's setup steps, the user
+    /// changed, by card: the card's own otherwise.
     teardown: HashMap<RequestKey, Vec<bool>>,
     /// The pulsing dot of a request to judge.
     dot: Entity<StateIcon>,
@@ -457,7 +457,7 @@ impl Waiting {
         cx.notify();
     }
 
-    /// A box of a removal card's teardown clicked.
+    /// A box of a removal card's teardown, or of a creation card's setup, clicked.
     fn toggle_teardown(&mut self, key: &RequestKey, index: usize, cx: &mut Context<Self>) {
         let steps = self.teardown_of(key);
         let checked = self
@@ -470,18 +470,34 @@ impl Waiting {
         }
     }
 
-    /// The teardown steps a removal's card names, each at the box the request gave it.
+    /// The teardown steps a removal's card names, or the setup steps of a creation's, each at
+    /// the box the request gave it.
     fn teardown_of(&self, key: &RequestKey) -> Vec<crate::teardown::TeardownBox> {
-        self.cards
+        self.steps_of(key).1
+    }
+
+    /// The steps a card names, with their part: a creation's setup, a removal's teardown.
+    fn steps_of(
+        &self,
+        key: &RequestKey,
+    ) -> (crate::teardown::Part, Vec<crate::teardown::TeardownBox>) {
+        let mut part = crate::teardown::Part::Teardown;
+        let steps = self
+            .cards
             .iter()
             .find(|card| &card.key == key)
             .map(|card| {
                 card.says
                     .iter()
-                    .filter_map(|said| crate::teardown::TeardownBox::of_said(said))
+                    .filter_map(|said| crate::teardown::TeardownBox::of_card(said))
+                    .map(|(of, step)| {
+                        part = of;
+                        step
+                    })
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (part, steps)
     }
 
     /// The teardown steps the user left checked on a removal's card, once they changed one; the
@@ -642,8 +658,9 @@ impl Waiting {
                     .iter()
                     .enumerate()
                     .skip(usize::from(from_says))
-                    // A teardown step is a box of the card, not a line of its details.
-                    .filter(|(_, said)| crate::teardown::TeardownBox::of_said(said).is_none())
+                    // A step of the teardown or the setup is a box of the card, not a line of its
+                    // details.
+                    .filter(|(_, said)| crate::teardown::TeardownBox::of_card(said).is_none())
                     .map(|(i, said)| {
                         div()
                             .id(ElementId::Name(format!("approval-says-{key}-{i}").into()))
@@ -794,14 +811,15 @@ impl Waiting {
                     }),
             )
             .children({
-                let steps = self.teardown_of(&key);
+                let (part, steps) = self.steps_of(&key);
                 (!steps.is_empty()).then(|| {
                     let checked: Vec<bool> = match self.teardown.get(&key) {
                         Some(checked) => checked.clone(),
                         None => steps.iter().map(|step| step.checked).collect(),
                     };
                     let (this, toggled) = (cx.entity().downgrade(), key.clone());
-                    div().pt(space::SM).child(crate::teardown::boxes(
+                    div().pt(space::SM).child(crate::teardown::boxes_of(
+                        part,
                         &format!("approval-{key}"),
                         &steps,
                         &checked,

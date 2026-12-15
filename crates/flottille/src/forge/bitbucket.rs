@@ -284,6 +284,9 @@ struct Listed {
     /// The commit the source branch was at (Cloud `source.commit.hash`, Data Center
     /// `fromRef.latestCommit`), when `bkt` says one as a hash.
     head_commit: Option<String>,
+    /// The commit its merge made (Cloud `merge_commit.hash`, Data Center
+    /// `properties.mergeCommit.id`), once merged, when `bkt` says one as a hash.
+    merge_commit: Option<String>,
     base: String,
     url: String,
     /// What its author wrote of it.
@@ -316,6 +319,7 @@ fn listed(forge: &Forge, pull: &Value) -> Option<Listed> {
             state,
             branch: text(&pull["source"]["branch"]["name"]),
             head_commit: commit_hash(&pull["source"]["commit"]["hash"]),
+            merge_commit: commit_hash(&pull["merge_commit"]["hash"]),
             base: text(&pull["destination"]["branch"]["name"]),
             url: text(&pull["links"]["html"]["href"]),
             description: text(&pull["description"]),
@@ -346,6 +350,7 @@ fn listed(forge: &Forge, pull: &Value) -> Option<Listed> {
         state,
         branch: text(&pull["fromRef"]["displayId"]),
         head_commit: commit_hash(&pull["fromRef"]["latestCommit"]),
+        merge_commit: commit_hash(&pull["properties"]["mergeCommit"]["id"]),
         base: text(&pull["toRef"]["displayId"]),
         url: text(&pull["links"]["self"][0]["href"]),
         description: text(&pull["description"]),
@@ -654,6 +659,7 @@ async fn detailed_with(
         state: found.state,
         head: found.branch,
         head_commit: found.head_commit,
+        merge_commit: found.merge_commit,
         base: found.base,
         cross: !found.own,
         url: found.url,
@@ -694,6 +700,7 @@ fn cheap(forge: &Forge, path: &str, found: Listed) -> crate::items::Fetched {
         state: found.state,
         head: found.branch,
         head_commit: found.head_commit,
+        merge_commit: found.merge_commit,
         base: found.base,
         cross: !found.own,
         url: found.url,
@@ -842,6 +849,7 @@ fn listed_of(item: &flottille_core::item::Item) -> Option<Listed> {
         state,
         branch: text("head"),
         head_commit: item.details["head_commit"].as_str().map(str::to_owned),
+        merge_commit: item.details["merge_commit"].as_str().map(str::to_owned),
         base: text("base"),
         url: item.url.clone().unwrap_or_default(),
         description: text("description"),
@@ -2269,4 +2277,40 @@ pub(super) async fn decline(
     ))
     .await
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forge(host: &str) -> Forge {
+        Forge::Bitbucket {
+            host: host.into(),
+            owner: "acme".into(),
+            name: "app".into(),
+        }
+    }
+
+    #[test]
+    fn a_merged_pull_request_says_its_merge_commit() {
+        let merge = "4e1c9a0b4e1c9a0b4e1c9a0b4e1c9a0b4e1c9a0b";
+        let cloud = json!({"id": 212, "title": "Retry", "state": "MERGED",
+            "merge_commit": {"hash": merge}});
+        assert_eq!(
+            listed(&forge("bitbucket.org"), &cloud)
+                .unwrap()
+                .merge_commit
+                .as_deref(),
+            Some(merge)
+        );
+        let data_center = json!({"id": 212, "title": "Retry", "state": "MERGED",
+            "properties": {"mergeCommit": {"id": merge}}});
+        assert_eq!(
+            listed(&forge("git.example.com"), &data_center)
+                .unwrap()
+                .merge_commit
+                .as_deref(),
+            Some(merge)
+        );
+    }
 }

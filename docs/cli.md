@@ -1070,6 +1070,10 @@ branch (`<branch prefix>/<name>` otherwise, the name alone when the prefix is em
 starts a repository from that branch in place of its base rule, `--offline` fetches nothing,
 `--ticket <ticket>`
 links it to a ticket (`#123`, `123` or a Jira key such as `ABC-123`, [`tickets.md`](tickets.md)).
+`--step <label>` (once per step) runs those setup steps alone, in the setup's order, and
+`--no-steps` none, the worktrees alone; left out, the steps checked by default run
+(`docs/projects.md`, "The setup"). A label the project has no step for is refused before anything
+is made, naming its steps.
 
 ```
 $ flottille workspace create shop login
@@ -1647,7 +1651,8 @@ pull requests, tickets, requests and answers, dated, with no agent and no token.
 ### `flottille memory list [--project <project>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
 
 The entries, newest first (best matched first with `--words`), each on a line: its id, its date
-in local time, its type and its title. With `--project`, the project's entries and the global
+in local time, its type and its title, then `(stale)` when a commit of its base changed one of its
+files since, or `(its commit is gone or not fetched yet)`. With `--project`, the project's entries and the global
 ones (`--global` alone: the global ones only); without, the global ones. `--since` and `--until`
 take a day (`2026-11-01`, in UTC) or an instant (`2026-11-12T13:00Z`); `--all` adds the replaced
 entries. A page holds 50 entries (`--limit`, 200 at most); the next page's cursor is said under
@@ -1662,7 +1667,8 @@ M-205  2026-11-08 10:41  pull     Merged #205 "Upload client keeps one connectio
 ### `flottille memory show <id> [--json]`
 
 One entry whole: its scope, type, date and author, its title and body, its sources and links,
-and its marks (`filled in`, `outside` for a title from a forge or a tracker).
+its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
+since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
 ### `flottille memory set [--project <project>] (--on | --off) [--json]`
 
@@ -1886,8 +1892,9 @@ Allows the request: its call is checked again, performed, and its result handed 
 allows that call once; nothing is remembered for the next one, but for a request that asks an
 exception, whose rule no longer stops that session (`flottille exception list`). `--discard`, for an agent's removal
 of a workspace only, removes it even with the work its card says would be lost. `--step` (once
-per step) and `--no-steps`, for an agent's removal of a workspace only, choose the teardown steps
-that run in place of those its card checked.
+per step) and `--no-steps`, for an agent's removal of a workspace, choose the teardown steps
+that run in place of those its card checked; for an agent's creation of a workspace (`workspace`
+`create`, `agent_launch` with `new_workspace`), its setup steps.
 
 ```
 $ flottille approve 1

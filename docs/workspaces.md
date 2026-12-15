@@ -10,7 +10,7 @@ multi-repository case (`docs/reference/multi-repo-case.md`) needs.
 
 | Command | |
 |---|---|
-| `flottille workspace create <project> <name> [--repositories a,b] [--branch <branch>] [--base <repository>=<branch>] [--offline]` | Makes the worktrees and answers; the rest of the setup goes on in the background. Fails when the preparation already failed. |
+| `flottille workspace create <project> <name> [--repositories a,b] [--branch <branch>] [--base <repository>=<branch>] [--offline] [--step <label>]… [--no-steps]` | Makes the worktrees and answers; the rest of the setup goes on in the background, the steps chosen alone (`docs/projects.md`, "The setup"). Fails when the preparation already failed. |
 | `flottille workspace list [<project>]` | The workspaces with their state. |
 | `flottille workspace show <project> <name>` | Its repositories, their bases, and each step with its state; a failure with its last lines. |
 | `flottille workspace ticket <project> <name> <ticket>` | Links it to a ticket (`#123` or a Jira key), or to none with `--clear` (`docs/tickets.md`). `create` takes `--ticket` too. |
@@ -153,13 +153,15 @@ none); with no tracking ref at all, the local branch, as above.
 ## Preparation
 
 The steps are, in order: one `worktree` step per repository, then the setup as it is at creation,
-a step `for_each_repository` expanded into one step per repository. The setup and the project's
+a step `for_each_repository` expanded into one step per repository. A step the creation did not
+choose (`docs/projects.md`, "The setup") is snapshotted `skipped`, every place of it: it is listed,
+and never run, by a preparation or by `workspace prepare`. The setup and the project's
 variables are **snapshotted** in the store: editing the project's file later never changes the
 steps of a workspace that exists.
 
 `workspace create` answers once the worktree steps are done (or one failed); the other steps go on
 in the background, one preparation at a time for a workspace. Each step goes `pending`, `running`,
-then `done`, `skipped` (its repository is not in the workspace) or `failed`, every change an event
+then `done`, `skipped` (its repository is not in the workspace, or the creation left it out) or `failed`, every change an event
 (`docs/events.md`). The first failure stops the preparation and keeps everything done before it;
 the step keeps what it was doing and the last 40 lines of its output (at most 8000 characters; its
 whole output, up to 64 KiB, is read with `workspace.step_output`),
