@@ -163,6 +163,30 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
+/// What a copy of `plain` holds once sealed for `machines` machines (`Remembered::size`): its id,
+/// the entry encrypted with its tag, and each machine's key with its box.
+fn sealed_size(plain: &Value, machines: usize) -> usize {
+    const ID: usize = "G-7Q2MXK4D".len();
+    const TAG: usize = 16;
+    const BOX: usize = 32 + 48;
+    ID + plain.to_string().len() + TAG + machines * BOX
+}
+
+/// Why the hub would refuse a global entry of `plain`, sealed for every machine of the members:
+/// said to the memory writer before it files the entry. Nothing to weigh without a hub.
+pub(crate) fn too_large(daemon: &Daemon, plain: &Value) -> Option<String> {
+    let remote = crate::link::remote_of(daemon).ok()?;
+    let (_, members) = remote.control.get()?.checked().ok()?;
+    let machines = crate::shared::machines(&members).len();
+    let size = sealed_size(plain, machines);
+    (size > ENTRY_LIMIT).then(|| {
+        format!(
+            "refused: sealed for your {machines} machines this global entry holds {size} bytes, \
+             and the hub keeps {ENTRY_LIMIT} at most an entry: shorten it"
+        )
+    })
+}
+
 /// `held` as this machine would hold it now: its links to entries this machine does not have are
 /// none of its own (made once the entry comes).
 fn as_here(held: &Value, ids: &[&str]) -> Value {
@@ -532,6 +556,25 @@ mod tests {
         );
         assert_eq!(version(&here, Some(&kept), &[]), (40, true));
         assert!(!version(&here, Some(&kept), &["G-AAAAAAAA"]).1);
+    }
+
+    #[test]
+    fn the_size_weighed_before_a_write_is_the_size_of_its_seal() {
+        let folder = tempfile::tempdir().unwrap();
+        let machines: Vec<MachineKey> = (0..3)
+            .map(|n| MachineKey::load_or_make(&folder.path().join(n.to_string())).unwrap())
+            .collect();
+        let to: Vec<PublicKey> = machines.iter().map(MachineKey::public).collect();
+        let plain = json!({"title": "Squash at the merge", "body": "\u{1D11E} and more"});
+        let sealed = Remembered::seal(
+            "G-7Q2MXK4D",
+            7,
+            &serde_json::to_vec(&plain).unwrap(),
+            &to,
+            &machines[0],
+        )
+        .unwrap();
+        assert_eq!(sealed_size(&plain, 3), sealed.size());
     }
 
     #[test]

@@ -67,6 +67,30 @@ fn entry_plain(entry: &crate::memory::Entry) -> Value {
     })
 }
 
+/// A global entry the memory writer is about to file, as it would travel: what the hub's limit
+/// is weighed against before anything is written.
+pub fn written_plain(written: &crate::memory::Written) -> Value {
+    let mut related = written.related.clone();
+    related.sort();
+    json!({
+        "type": written.kind,
+        "at": written.at,
+        "written_at": written.at,
+        "by": "writer",
+        "noted_by": written.noted_by,
+        "title": written.title,
+        "body": written.body,
+        "fields": written.fields,
+        "state": "current",
+        "corrected": false,
+        "outside": written.outside,
+        "pinned": false,
+        "links": related.into_iter()
+            .map(|entry| json!({"kind": "related", "entry": entry}))
+            .collect::<Vec<_>>(),
+    })
+}
+
 fn text(plain: &Value, field: &str) -> Result<String> {
     plain[field]
         .as_str()

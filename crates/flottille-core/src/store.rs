@@ -58,7 +58,7 @@ fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod routines;
-pub use memory::{Global, HubCopy, TYPE_PREFIX, WriterState};
+pub use memory::{Global, HubCopy, TYPE_PREFIX, WriterState, written_plain};
 pub use routines::{Listed, NewRun};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

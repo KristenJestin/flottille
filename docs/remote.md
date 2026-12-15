@@ -2473,7 +2473,8 @@ machine), while a session to a hub that keeps them is open and the memory is on 
   again for them at the same time (a machine paired since), and one the hub holds that this machine
   no longer has (removed, or moved into a project) is given as a tombstone. A change made with the
   hub out of reach, or before there was a hub, is given so at the next session. A viewer's machine
-  gives nothing.
+  gives nothing. The memory writer is refused a global entry that, sealed for every machine of
+  the members, would pass the hub's 8 KiB, with why, before anything is written.
 - **What a machine that left sealed is dropped**: once the list no longer has the machine that
   sealed a copy this machine kept, as a runner's or a controller's, the entry is removed here, as
   a value of all machines is; one changed here since stays, and is given as this machine's.

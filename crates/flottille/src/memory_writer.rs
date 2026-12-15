@@ -896,6 +896,13 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         related: asked.related.clone().unwrap_or_default(),
         replaces: None,
     };
+    // The hub keeps a global entry of a size at most, sealed for every machine (D16).
+    if global
+        && let Some(why) =
+            crate::memory_hub::too_large(daemon, &flottille_core::store::written_plain(&written))
+    {
+        return Outcome::Refused(why);
+    }
     // An entry links, updates and replaces only entries of its own scope.
     let own = written.project.clone();
     let in_project = |id: &str| -> Result<flottille_core::memory::Entry, Outcome> {

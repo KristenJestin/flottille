@@ -280,3 +280,32 @@ fn a_global_entry_sealed_by_a_machine_that_left_is_dropped() {
     });
     assert!(pc.log().contains("dropped"), "{}", pc.log());
 }
+
+#[test]
+fn a_global_entry_larger_than_the_hub_keeps_is_refused_to_the_writer_with_why() {
+    // 2,000 characters of four bytes each: within a body's length, past what the hub keeps
+    // sealed.
+    let body = "\u{1D11E}".repeat(2_000);
+    let pc = Machine::of(writing(vec![
+        json!({"type": "lesson", "scope": "global", "title": LESSON, "body": body}),
+    ]));
+    let hub = TestHub::new();
+    set_up(&hub, &pc);
+
+    pc.user
+        .call("agent.run", json!({"project": "app", "message": "NOTE"}))
+        .unwrap();
+
+    let mut refused = None;
+    eventually("the write refused", || {
+        refused = answers(&pc.user)
+            .into_iter()
+            .find(|answer| answer.contains("the hub keeps"));
+        refused.is_some()
+    });
+    let refused = refused.unwrap();
+    assert!(refused.contains("refused"), "{refused}");
+    assert!(refused.contains("shorten it"), "{refused}");
+    assert!(global_titled(&pc.user, LESSON).is_none());
+    assert_eq!(kept_by(&hub), (Vec::new(), Vec::new()));
+}
