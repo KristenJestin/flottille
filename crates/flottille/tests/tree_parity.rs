@@ -331,6 +331,20 @@ fn soon(check: impl Fn() -> bool) {
 /// the cursors and every number (request numbers, times, counts of characters).
 fn blank(text: &str) -> String {
     let mut text = text.to_owned();
+    // The digest is what the memory of the machine the session runs on holds of the project,
+    // which stays on that machine (`docs/memory.md`, "Machines and the hub"): its lines differ,
+    // its coming does not (`a_led_session_started_from_another_machine_is_given_the_digest_of_its_machine`).
+    let (open, close) = ("[flottille:memory]", "</flottille_memory>");
+    while let Some(at) = text.find(open) {
+        let Some(end) = text[at..].find(close).map(|end| at + end + close.len()) else {
+            break;
+        };
+        let gap = ["\\n\\n", "\n\n"]
+            .into_iter()
+            .find(|gap| text[end..].starts_with(gap))
+            .map_or(0, str::len);
+        text.replace_range(at..end + gap, "");
+    }
     // A cursor names an event of its machine's store.
     for marker in ["\"cursor\": \"", "\\\"cursor\\\": \\\""] {
         let mut from = 0;
@@ -753,6 +767,42 @@ fn led_first_message_says_where_questions_go() {
         play.started("led");
         vec![seen("led: first message", play.prompt_with(BRIEF))]
     });
+}
+
+/// A session started from another machine is given the digest of its own machine's memory of the
+/// project, through the same code as one started there (`docs/memory.md`, "The digest").
+#[test]
+fn a_led_session_started_from_another_machine_is_given_the_digest_of_its_machine() {
+    let play = Play::new(Topology::Across, "auto", json!([]));
+    let server = &play.server.user;
+    server
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "SERVER-EARLIER"}),
+        )
+        .unwrap();
+    eventually("the server's session recorded", || {
+        server
+            .call("memory.list", json!({"project": "app", "type": "session"}))
+            .unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["title"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("SERVER-EARLIER")
+            })
+    });
+
+    play.started("led");
+    let prompt = play.prompt_with(BRIEF);
+    let digest = prompt
+        .find("<flottille_memory project=\\\"app\\\"")
+        .unwrap_or_else(|| panic!("no digest in {prompt}"));
+    assert!(prompt.contains("\\\"SERVER-EARLIER\\\""), "{prompt}");
+    assert!(digest < prompt.find(BRIEF).unwrap(), "{prompt}");
 }
 
 #[test]
