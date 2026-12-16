@@ -1107,7 +1107,11 @@ const TASKS_WHOLE: &str = "The project's tasks: named lines (tests, lint, server
     Flottille stops or restarts, it stops every run; at its next start you are told of each of \
     yours, with how to start it again, and a task with restart_after_stop is started again for \
     you, with its values (setting it is held for the user): {\"action\": \"edit\", \"name\": \
-    \"api:dev\", \"restart_after_stop\": true}.";
+    \"api:dev\", \"restart_after_stop\": true}. A served task's run with a ready url is down \
+    once two probes in a row fail, nothing answering or the address answering 500 and above \
+    (HTTP 502), and ready again once it answers below; to say it from its output, down takes a \
+    line: {\"action\": \"edit\", \"name\": \"web:dev\", \"down\": {\"line\": \"Failed to \
+    compile\"}}.";
 /// The whole description of `setup`, its guide (`docs/tools.md`, "Guides read on demand").
 const SETUP_WHOLE: &str = "The steps that prepare each new workspace, in order, by number. list reads \
     them; add (at a number, the last by default), edit, remove and move (to) change them, \

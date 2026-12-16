@@ -1610,7 +1610,8 @@ each time it is ready after it was down; never after it ended.
 #### `run.down`
 
 A ready run is down, its process still running: a line held its task's `down` text, or two of
-its probes in a row failed (`docs/projects.md`, "Tasks"). Never after it ended.
+its probes in a row failed, an address answering 500 and above included (`docs/projects.md`,
+"Tasks"). Never after it ended.
 
 | Field | |
 |---|---|
