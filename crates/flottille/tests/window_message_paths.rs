@@ -198,8 +198,8 @@ fn said<'a>(
     (shell, cx, opened)
 }
 
-/// The id of the link of the path `src` that `text` writes at `nth` place (`written`: as it is
-/// written there, its backticks included for a code span): the window keys a link by where it is.
+/// The id of the link of the path `src` that `text` writes first as `written` (its backticks
+/// included for a code span): the window keys a link by where the message writes it.
 fn link_id(text: &str, written: &str, src: &str) -> String {
     let at = text
         .find(written)

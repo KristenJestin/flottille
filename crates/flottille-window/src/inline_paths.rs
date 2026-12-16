@@ -24,7 +24,8 @@ use crate::conversation::ShownPath;
 
 /// The name of the Markdown node of a path made a link.
 pub const LINK: &str = "flottille-path";
-/// Where the links the window makes of the paths lead: only its own plugin reads it.
+/// Where the links the window makes of the paths lead, followed by where the path is written in
+/// the message: only its own plugin reads it.
 const DESTINATION: &str = "flottille-path:";
 
 /// The paths of one conversation the daemon said, shared by its page, which learns them, and the
@@ -86,7 +87,10 @@ impl Paths {
                 true => piece[written.range.clone()].to_owned(),
                 false => escaped(&written.source),
             };
-            linked.replace_range(written.range.clone(), &format!("[{inner}]({DESTINATION})"));
+            linked.replace_range(
+                written.range.clone(),
+                &format!("[{inner}]({DESTINATION}{})", written.range.start),
+            );
         }
         Some(linked)
     }
@@ -109,6 +113,8 @@ fn escaped(text: &str) -> String {
 struct Written {
     src: String,
     code: bool,
+    /// Where it is written in the piece as the agent wrote it: what keys its link.
+    at: usize,
 }
 
 /// The Markdown plugin that draws the paths made links (`Paths::linked`).
@@ -123,9 +129,7 @@ impl gpui_kit::base::MarkdownPlugin for PathLinks {
         let mdast::Node::Link(link) = node else {
             return None;
         };
-        if link.url != DESTINATION {
-            return None;
-        }
+        let at = link.url.strip_prefix(DESTINATION)?.parse().ok()?;
         let (src, code) = match link.children.as_slice() {
             [mdast::Node::InlineCode(code)] => (code.value.trim().to_owned(), true),
             children => (
@@ -150,6 +154,7 @@ impl gpui_kit::base::MarkdownPlugin for PathLinks {
                 Written {
                     src: src.clone(),
                     code,
+                    at,
                 },
             )
             .text(src)
@@ -166,12 +171,10 @@ impl gpui_kit::base::MarkdownPlugin for PathLinks {
     ) -> Option<InlineElement> {
         let written = node.data::<Written>()?.clone();
         let path = self.0.get(&written.src)?;
-        let at = node.source_range().map_or(0, |range| range.start);
         Some(InlineElement::new(link(
             &self.0,
             &written,
             path,
-            at,
             f32::from(context.font_size()),
             cx,
         )))
@@ -184,12 +187,11 @@ fn link(
     paths: &Paths,
     written: &Written,
     path: ShownPath,
-    at: usize,
     size: f32,
     cx: &App,
 ) -> impl IntoElement {
     let p = palette(cx);
-    let id = format!("path-{}-{at}", written.src);
+    let id = format!("path-{}-{}", written.src, written.at);
     let fetching = paths.fetching(path.link.seq);
     let what = if path.folder { "folder" } else { "file" };
     let label = format!("Open the {what} {}", written.src);
