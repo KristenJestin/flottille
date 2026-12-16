@@ -777,6 +777,27 @@ pub fn bound_names(daemon: &Daemon, bound: &str, entry: &str) -> Result<bool, St
     }
 }
 
+/// The features that name the vault entry `entry` now, each as a sentence names it (`the
+/// connection notes`); why it cannot be told when their files cannot be read.
+pub fn naming(daemon: &Daemon, entry: &str) -> Result<Vec<String>, String> {
+    Ok(connections::naming(daemon, entry)?
+        .into_iter()
+        .map(|name| format!("the connection {name}"))
+        .collect())
+}
+
+/// Makes each feature of this machine that names the vault entry `from` name `to` instead, all
+/// of them or none.
+pub async fn entry_renamed(
+    daemon: &std::sync::Arc<Daemon>,
+    from: &str,
+    to: &str,
+) -> Result<(), crate::projects::Failure> {
+    connections::entry_renamed(daemon, from, to)
+        .await
+        .map(|_| ())
+}
+
 /// Whether the use `bound` hands the vault entry `entry` to a server that serves every project's
 /// agents (a connection's, at its start), so the entry must be every project's; why it cannot be
 /// told when the declarations cannot be read.

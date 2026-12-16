@@ -35,7 +35,7 @@ use gpui_kit::{
 
 use crate::actions::Answer;
 use crate::commands::spaced;
-use crate::conversation::VaultAsk;
+use crate::conversation::{VaultAsk, VaultProposal};
 use crate::runs::{rail_fold, rail_section};
 use crate::session::{ApprovalCard, RequestKey, SessionPage};
 use crate::steps::{StepRow, StepTone};
@@ -922,9 +922,11 @@ impl Waiting {
             return div().into_any_element();
         };
         let buttons = crate::vault_ask::buttons(key, machine, ask, shell, cx);
-        let title = match ask.proposes() {
-            true => "Proposes a vault edit",
-            false => "Asks for a vault entry",
+        let title = match (&ask.proposal, ask.proposes()) {
+            (Some(VaultProposal::Remove { .. }), _) => "Proposes to remove a vault entry",
+            (Some(VaultProposal::Merge { .. }), _) => "Proposes to merge two vault entries",
+            (None, true) => "Proposes a vault edit",
+            (None, false) => "Asks for a vault entry",
         };
         let head = div()
             .flex()

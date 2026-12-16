@@ -546,10 +546,11 @@ pub enum Command {
     VaultDismiss {
         ask: u64,
     },
-    /// The agent's proposed edit `ask` of the vault entry `name` accepted from its card.
+    /// The agent's proposal `ask` on a vault entry accepted from its card; `done` is what the
+    /// toast says once it is taken.
     VaultAccept {
         ask: u64,
-        name: String,
+        done: String,
     },
     /// The project's skills.
     Skills {
@@ -989,6 +990,8 @@ pub enum VaultWrite {
         bound: Vec<String>,
         /// The group it is listed under: empty, none.
         group: String,
+        /// Its new name, for an entry that exists: its secret moves under it in the daemon.
+        rename: Option<String>,
     },
     Remove {
         name: String,
@@ -1664,10 +1667,10 @@ pub enum Outcome {
         ask: u64,
         refused: Option<String>,
     },
-    /// The proposed edit `ask` of the entry `name` was applied, or refused with why.
+    /// The proposal `ask` was applied (`done` says it), or refused with why.
     VaultAccepted {
         ask: u64,
-        name: String,
+        done: String,
         refused: Option<String>,
     },
     /// The answers from the card of the ask `seq` were taken, or refused with why.
@@ -3954,12 +3957,13 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     project,
                     bound,
                     group,
+                    rename,
                 } => (
                     "vault.set",
                     // The user is at the window: a locked keyring may show them its prompt.
                     json!({"name": name, "secret": secret, "description": description,
                         "url": urls, "username": username, "project": project, "for": bound,
-                        "group": group, "unlock": true}),
+                        "group": group, "rename": rename, "unlock": true}),
                 ),
                 VaultWrite::Remove { name, confirmed } => (
                     "vault.remove",
@@ -4008,7 +4012,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::VaultDismissed { ask, refused }
         }
-        Command::VaultAccept { ask, name } => {
+        Command::VaultAccept { ask, done } => {
             let refused = match ask_alone(
                 connect,
                 "vault.ask_accept",
@@ -4018,7 +4022,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
-            Outcome::VaultAccepted { ask, name, refused }
+            Outcome::VaultAccepted { ask, done, refused }
         }
         Command::CommandWrite { project, write } => {
             let (method, params) = command_write(&project, write);

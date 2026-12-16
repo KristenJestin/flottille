@@ -1106,6 +1106,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
 | `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list`, its tree's `vault.asks` and `subscription.list {tree}` there), and `gone` when it leaves the list. The live children the sender's agents launched on the receiver are served beside the listed sessions by their `view` alone, though no list names them (#1716): when it moves, and `gone` when they end, never an event of their conversation. The sender's root's line counts their browsers from their line there (`browsers`) as it counts those of a child of its own. Kept by the sender of the message, a ghost of 500 sessions a machine at most, a child's included. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there; one of before #1716 serves no ghost of a child, whose browsers its parent's row does not count. |
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
+| `vault_renamed` | The user renamed a vault entry of the sender's (`vault.md`, "Renaming an entry"): `{"from", "to"}`. The receiver renames the copy of it the sender shared with it, if it holds one, through the user's own rename there, its connections following; anything else is left as it is. Kept by the sender until it is answered, sent to each runner of the user's. |
 
 No user method but the kept close, no `approval.approve`, no `agent.mode`, no `agent.send` as the
 user, no change of the member list (those go to the hub, signed by a device): an agent's call is the
@@ -2168,7 +2169,9 @@ core reads what each notice is about and the app draws it.
   secret.
 - The copy is marked `shared from pc` on that machine; it is a copy, not kept in sync: sharing again
   from the same machine replaces it, never an entry that machine set up itself. A machine with no
-  keyring refuses it, saying so.
+  keyring refuses it, saying so. Its name follows the entry's, as one machine: renamed on the
+  machine that shared it, it is renamed there too (`vault_renamed`, "What a machine may send"),
+  even when that machine was off at the time.
 - An entry bound to a use (`for`) keeps it. A feature's key (the tracker's) is no entry and is
   never shared: it is set on each machine in its feature's settings.
 - **Built (#832)**: `vault.share {name, machine}` (`protocol.md`), `flottille vault share <name>

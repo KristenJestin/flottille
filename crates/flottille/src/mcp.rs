@@ -738,25 +738,31 @@ const SERVED: [Definition; 36] = [
         name: "vault",
         title: "The user's vault",
         description: "The secrets the user keeps for agents: list gives each entry's \
-            name, group, use, URL and username, never a secret (a tool that needs one takes the \
+            name, group, URLs and username, never a secret (a tool that needs one takes the \
             entry's name; pick it by its group and use, never by guessing from its name); ask offers the user the form of an entry the vault lacks; propose shows them \
-            your edit of one that is almost right, never its secret. {\"action\": \
+            your edit of one that is almost right (its name, group, URLs…), propose_remove and \
+            propose_merge a removal or a merge of entries, never a secret. {\"action\": \
             \"ask\", \"name\": \"staging-login\", \"why\": \"to sign in to staging\"}.",
         read_only: true,
         idempotent: true,
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["list", "ask", "propose"]},
-                "name": {"type": "string", "description": "ask: the new entry's name; propose: the entry's."},
-                "why": {"type": "string", "description": "ask: what you need it for; propose: what is wrong with it; for the user."},
-                "url": {"type": "string", "description": "ask, propose: where the secret goes (a login page)."},
+                "action": {"type": "string", "enum": ["list", "ask", "propose", "propose_remove", "propose_merge"]},
+                "name": {"type": "string", "description": "ask: the new entry's name; propose, propose_remove: the entry's."},
+                "why": {"type": "string", "description": "ask: what you need it for; propose…: what is wrong with it; for the user."},
+                "url": {"type": "string", "description": "ask, propose: where the secret goes (a login page); propose: its only URL."},
+                "add_url": {"type": "string", "description": "propose: one URL more."},
+                "remove_url": {"type": "string", "description": "propose: one of its URLs less."},
+                "rename": {"type": "string", "description": "propose: its new name."},
+                "keep": {"type": "string", "description": "propose_merge: the entry kept."},
+                "remove": {"type": "string", "description": "propose_merge: the entry folded into keep, then removed."},
                 "username": {"type": "string", "description": "ask, propose: the account, if known."},
                 "description": {"type": "string", "description": "propose: what the entry is for, as agents read it."},
                 "for": {"type": "string", "description": "ask, propose: its one use: connection:<name> (a login)."},
                 "project": {"type": "string", "enum": ["this", "every"], "description": "ask: whose it is, this project's when left out; an entry a connection's server is given is every project's. propose: whose it becomes."},
                 "connection": {"type": "string", "description": "ask: the connection it is for, declared or that your request asks to add: the entry is every project's, at the connection's address."},
-                "group": {"type": "string", "description": "list: only this group's entries; ask: the group to list the new entry under."}
+                "group": {"type": "string", "description": "list: only this group's entries; ask: the group to list the new entry under; propose: its group (empty: none)."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1147,11 +1153,20 @@ const VAULT_WHOLE: &str = "The secrets the user keeps for agents (a tracker's to
     prefilled with what you give (group: the one it fits, if any); they type the secret (answered at once, their answer \
     later as a delivery). {\"action\": \"ask\", \"name\": \"staging-login\", \"why\": \
     \"to sign in to staging\", \"url\": \"https://staging.example.com/login\"}. \
-    propose: when an entry is almost right (its URL, username, description, project or \
-    use), the user is shown your edit, before and after, to accept, edit or dismiss; \
+    propose: when an entry is almost right (its name: rename, its group, its URLs: url \
+    for the only one, add_url or remove_url for one, its username, description, project \
+    or use), the user is shown your edit, before and after, to accept, edit or dismiss; \
     never its secret (answered at once, their answer later as a delivery). \
     {\"action\": \"propose\", \"name\": \"staging-login\", \"why\": \"the form is \
-    under /account\", \"url\": \"https://staging.example.com/account\"}.";
+    under /account\", \"url\": \"https://staging.example.com/account\"}. \
+    {\"action\": \"propose\", \"name\": \"sso\", \"why\": \"the dev realm's \
+    login\", \"rename\": \"dev-sso\", \"group\": \"Dev SSO\", \"add_url\": \
+    \"https://id.example.com/realms/qa/\"}. propose_remove: an entry nothing needs any \
+    more; the user sees what uses it. {\"action\": \"propose_remove\", \"name\": \
+    \"old-login\", \"why\": \"its site is gone\"}. propose_merge: two entries of one \
+    account; keep gains remove's URLs and uses, then remove goes. Whether their secrets \
+    are the same is the user's alone to read. {\"action\": \"propose_merge\", \"keep\": \
+    \"sso\", \"remove\": \"sso-staging\", \"why\": \"one account, two realms\"}.";
 
 /// The whole description of `project`, its guide (`docs/tools.md`, "Guides read on demand").
 const PROJECT_WHOLE: &str = "This project's settings. settings reads each repository's forge and the \

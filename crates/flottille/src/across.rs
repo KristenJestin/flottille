@@ -1079,6 +1079,36 @@ fn keep_replacing(
     Ok(())
 }
 
+/// Keeps, for the machine of key `machine`, named `name`, the user's rename of this machine's
+/// vault entry `from` to `to`, and sends it when it can.
+pub(crate) fn keep_vault_renamed(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    name: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), String> {
+    let message = MachineMessage::VaultRenamed(flottille_link::VaultRenamed {
+        from: from.to_owned(),
+        to: to.to_owned(),
+    });
+    keep(
+        daemon,
+        machine,
+        "",
+        name,
+        // One message a machine and a rename: the outbox keeps one row an id.
+        format!(
+            "vault-rename-{}-{}",
+            &machine[..machine.len().min(16)],
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        &message,
+        false,
+        false,
+    )
+}
+
 /// How many messages a test plays waiting for another machine, once: in a test build, when the
 /// file `FLOTTILLE_TEST_KEPT_FULL_FILE` names exists, which it removes, the number it holds, or
 /// `MOST_KEPT` when it is empty.

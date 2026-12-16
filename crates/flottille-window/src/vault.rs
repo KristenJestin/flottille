@@ -805,6 +805,7 @@ impl VaultSection {
         entry: &VaultEntry,
         why: String,
         host: Option<String>,
+        rename: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -812,6 +813,12 @@ impl VaultSection {
         self.bound = entry.bound.clone();
         self.why = Some(why);
         self.host = host.zip(entry.url.clone());
+        // The name it proposes, in the Name field: Save renames the entry.
+        if let (Some(rename), Some(fields)) = (rename, &self.fields) {
+            fields
+                .name
+                .update(cx, |f, cx| f.set_value(rename, window, cx));
+        }
     }
 
     /// "New entry…" on an agent's request to write a connection that names `entry`, not made yet:
@@ -1026,6 +1033,11 @@ impl VaultSection {
         };
         let value = |field: &Entity<InputState>| field.read(cx).value().trim().to_owned();
         let name = original.clone().unwrap_or_else(|| value(&fields.name));
+        // An entry that exists keeps its name unless the Name field says another.
+        let rename = original
+            .as_ref()
+            .map(|_| value(&fields.name))
+            .filter(|new| !new.is_empty() && *new != name);
         // The secret as typed: spaces may be part of it.
         let secret = fields.secret.read(cx).value().to_string();
         if name.is_empty() || (original.is_none() && secret.is_empty()) {
@@ -1047,9 +1059,10 @@ impl VaultSection {
             project: self.project.clone(),
             bound: self.bound.clone(),
             group: value(&fields.group),
+            rename: rename.clone(),
         };
         let writing = match original {
-            Some(_) => Writing::Saved(name),
+            Some(_) => Writing::Saved(rename.unwrap_or(name)),
             None => Writing::Added(name),
         };
         self.clear_secret(window, cx);
@@ -1899,17 +1912,14 @@ impl VaultSection {
             Some(why) => description.hint(SharedString::from(format!("Why the agent asks: {why}"))),
             None => description,
         };
-        let name = match &original {
-            Some(name) => div()
-                .id("vault-name")
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .text_color(p.mute)
-                .child(SharedString::from(name.clone()))
-                .test_support()
-                .into_any_element(),
-            None => boxed_short("vault-name", Input::new(&fields.name), cx).into_any_element(),
+        // An entry that exists is renamed here: its secret moves with it, and what names it follows.
+        let name = boxed_short("vault-name", Input::new(&fields.name), cx);
+        let name_hint = match &original {
+            Some(_) => {
+                "How agents ask for it. A new name keeps its secret, and every connection \
+                        that names it follows."
+            }
+            None => "How agents ask for it.",
         };
         let body = div()
             .id("vault-form")
@@ -1917,7 +1927,7 @@ impl VaultSection {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .child(Field::new("vault-name-field", "Name", name).hint("How agents ask for it."))
+            .child(Field::new("vault-name-field", "Name", name).hint(name_hint))
             .child(spaced(
                 space::LG,
                 Field::new(

@@ -739,3 +739,78 @@ fn the_cli_gives_an_entry_back_to_every_project() {
     assert!(listed["entries"][0]["project"].is_null(), "{listed}");
     assert_eq!(listed["entries"][0]["description"], "Logs time on Jira");
 }
+
+/// #1935: the CLI's list says every URL of an entry and its group, as the agent's list does.
+#[test]
+fn vault_list_shows_every_url_and_the_group() {
+    let user = User::new();
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "group": "Dev SSO",
+            "url": ["https://dev.example.com/login", "https://staging.example.com/login"]}),
+    )
+    .unwrap();
+
+    let output = user.run(&["vault", "list"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for says in [
+        "https://dev.example.com/login",
+        "https://staging.example.com/login",
+        "group Dev SSO",
+    ] {
+        assert!(stdout.contains(says), "{says}: {stdout}");
+    }
+}
+
+/// #1935: the CLI renames an entry, adds a URL to it, and merges two, never asking a secret.
+#[test]
+fn the_cli_renames_adds_a_url_and_merges_without_a_secret() {
+    let user = User::new();
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "url": "https://dev.example.com/login"}),
+    )
+    .unwrap();
+    user.call(
+        "vault.set",
+        json!({"name": "sso-staging", "secret": SECRET, "group": "Dev SSO",
+            "url": "https://staging.example.com/login"}),
+    )
+    .unwrap();
+
+    let renamed = user.run_with_input(
+        &[
+            "vault",
+            "edit",
+            "sso",
+            "--rename",
+            "dev-sso",
+            "--add-url",
+            "https://qa.example.com/login",
+        ],
+        "",
+    );
+    assert!(renamed.status.success(), "{renamed:?}");
+    assert_eq!(listed_names(&user), ["dev-sso", "sso-staging"]);
+    let listed = user.call("vault.list", json!({})).unwrap();
+    assert_eq!(
+        listed["entries"][0]["urls"],
+        json!([
+            "https://dev.example.com/login",
+            "https://qa.example.com/login"
+        ]),
+        "{listed}"
+    );
+
+    let merged = user.run_with_input(&["vault", "merge", "dev-sso", "sso-staging"], "");
+    assert!(merged.status.success(), "{merged:?}");
+    let stdout = String::from_utf8_lossy(&merged.stdout);
+    assert!(stdout.contains("Same secret"), "{stdout}");
+    assert!(!stdout.contains(SECRET), "{stdout}");
+    assert_eq!(listed_names(&user), ["dev-sso"]);
+    let entry = &user.call("vault.list", json!({})).unwrap()["entries"][0];
+    assert_eq!(entry["urls"].as_array().unwrap().len(), 3, "{entry}");
+    // It had no group: it takes the one of the entry folded into it.
+    assert_eq!(entry["group"], "Dev SSO", "{entry}");
+}

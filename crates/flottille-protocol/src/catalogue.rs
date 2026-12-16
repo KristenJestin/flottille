@@ -153,6 +153,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("vault.list", Read),
     ("vault.set", Drive),
     ("vault.remove", Drive),
+    ("vault.merge", Drive),
     ("vault.share", Drive),
     ("vault.from_file", Drive),
     ("vault.asks", Read),
