@@ -203,7 +203,7 @@ progressed, ended or failed, the check was switched, or a restart was asked once
 ### `whatsnew.changed`
 
 What is new since the version last run changed: the notes were read (or could not be), or the
-user opened the page (`docs/releases.md`, "What's new"). Its fields are what `whatsnew.show`
+user opened the page or dismissed it (`docs/releases.md`, "What's new"). Its fields are what `whatsnew.show`
 answers (`docs/protocol.md`, "The what's new methods").
 
 ### `appearance.changed`

@@ -804,6 +804,9 @@ requests, grouped by scope, were unreadable to the one it is for.
   **What's new in 0.4 · since 0.4.0-beta.103** with a dot. The button unfolds and fades in, folds
   away and fades out, and is the only thing that happens: What's new opens when the row is clicked,
   and opening it records it for good (the dots and, with no update waiting, the button go).
+  While it is unread, the row ends with a quiet **Dismiss** (an icon button, its tooltip saying
+  it), which records it as opening it does without opening it, and with no confirmation: the page
+  is still there. The row's dot and Dismiss fold away sideways and fade, the popover staying open.
   Nothing opens it by itself.
 - **The dialog** is the kit's modal over the page it is asked from (#1575), 640 px wide, as tall
   as the notes up to the window less the modal's margin, no footer: its title **What's new in
@@ -825,8 +828,7 @@ requests, grouped by scope, were unreadable to the one it is for.
 - `flottille changes [--since <version>]` prints the same areas (`docs/cli.md`), and the daemon
   answers `whatsnew.show` (`docs/protocol.md`).
 
-Defaults taken, to confirm: the mark goes once What's new was opened (it stays reachable from
-Settings); the dialog keeps the kit's margin around it (24 px each side, not 32) and its close
+Defaults taken, to confirm: the dialog keeps the kit's margin around it (24 px each side, not 32) and its close
 button's tooltip (`Close (Esc)`); the notes are the first page of the releases (the 100 latest), as the update's; a
 failure to read them is not retried by itself, only by **Check again** or the next start; the
 Highlights are written by hand into the release's body on GitHub, not in the release pull request

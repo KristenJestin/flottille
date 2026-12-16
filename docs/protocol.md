@@ -1069,7 +1069,8 @@ What changed since the version the user last ran (`docs/releases.md`, "What's ne
   `since`, the changes are counted from that version instead, read now from the releases whatever
   `check` says and not kept (`unavailable` when they cannot be read, `invalid-params` when `since`
   is no version).
-- `whatsnew.seen` records that the page was opened, for good: the window's mark goes.
+- `whatsnew.seen` records that the page was opened, or dismissed without opening it, for good:
+  the window's mark goes.
 - `whatsnew.fetch` reads the notes the daemon lacks now, whatever `check` says, and answers as
   `whatsnew.show`; the rest comes in `whatsnew.changed`.
 
