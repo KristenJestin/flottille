@@ -198,55 +198,24 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("routine resume", Window(&["routine.resume"])),
     ("routine remove", Window(&["routine.remove"])),
     // ── The memory ───────────────────────────────────────────────────────────────────────────
-    // Its place, the project's Memory tab and the memory's tab of Settings, is #1906: the memory
-    // is built core first, the window last (`docs/memory.md`, "The order of the work").
-    (
-        "memory list",
-        Script("until #1906 gives it the project's Memory tab"),
-    ),
-    (
-        "memory show",
-        Script("until #1906 gives it the project's Memory tab"),
-    ),
-    (
-        "memory set",
-        Script("until #1906 gives it the memory's tab of Settings"),
-    ),
-    (
-        "memory notes",
-        Script("until #1906 gives it the memory's tab of Settings"),
-    ),
-    (
-        "memory file",
-        Script("until #1906 gives it File now in the memory's tab of Settings"),
-    ),
-    (
-        "memory write",
-        Script("until #1906 gives it New entry in the project's Memory tab"),
-    ),
-    (
-        "memory edit",
-        Script("until #1906 gives it Edit of an entry's row"),
-    ),
-    (
-        "memory move",
-        Script("until #1906 gives it Move of an entry's row"),
-    ),
-    (
-        "memory rm",
-        Script("until #1906 gives it Remove of an entry's row"),
-    ),
-    (
-        "memory pin",
-        Script("until #1906 gives it Pin of an entry's row"),
-    ),
-    (
-        "memory types",
-        Script("until #1906 gives it the Types of the memory's tab of Settings"),
-    ),
+    // A project's Memory tab: its list, an entry's row unfolded, New entry, and the row's Edit,
+    // Move, Remove… and Pin.
+    ("memory list", Window(&["memory.list"])),
+    ("memory show", Window(&["memory.show"])),
+    ("memory write", Window(&["memory.write"])),
+    ("memory edit", Window(&["memory.edit"])),
+    ("memory move", Window(&["memory.move"])),
+    ("memory rm", Window(&["memory.remove"])),
+    ("memory pin", Window(&["memory.pin"])),
+    // The memory's tab of Settings: the switch, what a session is given, how long it is kept, the
+    // memory writer and its notes waiting with File now, and the types.
+    ("memory set", Window(&["memory.set"])),
+    ("memory notes", Window(&["memory.notes"])),
+    ("memory file", Window(&["memory.file_now"])),
+    ("memory types", Window(&["memory.types"])),
     (
         "memory type",
-        Script("until #1906 gives it New type, Edit and Retire in the memory's tab of Settings"),
+        Window(&["memory.type_set", "memory.type_retire"]),
     ),
     ("inbox", Window(&["notifications.list"])),
     ("notifications", Window(&["notifications.list"])),
@@ -391,14 +360,12 @@ fn every_cli_command_has_its_place_in_the_window() {
     }
 
     // The script-only list stays short: a command is for scripts when it is not a user's act.
-    // The twelve of the memory wait for its window (#1906), which takes them out and this back
-    // to 12.
     let scripts = COMMANDS
         .iter()
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 24,
+        scripts <= 12,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }

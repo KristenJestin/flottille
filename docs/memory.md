@@ -464,8 +464,10 @@ where a note goes:
 - **A global entry is not a rule.** The user's rules ("How to work", `design.md` §8) and "About you"
   are what the user wrote, in every session's instructions. A global entry is something learned:
   dated, its author said, given as data, recalled, updated, replaced. The window's **Copy to my
-  rules** appends an entry's text to the user's rules, for the user to edit there; nothing moves on
-  its own.
+  rules** appends an entry's text to the rules, for the user to edit there: a global entry's to the
+  user's, a project entry's to that project's alone, each in an added part that follows whatever
+  rules apply and never replaces them (`docs/projects.md`, "Rules", `rules.append`); nothing
+  moves on its own.
 
 ## Machines and the hub
 

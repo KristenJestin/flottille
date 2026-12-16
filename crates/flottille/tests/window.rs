@@ -3899,6 +3899,11 @@ fn settings_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
             "notifications-kinds",
             "notifications-sound",
             "notifications-quiet",
+            "memory-given",
+            "memory-keep",
+            "memory-writer",
+            "memory-types",
+            "memory-global",
         ]
         .into_iter()
         .filter(|key| {
@@ -4014,13 +4019,14 @@ fn opening_settings_shows_the_agents_tab_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_has_eight_tabs_in_order(cx: &mut TestAppContext) {
+fn settings_has_nine_tabs_in_order(cx: &mut TestAppContext) {
     assert_eq!(
         flottille_window::settings::SECTIONS[..],
         [
             ("agents", "Agents"),
             ("approvals", "Approvals"),
             ("features", "Features"),
+            ("memory", "Memory"),
             ("notifications", "Notifications"),
             ("vault", "Vault"),
             ("machines", "Machines"),
@@ -4040,7 +4046,7 @@ fn settings_has_eight_tabs_in_order(cx: &mut TestAppContext) {
             .iter()
             .map(|key| window.find(format!("settings-tabs-{key}")).bounds().left())
             .collect();
-        assert_eq!(lefts.len(), 8);
+        assert_eq!(lefts.len(), 9);
         assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{lefts:?}");
         assert!(
             window.try_find("settings-tabs-guidance").is_none(),
@@ -4428,6 +4434,13 @@ fn choosing_each_settings_tab_shows_its_section_alone(cx: &mut TestAppContext) {
             "features" | "machines" => &[],
             "vault" => &["vault"],
             "usage" => &["usage-summary"],
+            "memory" => &[
+                "memory-given",
+                "memory-keep",
+                "memory-writer",
+                "memory-types",
+                "memory-global",
+            ],
             "notifications" => &[
                 "notifications-kinds",
                 "notifications-sound",

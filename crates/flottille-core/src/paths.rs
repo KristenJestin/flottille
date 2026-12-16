@@ -122,6 +122,12 @@ impl Paths {
         self.config.join("rules.md")
     }
 
+    /// What the user added to the rules for every project from the memory, kept apart from
+    /// `rules.md` so that adding never replaces the rules that apply.
+    pub fn rules_added(&self) -> PathBuf {
+        self.config.join("rules-added.md")
+    }
+
     /// What the user says of themselves, which every agent reads (`docs/design.md` §8); absent
     /// while they said nothing.
     pub fn about(&self) -> PathBuf {

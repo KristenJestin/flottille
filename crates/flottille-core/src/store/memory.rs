@@ -288,6 +288,21 @@ impl Store {
     /// A page of the entries `filter` keeps, newest first (best ranked first with words), and the
     /// cursor of the next page when there is one.
     pub fn memory_entries(&self, filter: &Filter) -> Result<(Vec<Entry>, Option<String>)> {
+        let (entries, next, _) = self.memory_entries_or_count(filter, false)?;
+        Ok((entries, next))
+    }
+
+    /// How many entries `filter` keeps, every page of them.
+    pub fn memory_entries_count(&self, filter: &Filter) -> Result<u64> {
+        let (_, _, total) = self.memory_entries_or_count(filter, true)?;
+        Ok(total)
+    }
+
+    fn memory_entries_or_count(
+        &self,
+        filter: &Filter,
+        count: bool,
+    ) -> Result<(Vec<Entry>, Option<String>, u64)> {
         let limit = match filter.limit {
             0 => PAGE,
             limit => limit.min(PAGE_MAX),
@@ -352,8 +367,32 @@ impl Store {
                  AND (t.value = ?{at} OR t.value LIKE ?{at} || '/%'))"
             ));
         }
+        if let Some(by) = &filter.by {
+            // Kept as JSON, a word in its quotes (`"user"`).
+            values.push(Sql::Text(Value::String(by.clone()).to_string()));
+            conditions.push(format!("e.by = ?{}", values.len()));
+        }
         if !filter.all_states {
             conditions.push("e.state = 'current'".into());
+        }
+        if count {
+            let words = filter.words.as_deref().and_then(words_query);
+            let from = match &words {
+                Some(words) => {
+                    values.push(Sql::Text(words.clone()));
+                    conditions.push(format!("memory_words MATCH ?{}", values.len()));
+                    "memory_entries e JOIN memory_words ON memory_words.rowid = e.n"
+                }
+                None => "memory_entries e",
+            };
+            let sql = format!(
+                "SELECT count(*) FROM {from} WHERE {}",
+                conditions.join(" AND ")
+            );
+            let total: i64 = self
+                .connection
+                .query_row(&sql, params_from_iter(values), |row| row.get(0))?;
+            return Ok((Vec::new(), None, total as u64));
         }
         let cursor = filter.cursor.as_deref().map(cursor_of).transpose()?;
         let words = filter.words.as_deref().and_then(words_query);
@@ -413,7 +452,7 @@ impl Store {
             .into_iter()
             .map(|entry| completed(&self.connection, entry))
             .collect::<Result<_>>()?;
-        Ok((entries, next))
+        Ok((entries, next, 0))
     }
 
     /// The last event the memory recorded, and the last one it filled in at its first start;

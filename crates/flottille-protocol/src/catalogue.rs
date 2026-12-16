@@ -51,6 +51,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("rules.show", Read),
     ("rules.set", Drive),
     ("rules.reset", Drive),
+    ("rules.append", Drive),
     ("judge.show", Read),
     ("judge.set", Drive),
     ("judge.reset", Drive),

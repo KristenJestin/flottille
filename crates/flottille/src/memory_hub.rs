@@ -661,6 +661,41 @@ fn unclean(daemon: &Daemon, global: &Global) -> Option<String> {
     crate::memory_clean::refused(daemon, &texts)
 }
 
+/// Whether the hub has each global entry of this machine, by its id (`memory.list`'s `hub`):
+/// `held` when it holds this machine's version, `not_shared` with why when that version was held
+/// back here or refused by the hub, `waiting` while it waits here to be given. `None` without a
+/// hub. Found as what is given is (`to_give`).
+pub(crate) fn hub_states(daemon: &Daemon) -> Option<HashMap<String, Value>> {
+    let remote = crate::link::remote_of(daemon).ok()?;
+    remote.control.get()?.checked().ok()?;
+    let here = Here::read(daemon)?;
+    let refused: HashMap<String, (u64, String)> = daemon
+        .read(|store| store.memory_hub_refused_why())
+        .ok()?
+        .into_iter()
+        .map(|(id, at, why)| (id, (at, why)))
+        .collect();
+    let ids = here.ids();
+    let mut states = HashMap::new();
+    for global in here
+        .globals
+        .iter()
+        .filter(|g| !g.id.starts_with(TYPE_PREFIX))
+    {
+        let held = here.held(&global.id);
+        let (at, same) = version(global, held, &ids);
+        let state = match refused.get(&global.id) {
+            _ if same && held.is_some_and(|held| held.at_hub) => json!({"state": "held"}),
+            Some((refused_at, why)) if *refused_at == at => {
+                json!({"state": "not_shared", "why": why})
+            }
+            _ => json!({"state": "waiting"}),
+        };
+        states.insert(global.id.clone(), state);
+    }
+    Some(states)
+}
+
 /// The change `at` of `id` not given the hub, said once: kept so that it is not given again
 /// until it changes, in the log, and as `memory.not_shared`.
 fn not_shared(daemon: &Daemon, id: &str, at: u64, why: &str) {
@@ -818,8 +853,15 @@ async fn given(
                     daemon.read(|store| store.memory_hub_removal_given(&removed.id))
                 }
             };
-            if let Err(error) = kept {
-                eprintln!("flottille daemon: what the hub keeps of {id} is not kept: {error}");
+            match kept {
+                Err(error) => {
+                    eprintln!("flottille daemon: what the hub keeps of {id} is not kept: {error}");
+                }
+                // The window says on its row that the hub has it.
+                Ok(()) if matches!(give, Give::Remember(_)) => {
+                    let _ = daemon.emit("memory.shared", json!({"id": id}));
+                }
+                Ok(()) => {}
             }
         })
         .await;
