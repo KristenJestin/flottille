@@ -437,3 +437,116 @@ fn a_global_entry_says_whether_the_hub_has_it(cx: &mut TestAppContext) {
     let (shell, cx) = memory_tab(&pc.user, cx);
     shows(&shell, cx, &format!("memory-global-{id}-hub"), "In the hub");
 }
+
+/// One frame of the window, with nothing the daemon said taken in.
+fn frame(cx: &mut VisualTestContext) -> usize {
+    cx.executor().advance_clock(Duration::from_millis(16));
+    let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    asked
+}
+
+#[gpui_kit::test]
+fn the_tab_s_cards_wait_as_skeletons_until_the_daemon_answers(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    click(&shell, cx, "settings");
+    // Chosen, the tab asks the daemon; its answers are not taken in yet.
+    cx.update(|window, cx| window.click("settings-tabs-memory", cx));
+    for _ in 0..5 {
+        frame(cx);
+    }
+    for skeleton in [
+        "memory-given-card-skeleton",
+        "memory-keep-card-skeleton",
+        "memory-writer-card-skeleton",
+        "memory-global-skeleton",
+    ] {
+        assert!(present(cx, skeleton), "{skeleton} while it waits");
+    }
+    assert!(!present(cx, "memory-keep-recorded"));
+    // The answers in, the cards take their place.
+    shows(&shell, cx, "memory-keep-recorded", "365 days");
+    until(&shell, cx, "the skeletons go", |cx| {
+        settle(cx);
+        !present(cx, "memory-keep-card-skeleton") && !present(cx, "memory-global-skeleton")
+    });
+}
+
+#[gpui_kit::test]
+fn the_reason_notes_wait_unfolds_and_folds_away(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user.fake_script(json!({"turns": [
+        {"when": "File the notes of this batch", "times": 1, "do": [],
+            "error": "the model is overloaded"},
+        {"when": "File the notes of this batch", "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "write", "type": "lesson",
+                "scope": "project", "title": "The fake storage server is built first",
+                "notes": ["N-1"]}}}]},
+        {"when": "NOTE", "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "note",
+                "text": "Build the fake storage server first"}}},
+            {"say": "noted"}]}
+    ]}));
+    let config = user.path("config/flottille");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("memory.toml"),
+        "[writer]\nprovider = \"claude\"\n",
+    )
+    .unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let (shell, cx) = memory_tab(&user, cx);
+    settle(cx);
+    assert!(!present(cx, "memory-notes-why"), "nothing waits yet");
+
+    user.call("agent.run", json!({"project": "app", "message": "NOTE"}))
+        .unwrap();
+    until(&shell, cx, "the reason comes", |cx| {
+        present(cx, "memory-notes-why")
+    });
+    // It unfolds and fades in: the window draws its motion.
+    assert!(frame(cx) > 0, "it unfolds, never pops");
+    shows(&shell, cx, "memory-notes-why", "overloaded");
+
+    click(&shell, cx, "memory-file-now");
+    until(&shell, cx, "the reason folds away", |cx| {
+        settle(cx);
+        !present(cx, "memory-notes-why")
+    });
+}
+
+#[gpui_kit::test]
+fn the_global_entries_show_more_than_a_page(cx: &mut TestAppContext) {
+    let user = user();
+    let page = flottille_window::memory::tab::PAGE;
+    for n in 0..page + 3 {
+        user.call(
+            "memory.write",
+            json!({"scope": "global", "type": "memo", "title": format!("Global memo {n}")}),
+        )
+        .unwrap();
+    }
+    let (shell, cx) = memory_tab(&user, cx);
+    let read = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .map_or(0, |page| page.read(cx).memory().read(cx).global_len())
+        })
+    };
+    until(&shell, cx, "the first page", |cx| read(cx) == page);
+    shows(&shell, cx, "memory-global-count", &(page + 3).to_string());
+    cx.simulate_resize(size(px(1280.), px(12000.)));
+    settle(cx);
+    click(&shell, cx, "memory-global-more");
+    until(&shell, cx, "the next page", |cx| read(cx) == page + 3);
+}

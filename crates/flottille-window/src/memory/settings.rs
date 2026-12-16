@@ -440,6 +440,11 @@ impl MemorySettings {
         self.settings.as_ref().and_then(|read| read.as_ref().ok())
     }
 
+    /// How many global entries are read so far, every page.
+    pub fn global_len(&self) -> usize {
+        self.global.as_ref().map_or(0, Vec::len)
+    }
+
     /// Whether the memory is on on this machine, as the switch shows it.
     pub fn on(&self) -> bool {
         self.switching
