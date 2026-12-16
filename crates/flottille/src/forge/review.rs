@@ -326,14 +326,16 @@ async fn bitbucket_review<'a>(
         after(why, &done.iter().map(String::as_str).collect::<Vec<_>>())
     };
     if let Some(body) = body {
-        let flags = ["--text", body];
+        let sent = super::markdown::for_bitbucket(body);
+        let flags = ["--text", &sent];
         let args = bitbucket::command(forge, &context, &["pr", "comment", &id], &flags);
         bitbucket::text(&args).await?;
         posted.push(body);
     }
     for i in inline {
         let line = i.line.to_string();
-        let flags = ["--text", &i.body, "--file", &i.path, "--to-line", &line];
+        let sent = super::markdown::for_bitbucket(&i.body);
+        let flags = ["--text", &sent, "--file", &i.path, "--to-line", &line];
         let args = bitbucket::command(forge, &context, &["pr", "comment", &id], &flags);
         bitbucket::text(&args)
             .await

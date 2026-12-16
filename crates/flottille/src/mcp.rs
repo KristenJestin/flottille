@@ -378,7 +378,7 @@ const SERVED: [Definition; 36] = [
                 "detail": {"type": "string", "enum": ["short", "full"], "description": "show: full adds the comments, with their ids, and a Jira work item's custom fields (name, id, value)."},
                 "fresh": {"type": "boolean", "description": "show: read the pull request again; one read in the last 30 s is given again otherwise (detail full always reads)."},
                 "title": {"type": "string", "description": "create, edit: the pull request's title. create needs the branch pushed first (git push -u origin <branch>)."},
-                "body": {"type": "string", "description": "create, edit: description; comment: the comment. reply: the reply. review: its words. create without it takes the project's pull request template when it has one (project settings shows it): fill the template in body rather than replace it."},
+                "body": {"type": "string", "description": "create, edit: description; comment: the comment. reply: the reply. review: its words. Adapted to the forge's Markdown. create without it takes the project's pull request template when it has one (project settings shows it): fill the template in body rather than replace it."},
                 "draft": {"type": "boolean", "description": "create: open as a draft. edit: false marks it ready for review, true makes it a draft again."},
                 "reviewers": {"type": "array", "items": {"type": "string"}, "description": "create: reviewers asked when it is opened, on GitHub and Bitbucket alike (no edit afterwards), besides the project's; each by display name, nickname, account id or e-mail; people finds them. edit takes reviewers_add."},
                 "query": {"type": "string", "description": "people: lists who can be named a reviewer (a display name, nickname or e-mail does for reviewers); these words narrow it."},
@@ -4693,6 +4693,16 @@ mod tests {
     #[test]
     fn the_server_instructions_stay_short() {
         assert!(GUIDE.split_whitespace().count() < 400);
+    }
+
+    #[test]
+    fn the_forge_guide_says_texts_are_adapted_to_the_forge_s_markdown() {
+        // The body argument's sentence, read in the guide (#1908).
+        let guide = guide_of(definition("forge").unwrap()).unwrap();
+        assert!(
+            guide.contains("Adapted to the forge's Markdown."),
+            "{guide}"
+        );
     }
 
     #[test]

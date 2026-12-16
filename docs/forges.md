@@ -494,6 +494,13 @@ pull request is the workspace's own branch's, from the repository itself, into t
 repository started from: its rule's, or the `base` the workspace was made with,
 `docs/workspaces.md`, "The base of each branch"):
 
+- **Every text sent is Bitbucket's Markdown** (#1908): a description, a comment, a review's and
+  a reply's text, a closing comment. Bitbucket glues a list into the paragraph line before it,
+  where GitHub does not, so a blank line is inserted before a list item that may interrupt a
+  paragraph (`-`, `*`, `+` or `1.` with text) or an opening fence that follows a paragraph line,
+  never inside a fenced block or an inline code span; nothing else changes, a text normalized
+  twice is unchanged, and GitHub's text is sent as written. The `forge` guide says, in `body`'s
+  sentence, that the text is adapted to the forge's Markdown; nothing else shows the change.
 - `create`: `bkt pr create … --source <branch> --target <base>`, a `--reviewer` for each of
   the project's reviewers; it prints no link, so the pull request is read back by its number for
   the answer. A reviewer is the name Bitbucket knows them by (Cloud: `bkt` sends `{"uuid": …}` for a
