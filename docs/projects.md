@@ -677,9 +677,9 @@ A task may also say when a run of it is ready and where it answers; nothing is g
 | Key | |
 |---|---|
 | `ready = { line = "<text>" }` | Ready once a line of its output holds the text (plain text, no pattern). |
-| `ready = { url = "<url>" }` | Ready once a request to the address is answered, whatever the status, tried every second. |
+| `ready = { url = "<url>" }` | Ready once a request to the address is answered, whatever the status, tried every second. Once it is ready, an answer of 500 and above counts as a failed probe (below). |
 | `ready = { command = "<line>" }` | Ready once that line exits with 0, run every second in the task's folder with the run's environment, its output dropped. |
-| `down = { line = "<text>" }` | Down once a line of its output holds the text (plain text, no pattern), while it is ready: a reloader that stays when the server it restarts crashes. Only with a `ready`. |
+| `down = { line = "<text>" }` | Down once a line of its output holds the text (plain text, no pattern), while it is ready: a reloader that stays when the server it restarts crashes, or a front development server whose build broke (`down = { line = "Failed to compile" }`). Only with a `ready`. |
 | `url = "<url>"` | Where it answers: an `http://` or `https://` address. |
 | `url = { command = "<line>" }` | A line that prints the address, run once in the task's folder with the run's environment as the run starts: its first line with something on it, which must be an `http(s)://` address. For a tool that gives each worktree its own address (`portless get api`). |
 
@@ -699,7 +699,12 @@ Without `ready`, a run has no ready state: it runs, as before. With it, a run is
 `ready` (`run.ready`), or ends before it was ready, which it says. A ready run is `down`
 (`run.down`), its process still running, once a line holds its task's `down` text or two probes
 in a row fail, with what said it (the line, or the probe's failure, masked); it is `ready` again
-once the ready line comes again or a probe answers, probed meanwhile every second. Without `down`,
+once the ready line comes again or a probe answers, probed meanwhile every second. A probe of an
+address fails when nothing answers in time, and, once the run was ready, when the answer's status
+is 500 or above: a development server that answers `502` because what it serves broke is down,
+the status saying why (`http://127.0.0.1:5173 answered HTTP 502`), and ready again once a probe is
+answered below 500. While the run starts, any answer makes it ready: a server that answers at all
+is up, and a `5xx` then is said by `down` once it is ready. Without `down`,
 a run ready by a line is never down. A line for the address that
 fails, or prints anything but an `http(s)://` address with a host, leaves the run without one and
 says why on it (`url_error`, masked, as the address itself is); a `ready` that asks for `{url}`

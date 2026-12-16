@@ -205,7 +205,8 @@ pub struct Task {
 pub enum Ready {
     /// Once a line of its output holds this text.
     Line(String),
-    /// Once a request to this address is answered, whatever the status.
+    /// Once a request to this address is answered, whatever the status; once ready, an answer of
+    /// 500 and above is a failed probe.
     Url(String),
     /// Once this line, run in the task's folder, exits with 0.
     Command(String),

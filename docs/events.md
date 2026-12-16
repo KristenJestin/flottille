@@ -203,7 +203,7 @@ progressed, ended or failed, the check was switched, or a restart was asked once
 ### `whatsnew.changed`
 
 What is new since the version last run changed: the notes were read (or could not be), or the
-user opened the page (`docs/releases.md`, "What's new"). Its fields are what `whatsnew.show`
+user opened the page or dismissed it (`docs/releases.md`, "What's new"). Its fields are what `whatsnew.show`
 answers (`docs/protocol.md`, "The what's new methods").
 
 ### `appearance.changed`
@@ -1610,7 +1610,8 @@ each time it is ready after it was down; never after it ended.
 #### `run.down`
 
 A ready run is down, its process still running: a line held its task's `down` text, or two of
-its probes in a row failed (`docs/projects.md`, "Tasks"). Never after it ended.
+its probes in a row failed, an address answering 500 and above included (`docs/projects.md`,
+"Tasks"). Never after it ended.
 
 | Field | |
 |---|---|

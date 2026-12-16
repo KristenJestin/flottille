@@ -1,11 +1,11 @@
 //! A development server that serves nothing, for the tests of the tasks that say when they are
 //! ready and where they answer (`docs/projects.md`, "Tasks"): it prints the lines it is given,
-//! then listens on a free port of `127.0.0.1` and answers every request with `204`, or never
-//! does, and keeps running until it is stopped.
+//! then listens on a free port of `127.0.0.1` and answers every request with `204` (or the status
+//! its file says), or never does, and keeps running until it is stopped.
 //!
 //! ```text
 //! flottille-fake-server [--child] [--wait <ms>] [--print <line>]... [--host <address>] [--serve <n>]
-//!                       [--listen <port> | --exit <code>]
+//!                       [--status-file <path>] [--listen <port> | --exit <code>]
 //! ```
 //!
 //! `--child`, first, starts a copy of itself with the other options, in its own session (what a
@@ -15,7 +15,10 @@
 //! on that port (a test picks a free one) and prints `listening on http://127.0.0.1:<port>`;
 //! without it, nothing listens. `--host` is the address it listens on (`127.0.0.1` when it is not
 //! given; `::1` listens on the IPv6 loopback). `--serve` closes the listener, the process staying,
-//! once that many requests are answered. `--exit` ends with that code once the rest is done.
+//! once that many requests are answered. `--status-file` is read at each request: its first line
+//! is the status the request is answered with (`204` while the file is missing), and taken away
+//! when lines follow it, so that `502` then `204` answers one 502, then 204. `--exit` ends with
+//! that code once the rest is done.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -42,6 +45,7 @@ fn main() {
     let mut exit = None;
     let mut host = "127.0.0.1".to_owned();
     let mut serve = None;
+    let mut status_file = None;
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("an option without its value");
         match arg.as_str() {
@@ -49,6 +53,7 @@ fn main() {
             "--print" => println!("{}", value()),
             "--listen" => listen = Some(value()),
             "--host" => host = value(),
+            "--status-file" => status_file = Some(std::path::PathBuf::from(value())),
             "--serve" => serve = Some(value().parse::<u64>().unwrap()),
             "--exit" => exit = Some(value().parse::<i32>().unwrap()),
             other => panic!("unknown option {other}"),
@@ -82,7 +87,11 @@ fn main() {
         while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
             line.clear();
         }
-        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let status = status_file.as_deref().map_or(204, next_status);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status} Fake\r\nConnection: close\r\n\r\n"
+        );
         answered += 1;
         if serve == Some(answered) {
             break;
@@ -92,4 +101,20 @@ fn main() {
     loop {
         std::thread::sleep(Duration::from_secs(60));
     }
+}
+
+/// The status the file says, its first line taken away when lines follow it.
+fn next_status(file: &std::path::Path) -> u16 {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return 204;
+    };
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let status = lines
+        .next()
+        .map_or(204, |line| line.trim().parse().unwrap());
+    let rest: Vec<&str> = lines.collect();
+    if !rest.is_empty() {
+        std::fs::write(file, rest.join("\n")).unwrap();
+    }
+    status
 }

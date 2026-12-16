@@ -1464,6 +1464,116 @@ fn a_ready_url_that_stops_answering_is_down_then_ready_again() {
     ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
 }
 
+/// A served task `api` ready by its address, on a fake server answering what the file `status`
+/// of the workspace says (`204` while it is missing): its run, started with `notify`, and port.
+fn status_server(user: &User, mcp: &Mcp, workspace: &std::path::Path) -> (String, u16) {
+    let port = free_port();
+    with_tasks(
+        user,
+        workspace,
+        &format!(
+            "\n[tasks.api]\nline = \"./api.sh\"\nserve = true\n\
+             ready = {{ url = \"http://127.0.0.1:{port}/health\" }}\n\
+             url = \"http://127.0.0.1:{port}\"\n"
+        ),
+        &[(
+            "api.sh",
+            &format!(
+                "#!/bin/sh\nexec {} --listen {port} --status-file {}\n",
+                common::fake_server().display(),
+                workspace.join("status").display()
+            ),
+        )],
+    );
+    let run = run_id(&ok(
+        mcp.call("run", json!({"task": "api", "notify": "ready"}))
+    ));
+    (run, port)
+}
+
+/// Has the fake server answer `statuses`, one line each, whole at once.
+fn answer_with(workspace: &std::path::Path, statuses: &str) {
+    let written = workspace.join("status.new");
+    std::fs::write(&written, statuses).unwrap();
+    std::fs::rename(&written, workspace.join("status")).unwrap();
+}
+
+#[test]
+fn a_ready_url_answering_5xx_is_down_then_ready_again() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_READY_PROBE_MS", "300");
+    let (agent, mcp, workspace) = session(&user);
+    let watch = user.watch(&["--after", "0"]);
+    let (run, port) = status_server(&user, &mcp, &workspace);
+    prompted(&user, &["[flottille:command-ready]", &run]);
+
+    answer_with(&workspace, "502");
+
+    let down = prompted(&user, &["[flottille:command-down]", &run]);
+    assert!(
+        down.contains(&format!(
+            "run {run}: api stopped answering at http://127.0.0.1:{port} (it still runs): "
+        )),
+        "{down}"
+    );
+    assert!(down.contains("HTTP 502"), "{down}");
+    assert_eq!(listed_run(&user, &agent, &run)["ready"], "down");
+    assert_eq!(listed_run(&user, &agent, &run)["state"], "running");
+    let status = ok(mcp.call("run_status", json!({"run": run})));
+    assert!(status.contains("it is down since "), "{status}");
+    assert!(status.contains("HTTP 502"), "{status}");
+    let event = watch.until(|e| e["name"] == "run.down").pop().unwrap();
+    assert_eq!(event["data"]["run"], run);
+    assert!(
+        event["data"]["why"].as_str().unwrap().contains("HTTP 502"),
+        "{event}"
+    );
+
+    answer_with(&workspace, "200");
+
+    let again = prompted(&user, &["[flottille:command-ready]", &run, "ready again"]);
+    assert!(
+        again.contains(&format!(
+            "run {run}: api is ready again at http://127.0.0.1:{port}"
+        )),
+        "{again}"
+    );
+    assert_eq!(listed_run(&user, &agent, &run)["ready"], "ready");
+    assert_eq!(told(&user, "command-down", &run), 1);
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
+#[test]
+fn a_url_answering_5xx_while_it_starts_is_ready() {
+    let user = User::with_fake_agent();
+    let (agent, mcp, workspace) = session(&user);
+    answer_with(&workspace, "503");
+
+    let (run, _) = status_server(&user, &mcp, &workspace);
+
+    prompted(&user, &["[flottille:command-ready]", &run]);
+    assert_ne!(listed_run(&user, &agent, &run)["ready"], "starting");
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
+#[test]
+fn one_5xx_between_two_answers_below_500_is_not_down() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_READY_PROBE_MS", "300");
+    let (agent, mcp, workspace) = session(&user);
+    let (run, _) = status_server(&user, &mcp, &workspace);
+    prompted(&user, &["[flottille:command-ready]", &run]);
+
+    answer_with(&workspace, "502\n200");
+
+    eventually("the 502 answered", || {
+        std::fs::read_to_string(workspace.join("status")).is_ok_and(|left| left == "200")
+    });
+    // Three more probes, each answered 200.
+    std::thread::sleep(Duration::from_millis(1000));
+    never_prompted(&user, "[flottille:command-down]");
+    assert_eq!(listed_run(&user, &agent, &run)["ready"], "ready");
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
 #[test]
 fn a_ready_command_that_fails_is_down_then_ready_again() {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_READY_PROBE_MS", "300");
