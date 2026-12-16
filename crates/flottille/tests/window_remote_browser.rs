@@ -789,6 +789,8 @@ fn a_local_address_of_another_machine_s_tab_opens_through_a_tunnel_to_that_machi
     let opened: Arc<std::sync::Mutex<Vec<PathBuf>>> = Default::default();
     let given = opened.clone();
     shell.update(cx, |s, _| {
+        // It signs as pc's window does: a tunnel is asked of the other machine, signed.
+        s.sign_with(signing(&pc));
         s.set_opener(Arc::new(move |path: &Path| {
             given.lock().unwrap().push(path.to_owned())
         }))
@@ -825,9 +827,16 @@ fn a_local_address_of_another_machine_s_tab_opens_through_a_tunnel_to_that_machi
     // as a link an agent shows there does: none runs, and the toast names that machine.
     cx.update(|window, cx| window.click(format!("browser-link-{key}"), cx));
     let said = format!("Not opened: no run of {machine} serves port 4173");
-    until(&shell, cx, "the machine of the address asked", |cx| {
-        toasts(&shell, cx).contains(&said)
-    });
+    let deadline = Instant::now() + WAIT;
+    while !toasts(&shell, cx).contains(&said) {
+        assert!(
+            Instant::now() < deadline,
+            "never said {said:?}: {:?}",
+            toasts(&shell, cx)
+        );
+        until(&shell, cx, "a step", |_| true);
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // Never this machine's own localhost, which is another server.
     assert!(opened.lock().unwrap().is_empty(), "{:?}", opened.lock());
     // Its heading is the child's.
@@ -841,5 +850,25 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
             .toasts()
             .map(|toast| toast.title().to_owned())
             .collect()
+    })
+}
+
+/// Signs with the device key the clients of `machine` keep, as the binary's window does.
+fn signing(machine: &Machine) -> flottille_window::link::Sign {
+    let folder = machine.folder();
+    Arc::new(move |target, request| {
+        let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = flottille_link::Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
     })
 }
