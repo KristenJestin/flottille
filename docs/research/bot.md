@@ -3,7 +3,7 @@
 Research for #1895, milestone `v0.7 - Bot`. **No code in it.** It is the design to agree on
 before any code: what the maintainer decided (2026-12-14 and after), what Flottille already has
 that a bot is made of, what is new, and a first slice to build and try. Everything that is not
-one of the maintainer's decisions is a **proposal**, numbered **P1** to **P19** in "Proposals for
+one of the maintainer's decisions is a **proposal**, numbered **P1** to **P22** in "Proposals for
 the maintainer" so that an answer can name it, and marked **(P<n>, proposed)** where the text
 says it. Nothing here is decided by this note.
 
@@ -17,7 +17,7 @@ says it. Nothing here is decided by this note.
   docs bot over the site, a personal one. A "Bots" section heads the sidebar, above the projects,
   and the default bot opens at start: one place to look.
 - **A bot is a session, not a second system.** It is a root session, pinned, with a role text of
-  its own and grouped updates. Everything it does goes through what a lead already does:
+  its own and gathered updates. Everything it does goes through what a lead already does:
   `agent_launch` with `kind: led` or `child`, `session_send`, `session_read`, the
   `session-turn-ended` wakes, subscriptions, routines, the gate. Very little is new.
 - **It works on root sessions only**, the sidebar's sessions; their sub-agents stay their
@@ -25,8 +25,9 @@ says it. Nothing here is decided by this note.
   the bot the user gave it to. Nothing is broadcast to every bot.
 - **What is new**: **pinning** (any session can stay open, never closed for inactivity), the
   **bot role** (a default text each bot starts from and edits), a bot's **scope** (the projects it
-  covers) and **look**, **giving a session to a bot**, **grouped updates** (one digest per batch
-  instead of a turn per led session's turn), the **bot's page** in the sidebar, the same on the
+  covers) and **look**, **giving a session to a bot**, **gathered updates** (plain turn ends never
+  wake it; they ride on its next real wake, an optional cheap triage deciding when to wake it),
+  **work sessions and helpers** (it never does the work itself), the **bot's page** in the sidebar, the same on the
   phone.
 - **Its memory is Flottille's own** (`docs/memory.md`), taken as 0.6 built it; a bot reads the
   real state (sessions, tickets, Progress) rather than remembering it. Where 0.6's memory does not
@@ -34,9 +35,9 @@ says it. Nothing here is decided by this note.
 - **The gate loosens nothing.** A bot presents the user's requests; it never answers them, and it
   has no tool for it. That is the one rule common to every bot. A scope narrows what a bot may
   reach; it never grants anything.
-- **First slice**: one bot, pinned, with its page, the default role, its scope, the hand-over and
-  grouped updates, in a project's main workspace, reusing the rest. Nothing in it limits the user
-  to one bot. Eight steps, at the end.
+- **First slice**: one bot, pinned, with its page, the default role, its scope, the hand-over,
+  work sessions and helpers, and gathered updates, in a project's main workspace, reusing the rest. Nothing in it limits the user
+  to one bot. Nine steps, at the end.
 
 ## Decided (maintainer)
 
@@ -133,8 +134,9 @@ session is only:
 - **pinned**: it stays open, never closed for inactivity ("Pinned"), which any session may also
   be;
 - **its scope** and **its look** ("Scope", "Its look");
-- **grouped updates**: its followings wake it by digest, not at each end of a turn ("Grouped
+- **gathered updates**: its sessions' plain turn ends are gathered, not a wake ("Gathered
   updates");
+- **no file write and no `run`**: it reads and delegates ("Work sessions and helpers");
 - **its page**: its row in the sidebar's Bots section, its rail ("The bot's page");
 - **the memory points** of a session that lives for months ("Memory").
 
@@ -145,11 +147,33 @@ Everything else is any root's: it is started, resumed, stopped, judged and compa
 only its own children. A root's children are seen through that root (its reports, its
 `session_read`), never woken toward the bot, never written to by it.
 
-**Its helpers** (decision 9) are a lead's: a **child** (`agent_launch` with `kind: child`) for a
-short part of its own task, which works in the bot's own place, the main checkout, and reports to
-it; a **led session** in a workspace of its own for anything that changes files or lasts. Its
-role text says which: a bot's place is a project's main checkout, so its role sends work that
-writes to a led session, and keeps children for reading and short checks.
+**It never does the work itself** (decision 9): it reads and delegates, to a work session or a
+helper ("Work sessions and helpers", below).
+
+### Work sessions and helpers
+
+The bot's role text says which to start; the tools make it hold. **(P19, proposed)**
+
+- **A work session** for any change: code, a ticket, a review. A root session of the project
+  (`agent_launch` with `kind: led`), led by the bot, shown in the project's sidebar list with
+  `led by Dev`, in a workspace of its own, on a strong model. The user may open it and talk to it.
+- **A helper** for a short read: a lookup, a summary, reading a few files. A child of the bot's own
+  (`agent_launch` with `kind: child`), on a cheap model, in the bot's place, read only, reporting
+  to the bot; it is not in the sidebar, only in the bot's rail (under Following, folded) while it
+  runs.
+- **The bot has no file write and no `run` of its own** (P20, proposed): its tools are a lead's
+  less `fs_write`, `fs_edit`, `run` and the writes of `workspace`, so a change can only happen in a
+  work session. Its helpers are **read only**, as a Read only routine's session and its children
+  already are (`docs/design.md` §5.10, "The mode"): the gate refuses every write of theirs, in
+  every mode. Reads stay: the bot and its helpers read files, tickets and the forge.
+- **The model and effort per launch**: a default per kind in the bot's settings (work sessions:
+  the strong model the user picks, a high effort; helpers: a small model, a low effort), passed as
+  `model` and `effort` of `agent_launch`, which takes them today; the role text may refine it (a
+  review on the strongest model, a quick lookup on the smallest). An explicit choice of the user's
+  in the conversation wins.
+- **The user stays in charge of the shape**: "start a session for X" in the conversation is a work
+  session, whatever the bot would have chosen; and the user may start a session themselves and
+  hand it over ("Give to …", "One pilot per session").
 
 ### Pinned
 
@@ -284,34 +308,51 @@ compaction and each wake. Three points where a session that lives for months doe
   files; a `recall` with `project` within the scope is the alternative, and a change to decision 2
   of the memory. **(P15, proposed: through a session first)**
 
-### Grouped updates
+### Gathered updates
 
 Today every end of a turn of a led session wakes its pilot once (`session-turn-ended`), between
 turns; wakes that come while the pilot is in a turn are already pumped together at its end. With
-ten led sessions a bot would run a turn for each of theirs.
+ten led sessions a bot would run a turn of its strong model for each of theirs, and a bot woken
+on a timer would spend the quota even when nothing happened. **No timed wake by default.**
 
-**Proposed (P16)**: for a bot, a `session-turn-ended` that is only a plain turn's end or a report
-is **held** in the store, as any delivery is, and given as **one digest** when the batch closes:
+**Proposed (P16): plain turn ends never wake a bot; they are gathered.** A `session-turn-ended`
+that is only a plain turn's end, or a report, is **held** in the store, as any delivery is, and
+given to the bot **with its next real wake**, as one digest in front of what woke it. A real wake
+is what already cannot wait:
 
-- the batch closes after a delay (10 minutes by default), or at once when something comes that
-  cannot wait: a question to the bot (`ask` of a led session), a request waiting for the user, a
-  failure or an end, a message of the user to the bot;
-- the setting is each bot's, on its page, worded **"Updates from its sessions: grouped every
-  10 min (questions and requests for you, failures and ends come at once)"**, its choices a delay
-  and **"At once"** (every end of a turn, as a lead today);
-- the digest is one delivery, one entry per session: its title, why it woke the bot, and its last
+- the user writes to the bot;
+- a question or a gate request for the user, in a session it leads or below one;
+- a session it leads asks its pilot (`ask`);
+- a session it leads fails or ends.
+
+What is gathered:
+
+- the digest is one delivery, one entry per session: its title, why it is there, and its last
   message cut shorter (500 characters) than a single wake's, the rest a `session_read` away; the
   user's own messages to its sessions are a line each (P7), and so are sessions given to it or
   taken away (P5, P6);
 - what it holds is said exactly as the single wakes say it (the same text producer), so that
-  nothing new is invented for the agent to learn; a restart loses nothing held.
+  nothing new is invented for the agent to learn; a restart loses nothing held;
+- the bot's page shows the pile ("3 updates gathered") in its Following section, so the user sees
+  what the bot has not read yet, and a message of theirs ("anything new?") hands it over.
 
-**A cheaper model to sort (P17, proposed for after the first slice)**: before the strong model
-wakes, a small one (run as the judge and the compactor are, one process, no tool) reads the
-batch and says, per entry, "decide now", "can wait for the next digest" or "nothing to do". It
-never drops a question, a request for the user, a failure or an end: those always reach the bot.
-It costs a small model's call per batch and saves a strong turn for each batch it finds empty.
-Measured first: the first slice counts how many digests end in no action before this is built.
+**Optional, per bot: a triage on a cheap model (P17, proposed).** Off by default. When on, a small
+model (Haiku, say: its provider, model and effort chosen per bot, as the judge's are) reads the
+pile each time it grows, with **its own short rule text** (editable per bot, a default to start
+from: "wake the bot when a session reports, when its work looks stuck or off its brief"), and
+answers one of three: **nothing** (the entry is dropped from the pile, kept in the session), **keep
+for later** (it stays gathered) or **wake the bot now** (the pile goes to the bot at once, with the
+triage's one-line reason). It is run as the judge and the compactor are: one process, no tool, the
+pile given as data. It never sees a real wake (those go to the bot directly), and it never answers
+anything for the user.
+
+**Optional, per bot: a timed batch (P18, proposed).** Off by default: "every N minutes" gives the
+pile to the bot on a timer while something is gathered (never when the pile is empty).
+
+The setting is each bot's, on its page, worded **"Updates from its sessions: with its next wake
+(questions and requests for you, failures and ends come at once)"**, with **"Sorted by a small
+model"** (the triage, its model and its rule), **"Every N min"** and **"At once"** (every end of a
+turn, as a lead today) as the other choices.
 
 ### The bot role
 
@@ -322,7 +363,7 @@ it does not answer"), and no text it is given can change that.
 
 `roles/bot.md` is the **default** a new bot starts from: the user starts a bot, its role text is
 a copy of the default, and the user edits it for that bot (a docs bot says what it may decide
-alone about wording, a personal bot about the user's calendar). **(P18, proposed)**: the text is
+alone about wording, a personal bot about the user's calendar). **(P21, proposed)**: the text is
 kept with the bot, edited from its page (the rail's Role section) or the command line; since an
 agent's instructions are built once and cached, an edit applies from the bot's next new session
 (its next compaction, or at once by a compaction the user asks), and the page says so.
@@ -338,8 +379,8 @@ The default rule it starts from:
 - **It presents the gate's requests** with what it knows of them, never arguing for them.
 - **It says what it did** without being asked, briefly, in the conversation: a card per session
   started, per result, per decision it took alone, so that the user can overturn it.
-- **It sends work that writes files to a led session** in a workspace of its own, and keeps its
-  children for reading and short checks in its own place.
+- **It never does the work itself**: a work session for any change, a helper for a short read
+  ("Work sessions and helpers"), the model and effort from its settings.
 
 ### The bot's page
 
@@ -364,8 +405,8 @@ Variant A of the prototype (decision 5):
   - **Following**: the sessions it leads (launched or given), each with its project and state, and
     its other subscriptions (`subscription.list`), each with Cancel; a session's line has "Take
     back" (detach);
-  - **Role**: its role text, its scope, its look, "Updates from its sessions", "Stays open", with
-    Edit.
+  - **Role**: its role text, its scope, its look, "Updates from its sessions" (and the triage's
+    model and rule), the models of its work sessions and helpers, "Stays open", with Edit.
 - **The projects stay below**: each bot's led sessions are also in their projects' lists, marked
   with the bot's look and `led by Dev`; the user's own sessions are where they are today.
 - Every row, card or section that appears unfolds and fades in, every state that changes moves,
@@ -385,7 +426,7 @@ Variant A of the prototype (decision 5):
 The same on the phone, from the first slice:
 
 - **The Sessions destination starts with the Bots section**, as the window's sidebar does, and the
-  app opens on the default bot's page; Needs you, Sessions and Machines stay. **(P19, proposed)**
+  app opens on the default bot's page; Needs you, Sessions and Machines stay. **(P22, proposed)**
 - The page is the conversation with its cards; the rail's three sections are a sheet the bot's
   header opens.
 - Its cards are the same view state, computed in Rust (`flottille-mobile`), drawn with Compose;
@@ -409,26 +450,43 @@ Nothing is loosened:
   base.
 - A bot answers no request of the user's: no `approval_answer` for them, and none is added,
   whatever its role text says.
-- A batch held is a delivery held: it carries no permission. A pin is no permission either.
+- A turn end gathered is a delivery held: it carries no permission; the triage reads data and
+  answers no request.
+- A bot writes no file and runs nothing; its helpers are read only: what changes, changes in a
+  work session, judged as any. A pin is no permission either.
 
 ## Cost
 
-- **What a wake costs**: a turn of a bot reads its whole context, cached while warm, and its
-  tools list (10,000 to 14,000 tokens for a root at its start, `docs/research/tool-list-cost.md`).
-  The cost is the number of wakes times the size of the context.
-- **Grouping divides the number of wakes**: ten led sessions each ending six turns an hour make
-  sixty wakes an hour at once; grouped every 10 minutes, at most six, plus the urgent ones. The
-  delay is set against the provider's cache lifetime (`docs/agents.md`, "The prompt cache's
-  lifetime"): under it, each digest finds the cache warm.
+- **What a wake costs**: a turn of a bot's strong model reads its whole context, cached while warm,
+  and its tools list (10,000 to 14,000 tokens for a root at its start,
+  `docs/research/tool-list-cost.md`). The cost is the number of wakes times the size of the context.
+- **Wakes per day, by mode.** An estimate, not a measure: a working day of 8 hours, the bot leading
+  10 sessions that each end 6 turns an hour (480 plain turn ends), and in the day 20 messages of
+  the user to the bot, 15 questions of its sessions to it, 10 requests and questions for the user,
+  5 failures or ends (50 real wakes, about; some fall together).
+
+  | Mode | Strong wakes a day | Cheap calls a day |
+  |---|---|---|
+  | At once (a lead today) | about 530 (480 + 50) | none |
+  | Every 10 min (P18) | about 100 (48 + 50) | none |
+  | **Gathered, the default (P16)** | **about 50** | none |
+  | Gathered, with a triage (P17) | about 50, plus the "wake now" ones (5 to 15, say) | one per growth of the pile, up to 480, each a few thousand tokens of a small model, fewer when several ends come together |
+
+  Gathered, the bot is woken only when something needed it anyway; what it gathered rides on that
+  wake at the price of a few hundred tokens an entry. The triage trades strong wakes it saves for
+  cheap calls; a bot whose sessions report in time needs none.
+- **The cache**: a gathered bot is woken at irregular times and its cache often expires between
+  them; "compact a session resumed after its cache expired" (`docs/design.md` §5.8, 6) keeps such
+  a wake small.
 - **Compaction keeps the context small**: a bot's context is mostly digests and its own short
-  answers; the threshold and "compact before the cache expires" (`docs/design.md` §5.8) apply.
-- **Each bot costs what it is woken for.** A bot at rest with nothing to follow costs nothing:
-  no timer wakes it, and its cache is left to expire. Several bots cost the sum of their wakes,
-  not more; one pilot per session (P5) means no session's turn wakes two bots.
-- **A sorter (P17)** adds a small model's call per batch and saves strong turns; it is built only
-  if the first slice shows enough empty digests.
-- **Usage shows it**: each bot's session is a session of the Usage tab; the sorter, when built, is
-  a part of its own beside the judge, the compactor and the memory writer.
+  answers; the threshold applies as to any session.
+- **Helpers are cheap by default** ("Work sessions and helpers"): a lookup on a small model costs
+  a fraction of the bot reading the files itself.
+- **Each bot costs what it is woken for.** A bot at rest costs nothing: no timer wakes it by
+  default, and its cache is left to expire. Several bots cost the sum of their wakes, not more;
+  one pilot per session (P5) means no session's turn wakes two bots.
+- **Usage shows it**: each bot's session is a session of the Usage tab; the triage is a part of
+  its own beside the judge, the compactor and the memory writer.
 
 ## Machines are one
 
@@ -481,22 +539,25 @@ pair).
 | P13 | The note cap counts per day for a pinned session | "Memory" |
 | P14 | A pinned session's digest is built again at each compaction | "Memory" |
 | P15 | A bot recalls another project's memory through a session of that project | "Memory" |
-| P16 | Plain turn ends and reports are grouped into one digest, "grouped every 10 min" or "At once"; urgent ones come at once | "Grouped updates" |
-| P17 | A small model sorts each batch, after the first slice and only if measured worth it | "Grouped updates" |
-| P18 | A bot's role text is a copy of `roles/bot.md`, kept and edited per bot, applied from its next new session | "The bot role" |
-| P19 | On the phone, Sessions starts with the Bots section and the app opens on the default bot | "The phone" |
+| P16 | Plain turn ends and reports never wake a bot: gathered, given with its next real wake | "Gathered updates" |
+| P17 | Optional per bot: a triage on a cheap model, its own rule, deciding nothing / keep / wake now | "Gathered updates" |
+| P18 | Optional per bot: a timed batch, every N minutes, off by default | "Gathered updates" |
+| P19 | A work session for any change (led, own workspace, strong model); a helper for a short read (child, cheap model, read only, in the rail) | "Work sessions and helpers" |
+| P20 | A bot has no file write and no `run`; its helpers are read only | "Work sessions and helpers" |
+| P21 | A bot's role text is a copy of `roles/bot.md`, kept and edited per bot, applied from its next new session | "The bot role" |
+| P22 | On the phone, Sessions starts with the Bots section and the app opens on the default bot | "The phone" |
 
 ## The first slice
 
-One bot, pinned, with its page, the default role, its scope, the hand-over and grouped updates,
-reusing the rest. The model allows several bots from the start: nothing in the code checks for
+One bot, pinned, with its page, the default role, its scope, the hand-over, work sessions and
+helpers, and gathered updates, reusing the rest. The model allows several bots from the start: nothing in the code checks for
 one, and a second bot is started the same way. Each step is a ticket of its own, in this order,
 each with its tests on the fake agent:
 
 1. **Pinned sessions** (P2): the pin on any root, its daemon method, a pinned session never ended
    for inactivity, "Stays open: never closed for inactivity" in the session's menus and rail, the
    pin on the sidebar's row, the phone and command line places.
-2. **The bot role** (P18): `roles/bot.md` and its entry in `ROLES`, the default disturbance rule,
+2. **The bot role** (P21): `roles/bot.md` and its entry in `ROLES`, the default disturbance rule,
    how it pilots (led sessions for what writes, children for short reads, one task each, the
    brief), that it works on roots only, reads state rather than remembers, and presents the gate's
    requests; the role text kept with the bot and editable, applied from its next new session.
@@ -510,22 +571,26 @@ each with its tests on the fake agent:
    following it opens, moving it between bots, detach to take it back, a given session going back
    to the user when its bot ends, and the user's messages to a led session said in the bot's
    digest.
-6. **Grouped updates** (P16): the batch for a bot's followings, its setting with "At once", what
-   closes it, the digest delivery, kept across restarts.
-7. **The bot's page** (variant A): the sidebar's Bots section and "New bot", the default bot at
+6. **Work sessions and helpers** (P19, P20): the bot's tools without file writes nor `run`, its
+   children read only, the default model and effort per kind in its settings, passed to each
+   launch.
+7. **Gathered updates** (P16): plain turn ends held and given with the next real wake, the pile
+   shown on the bot's page, kept across restarts; the setting with "At once". The triage (P17) and
+   the timed batch (P18) come after, if the slice asks for them.
+8. **The bot's page** (variant A): the sidebar's Bots section and "New bot", the default bot at
    start, the conversation's cards, the rail's three sections, the held launches as cards; every
-   motion of `docs/reference/gpui.md`; and the phone (P19), the same cards.
-8. **The memory for a long life** (P13, P14): the note cap per day and the digest built again at
+   motion of `docs/reference/gpui.md`; and the phone (P22), the same cards.
+9. **The memory for a long life** (P13, P14): the note cap per day and the digest built again at
    each compaction, for a pinned session.
 
-What the slice measures, for the next decisions: how many digests end with no action (P17), how
-often a bot asks the user, and what a bot costs a day in the Usage tab.
+What the slice measures, for the next decisions: how much is gathered and how often a real wake
+comes (whether a triage, P17, is worth its calls), how often a bot asks the user, and what a bot costs a day in the Usage tab.
 
 ## Later
 
 - External sources (tracker mentions, chat tools), all arriving at a bot, which dispatches
   (decision 14): a routine with an event already reaches a session; a bot would be that session.
 - A place in no project (P10), first for a personal bot.
-- The sorter (P17).
+- A triage on by default (P17), if the slice shows it saves more than it costs.
 - A summary written per session (P8), if the first slice shows the bot's own handoff is better.
 - 0.7's changes to the memory for bots, from what the slice shows.
