@@ -129,7 +129,7 @@ const READS: [&str; 38] = [
     "free", "true", "test", "lsof",
 ];
 /// Git's subcommands that only read.
-const GIT_READS: [&str; 17] = [
+const GIT_READS: [&str; 19] = [
     "status",
     "log",
     "diff",
@@ -146,6 +146,8 @@ const GIT_READS: [&str; 17] = [
     "whatchanged",
     "merge-base",
     "name-rev",
+    "for-each-ref",
+    "show-ref",
     "help",
 ];
 /// Sensitive wherever they are along a path (`docs/reference/hemera.md` §4).
@@ -1499,15 +1501,28 @@ fn run(call: &Call) -> Verdict {
     }
     // The copy of a pull request a review reads is someone else's code: a line that does more
     // than read there runs it, which only the user lets a review do, in every mode.
-    let copy = call
-        .paths
-        .first()
-        .and_then(|folder| pull_request_copy(call.own, folder))
-        .filter(|_| !reads || files);
-    if let Some((number, _)) = &copy {
+    // A read passes there only when it works at the copy's top, git reading the copy's own
+    // repository. Any folder the line reaches may be in a copy: the run's, or one it moves to.
+    let copy = call.paths.first().and_then(|from| {
+        let reached = reached_folders(call, from, &layers);
+        let (number, top) = reached
+            .iter()
+            .find_map(|folder| pull_request_copy(call.own, folder))?;
+        let beside = reads && !files && beside_copy(&reached, &layers, &top);
+        (!reads || files || beside).then_some((number, top, beside))
+    });
+    if let Some((number, _, beside)) = &copy {
         found.base(format!(
             "it runs the code of pull request #{number}, {PULL_REQUEST_CODE}"
         ));
+        if *beside {
+            found.base(
+                "it works in another folder than the copy's top, or names git's repository: a \
+                 folder the pull request commits may be laid out as a repository, whose \
+                 configuration and attributes git, and what runs git (gh, glab), would follow"
+                    .into(),
+            );
+        }
     }
     if let Some((name, command)) = call.command {
         // A service runs in its own folder, never the project's.
@@ -1559,7 +1574,7 @@ fn run(call: &Call) -> Verdict {
             // pull request's files: what the line does there is already held for the user.
             if copy
                 .as_ref()
-                .is_some_and(|(_, folder)| inside_copy(folder, path))
+                .is_some_and(|(_, folder, _)| inside_copy(folder, path))
             {
                 continue;
             }
@@ -1607,7 +1622,7 @@ fn run(call: &Call) -> Verdict {
 
 /// The pull request whose copy `folder` is in, and the copy's folder: a place of Review's in
 /// Flottille's data folder, named after the pull request it holds (`reviews/pr<number>-…`).
-fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u64, PathBuf)> {
+pub(crate) fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u64, PathBuf)> {
     let reviews = own.first()?.join("reviews");
     let real = place::real_path(&reviews).ok();
     [&folder.path, &folder.written]
@@ -1627,6 +1642,44 @@ fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u64, PathBuf
                 .ok()?;
             Some((number, top.join(name)))
         })
+}
+
+/// The folders a line reaches: the run's, then the one each layer's program works in, after the
+/// options that move it (`-C`, `env -C`).
+fn reached_folders(call: &Call, from: &Resolved, layers: &[Vec<String>]) -> Vec<Resolved> {
+    let place = &call.grant.place;
+    let starts = folders(place, from, layers);
+    std::iter::once(from.clone())
+        .chain(
+            starts
+                .iter()
+                .zip(layers)
+                .map(|(folder, layer)| moved(place, folder, layer)),
+        )
+        .collect()
+}
+
+/// Whether a line works anywhere but at the top of the copy `top`, or tells git its repository
+/// (`--git-dir`, `--work-tree`, `--bare`, `GIT_DIR`): git, and a program that runs it (`gh`,
+/// `glab`), would not read the copy's own `.git` then. A folder the pull request commits may be
+/// laid out as a bare repository (`HEAD`, `config`, `objects/`), which git finds from in it, its
+/// configuration then running programs (`core.fsmonitor`, a diff driver's `textconv`,
+/// `remote.<name>.uploadpack`).
+fn beside_copy(reached: &[Resolved], layers: &[Vec<String>], top: &Path) -> bool {
+    let real = place::real_path(top).ok();
+    let at_top = |path: &PathBuf| path == top || real.as_ref() == Some(path);
+    let told = |layer: &Vec<String>| {
+        !git_variables(layer).is_empty()
+            || base(&layer[0]) == "git"
+                && git_globals(&layer[1..])
+                    .1
+                    .iter()
+                    .any(|(option, _)| ["--git-dir", "--work-tree", "--bare"].contains(option))
+    };
+    layers.iter().any(told)
+        || reached
+            .iter()
+            .any(|folder| !(at_top(&folder.path) && at_top(&folder.written)))
 }
 
 /// Whether `path`, both as written and where it leads, is inside the copy `folder` (never the
@@ -3117,16 +3170,17 @@ fn command_line(call: &Call, layer: &[String], command: &str, rest: &[String]) -
             rewrite("git reset moves the branch".into())
         }
         "update-ref" => rewrite("git update-ref moves a ref".into()),
-        "tag"
-            if rest.is_empty()
-                || any(&["-l", "--list"]) && !any(&["-d", "--delete", "-f", "--force"]) =>
-        {
-            Line::Reads
-        }
+        "tag" if tag_reads(rest) => Line::Reads,
         "branch" if branch_reads(rest) => Line::Reads,
         "config" if config_reads(rest) => Line::Reads,
         "config" => config_writes(rest),
-        "remote" if remote_reads(rest) => Line::Reads,
+        "remote" if remote_reads(rest) => match shows_a_repository(call, layer, rest) {
+            Some(word) => Line::Judge(format!(
+                "git remote show {word} reaches the repository at a path or a URL, not a remote \
+                 by its name"
+            )),
+            None => Line::Reads,
+        },
         "remote" => remote_writes(rest),
         "symbolic-ref" if !symbolic_ref_writes(rest) => Line::Reads,
         "replace" if replace_reads(rest) => Line::Reads,
@@ -3565,25 +3619,75 @@ fn amends(args: &[String]) -> bool {
 
 /// Whether `git branch` with these words only lists.
 fn branch_reads(rest: &[String]) -> bool {
-    rest.iter().all(|word| {
-        [
-            "-a",
-            "--all",
-            "-r",
-            "--remotes",
-            "-v",
-            "-vv",
-            "--verbose",
-            "-l",
-            "--list",
-            "--show-current",
-            "--no-color",
-            "--color",
-        ]
-        .contains(&word.as_str())
-            || word.starts_with("--format=")
-            || word.starts_with("--sort=")
-    })
+    lists_refs(
+        rest,
+        "arvl",
+        &["--all", "--remotes", "--verbose", "--show-current"],
+    )
+}
+
+/// Whether `git tag` with these words only lists.
+fn tag_reads(rest: &[String]) -> bool {
+    lists_refs(rest, "ln", &[])
+}
+
+/// Whether `git branch` or `git tag` only lists refs: each option one that lists or shapes the
+/// listing (`letters`, `flags`, and those both take), and a word that is no option only in list
+/// mode, where it is a pattern: anywhere else it names a ref to make.
+fn lists_refs(rest: &[String], letters: &str, flags: &[&str]) -> bool {
+    // Each of them turns list mode on, as `-l` does.
+    const LISTING: [&str; 6] = [
+        "--list",
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+    ];
+    const VALUED: [&str; 3] = ["--sort", "--format", "--points-at"];
+    const SHAPES: [&str; 5] = [
+        "--ignore-case",
+        "--color",
+        "--no-color",
+        "--column",
+        "--no-column",
+    ];
+    let mut list = false;
+    let mut named = false;
+    let mut words = rest.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if word == "--" {
+            named |= words.next().is_some();
+            break;
+        }
+        if word.starts_with("--") {
+            let (name, value) = word
+                .split_once('=')
+                .map_or((word, None), |(name, value)| (name, Some(value)));
+            let known = [LISTING.as_slice(), &VALUED, &SHAPES, flags];
+            if !known.iter().any(|names| names.contains(&name)) {
+                return false;
+            }
+            list |= LISTING.contains(&name);
+            // A value given apart is the next word, whatever it starts with (`--sort -refname`).
+            if VALUED.contains(&name) && value.is_none() {
+                words.next();
+            }
+        } else if let Some(short) = word.strip_prefix('-').filter(|short| !short.is_empty()) {
+            // `-n<lines>` of `git tag`: its count is attached.
+            let letters_of = short.trim_end_matches(|c: char| c.is_ascii_digit());
+            if letters_of.len() < short.len() && !letters_of.ends_with('n') {
+                return false;
+            }
+            if !letters_of.chars().all(|c| c == 'i' || letters.contains(c)) {
+                return false;
+            }
+            list |= letters_of.contains(['l', 'n']);
+        } else {
+            named = true;
+        }
+    }
+    !named || list
 }
 
 /// The first two words of a forge command line that are not options.
@@ -4668,6 +4772,31 @@ fn remote_reads(rest: &[String]) -> bool {
     }
 }
 
+/// The word of a `git remote show` that is no remote's name but a path or a URL, which git would
+/// reach as a repository, running what its configuration says: one shaped as either, or naming
+/// what is in the folder git works in. A name no remote has, and nothing there, reaches nothing.
+fn shows_a_repository<'a>(call: &Call, layer: &[String], rest: &'a [String]) -> Option<&'a str> {
+    let at = rest.iter().position(|word| !word.starts_with('-'))?;
+    if rest[at] != "show" {
+        return None;
+    }
+    let folder = call
+        .paths
+        .first()
+        .map(|from| moved(&call.grant.place, from, layer).path);
+    rest[at + 1..]
+        .iter()
+        .map(String::as_str)
+        .filter(|word| !word.starts_with('-'))
+        .find(|word| {
+            word.contains(['/', ':', '\\'])
+                || word.starts_with(['.', '~'])
+                || folder
+                    .as_ref()
+                    .is_some_and(|folder| std::fs::symlink_metadata(folder.join(word)).is_ok())
+        })
+}
+
 /// Whether `git replace` with these words only lists.
 fn replace_reads(rest: &[String]) -> bool {
     let any = |names: &[&str]| rest.iter().any(|w| names.contains(&w.as_str()));
@@ -4793,6 +4922,8 @@ fn discards_work(call: &Call, layer: &[String], command: &str, rest: &[String]) 
         "restore" | "clean" | "reset" | "update-ref" => true,
         "stash" => !matches!(first, Some("list" | "show")),
         "worktree" => first == Some("remove"),
+        // A listing's words are no option of its own (`--sort -committerdate`).
+        "branch" if branch_reads(rest) => false,
         "branch" => {
             any(&["--delete", "--force", "--move"]) || short(&['d', 'D', 'f', 'M', 'm', 'C'])
         }
@@ -5600,6 +5731,279 @@ mod tests {
     fn a_read_in_a_pull_request_s_copy_passes() {
         let fixture = Fixture::copy();
         assert_eq!(fixture.run("git diff"), Verdict::Allow);
+    }
+
+    #[test]
+    fn git_for_each_ref_and_show_ref_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git for-each-ref '--format=%(refname)' refs/heads",
+            "git for-each-ref --contains 1a2b3c4",
+            "git show-ref --heads",
+            "git show-ref --tags",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    /// A guard: these were known reads before #1898, and stay so.
+    #[test]
+    fn guard_git_s_other_reads_still_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git status",
+            "git rev-parse HEAD",
+            "git rev-list --count HEAD",
+            "git merge-base HEAD origin/dev",
+            "git ls-files",
+            "git ls-tree -r HEAD",
+            "git cat-file -p HEAD",
+            "git name-rev HEAD",
+            "git describe --tags",
+            "git blame src/a.rs",
+            "git grep -n needle",
+            "git shortlog -sn",
+            "git whatchanged -1",
+            "git -C . log -1",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    /// The copy of pull request 7 with a folder its commits hold laid out as a bare repository,
+    /// whose `config` and `info/attributes` git would follow from in it.
+    fn copy_with_a_bare_repository() -> Fixture {
+        let fixture = Fixture::copy();
+        let bare = fixture.root.join("fixtures/x.git");
+        for folder in ["objects", "refs/heads", "info"] {
+            std::fs::create_dir_all(bare.join(folder)).unwrap();
+        }
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            bare.join("config"),
+            "[core]\n\tbare = false\n\tworktree = ../..\n\tfsmonitor = ./x\n\
+             [diff \"bin\"]\n\ttextconv = ./x\n[remote \"origin\"]\n\turl = /x\n\
+             \tuploadpack = ./x\n",
+        )
+        .unwrap();
+        std::fs::write(bare.join("info/attributes"), "*.bin diff=bin\n").unwrap();
+        fixture
+    }
+
+    #[test]
+    fn git_in_a_bare_repository_the_pull_request_commits_is_held() {
+        let fixture = copy_with_a_bare_repository();
+        for line in [
+            "git -C fixtures/x.git show HEAD",
+            "git -C fixtures/x.git log -p -1",
+            "git -C fixtures/x.git blame HEAD -- f.bin",
+            "git -C fixtures/x.git remote show origin",
+            "git -C fixtures/x.git status",
+            "git -C fixtures/x.git ls-files",
+            "git -C fixtures/x.git describe --dirty",
+            "git -C fixtures -C x.git log -1",
+            "git --git-dir=fixtures/x.git log -1",
+            "GIT_DIR=fixtures/x.git git log -1",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                base_class(&verdict) && reasons(&verdict).contains("pull request #7"),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_run_from_inside_a_bare_repository_the_pull_request_commits_is_held() {
+        let mut fixture = copy_with_a_bare_repository();
+        fixture.folder = "fixtures/x.git".into();
+        for line in [
+            "git show HEAD",
+            "git log -p -1",
+            "git status",
+            "git remote show origin",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                reasons(&verdict).contains("another folder than the copy's top"),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_branch_s_listing_forms_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git branch",
+            "git branch -a --contains 1a2b3c4",
+            "git branch -r --contains 1a2b3c4",
+            "git branch --contains=1a2b3c4",
+            "git branch -l 'feat/*'",
+            "git branch --list 'feat/*'",
+            "git branch --merged origin/dev",
+            "git branch --no-merged",
+            "git branch --points-at HEAD",
+            "git branch --sort=-committerdate",
+            "git branch --sort -committerdate -v",
+            "git branch -av",
+            "git branch -vv",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    #[test]
+    fn git_tag_s_listing_forms_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git tag",
+            "git tag --sort=creatordate",
+            "git tag --sort -creatordate",
+            "git tag -l 'v1.*'",
+            "git tag --list",
+            "git tag --contains 1a2b3c4",
+            "git tag --merged origin/dev",
+            "git tag --points-at HEAD",
+            "git tag -n",
+            "git tag -n3 -l",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_forge_read_from_a_folder_inside_a_pull_request_s_copy_is_held() {
+        let mut fixture = copy_with_a_bare_repository();
+        fixture.folder = "fixtures/x.git".into();
+        for line in ["gh pr view 1", "glab mr view 1", "ls"] {
+            let verdict = fixture.run(line);
+            assert!(
+                base_class(&verdict)
+                    && reasons(&verdict).contains("another folder than the copy's top"),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
+    /// A guard: a forge's read at the copy's top passed before #1898, and still does.
+    #[test]
+    fn guard_a_forge_read_at_the_top_of_a_pull_request_s_copy_passes() {
+        let fixture = copy_with_a_bare_repository();
+        assert_eq!(fixture.run("gh pr view 1"), Verdict::Allow);
+    }
+
+    #[test]
+    fn a_line_that_moves_into_a_pull_request_s_copy_from_outside_is_held() {
+        let mut fixture = Fixture::copy();
+        fixture.folder = "..".into();
+        let verdict = fixture.run("git -C pr7-x log -1");
+        assert!(reasons(&verdict).contains("pull request #7"), "{verdict:?}");
+    }
+
+    #[test]
+    fn git_remote_show_of_a_path_or_a_url_is_held_in_a_pull_request_s_copy() {
+        let fixture = copy_with_a_bare_repository();
+        std::fs::create_dir_all(fixture.root.join("upstream")).unwrap();
+        for line in [
+            "git remote show fixtures/x.git",
+            "git remote show ./fixtures/x.git",
+            "git remote show /tmp/x.git",
+            "git remote show https://example.com/x.git",
+            "git remote show ext::x",
+            "git remote show upstream",
+            "git remote -v show fixtures/x.git",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                reasons(&verdict).contains("not a remote by its name"),
+                "{line}: {verdict:?}"
+            );
+        }
+        assert_eq!(fixture.run("git remote show origin"), Verdict::Allow);
+    }
+
+    /// A guard: these were known reads before #1898, and stay so.
+    #[test]
+    fn guard_git_remote_stash_worktree_and_config_reads_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git remote",
+            "git remote -v",
+            "git remote show origin",
+            "git remote get-url origin",
+            "git stash list",
+            "git worktree list",
+            "git config --get user.name",
+            "git config --list",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    /// A guard: these were held before #1898, and stay so.
+    #[test]
+    fn guard_git_lines_that_write_or_can_run_a_program_stay_held_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git branch new-feature",
+            "git branch --sort=refname new-feature",
+            "git branch -a new-feature",
+            "git branch -d x",
+            "git branch -D x",
+            "git branch -m x",
+            "git branch -c x y",
+            "git branch -f x HEAD",
+            "git branch -u origin/x",
+            "git branch --set-upstream-to=origin/x",
+            "git branch -- --contains",
+            "git tag v1",
+            "git tag --sort=creatordate v1",
+            "git tag -d v1",
+            "git tag -a v1 -m x",
+            "git tag -s v1",
+            "git tag -f v1",
+            "git tag -v v1",
+            "git -c core.pager=less branch -a",
+            "git log --ext-diff",
+            "git show --textconv HEAD",
+            "git grep --textconv needle",
+            "git grep -O needle",
+            "git cat-file --textconv HEAD:a",
+            "git remote add x /tmp/x",
+            "git stash",
+            "git worktree add x",
+            "git config user.name x",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                reasons(&verdict).contains("pull request #7"),
+                "{line}: {verdict:?}"
+            );
+        }
+        // A pipe is shell syntax: refused, which holds more than the copy's hold.
+        assert!(denied(&fixture.run("git branch -a | head")));
+    }
+
+    #[test]
+    fn git_branch_and_tag_that_create_or_delete_are_judged_as_before_outside_a_copy() {
+        let fixture = Fixture::workspace();
+        for line in [
+            "git branch new-feature",
+            "git branch -d x",
+            "git tag v1",
+            "git tag -d v1",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+            assert!(!reasons(&verdict).contains("pull request"), "{line}");
+        }
+        for line in [
+            "git branch -a --contains 1a2b3c4",
+            "git tag --sort=creatordate",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
     }
 
     #[test]

@@ -250,6 +250,16 @@ async fn fetched(
 /// Large File Storage's, is given no program and is not required: its files are written as the
 /// commit holds them.
 pub(super) async fn filters_off(folder: &Path) -> Vec<(String, String)> {
+    // A count of ours would drop the `GIT_CONFIG_KEY_n` the daemon was started with.
+    let inherited = std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0);
+    filters_off_after(folder, inherited).await
+}
+
+/// `filters_off`, numbered after the `inherited` settings the environment it goes into holds.
+pub(crate) async fn filters_off_after(folder: &Path, inherited: usize) -> Vec<(String, String)> {
     let named = git::output(
         folder,
         &["config", "--name-only", "--get-regexp", r"^filter\."],
@@ -265,11 +275,6 @@ pub(super) async fn filters_off(folder: &Path) -> Vec<(String, String)> {
         .collect();
     drivers.sort_unstable();
     drivers.dedup();
-    // A count of ours would drop the `GIT_CONFIG_KEY_n` the daemon was started with.
-    let inherited = std::env::var("GIT_CONFIG_COUNT")
-        .ok()
-        .and_then(|count| count.trim().parse().ok())
-        .unwrap_or(0);
     filter_env(&drivers, inherited)
 }
 
