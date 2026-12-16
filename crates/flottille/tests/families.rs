@@ -4879,8 +4879,10 @@ fn a_workspace_a_session_for_the_user_works_in_is_in_use() {
     let (_, root, session, _) = lead_and_session(&user);
 
     let answer = root.call("workspace", json!({"action": "remove", "name": "login"}));
-    let done = allow(&user, held(&answer));
 
+    // Judged in Auto, then refused, nothing held: the session works in it.
+    assert!(answer.error, "{}", answer.text);
+    let done = answer.text;
     assert!(
         done.contains(&format!(
             "the agent {session}, outside this agent's tree, works in it"
@@ -4898,33 +4900,36 @@ fn the_request(user: &User) -> Value {
 }
 
 #[test]
-fn workspace_remove_is_held_for_the_user_in_ask_and_in_auto_never_judged() {
+fn workspace_remove_is_held_for_the_user_in_ask_and_judged_in_auto() {
     let user = User::with_fake_agent()
         .with_fake_gh()
         .with_fake_escalation()
         .with_allowing_judge();
     on_github(&user);
     let (lead, mcp) = root_in(&user, None);
+    user.call("agent.mode", json!({"agent": lead, "mode": "ask"}))
+        .unwrap();
 
     let asked = held(&mcp.call("workspace", json!({"action": "remove", "name": "login"})));
-    assert_eq!(the_request(&user)["class"], "base");
+    assert_eq!(the_request(&user)["class"], "judge");
     user.call("approval.deny", json!({"number": asked}))
         .unwrap();
+    assert!(workspace_exists(&user, "login"));
 
     user.call("agent.mode", json!({"agent": lead, "mode": "auto"}))
         .unwrap();
     let answer = mcp.call("workspace", json!({"action": "remove", "name": "login"}));
 
-    held(&answer);
-    let request = the_request(&user);
-    assert_eq!(request["class"], "base", "{request}");
-    assert_eq!(request["judgement"], Value::Null, "{request}");
+    assert!(!answer.error, "{}", answer.text);
     assert!(
-        judge_prompts(&user).is_empty(),
-        "{:?}",
-        judge_prompts(&user)
+        answer
+            .text
+            .contains("Workspace login of project app is removed"),
+        "{}",
+        answer.text
     );
-    assert!(workspace_exists(&user, "login"));
+    assert_eq!(judge_prompts(&user).len(), 1, "{:?}", judge_prompts(&user));
+    assert!(!workspace_exists(&user, "login"));
 }
 
 #[test]

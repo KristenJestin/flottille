@@ -1497,8 +1497,9 @@ started (`refused: you started no session or child on server whose workspace is 
 otherwise, nothing sent). That machine checks again that the workspace is the one it made for
 that launch of that caller, sends that launch's commits back first, then plays the removal as one
 of its own agents' removals (`tools.md`, "The workspace"), its caller stood in for in the
-workspace's project there, in its tree's mode: held for its user as a removal of its own agents'
-is, its card saying what would be lost, refused while an agent works in it, and done only with nothing lost or
+workspace's project there, in its tree's mode, as a removal of its own agents' is (held for its
+user in Ask, judged in Auto, done in Full; held for its user whatever the mode when work would be
+lost, its card saying what), refused while an agent works in it, and done only with nothing lost or
 by the user's answer to discard. Commits that went back count as kept, as commits another branch
 holds do, and so does the caller's uncommitted work laid with the launch while it is as it was
 laid (#1512): it is the caller's, which its machine still has. What the card names is only the
@@ -1508,8 +1509,8 @@ even the commits sent, before the call is found to be one that machine plays: it
 (`refused: pc may only view: …` for a viewer), its words, its workspace that launch's. The user's
 answer comes back as an `approval` delivery, as any held call of another machine's, and is done for
 that launch's workspace alone, whatever another launch's workspace in another project is named. In
-Full, a removal that would lose anything waits for the user's word there, as a root's removal of
-the workspace it works in does. Only a root removes one, as on one machine (a child is told
+Full, a removal that would lose anything waits for the user's word there, as any removal does on
+one machine. Only a root removes one, as on one machine (a child is told
 `refused: the agent the user talks to manages the project's workspaces; …`); another machine's
 caller removes no other workspace, of any name, and `machine` goes with no other action
 (`refused: with machine, workspace only removes the workspace there of a session or child you
@@ -3640,9 +3641,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   A removal that runs while an end's delivery is sending the same commits waits for it (one send
   back at a time for a launch, another launch's going on meanwhile); if the removal goes first,
   that delivery says nothing of commits that all went back.
-- **In Full, a removal from another machine is held only when it would lose something** (#1278):
-  the caller works in no workspace there, so the rule of one machine (the removal of the workspace
-  an agent works in waits for the user's word, even in Full) does not apply as written. The removal
+- **In Full, a removal from another machine is held only when it would lose something** (#1278),
+  as any removal is on one machine since #1921. The removal
   sends the commits back first; what it would still lose (work never committed, or commits that
   could not go back) makes it wait for the user's word there, and a removal that loses nothing is
   done as Full does any other, unless work came after its card: what it finds then is refused,

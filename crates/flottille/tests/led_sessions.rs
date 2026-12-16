@@ -1152,6 +1152,39 @@ fn reminders(user: &User, lead: &str) -> Vec<String> {
 }
 
 #[test]
+fn in_full_a_pilot_removes_the_workspace_of_an_integrated_led_session_with_no_card() {
+    let user = User::with_fake_agent();
+    user.fake_script(serde_json::from_str(LOGIN_FIXED).unwrap());
+    // The lead is in Full.
+    let (lead, mcp) = lead(&user);
+    let (session, folder) = reported_session(&user, &lead, &mcp);
+    commit_in(&user, &folder, "login.rs");
+    let branch = user.git_output(&folder, &["branch", "--show-current"]);
+    user.git(
+        &user.path("work/app"),
+        &["merge", "--quiet", "--no-ff", "-m", "merge", branch.trim()],
+    );
+    end_a_turn_of(&user, &lead);
+    eventually("the reminder", || reminders(&user, &lead).len() == 1);
+    user.call("agent.stop", json!({"agent": session})).unwrap();
+    eventually("the session's end", || has_ended(&user, &session));
+
+    let answer = mcp.call("workspace", json!({"action": "remove", "name": "login"}));
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer
+            .text
+            .contains("Workspace login of project app is removed"),
+        "{}",
+        answer.text
+    );
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests, json!([]), "a card was held");
+    assert!(!folder.exists());
+}
+
+#[test]
 fn a_branch_another_branch_started_from_is_not_integrated() {
     let user = User::with_fake_agent();
     let (lead, _session, _folder, branch, _) = reported_with_a_commit(&user);
