@@ -136,7 +136,8 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                 shown["unread"] = json!(daemon.read(|store| store.routine_unread(&routine.id))?);
                 listed.push(shown);
             }
-            json!({"routines": listed})
+            // The zone a routine without its own runs in, which the window says (`zone_of`).
+            json!({"routines": listed, "zone": TimeZone::system().iana_name()})
         }
         "routine.show" => {
             let asked: Named = serde_json::from_value(params)?;

@@ -88,6 +88,9 @@ pub struct RoutineForm {
     fields: Option<Fields>,
     /// The time zone of the routine edited, when it names one; the machine's otherwise.
     zone: Option<String>,
+    /// The time zone of the machine of the daemon that owns the project, as `routine.list` says
+    /// it: a routine without its own runs there, wherever the window is.
+    machine_zone: Option<String>,
     model: Chosen,
     effort: Option<String>,
     trigger: Trigger,
@@ -108,6 +111,7 @@ impl RoutineForm {
             shell,
             project,
             zone: None,
+            machine_zone: None,
             open: false,
             editing: None,
             fields: None,
@@ -307,6 +311,11 @@ impl RoutineForm {
             self.f().texts.ticket_type.clone(),
             self.f().texts.not_before.clone(),
         ]
+    }
+
+    /// The zone of the daemon's machine, as its last `routine.list` said it.
+    pub fn machine_zone(&mut self, zone: Option<String>) {
+        self.machine_zone = zone;
     }
 
     /// The daemon kept the routine: the form closes.
@@ -652,15 +661,19 @@ impl RoutineForm {
             Trigger::Schedule => match hour_of(&Self::typed(&self.f().hour, cx)) {
                 None => (self.hour_problem(cx).unwrap_or_default(), true),
                 Some(hour) => {
+                    // Never the window's own zone: the routine runs on its daemon's machine.
                     let zone = self
                         .zone
                         .as_deref()
-                        .and_then(|name| TimeZone::get(name).ok())
-                        .unwrap_or_else(TimeZone::system);
+                        .or(self.machine_zone.as_deref())
+                        .and_then(|name| TimeZone::get(name).ok());
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_millis() as u64);
-                    (schedule_said(DAYS[self.days].0, hour, &zone, now), false)
+                    (
+                        schedule_said(DAYS[self.days].0, hour, zone.as_ref(), now),
+                        false,
+                    )
                 }
             },
         }

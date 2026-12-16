@@ -560,8 +560,9 @@ pub fn hour_of(typed: &str) -> Option<(i64, i64)> {
 }
 
 /// What a schedule gives, in a line: `Runs every weekday at 08:00 (Europe/Paris) · next: Mon 14
-/// Dec 08:00`. The next run is the daemon's own reading of the schedule (`Schedule`), in `zone`.
-pub fn schedule_said(days: &str, hour: (i64, i64), zone: &TimeZone, now: u64) -> String {
+/// Dec 08:00`. The next run is the daemon's own reading of the schedule (`Schedule`), in `zone`;
+/// with no zone the window can name, the line says the machine's and no next run.
+pub fn schedule_said(days: &str, hour: (i64, i64), zone: Option<&TimeZone>, now: u64) -> String {
     let clock = format!("{:02}:{:02}", hour.0, hour.1);
     let every = match days {
         "every day" => "every day".to_owned(),
@@ -577,7 +578,9 @@ pub fn schedule_said(days: &str, hour: (i64, i64), zone: &TimeZone, now: u64) ->
             )
         }
     };
-    let named = zone.iana_name().unwrap_or("the machine's time zone");
+    let Some((zone, named)) = zone.and_then(|zone| Some((zone, zone.iana_name()?))) else {
+        return format!("Runs {every} at {clock} (the machine's time zone)");
+    };
     let mut line = format!("Runs {every} at {clock} ({named})");
     let next = Schedule::parse(&format!("{days} {clock}"))
         .ok()
@@ -764,20 +767,25 @@ mod tests {
         let paris = TimeZone::get("Europe/Paris").unwrap();
         let now = 1_797_066_000_000;
         assert_eq!(
-            schedule_said("weekdays", (8, 0), &paris, now),
+            schedule_said("weekdays", (8, 0), Some(&paris), now),
             "Runs every weekday at 08:00 (Europe/Paris) · next: Mon 14 Dec 08:00"
         );
         assert_eq!(
-            schedule_said("every day", (11, 30), &paris, now),
+            schedule_said("every day", (11, 30), Some(&paris), now),
             "Runs every day at 11:30 (Europe/Paris) · next: Sat 12 Dec 11:30"
         );
         assert_eq!(
-            schedule_said("mondays", (9, 5), &TimeZone::UTC, now),
+            schedule_said("mondays", (9, 5), Some(&TimeZone::UTC), now),
             "Runs every Monday at 09:05 (UTC) · next: Mon 14 Dec 09:05"
         );
         assert_eq!(
-            schedule_said("weekends", (7, 0), &paris, now),
+            schedule_said("weekends", (7, 0), Some(&paris), now),
             "Runs every weekend day at 07:00 (Europe/Paris) · next: Sun 13 Dec 07:00"
+        );
+        // A zone the window cannot name: the machine's is said, with no next run.
+        assert_eq!(
+            schedule_said("weekdays", (8, 0), None, now),
+            "Runs every weekday at 08:00 (the machine's time zone)"
         );
     }
 

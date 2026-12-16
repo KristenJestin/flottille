@@ -40,9 +40,24 @@ fn script() -> Value {
 }
 
 fn user() -> User {
-    let user = User::with_fake_agent()
-        .with_fake_gh()
-        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    set_up(
+        User::with_fake_agent()
+            .with_fake_gh()
+            .with_env("FLOTTILLE_TEST_CLOCK", "1"),
+    )
+}
+
+/// The user of `user()`, whose daemon's machine is in `zone`: the window's stays the test's.
+fn user_in_zone(zone: &str) -> User {
+    set_up(
+        User::with_fake_agent()
+            .with_fake_gh()
+            .with_env("FLOTTILLE_TEST_CLOCK", "1")
+            .with_env("TZ", zone),
+    )
+}
+
+fn set_up(user: User) -> User {
     user.fake_script(script());
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -724,6 +739,39 @@ fn the_summary_says_a_weekday_schedule_and_its_next_run(cx: &mut TestAppContext)
     assert!(
         said.starts_with("Runs every Monday at 08:30 (") && said.contains(" · next: Mon "),
         "the summary follows the days: {said}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_summary_says_the_zone_and_next_run_of_the_daemons_machine(cx: &mut TestAppContext) {
+    // A zone no machine running the tests is in: the window's is another.
+    const ZONE: &str = "Pacific/Chatham";
+    let user = user_in_zone(ZONE);
+    let (shell, cx) = open_form(&user, cx);
+
+    let hour = hour_field(&shell, cx);
+    cx.update(|window, cx| hour.update(cx, |field, cx| field.set_value("08:30", window, cx)));
+    click(cx, "routine-days");
+    click(cx, "routine-days-weekdays");
+    settle(cx);
+    let zone = jiff::tz::TimeZone::get(ZONE).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let next = flottille_core::routine::Schedule::parse("weekdays 08:30")
+        .unwrap()
+        .next_after(&zone, now)
+        .unwrap();
+    let next = jiff::Timestamp::from_millisecond(next as i64)
+        .unwrap()
+        .to_zoned(zone)
+        .strftime("%a %-d %b %H:%M")
+        .to_string();
+    assert_eq!(
+        label(cx, "routine-summary").as_deref(),
+        Some(format!("Runs every weekday at 08:30 ({ZONE}) · next: {next}").as_str()),
+        "the routine runs in the zone of the daemon that owns it"
     );
 }
 
