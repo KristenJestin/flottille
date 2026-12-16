@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use gpui_design_system::color::mix;
-use gpui_design_system::{Type as _, palette, pressable, selectable};
+use gpui_design_system::{Type as _, palette, pressable, selectable, space};
 use gpui_kit::base::markdown_ast as mdast;
 use gpui_kit::base::{InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -201,7 +201,7 @@ fn link(
             .id(SharedString::from(id.clone()))
             .cursor_pointer()
             .aria_label(SharedString::from(label))
-            .when(code, |d| d.mono(size * 0.92).px(px(3.)).rounded(px(4.)))
+            .when(code, |d| d.mono(size * 0.92).px(space::XS).rounded(px(4.)))
             .child(selectable(
                 div()
                     .id(SharedString::from(format!("{id}-ink")))
