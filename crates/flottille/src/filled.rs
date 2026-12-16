@@ -45,14 +45,17 @@ fn change(daemon: &Daemon, agent: &str, change: impl FnOnce(&mut Held)) {
     change(held.entry(agent.to_owned()).or_default());
 }
 
-/// The agent was sent a prompt of `text`: what it is told, but for the summary of a compaction.
-pub fn prompted(daemon: &Daemon, agent: &str, text: &str) {
+/// The agent was sent a prompt of `text`: what it is told, but for the summary of a compaction
+/// and the `digest` of the memory, of that many characters, that it holds.
+pub fn prompted(daemon: &Daemon, agent: &str, text: &str, digest: usize) {
     change(daemon, agent, |held| {
         let told = tokens(text.len());
-        let summary = held.summary.min(told);
+        let digest = tokens(digest).min(told);
+        let summary = held.summary.min(told - digest);
         held.summary = 0;
         held.filled.compaction += summary;
-        held.filled.instructions += told - summary;
+        held.filled.memory += digest;
+        held.filled.instructions += told - summary - digest;
     });
 }
 
@@ -111,6 +114,7 @@ pub fn turn_ended(daemon: &Daemon, agent: &Agent, output: u64) -> Filled {
         filled.tools += base.tools;
         filled.replies += base.replies;
         filled.compaction += base.compaction;
+        filled.memory += base.memory;
         held.based = true;
     }
     let at_end = held.filled;
@@ -138,7 +142,7 @@ mod tests {
             instructions: "i".repeat(400),
             ..crate::daemon::tests::an_agent("a1")
         };
-        prompted(&daemon, "a1", &"p".repeat(40));
+        prompted(&daemon, "a1", &"p".repeat(40), 0);
         served(&daemon, "a1", "fs_read", &"f".repeat(800));
         served(&daemon, "a1", "run", &"r".repeat(80));
         let first = turn_ended(&daemon, &agent, 7);
@@ -151,12 +155,13 @@ mod tests {
                 tools: 20,
                 replies: 0,
                 compaction: 0,
+                memory: 0,
             }
         );
 
         // Flottille's compactor: the new session's first prompt carries the summary.
         started_again(&daemon, "a1", 2000);
-        prompted(&daemon, "a1", &"s".repeat(2040));
+        prompted(&daemon, "a1", &"s".repeat(2040), 0);
         let after = turn_ended(&daemon, &agent, 3);
         assert_eq!(
             after,
@@ -166,6 +171,7 @@ mod tests {
                 tools: 0,
                 replies: 0,
                 compaction: 500,
+                memory: 0,
             }
         );
         let next = turn_ended(&daemon, &agent, 0);
@@ -175,7 +181,7 @@ mod tests {
         // was given and what comes after.
         served(&daemon, "a1", "fs_read", &"f".repeat(400));
         started_again(&daemon, "a1", 0);
-        prompted(&daemon, "a1", &"p".repeat(8));
+        prompted(&daemon, "a1", &"p".repeat(8), 0);
         let own = turn_ended(&daemon, &agent, 0);
         assert_eq!(
             own,
@@ -184,6 +190,28 @@ mod tests {
                 ..Filled::default()
             }
         );
+    }
+
+    /// The digest of the memory a first message holds is a part of its own, not what the agent
+    /// was told, and stays in the context for the turns after.
+    #[test]
+    fn the_digest_in_a_first_message_is_counted_as_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let agent = crate::daemon::tests::an_agent("a1");
+        let listed = tokens(agent.instructions.len() + crate::mcp::listed_chars(&agent.tools));
+        prompted(&daemon, "a1", &"p".repeat(2400), 2000);
+        let first = turn_ended(&daemon, &agent, 0);
+        assert_eq!(
+            first,
+            Filled {
+                instructions: listed + 100,
+                memory: 500,
+                ..Filled::default()
+            }
+        );
+        prompted(&daemon, "a1", &"p".repeat(40), 0);
+        assert_eq!(turn_ended(&daemon, &agent, 0).memory, 500);
     }
 
     /// After a restart, the context is read from the agent's last row, with that turn's own
@@ -199,6 +227,7 @@ mod tests {
             tools: 30,
             replies: 40,
             compaction: 0,
+            memory: 5,
         };
         let row = |model: &str, output: u64| flottille_core::agent::TurnUsage {
             agent: "a1".into(),
@@ -221,7 +250,7 @@ mod tests {
             })
             .unwrap();
 
-        prompted(&daemon, "a1", &"p".repeat(4));
+        prompted(&daemon, "a1", &"p".repeat(4), 0);
         let filled = turn_ended(&daemon, &agent, 0);
 
         assert_eq!(

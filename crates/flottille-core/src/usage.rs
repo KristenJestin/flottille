@@ -75,7 +75,8 @@ impl Purpose {
 /// What filled an agent's context at the end of a turn, in estimated tokens (`docs/usage.md`,
 /// "Where the tokens go"): what it was told (its instructions, its tool list, the prompts it was
 /// sent), the files `fs_read` gave it, the outputs of its other tools, its own output of the
-/// turns before, and the summary a compaction started it again from.
+/// turns before, the summary a compaction started it again from, and the digest of the memory its
+/// first message held (`docs/memory.md`, "What it costs").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Filled {
     pub instructions: u64,
@@ -83,17 +84,19 @@ pub struct Filled {
     pub tools: u64,
     pub replies: u64,
     pub compaction: u64,
+    pub memory: u64,
 }
 
 /// The parts of a turn's weighted tokens by what filled its context, in the order of
 /// [`split`]'s answer, as the store, the protocol and the window name them; the turns recorded
 /// before are `unknown`.
-pub const FILLED: [&str; 6] = [
+pub const FILLED: [&str; 7] = [
     "instructions",
     "files",
     "tools",
     "replies",
     "compaction",
+    "memory",
     UNKNOWN,
 ];
 
@@ -101,13 +104,13 @@ pub const FILLED: [&str; 6] = [
 /// compaction's turn is all a compaction's cost, the judge's all the tool calls' it judged; any
 /// other turn's output is its replies', and the rest is shared by what its context held. A turn
 /// recorded before is all `unknown`.
-pub fn split(used: &Used, purpose: Option<&str>, filled: Option<&Filled>) -> [f64; 6] {
+pub fn split(used: &Used, purpose: Option<&str>, filled: Option<&Filled>) -> [f64; 7] {
     let weighted = weighted(used);
-    let mut parts = [0.0; 6];
+    let mut parts = [0.0; 7];
     match (purpose, filled) {
         (Some("compaction"), _) => parts[4] = weighted,
         (Some("judge"), _) => parts[2] = weighted,
-        (_, None) => parts[5] = weighted,
+        (_, None) => parts[6] = weighted,
         (_, Some(filled)) => {
             let replies = OUTPUT * used.output.unwrap_or(0) as f64;
             let context = weighted - replies;
@@ -117,6 +120,7 @@ pub fn split(used: &Used, purpose: Option<&str>, filled: Option<&Filled>) -> [f6
                 filled.tools,
                 filled.replies,
                 filled.compaction,
+                filled.memory,
             ];
             let total: u64 = held.iter().sum();
             match total {
@@ -183,24 +187,47 @@ mod tests {
             tools: 1,
             replies: 1,
             compaction: 0,
+            memory: 0,
         };
         assert_eq!(
             split(&used, Some("session"), Some(&filled)),
-            [200.0, 400.0, 200.0, 700.0, 0.0, 0.0]
+            [200.0, 400.0, 200.0, 700.0, 0.0, 0.0, 0.0]
         );
         assert_eq!(
             split(&used, Some("session"), Some(&Filled::default())),
-            [1000.0, 0.0, 0.0, 500.0, 0.0, 0.0]
+            [1000.0, 0.0, 0.0, 500.0, 0.0, 0.0, 0.0]
         );
         assert_eq!(
             split(&used, Some("compaction"), None),
-            [0.0, 0.0, 0.0, 0.0, 1500.0, 0.0]
+            [0.0, 0.0, 0.0, 0.0, 1500.0, 0.0, 0.0]
         );
         assert_eq!(
             split(&used, Some("judge"), None),
-            [0.0, 0.0, 1500.0, 0.0, 0.0, 0.0]
+            [0.0, 0.0, 1500.0, 0.0, 0.0, 0.0, 0.0]
         );
-        assert_eq!(split(&used, None, None), [0.0, 0.0, 0.0, 0.0, 0.0, 1500.0]);
+        assert_eq!(
+            split(&used, None, None),
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1500.0]
+        );
+    }
+
+    #[test]
+    fn the_digest_is_a_part_of_its_own() {
+        let used = Used {
+            input: Some(1000),
+            output: Some(0),
+            ..Used::default()
+        };
+        let filled = Filled {
+            instructions: 3,
+            memory: 1,
+            ..Filled::default()
+        };
+        assert_eq!(FILLED[5], "memory");
+        assert_eq!(
+            split(&used, Some("session"), Some(&filled)),
+            [750.0, 0.0, 0.0, 0.0, 0.0, 250.0, 0.0]
+        );
     }
 
     #[test]

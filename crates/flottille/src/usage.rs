@@ -332,7 +332,7 @@ fn monday(at: u64, zone: &TimeZone) -> Option<jiff::civil::Date> {
 
 /// The weighted tokens of `rows` by what filled their context (`usage::FILLED`).
 fn filled(rows: &[&TurnUsage]) -> Value {
-    let mut parts = [0.0; 6];
+    let mut parts = [0.0; usage::FILLED.len()];
     for row in rows {
         let split = usage::split(&row.used, row.purpose.as_deref(), row.filled.as_ref());
         for (part, more) in parts.iter_mut().zip(split) {

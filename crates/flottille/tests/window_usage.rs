@@ -946,6 +946,46 @@ fn a_week_with_another_tuning_is_marked(cx: &mut TestAppContext) {
     assert!(!present(cx, &format!("usage-weeks-{older}-tag-0")));
 }
 
+/// The digest of the memory a first message held is a part of its own (`docs/memory.md`, "What
+/// it costs").
+#[gpui_kit::test]
+fn the_digest_is_its_own_part_of_where_the_tokens_go(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let (_, at) = week_ago(1);
+    // 1,000 shared 3:1 by the instructions and the digest.
+    turn_at(
+        &user,
+        "s1",
+        "login",
+        at,
+        1000,
+        0,
+        "memory",
+        "session",
+        [3, 0, 0, 0, 0],
+    );
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    store
+        .execute(
+            "UPDATE turn_usage SET filled_memory = 1 WHERE session = 's1'",
+            [],
+        )
+        .unwrap();
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(label(cx, "usage-filled-memory").as_deref(), Some("Memory"));
+    assert_eq!(
+        label(cx, "usage-filled-memory-value").as_deref(),
+        Some("250")
+    );
+    assert_eq!(
+        label(cx, "usage-filled-instructions-value").as_deref(),
+        Some("750")
+    );
+}
+
 #[gpui_kit::test]
 fn a_task_s_tokens_are_split_by_what_filled_its_context(cx: &mut TestAppContext) {
     let user = user();

@@ -82,7 +82,8 @@ the turn (milliseconds), its stop reason, the tokens (`input`, `output`, `cache_
 (`docs/usage.md`), the effort the agent ran with (empty when it had none), what the turn was for
 (`purpose`) and, for a review's agent, the review's pilot (`docs/usage.md`, "What a turn was for"),
 and what filled the agent's context at the end of the turn (`filled_instructions`,
-`filled_files`, `filled_tools`, `filled_replies`, `filled_compaction`, in estimated tokens;
+`filled_files`, `filled_tools`, `filled_replies`, `filled_compaction`, `filled_memory`, in
+estimated tokens;
 `docs/usage.md`, "Where the tokens go"), `NULL` in a row of the judge or the compactor.
 The Auto judge's and the compactor's one turn is recorded too, from the same answer, in the session
 it worked for. A count the agent did not give is `NULL`, never 0. The rows are history: they

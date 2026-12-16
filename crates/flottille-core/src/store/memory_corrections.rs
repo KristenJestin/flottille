@@ -207,13 +207,16 @@ impl Store {
                 ),
             )?;
         }
+        // `edited`: the user replaced this text, which the digest reads (`memory_rewritten`).
         transaction.execute(
             "INSERT INTO memory_revisions (entry, at, by, title, body, fields) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 n,
                 before.updated_at,
-                serde_json::to_string(&json!({"by": before.by, "noted_by": before.noted_by}))?,
+                serde_json::to_string(
+                    &json!({"by": before.by, "noted_by": before.noted_by, "edited": true})
+                )?,
                 before.title,
                 before.body,
                 before.fields.to_string()

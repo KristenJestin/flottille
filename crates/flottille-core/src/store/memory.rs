@@ -327,6 +327,14 @@ impl Store {
         if let Some(pull) = &filter.pull {
             conditions.push(item_condition("pull", pull, &mut values));
         }
+        if let Some(branch) = &filter.branch {
+            values.push(Sql::Text(branch.clone()));
+            conditions.push(format!(
+                "e.type = 'pull' AND instr(char(10) || e.body || char(10), \
+                 char(10) || 'Branch: ' || ?{} || char(10)) > 0",
+                values.len()
+            ));
+        }
         if let Some(session) = &filter.session {
             values.push(Sql::Text(session.clone()));
             conditions.push(format!(
@@ -877,6 +885,22 @@ impl Store {
 
     /// The texts an update of the entry `id` replaced, oldest first: `{at, by, title, body,
     /// fields}`.
+    /// Whether the user rewrote the title of the entry `id`: it differs from the one it had before
+    /// the user's first edit (`docs/memory.md`, "The digest").
+    pub fn memory_rewritten(&self, id: &str) -> Result<bool> {
+        let before: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT r.title, e.title FROM memory_revisions r \
+                 JOIN memory_entries e ON e.n = r.entry \
+                 WHERE e.id = ?1 AND json_extract(r.by, '$.edited') = 1 ORDER BY r.id LIMIT 1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(before.is_some_and(|(before, now)| before != now))
+    }
+
     pub fn memory_revisions(&self, id: &str) -> Result<Vec<Value>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT r.at, r.by, r.title, r.body, r.fields FROM memory_revisions r \

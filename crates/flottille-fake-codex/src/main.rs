@@ -352,6 +352,7 @@ impl Fake {
     }
 
     fn play(&mut self, prompt: &Prompt, answered: &Receiver<Value>) {
+        let matched = without_digest(&prompt.text);
         let script = self.script["turns"]
             .as_array()
             .into_iter()
@@ -359,7 +360,7 @@ impl Fake {
             .find(|t| {
                 t["when"]
                     .as_str()
-                    .is_some_and(|when| prompt.text.contains(when))
+                    .is_some_and(|when| matched.contains(when))
             })
             .cloned()
             .unwrap_or_else(|| json!({"do": [{"say": "ok"}]}));
@@ -501,5 +502,17 @@ impl Fake {
         } else if let Some(code) = step["die"].as_i64() {
             std::process::exit(code as i32);
         }
+    }
+}
+
+/// The prompt as a script's `when` matches it: without the digest of Flottille's memory, data that
+/// repeats the words of earlier sessions, never the message a turn answers.
+fn without_digest(text: &str) -> String {
+    const END: &str = "</flottille_memory>";
+    match (text.find("<flottille_memory"), text.find(END)) {
+        (Some(start), Some(end)) if start < end => {
+            format!("{}{}", &text[..start], &text[end + END.len()..])
+        }
+        _ => text.to_owned(),
     }
 }

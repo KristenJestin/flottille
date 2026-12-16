@@ -36,9 +36,10 @@ pub struct UnservedCall {
     pub answer: Option<Value>,
 }
 
-/// What filled a turn's context, from the five columns of `turn_usage` from `at` on: `None` when
-/// they are NULL, a row recorded before or of the judge or the compactor.
-fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
+/// What filled a turn's context, from the five columns of `turn_usage` from `at` on and
+/// `filled_memory` at `memory`: `None` when they are NULL, a row recorded before or of the judge
+/// or the compactor.
+fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Option<Filled>> {
     let Some(instructions) = row.get::<_, Option<u64>>(at)? else {
         return Ok(None);
     };
@@ -52,6 +53,7 @@ fn filled(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Filled>> {
         tools: part(2)?,
         replies: part(3)?,
         compaction: part(4)?,
+        memory: row.get::<_, Option<u64>>(memory)?.unwrap_or_default(),
     }))
 }
 
@@ -1494,6 +1496,11 @@ const MIGRATIONS: &[&str] = &[
         entry INTEGER NOT NULL REFERENCES memory_entries (n) ON DELETE CASCADE
     ) STRICT;
     CREATE INDEX memory_moved_by_entry ON memory_moved (entry);
+",
+    "
+    -- What the digest of the memory filled of the agent's context (`docs/memory.md`, \"What it
+    -- costs\", #1902): null for a row recorded before.
+    ALTER TABLE turn_usage ADD COLUMN filled_memory INTEGER;
 ",
     "
     -- The user's global memory as the hub holds it (`docs/memory.md`, \"Machines and the hub\",
@@ -5961,9 +5968,9 @@ impl Store {
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
                  cache_write, reasoning, cost_usd, tuning, effort, purpose, review, \
                  filled_instructions, filled_files, filled_tools, filled_replies, \
-                 filled_compaction, account) \
+                 filled_compaction, account, filled_memory) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -5994,7 +6001,8 @@ impl Store {
                     row.filled.map(|filled| filled.tools),
                     row.filled.map(|filled| filled.replies),
                     row.filled.map(|filled| filled.compaction),
-                    row.account
+                    row.account,
+                    row.filled.map(|filled| filled.memory)
                 ])?;
             }
         }
@@ -6028,13 +6036,13 @@ impl Store {
                 "SELECT u.filled_instructions, u.filled_files, u.filled_tools, u.filled_replies, \
                  u.filled_compaction, (SELECT coalesce(sum(t.output), 0) FROM turn_usage t \
                  WHERE t.agent = u.agent AND t.started_at = u.started_at \
-                 AND t.filled_instructions IS NOT NULL) FROM turn_usage u \
+                 AND t.filled_instructions IS NOT NULL), u.filled_memory FROM turn_usage u \
                  WHERE u.agent = ?1 AND u.filled_instructions IS NOT NULL \
                  ORDER BY u.id DESC LIMIT 1",
                 [agent],
                 |row| {
                     let output: u64 = row.get(5)?;
-                    Ok(filled(row, 0)?.map(|filled| Filled {
+                    Ok(filled(row, 0, 6)?.map(|filled| Filled {
                         replies: filled.replies + output,
                         ..filled
                     }))
@@ -6123,7 +6131,8 @@ impl Store {
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
              ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
              tuning, effort, purpose, review, filled_instructions, filled_files, filled_tools, \
-             filled_replies, filled_compaction, account FROM turn_usage WHERE {filter} ORDER BY id"
+             filled_replies, filled_compaction, account, filled_memory FROM turn_usage \
+             WHERE {filter} ORDER BY id"
         ))?;
         let rows = statement.query_map(values, |row| {
             Ok(TurnUsage {
@@ -6150,7 +6159,7 @@ impl Store {
                 effort: row.get(18)?,
                 purpose: row.get(19)?,
                 review: row.get(20)?,
-                filled: filled(row, 21)?,
+                filled: filled(row, 21, 27)?,
                 account: row.get(26)?,
             })
         })?;
@@ -12124,6 +12133,7 @@ mod tests {
                 tools: 3,
                 replies: 4,
                 compaction: 5,
+                memory: 6,
             }),
             account: Some("Work 1".into()),
         };

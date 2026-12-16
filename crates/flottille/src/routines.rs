@@ -776,14 +776,18 @@ fn session(
             .read(|store| store.set_read_only(&agent.id))
             .map_err(|error| error.to_string())?;
     }
-    deliveries::deliver(
-        daemon,
-        &agent.id,
-        "user",
-        Some(format!("brief-{}-0", agent.id)),
-        &message,
-        approval::BETWEEN_TURNS,
-    );
+    // The digest of its project's memory goes just before its message.
+    let (id, key) = (agent.id.clone(), format!("brief-{}-0", agent.id));
+    crate::memory::digest::give_then(daemon, &agent, move |daemon| {
+        deliveries::deliver(
+            daemon,
+            &id,
+            "user",
+            Some(key),
+            &message,
+            approval::BETWEEN_TURNS,
+        );
+    });
     Ok(agent.id)
 }
 

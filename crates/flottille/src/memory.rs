@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use flottille_core::agent::Agent;
-use flottille_core::memory::{BODY_MAX, Filter, NOTES_PER_AGENT, Recorded, Source, cut, title_of};
+use flottille_core::memory::{
+    BODY_MAX, Filter, NOTES_PER_AGENT, Recorded, Source, cut, quoted, title_of,
+};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
 use flottille_core::store::{Store, now_ms};
@@ -24,6 +26,7 @@ use tokio::sync::{broadcast, watch};
 use crate::daemon::Daemon;
 use crate::projects::Failure;
 
+pub(crate) mod digest;
 mod stale;
 use stale::files_of_commits;
 
@@ -171,6 +174,18 @@ pub fn is_on(paths: &Paths) -> bool {
         .unwrap_or(true)
 }
 
+/// The digest's size, in tokens (`digest` of `memory.toml`): [`digest::SIZE`] when the file says
+/// none, or cannot be read.
+pub fn digest_size(paths: &Paths) -> u64 {
+    std::fs::read_to_string(file(paths))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|document| document.get("digest").and_then(toml_edit::Item::as_integer))
+        .and_then(|size| u64::try_from(size).ok())
+        .filter(|size| *size <= digest::SIZE_MAX)
+        .unwrap_or(digest::SIZE)
+}
+
 /// Whether the memory is on in `project`: on this machine, and in the project's file.
 pub fn on_in(daemon: &Daemon, project: &str) -> bool {
     is_on(&daemon.paths) && project_on(daemon, project).unwrap_or(false)
@@ -202,6 +217,13 @@ fn settings(paths: &Paths) -> Result<Settings, String> {
                     .ok_or_else(|| "memory.toml: on: must be true or false".to_owned())?;
             }
             "writer" => settings.writer = Some(writer_of(item)?),
+            "digest" => {
+                item.as_integer()
+                    .filter(|size| (0..=digest::SIZE_MAX as i64).contains(size))
+                    .ok_or_else(|| {
+                        format!("memory.toml: digest: 0 to {} tokens", digest::SIZE_MAX)
+                    })?;
+            }
             "keep" => settings.keep = keep_of(item)?,
             key => return Err(format!("memory.toml: unknown key `{key}`")),
         }
@@ -735,7 +757,8 @@ fn item(store: &Store, event: &Event) -> Option<Recorded> {
     };
     let mut sources = vec![Source::new(kind, named.clone())];
     let mut body = Vec::new();
-    let mut title = format!("{what} {named} \"{title}\"");
+    // The forge's title in quotes it cannot step out of: it is text from outside.
+    let mut title = format!("{what} {named} {}", quoted(&title));
     let mut commits = Value::Null;
     if kind == "pull" {
         let base = detail("base");
@@ -1040,6 +1063,8 @@ struct Set {
     private: Option<Vec<String>>,
     /// The memory writer's model; this machine's, never a project's.
     writer: Option<WriterAsked>,
+    /// The digest's size in tokens, 0 for none; this machine's, never a project's.
+    digest: Option<u64>,
     /// How long the memory keeps its entries; this machine's. `written_days` 0: until removed.
     keep: Option<HashMap<String, u64>>,
 }
@@ -1090,7 +1115,8 @@ fn settings_of(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure>
         .keep;
     let mut answer = json!({"on": is_on(&daemon.paths),
         "writer": writer(daemon).map(|writer| writer.to_json()),
-        "notes_waiting": waiting, "keep": keep.to_json()});
+        "notes_waiting": waiting, "keep": keep.to_json(),
+        "digest": digest_size(&daemon.paths)});
     if let Some(project) = project {
         let found = crate::projects::load_project(daemon, project)?;
         answer["project"] =
@@ -1160,6 +1186,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
                     .transpose()?,
                 ticket: asked.ticket,
                 pull: asked.pull,
+                branch: None,
                 file: asked.file,
                 session: asked.session,
                 all_states,
@@ -1225,13 +1252,23 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
     if asked.on.is_none()
         && asked.writer.is_none()
         && asked.private.is_none()
+        && asked.digest.is_none()
         && asked.keep.is_none()
     {
         return Err(Failure::new(
             "invalid-params",
-            "say on, a project's private words (private), the memory writer's model (writer), or \
-             how long it keeps (keep)",
+            "say on, a project's private words (private), the memory writer's model (writer), how \
+             long it keeps (keep), or the digest's size (digest)",
         ));
+    }
+    if let Some(size) = asked.digest {
+        if asked.project.is_some() {
+            return Err(Failure::new(
+                "invalid-params",
+                "the digest's size is this machine's, never a project's: set it without project",
+            ));
+        }
+        set_digest(daemon, size)?;
     }
     if let Some(keep) = asked.keep {
         if asked.project.is_some() {
@@ -1265,6 +1302,33 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
         switch(daemon, asked.project.as_deref(), on)?;
     }
     settings_of(daemon, asked.project.as_deref())
+}
+
+fn set_digest(daemon: &Arc<Daemon>, size: u64) -> Result<(), Failure> {
+    if size > digest::SIZE_MAX {
+        return Err(Failure::new(
+            "invalid-params",
+            format!("digest is 0 to {} tokens, not {size}", digest::SIZE_MAX),
+        ));
+    }
+    {
+        let _keeping = KEEPING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        settings(&daemon.paths).map_err(|why| Failure::new("invalid-config", why))?;
+        edit(&daemon.paths, |document| match size {
+            digest::SIZE => {
+                document.remove("digest");
+            }
+            size => {
+                document.insert("digest", toml_edit::value(size as i64));
+            }
+        })?;
+    }
+    daemon
+        .emit(SETTINGS_CHANGED, json!({"digest": size}))
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    Ok(())
 }
 
 fn set_keep(daemon: &Arc<Daemon>, asked: HashMap<String, u64>) -> Result<(), Failure> {
