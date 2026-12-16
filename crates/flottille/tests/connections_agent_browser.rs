@@ -7170,3 +7170,19 @@ fn switching_to_or_closing_another_agent_browser_session_s_tab_is_refused_naming
     }
     assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
 }
+
+#[test]
+fn an_agent_browser_session_s_list_of_tabs_leaves_another_session_s_out() {
+    let user = user();
+    let (_a, mcp_a) = own_tabs_ready(&user);
+    let (_b, mcp_b) = other_session(&user);
+    help_tab(&mcp_b);
+    assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
+    let listed = done(mcp_a.call(
+        "conn_browser",
+        json!({"action": "agent_browser_tab_list", "arguments": {}}),
+    ));
+    assert!(listed.contains("[t1]"), "{listed}");
+    assert!(!listed.contains("[t2]"), "{listed}");
+    assert!(!listed.contains("shop.example.com/help"), "{listed}");
+}

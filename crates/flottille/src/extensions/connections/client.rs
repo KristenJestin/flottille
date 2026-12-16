@@ -2275,6 +2275,23 @@ pub async fn call(
         }
         other => other,
     };
+    // The tabs a list in its answer names, and those of other sessions it leaves out (#1937): a
+    // session reads its own tabs and those of no one, each by its real place or id.
+    let listing = match (agent_browser, on_tabs) {
+        (true, true) if action == "agent_browser_tab_list" => opened.as_ref().map(|before| {
+            let hidden = others_tabs(daemon, &server, grant, tabs_place);
+            (before.ids.clone(), hidden)
+        }),
+        (false, true) => opened.as_ref().map(|before| {
+            let ids = listed_after(
+                before,
+                arguments.get("action").and_then(Value::as_str),
+                arguments.get("index"),
+            );
+            (ids, others_tabs(daemon, &server, grant, tabs_place))
+        }),
+        _ => None,
+    };
     let opened = opened.map(|before| Before {
         current: before.current.filter(|_| !on_tabs),
         ..before
@@ -2357,15 +2374,21 @@ pub async fn call(
         _ if matches!(now, Some(State::Off) | None) => Outcome::Failed(
             "the connection was turned off while it ran; it may have been performed".into(),
         ),
-        Ok(Ok(result)) => answer(
-            daemon,
-            &format!("conn_{name}"),
-            name,
-            action,
-            &serde_json::to_value(&result).unwrap_or_default(),
-            grant,
-            output.as_deref(),
-        ),
+        Ok(Ok(result)) => {
+            let mut result = serde_json::to_value(&result).unwrap_or_default();
+            if let Some((ids, hidden)) = listing.as_ref().filter(|(_, hidden)| !hidden.is_empty()) {
+                tabs_hidden(&mut result, ids, hidden, agent_browser);
+            }
+            answer(
+                daemon,
+                &format!("conn_{name}"),
+                name,
+                action,
+                &result,
+                grant,
+                output.as_deref(),
+            )
+        }
     };
     if let (Outcome::Done(text), Some(minutes)) = (&mut outcome, idled) {
         let minutes = match minutes {
@@ -3794,6 +3817,119 @@ fn others_tab(
     Some(format!(
         "refused: that tab is another session's, the session {session}'s: {mine}"
     ))
+}
+
+/// The tabs of `place` that are another session's than `grant`'s agent's (#1937): those whose
+/// agents are all of other trees. A tab of no one's is not among them. None where the tabs were
+/// never told apart.
+fn others_tabs(daemon: &Daemon, server: &Server, grant: &Grant, place: &str) -> BTreeSet<String> {
+    if !server.owners.lock().unwrap().known.contains(place) {
+        return BTreeSet::new();
+    }
+    let root = crate::tree::root_of(daemon, &grant.agent);
+    tab_agents(server, place)
+        .into_iter()
+        .filter(|(_, agents)| {
+            !agents.is_empty()
+                && agents
+                    .iter()
+                    .all(|agent| crate::tree::root_of(daemon, agent) != root)
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The tabs Playwright's `browser_tabs` lists in its answer, by their places, after the action
+/// `asked` (`list`, `select`: those open before it; `new`: one more at the end, the agent's own;
+/// `close`: the one at `index`, or the current one, gone).
+fn listed_after(before: &Before, asked: Option<&str>, index: Option<&Value>) -> Vec<String> {
+    let mut ids = before.ids.clone();
+    match asked {
+        Some("new") => ids.push(String::new()),
+        Some("close") => {
+            let closed = match index.and_then(Value::as_u64) {
+                Some(at) => before.ids.get(at as usize).cloned(),
+                None => before.current.clone(),
+            };
+            ids.retain(|id| Some(id) != closed.as_ref());
+        }
+        _ => {}
+    }
+    ids
+}
+
+/// The tabs `hidden` (other sessions') left out of a list of tabs the server answered (#1937):
+/// Playwright's lines (`- <place>: …`, the place being that of `ids`) and the page it says when
+/// that is one of them; agent-browser's lines (`→ [t1] …`) and its structured list, by either id.
+/// The others keep their own places and ids, which the agent selects them by.
+fn tabs_hidden(result: &mut Value, ids: &[String], hidden: &BTreeSet<String>, agent_browser: bool) {
+    let hides = |named: &str| -> bool {
+        match agent_browser {
+            true => hidden.contains(named),
+            false => named
+                .parse::<usize>()
+                .ok()
+                .and_then(|at| ids.get(at))
+                .is_some_and(|id| hidden.contains(id)),
+        }
+    };
+    // agent-browser's structured list: each tab's target id, and its `t<N>`.
+    let mut aliases: BTreeSet<String> = BTreeSet::new();
+    if let Some(tabs) = result
+        .pointer_mut("/structuredContent/response/data/tabs")
+        .and_then(Value::as_array_mut)
+    {
+        tabs.retain(|tab| {
+            let named = |key: &str| tab[key].as_str().unwrap_or_default().to_owned();
+            let gone = hidden.contains(&named("targetId")) || hidden.contains(&named("tabId"));
+            if gone {
+                aliases.insert(named("tabId"));
+            }
+            !gone
+        });
+    }
+    let Some(blocks) = result["content"].as_array_mut() else {
+        return;
+    };
+    for block in blocks {
+        let Some(text) = block["text"].as_str() else {
+            continue;
+        };
+        let mut current_hidden = false;
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| {
+                let trimmed = line.trim_start();
+                let named = match agent_browser {
+                    true => trimmed
+                        .trim_start_matches('→')
+                        .trim_start()
+                        .strip_prefix('[')
+                        .and_then(|rest| rest.split_once(']'))
+                        .map(|(id, _)| id),
+                    false => trimmed
+                        .strip_prefix("- ")
+                        .and_then(|rest| rest.split_once(": "))
+                        .map(|(at, _)| at),
+                };
+                let gone = named.is_some_and(|named| hides(named) || aliases.contains(named));
+                if gone && line.contains("(current)") {
+                    current_hidden = true;
+                }
+                !gone
+            })
+            .collect();
+        // The page the browser has current, when it is another session's.
+        let kept: Vec<&str> = kept
+            .into_iter()
+            .filter(|line| {
+                let trimmed = line.trim_start();
+                !(current_hidden
+                    && (trimmed.starts_with("- Page URL:") || trimmed.starts_with("- Page Title:")))
+            })
+            .collect();
+        block["text"] = json!(kept.join("\n"));
+    }
 }
 
 /// Where the action of `grant`'s agent goes among the tabs of `place` open `before` it (#1937):

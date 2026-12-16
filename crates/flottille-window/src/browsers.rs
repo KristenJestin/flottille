@@ -189,24 +189,18 @@ impl BrowserCard {
             .and_then(|tab| tab.tab)
     }
 
-    /// Whether its address opens here (#1937): a web address, unless it is a local one of a
-    /// machine the page's own daemon does not reach through a tunnel (a child's of another
-    /// machine, `via`), which is that machine's server, not this one's.
+    /// Whether its address opens: a web address, of this machine as it is, of another through a
+    /// tunnel to that machine (#1937, Machines are one).
     pub fn opens(&self) -> bool {
-        let web = self.url.starts_with("http://") || self.url.starts_with("https://");
-        web && !(self.via.is_some() && flottille_core::address::is_local(&self.url))
+        self.url.starts_with("http://") || self.url.starts_with("https://")
     }
 
     /// What the address's tooltip says: the whole address, and the machine it is of when it is
     /// another's.
     pub fn address_tip(&self) -> String {
-        match (&self.machine, self.opens()) {
-            (None, _) => self.url.clone(),
-            (Some(machine), true) => format!("{} · on {machine}", self.url),
-            (Some(machine), false) => format!(
-                "{} · on {machine}: an address of that machine, not opened here",
-                self.url
-            ),
+        match &self.machine {
+            None => self.url.clone(),
+            Some(machine) => format!("{} · on {machine}", self.url),
         }
     }
 
@@ -1221,6 +1215,7 @@ impl BrowserList {
             }
         });
         let url = card.url.clone();
+        let machine = card.machine.clone();
         let link = pressable(
             div()
                 .id(id("link"))
@@ -1230,7 +1225,7 @@ impl BrowserList {
                 .child(text)
                 .on_click(move |_, _, cx| {
                     if opens {
-                        crate::tunnels::open_address(None, &url, cx);
+                        crate::tunnels::open_address_on(machine.clone(), &url, cx);
                     }
                 }),
             move |d, hover, press| match opens {
@@ -1252,22 +1247,34 @@ impl BrowserList {
             window,
             cx,
         );
-        let copied = card.url.clone();
-        let copy =
-            Button::icon(id("copy"), Icon::Copy, "Copy the address").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copied.clone()));
-                gpui_design_system::toast(
-                    gpui_design_system::Toast::success(crate::session::COPIED)
-                        .detail(copied.clone()),
-                    cx,
-                );
-            });
+        // It fades in once the tab has an address, and out with it.
+        let copy = presence_of(
+            id("copy-block"),
+            (!card.url.is_empty()).then(|| SharedString::from(card.url.clone())),
+            {
+                let button = id("copy");
+                move |copied| {
+                    Button::icon(button.clone(), Icon::Copy, "Copy the address")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                copied.to_string(),
+                            ));
+                            gpui_design_system::toast(
+                                gpui_design_system::Toast::success(crate::session::COPIED)
+                                    .detail(copied.clone()),
+                                cx,
+                            );
+                        })
+                        .into_any_element()
+                }
+            },
+        );
         div()
             .flex()
             .items_center()
             .gap(space::XS)
             .child(tipped)
-            .when(!card.url.is_empty(), |line| line.child(copy))
+            .child(copy)
             .into_any_element()
     }
 

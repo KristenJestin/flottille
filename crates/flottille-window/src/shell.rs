@@ -3034,8 +3034,21 @@ impl Shell {
     /// of the web opens as it is; a path of that machine opens nowhere here (`docs/remote.md`,
     /// "Tunnels"). `run` is the run whose address it is, when the row knows it.
     pub fn open_address(&mut self, run: Option<&str>, url: &str, cx: &mut Context<Self>) {
+        let machine = self.front.clone();
+        self.open_address_on(machine, run, url, cx);
+    }
+
+    /// [`Shell::open_address`] for an address of `machine` (`None`: this one), whichever machine
+    /// the page shows: a browser of a child of the page's tree on a third machine (#1937).
+    pub fn open_address_on(
+        &mut self,
+        machine: Option<String>,
+        run: Option<&str>,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) {
         use crate::tunnels::{Ask, Tunnels, failed};
-        let Some(machine) = self.front.clone() else {
+        let Some(machine) = machine else {
             self.open_link(url);
             return;
         };

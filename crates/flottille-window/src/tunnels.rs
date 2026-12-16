@@ -203,6 +203,20 @@ pub fn open_address(run: Option<&str>, url: &str, cx: &mut App) {
         .ok();
 }
 
+/// Opens an address of `machine` (`None`: this one), a `localhost` of another machine through a
+/// tunnel to it, whichever machine the page shows (#1937).
+pub fn open_address_on(machine: Option<String>, url: &str, cx: &mut App) {
+    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
+        return;
+    };
+    let url = url.to_owned();
+    shell
+        .update(cx, |shell, cx| {
+            shell.open_address_on(machine, None, &url, cx)
+        })
+        .ok();
+}
+
 /// Opens a link written in a Markdown text (a reply, a description): only a web address whose
 /// authority names no user (`flottille_core::address::web_authority`) opens, through
 /// [`open_address`] so another machine's `localhost` goes through its tunnel. Any other scheme, or

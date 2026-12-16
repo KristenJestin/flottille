@@ -2435,10 +2435,10 @@ of the browser's (it has none), and nothing of the window reaches the page.
   address is a link** (#1937): a click opens it with the system's default handler, in the user's
   own browser, never the agent's; its hover and press fade as any link's, and its tooltip holds the
   whole address when the line cuts it. A copy button beside it puts the address on the clipboard
-  (a toast says "Copied"). For a browser of another machine, its tooltip says "on <machine>"; a
-  local address there (`localhost`, `127.*`, `[::1]`, `0.0.0.0`) is that machine's server, not
-  this one's, so it is not opened here: its line is no link, and its tooltip says so (copied, it
-  is the user's to use there). A browser unfolds when it opens and
+  (a toast says "Copied"). For a browser of another machine, its tooltip says "on <machine>", and
+  the address is that machine's, as a link an agent shows there is (`docs/remote.md`, "Tunnels"):
+  a `localhost` one opens through a tunnel to the machine the browser runs on, whichever machine
+  the page shows (a child's on a third one included), one of the web as it is. A browser unfolds when it opens and
   folds away when it closes, a tab's card the same as the agent opens or closes it (the cards
   after it sliding), the `current` mark fades from tab to tab, a new picture cross-fades over the
   old, the words fade from one to the next. A tab's picture opens its larger view, **of that tab**
