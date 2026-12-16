@@ -1443,6 +1443,9 @@ fn a_tab_s_address_opens_in_the_user_s_browser_and_copies(cx: &mut TestAppContex
     settle(cx);
     let url = tabs_of(&shown, cx, "browser")[0].url.clone();
     assert!(url.starts_with("https://"), "{url}");
+    // Tall enough for the rail to draw the address, which a click needs.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    settle(cx);
     // Its tooltip holds the whole address: this machine's, it names none.
     assert_eq!(label(cx, format!("browser-address-{TAB}")).unwrap(), url);
 

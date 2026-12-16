@@ -6515,10 +6515,19 @@ fn an_agent_browser_session_whose_look_failed_still_keeps_the_tab_it_acted_in() 
     click_buy(&mcp_b);
     std::thread::sleep(Duration::from_millis(500));
 
+    assert_eq!(
+        open_tab_ids(&user),
+        ["t1", "t2"],
+        "b clicked in a tab of its own"
+    );
     user.call("agent.stop", json!({"agent": a})).unwrap();
-    eventually("a's tab closed", || closed_tab_ids(&user) == ["t1"]);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(closed_tab_ids(&user), ["t1"], "b's tab stays for b");
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(
+        closed_tab_ids(&user),
+        ["t1"],
+        "a's tab alone closes; open: {:?}",
+        open_tab_ids(&user)
+    );
     assert!(browser_running(&user).is_some());
     user.call("agent.stop", json!({"agent": b})).unwrap();
     eventually("the browser closed", || browser_running(&user).is_none());

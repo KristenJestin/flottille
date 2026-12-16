@@ -280,12 +280,25 @@ fn browser_runs(server: &Machine) -> bool {
         .any(|row| row["name"] == "browser" && row["running"] == true)
 }
 
-/// A session the user starts in `app` on `server` itself, in Full: its id and its MCP session.
+/// A session the user starts on `server` itself, in its project `site`, in Full: its id and its
+/// MCP session.
 fn local_session(server: &Machine) -> (String, Mcp) {
+    // A project of the server's own, `site`.
+    let repo = server.user.path("work/site");
+    server.user.git_init(&repo);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    server.user.git(&repo, &["add", "."]);
+    server
+        .user
+        .git(&repo, &["commit", "--quiet", "-m", "first"]);
+    server
+        .user
+        .call("project.add", json!({"folder": repo, "name": "site"}))
+        .unwrap();
     let opened = server.user.received_requests("session/new").len();
     let started = server
         .user
-        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .call("agent.run", json!({"project": "site", "message": "hello"}))
         .unwrap();
     let id = started["agent"]["id"].as_str().unwrap().to_owned();
     let (url, authorization) = server_of(&server.user, opened);
@@ -804,6 +817,9 @@ fn a_local_address_of_another_machine_s_tab_opens_through_a_tunnel_to_that_machi
     let key = tab.key();
     let tip = label(cx, format!("browser-address-{key}")).unwrap();
     assert_eq!(tip, format!("http://localhost:4173/ · on {machine}"));
+    // Tall enough for the rail to draw the address, which a click needs.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    settle(cx);
 
     // A click asks the child's machine for the run that serves that port, to open a tunnel to it,
     // as a link an agent shows there does: none runs, and the toast names that machine.

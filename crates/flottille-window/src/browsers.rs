@@ -1204,6 +1204,7 @@ impl BrowserList {
             move |said| {
                 div()
                     .id(line)
+                    .w_full()
                     .mono(11.)
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -1219,6 +1220,7 @@ impl BrowserList {
         let link = pressable(
             div()
                 .id(id("link"))
+                .w_full()
                 .min_w_0()
                 .text_color(p.faint)
                 .when(opens, |link| link.cursor_pointer())
@@ -1274,7 +1276,8 @@ impl BrowserList {
             .items_center()
             .gap(space::XS)
             .child(tipped)
-            .child(copy)
+            // The icon button's own square: the fold frame would take the line's whole width.
+            .child(div().flex_none().w(px(28.)).child(copy))
             .into_any_element()
     }
 
