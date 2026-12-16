@@ -1988,7 +1988,14 @@ whose folder is in the copy of a pull request and that does more than read: base
 `it runs the code of pull request #7, in the copy its review reads: only the user lets a review
 run it, in every mode, Full included`, as `worklog_delete` is held whatever the mode. A line the
 rules know to only read (`git diff`, `git log`, `git show`, `cat`) passes as it does elsewhere:
-the review reads the pull request with them. A piped read (`git diff | head`) or one with a
+the review reads the pull request with them. Git's reads are known beyond these (#1898): `status`,
+`rev-parse`, `rev-list`, `merge-base`, `ls-files`, `ls-tree`, `cat-file`, `for-each-ref`,
+`show-ref`, `name-rev`, `describe`, `blame`, `grep`, `shortlog`, `whatchanged`, and in their
+listing forms alone `branch` and `tag` (`-a`, `-r`, `-l`/`--list`, `--contains`, `--merged`,
+`--no-merged`, `--points-at`, `--sort`, `-v`, `-n`, a pattern only in list mode: a word that
+would name a branch or a tag to make, or any other option, is held), `remote` (bare, `-v`, `show`,
+`get-url`), `stash list`, `worktree list` and `config --get`/`--list`; an option that runs a
+program (`--ext-diff`, `--textconv`, `git grep -O`) is held there as anywhere. A piped read (`git diff | head`) or one with a
 configuration of its own (`git -c … diff`) is not known to only read: it is held for the user, by
 design. The hold covers the review's copy only: a pilot that clones the pull request elsewhere is
 stopped by its instructions, not by the gate. The copy itself is checked out with none of the

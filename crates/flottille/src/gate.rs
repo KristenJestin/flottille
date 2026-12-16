@@ -129,7 +129,7 @@ const READS: [&str; 38] = [
     "free", "true", "test", "lsof",
 ];
 /// Git's subcommands that only read.
-const GIT_READS: [&str; 17] = [
+const GIT_READS: [&str; 19] = [
     "status",
     "log",
     "diff",
@@ -146,6 +146,8 @@ const GIT_READS: [&str; 17] = [
     "whatchanged",
     "merge-base",
     "name-rev",
+    "for-each-ref",
+    "show-ref",
     "help",
 ];
 /// Sensitive wherever they are along a path (`docs/reference/hemera.md` §4).
@@ -3118,12 +3120,7 @@ fn command_line(call: &Call, layer: &[String], command: &str, rest: &[String]) -
             rewrite("git reset moves the branch".into())
         }
         "update-ref" => rewrite("git update-ref moves a ref".into()),
-        "tag"
-            if rest.is_empty()
-                || any(&["-l", "--list"]) && !any(&["-d", "--delete", "-f", "--force"]) =>
-        {
-            Line::Reads
-        }
+        "tag" if tag_reads(rest) => Line::Reads,
         "branch" if branch_reads(rest) => Line::Reads,
         "config" if config_reads(rest) => Line::Reads,
         "config" => config_writes(rest),
@@ -3566,25 +3563,75 @@ fn amends(args: &[String]) -> bool {
 
 /// Whether `git branch` with these words only lists.
 fn branch_reads(rest: &[String]) -> bool {
-    rest.iter().all(|word| {
-        [
-            "-a",
-            "--all",
-            "-r",
-            "--remotes",
-            "-v",
-            "-vv",
-            "--verbose",
-            "-l",
-            "--list",
-            "--show-current",
-            "--no-color",
-            "--color",
-        ]
-        .contains(&word.as_str())
-            || word.starts_with("--format=")
-            || word.starts_with("--sort=")
-    })
+    lists_refs(
+        rest,
+        "arvl",
+        &["--all", "--remotes", "--verbose", "--show-current"],
+    )
+}
+
+/// Whether `git tag` with these words only lists.
+fn tag_reads(rest: &[String]) -> bool {
+    lists_refs(rest, "ln", &[])
+}
+
+/// Whether `git branch` or `git tag` only lists refs: each option one that lists or shapes the
+/// listing (`letters`, `flags`, and those both take), and a word that is no option only in list
+/// mode, where it is a pattern: anywhere else it names a ref to make.
+fn lists_refs(rest: &[String], letters: &str, flags: &[&str]) -> bool {
+    // Each of them turns list mode on, as `-l` does.
+    const LISTING: [&str; 6] = [
+        "--list",
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+    ];
+    const VALUED: [&str; 3] = ["--sort", "--format", "--points-at"];
+    const SHAPES: [&str; 5] = [
+        "--ignore-case",
+        "--color",
+        "--no-color",
+        "--column",
+        "--no-column",
+    ];
+    let mut list = false;
+    let mut named = false;
+    let mut words = rest.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if word == "--" {
+            named |= words.next().is_some();
+            break;
+        }
+        if word.starts_with("--") {
+            let (name, value) = word
+                .split_once('=')
+                .map_or((word, None), |(name, value)| (name, Some(value)));
+            let known = [LISTING.as_slice(), &VALUED, &SHAPES, flags];
+            if !known.iter().any(|names| names.contains(&name)) {
+                return false;
+            }
+            list |= LISTING.contains(&name);
+            // A value given apart is the next word, whatever it starts with (`--sort -refname`).
+            if VALUED.contains(&name) && value.is_none() {
+                words.next();
+            }
+        } else if let Some(short) = word.strip_prefix('-').filter(|short| !short.is_empty()) {
+            // `-n<lines>` of `git tag`: its count is attached.
+            let letters_of = short.trim_end_matches(|c: char| c.is_ascii_digit());
+            if letters_of.len() < short.len() && !letters_of.ends_with('n') {
+                return false;
+            }
+            if !letters_of.chars().all(|c| c == 'i' || letters.contains(c)) {
+                return false;
+            }
+            list |= letters_of.contains(['l', 'n']);
+        } else {
+            named = true;
+        }
+    }
+    !named || list
 }
 
 /// The first two words of a forge command line that are not options.
@@ -4794,6 +4841,8 @@ fn discards_work(call: &Call, layer: &[String], command: &str, rest: &[String]) 
         "restore" | "clean" | "reset" | "update-ref" => true,
         "stash" => !matches!(first, Some("list" | "show")),
         "worktree" => first == Some("remove"),
+        // A listing's words are no option of its own (`--sort -committerdate`).
+        "branch" if branch_reads(rest) => false,
         "branch" => {
             any(&["--delete", "--force", "--move"]) || short(&['d', 'D', 'f', 'M', 'm', 'C'])
         }
@@ -5708,7 +5757,6 @@ mod tests {
             "git tag -f v1",
             "git tag -v v1",
             "git -c core.pager=less branch -a",
-            "git branch -a | head",
             "git log --ext-diff",
             "git show --textconv HEAD",
             "git grep --textconv needle",
@@ -5725,6 +5773,8 @@ mod tests {
                 "{line}: {verdict:?}"
             );
         }
+        // A pipe is shell syntax: refused, which holds more than the copy's hold.
+        assert!(denied(&fixture.run("git branch -a | head")));
     }
 
     #[test]
