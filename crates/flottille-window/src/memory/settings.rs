@@ -273,6 +273,8 @@ impl MemorySettings {
             "memory.noted" | "memory.filed" | "memory.writer_waiting" => self.read_notes(cx),
             "memory.type_changed" => self.read_types(cx),
             "memory.written" | "memory.changed" if global => self.read_global(cx),
+            // The hub took one, or one was not shared: what each row says of the hub changes.
+            "memory.shared" | "memory.not_shared" => self.read_global(cx),
             _ => {}
         }
     }
@@ -1363,15 +1365,13 @@ impl MemorySettings {
         let mut list = ListCard::new("memory-global-list");
         for row in self.global_rows.rows() {
             let entry = row.value;
-            let line = match entry.marks().is_empty() {
-                true => format!("{} · {}", entry.kind, crate::session::said_at(entry.at)),
-                false => format!(
-                    "{} · {} · {}",
-                    entry.kind,
-                    crate::session::said_at(entry.at),
-                    entry.marks().join(", ")
-                ),
-            };
+            let mut parts = vec![entry.kind.clone(), crate::session::said_at(entry.at)];
+            if !entry.marks().is_empty() {
+                parts.push(entry.marks().join(", "));
+            }
+            // Whether the hub has it, or it waits on this machine (`docs/memory.md`).
+            parts.extend(entry.hub_said());
+            let line = parts.join(" · ");
             list = list.item(
                 ElementId::Name(format!("memory-global-item-{}", row.key).into()),
                 row.placement,

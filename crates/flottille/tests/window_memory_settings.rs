@@ -414,3 +414,31 @@ fn the_global_entries_are_listed_in_the_memory_tab(cx: &mut TestAppContext) {
     .unwrap();
     shows(&shell, cx, "memory-global-count", "2");
 }
+
+#[gpui_kit::test]
+fn a_global_entry_says_whether_the_hub_has_it(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, TestHub, set_up};
+    let user = user();
+    let config = user.path("config/flottille");
+    std::fs::create_dir_all(&config).unwrap();
+    let pc = Machine::of(user);
+    let id = pc
+        .user
+        .call(
+            "memory.write",
+            json!({"scope": "global", "type": "memo", "title": "Answers are short"}),
+        )
+        .unwrap()["entry"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hub = TestHub::new();
+    set_up(&hub, &pc);
+    let (shell, cx) = memory_tab(&pc.user, cx);
+    shows(
+        &shell,
+        cx,
+        &format!("memory-global-{id}-line"),
+        "In the hub",
+    );
+}

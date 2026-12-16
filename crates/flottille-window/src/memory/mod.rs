@@ -60,6 +60,9 @@ pub struct Entry {
     pub stale: Option<bool>,
     /// The notes it was filed from: each one's note id, its session and the session's title.
     pub noted: Vec<Noted>,
+    /// A global entry with a hub: whether the hub has it (`held`, `waiting` or `not_shared`),
+    /// and why it was not shared.
+    pub hub: Option<(String, Option<String>)>,
 }
 
 /// A note an entry was filed or updated from.
@@ -144,6 +147,12 @@ impl Entry {
             pinned: value["pinned"] == true,
             stale: value["stale"]["stale"].as_bool(),
             noted,
+            hub: value["hub"]["state"].as_str().map(|state| {
+                (
+                    state.to_owned(),
+                    value["hub"]["why"].as_str().map(str::to_owned),
+                )
+            }),
         })
     }
 
@@ -188,6 +197,17 @@ impl Entry {
             marks.push("outside");
         }
         marks
+    }
+
+    /// Whether the hub has it, as its row says it; nothing without a hub.
+    pub fn hub_said(&self) -> Option<String> {
+        let (state, why) = self.hub.as_ref()?;
+        Some(match (state.as_str(), why) {
+            ("held", _) => "In the hub".to_owned(),
+            ("not_shared", Some(why)) => format!("Not shared: {why}"),
+            ("not_shared", None) => "Not shared".to_owned(),
+            _ => "Waits on this machine".to_owned(),
+        })
     }
 
     /// The text **Copy to my rules** appends to the user's rules: its title, its body and its
