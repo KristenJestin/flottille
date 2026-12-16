@@ -5,12 +5,14 @@
 //! several) and, as the last row, "Something else…", which holds its field of several lines,
 //! right of its mark, once it is picked. Under the options, "+ Add a note" unfolds a field for a
 //! note with the choice, before the choice too: picking one moves on to the next question
-//! (`Enter` breaks a line, `Ctrl+Enter` sends). The steps are the dock's to draw, above the part
+//! (`Enter` breaks a line, `Ctrl+Enter` moves on to the next question unanswered, and sends once
+//! every question is answered). The steps are the dock's to draw, above the part
 //! that scrolls. One Answer for the
 //! whole card, once every question has a choice or words: the daemon sends the agent one message
 //! quoting each question with its answer under it (`agent.answer`). Once the agent took it, the
 //! card folds to its answers: each question on one line, what the user chose and wrote under it.
-//! A control in the header folds the card to that header (its title, its `asks you` tag and its
+//! A control at the right end of the header, after the time, folds the card to that header, as
+//! does a click on the header's empty space (its title, its `asks you` tag and its
 //! count) while the user reads the message above it; what was chosen and written stays, and the
 //! footer stays as long as every question is answered, so that Answer is one click away.
 
@@ -135,13 +137,14 @@ impl QuestionCard {
                     window,
                     move |this: &mut Self, _, event, window, cx| match event {
                         InputEvent::Change => cx.notify(),
-                        // `Enter` breaks the line in the field; `Ctrl+Enter` sends, and the
-                        // field that gives way with the card does not keep the focus.
+                        // `Enter` breaks the line in the field; `Ctrl+Enter` moves on or sends,
+                        // and the field that gives way with its question does not keep the focus.
                         InputEvent::PressEnter {
                             secondary: true, ..
                         } => {
-                            this.send(cx);
-                            if this.sending {
+                            let at = this.current;
+                            this.advance(cx);
+                            if this.sending || this.current != at {
                                 window.focus(&this.focus, cx);
                             }
                         }
@@ -485,6 +488,22 @@ impl QuestionCard {
         cx.notify();
     }
 
+    /// The question `Ctrl+Enter` goes to: the next one still unanswered after the one shown, back
+    /// to the first; none once every question is answered, or when the one shown is the last.
+    fn next_unanswered(&self, cx: &App) -> Option<usize> {
+        let (n, len) = (self.current, self.questions.len());
+        (n + 1..len).chain(0..n).find(|&m| !self.is_answered(m, cx))
+    }
+
+    /// `Ctrl+Enter`: the next question still unanswered, as Next does, then the answers, once
+    /// every question has one.
+    pub fn advance(&mut self, cx: &mut Context<Self>) {
+        match self.next_unanswered(cx) {
+            Some(next) => self.go(next, cx),
+            None => self.send(cx),
+        }
+    }
+
     /// What the daemon answered to the answers sent.
     pub fn answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         self.sending = false;
@@ -709,7 +728,11 @@ impl QuestionCard {
                     .size(px(15.))
                     .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turned))),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.fold(!this.folded, cx)));
+            .on_click(cx.listener(|this, _, _, cx| {
+                // The header around it folds on a click too.
+                cx.stop_propagation();
+                this.fold(!this.folded, cx);
+            }));
         let button = pressable(button, move |d, hover, press| {
             d.bg(p.hover.opacity((hover + press * 0.5).min(1.)))
                 .text_color(gpui_design_system::color::mix(p.mute, p.text, hover))
@@ -768,18 +791,35 @@ impl Render for QuestionCard {
             .items_center()
             .gap(space::SM)
             .child(self.count(cx))
+            .child(
+                div()
+                    .id(id("question-when"))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .mono(11.)
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(p.faint)
+                    .child(self.meta(cx))
+                    .test_support(),
+            )
             .child(self.fold_control(window, cx))
             .into_any_element();
-        let mut card = Card::new()
-            .title(head(
+        // The time is the header's, before the fold that ends it; a click on what is left of the
+        // header folds the card as the control does.
+        let header = div()
+            .id(id("question-head"))
+            .w_full()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.fold(!this.folded, cx)))
+            .child(head(
                 &prefix,
                 "question",
                 &self.title,
                 "asks you",
                 (p.wait, p.wait_bg),
                 Some(trailing),
-            ))
-            .meta(self.meta(cx));
+            ));
+        let mut card = Card::new().title(header);
         let current = self.current;
         let question = self.block(current, !sent, cx);
         // Questions differ in height: the card eases to the one shown.
@@ -814,6 +854,24 @@ impl Render for QuestionCard {
                     .into_any_element()
             }
         });
+        // What `Ctrl+Enter` does now: Next while another question waits, then Answer.
+        let does = match self.next_unanswered(cx) {
+            Some(_) => "Next",
+            None => "Answer",
+        };
+        let does = changing(id("answer-keys-does-fade"), does, {
+            let id = id("answer-keys-does");
+            move |text| {
+                div()
+                    .id(id)
+                    .aria_label(text.clone())
+                    .text_size(px(12.5))
+                    .text_color(p.faint)
+                    .child(text)
+                    .test_support()
+                    .into_any_element()
+            }
+        });
         let send = div()
             .flex()
             .items_center()
@@ -821,13 +879,20 @@ impl Render for QuestionCard {
             .child(div().flex_1().min_w_0().child(why))
             .child(
                 div()
-                    .id(id("answer-keys"))
-                    .aria_label("Ctrl+Enter")
+                    .flex()
                     .flex_none()
-                    .mono(11.5)
-                    .text_color(p.faint)
-                    .child("Ctrl+Enter")
-                    .test_support(),
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .id(id("answer-keys"))
+                            .aria_label("Ctrl+Enter")
+                            .mono(11.5)
+                            .text_color(p.faint)
+                            .child("Ctrl+Enter")
+                            .test_support(),
+                    )
+                    .child(does),
             )
             .child(
                 Button::primary(id("answer-send"), "Answer")
@@ -861,9 +926,14 @@ impl Render for QuestionCard {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
-                if keys.key == "enter" && keys.modifiers.secondary() {
+                // A field takes its own `Ctrl+Enter` (its `PressEnter`): the card's is the one
+                // pressed on the card itself, so that a press moves on once.
+                if keys.key == "enter"
+                    && keys.modifiers.secondary()
+                    && this.focus.is_focused(window)
+                {
                     cx.stop_propagation();
-                    this.send(cx);
+                    this.advance(cx);
                 }
                 // The arrows move between questions only from the card itself: in a field they
                 // move the caret.
