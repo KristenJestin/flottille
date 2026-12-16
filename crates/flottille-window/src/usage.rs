@@ -115,8 +115,9 @@ struct Change {
 
 /// The parts of the weighted tokens by what filled the context, as the daemon keys them
 /// (`filled`), with their names, in the order a tie is drawn in.
-pub const FILLED: [(&str, &str); 6] = [
+pub const FILLED: [(&str, &str); 7] = [
     ("instructions", "Instructions"),
+    ("memory", "Memory"),
     ("files", "Files read"),
     ("tools", "Tool and command outputs"),
     ("replies", "Reasoning and replies"),
@@ -1010,8 +1011,9 @@ impl UsageSection {
             .sentence(
                 "Weighted tokens by what filled the agents' context: what they were told (their \
                  instructions, their tools and the prompts), the files they read, the outputs \
-                 of their tools and commands, their own reasoning and replies, and compactions. \
-                 Estimated from what each turn's context held, 4 characters a token.",
+                 of their tools and commands, their own reasoning and replies, compactions, and \
+                 the digest of the memory a session starts with. Estimated from what each \
+                 turn's context held, 4 characters a token.",
             )
             .child(awaiting(
                 "usage-filled-awaiting",

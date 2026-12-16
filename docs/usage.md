@@ -114,7 +114,9 @@ while its cost is in the review's.
 Each turn records the optimisations that were on during it, as a sorted, comma-separated list of
 their names (empty when none was): `filters` while the output of commands is filtered, `outline`
 while `fs_read` offers the outline of a source file, and `unchanged` while `fs_read` says a file is
-unchanged and the agent's provider can be told so (Claude only, `docs/tools.md`). The switches are
+unchanged and the agent's provider can be told so (Claude only, `docs/tools.md`), and `memory` for
+the turns of an agent whose first message held a digest of the memory (`docs/memory.md`, "The
+digest"). The switches are
 read when the turn ends. The statistics split by it, so that the same period can be compared with
 and without each optimisation on real use, without spending quota on replayed tasks. Rows recorded
 before the list existed read as empty.
@@ -173,6 +175,8 @@ daemon already knows of it: no provider says it, and nothing new is asked of one
   its first prompt: after it, the context holds that, the instructions, the tool list and what
   comes next. The CLI's own compaction says no size: after it, the context starts again from
   the instructions and the tool list alone.
+- **Memory**: the digest of the memory a root's first message held (`docs/memory.md`, "The
+  digest"), and again in the first prompt of a session that replaces it.
 
 A text is counted as 4 characters a token, as the compaction counts it: every part but the
 replies is an estimate. What filled the context before the daemon started is read once from the

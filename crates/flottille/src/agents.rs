@@ -991,6 +991,8 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
         },
     )
     .inspect_err(|_| deliveries::forget_images(&daemon.paths, &id))?;
+    // The digest of its project's memory goes just before it, in the same prompt.
+    crate::memory::digest::give(daemon, &agent).await;
     // The root's brief is its first message: a replacement supersedes it by its id, as any
     // brief, and delivers the brief again, with its pictures.
     if deliveries::deliver_message(
@@ -2269,6 +2271,7 @@ fn renew(
                 id,
                 &[
                     &format!("brief-{id}-"),
+                    &format!("{}-{id}-", crate::memory::digest::KIND),
                     &format!("resume-{id}-"),
                     &format!("{}-{id}-", crate::compaction::HANDOFF_KIND),
                 ],
@@ -2305,6 +2308,24 @@ fn renew(
     // No process runs here: the old session is over, and nothing will load it.
     if let Some((provider, native)) = replaced {
         (provider.forget_session)(&daemon.paths, &native);
+    }
+    // The digest it was given at its start, the same: no session is told of later entries.
+    let digest = daemon
+        .read(|store| store.delivery(&crate::memory::digest::id_of(id)))
+        .ok()
+        .flatten();
+    if let Some(digest) = digest {
+        deliveries::deliver(
+            daemon,
+            id,
+            crate::memory::digest::KIND,
+            Some(replayed(
+                format!("{}-{id}-{}", crate::memory::digest::KIND, agent.epoch),
+                replay,
+            )),
+            &digest.body,
+            approval::BETWEEN_TURNS,
+        );
     }
     if agent.brief.is_some() {
         let (kind, brief) = crate::tree::first_message(daemon, &agent);
@@ -2589,7 +2610,19 @@ impl Recorder {
             .clone()
             .or_else(|| agent.chosen.effort.clone())
             .unwrap_or_default();
-        let tuning = crate::results::tuning(&self.daemon.paths, &agent.provider);
+        let mut tuning = crate::results::tuning(&self.daemon.paths, &agent.provider);
+        // The turns of an agent given a digest of the memory say so (`docs/memory.md`, "What it
+        // costs").
+        let digest = crate::memory::digest::id_of(&agent.id);
+        if self
+            .daemon
+            .read(|store| store.delivery(&digest))
+            .is_ok_and(|found| found.is_some())
+        {
+            tuning = flottille_core::usage::tuning(
+                tuning.split(',').chain([crate::memory::digest::KIND]),
+            );
+        }
         let output = used.iter().filter_map(|used| used.output).sum();
         let filled = crate::filled::turn_ended(&self.daemon, &agent, output);
         let rows: Vec<TurnUsage> = used
@@ -2905,7 +2938,14 @@ impl acp::Events for Recorder {
 
     fn turn_started(&self, text: &str, images: &[String], typed: &Value, deliveries: &[String]) {
         *self.started_at.lock().unwrap() = Some(now_ms());
-        crate::filled::prompted(&self.daemon, &self.agent, text);
+        // The digest of the memory it holds is a part of its own.
+        let digest: usize = deliveries
+            .iter()
+            .filter(|id| crate::memory::digest::is_digest(&self.agent, id))
+            .filter_map(|id| self.daemon.read(|store| store.delivery(id)).ok().flatten())
+            .map(|delivery| delivery.body.chars().count())
+            .sum();
+        crate::filled::prompted(&self.daemon, &self.agent, text, digest);
         let mut data = json!({"text": text, "deliveries": deliveries});
         // The pictures of a brief given again are the first message's, which shows them already.
         let again: Vec<String> = deliveries
