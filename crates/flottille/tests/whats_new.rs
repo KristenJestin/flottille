@@ -260,3 +260,37 @@ fn changes_with_nothing_new_says_so() {
         "{output:?}"
     );
 }
+
+#[test]
+fn dismissing_what_is_new_keeps_it_seen_across_a_restart() {
+    let user = User::new();
+    let folder = user.path("state/flottille");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .unwrap();
+    std::fs::write(
+        folder.join("whats-new.json"),
+        json!({"version": this_version(), "since": "0.0.1", "seen": false, "notes": []})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        user.call("whatsnew.show", json!({})).unwrap()["seen"],
+        false
+    );
+    let watch = user.watch(&["--after", "0"]);
+
+    // Dismissed without opening the page: the same record as opening it (#1929).
+    let shown = user.call("whatsnew.seen", json!({})).unwrap();
+
+    assert_eq!(shown["seen"], true);
+    assert_eq!(shown["since"], "0.0.1", "the page is still there");
+    let said = watch.until(|e| e["name"] == "whatsnew.changed");
+    assert_eq!(said.last().unwrap()["data"]["seen"], true);
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let shown = user.call("whatsnew.show", json!({})).unwrap();
+    assert_eq!(shown["seen"], true, "a start of the same version keeps it");
+    assert_eq!(shown["since"], "0.0.1");
+}
