@@ -15,6 +15,8 @@ mod appearance;
 mod approval_command;
 mod approvals;
 mod blocked;
+mod bot_command;
+mod bots;
 mod bridge;
 mod browsers;
 mod changes_command;
@@ -259,6 +261,11 @@ enum Command {
     Tunnel {
         #[command(subcommand)]
         action: TunnelAction,
+    },
+    /// Bots: someone you talk to, always on, who works in a project of yours
+    Bot {
+        #[command(subcommand)]
+        action: Box<bot_command::BotAction>,
     },
     /// Routines: sessions the daemon starts by itself on a schedule, their runs and results
     Routine {
@@ -849,6 +856,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Runs { action } => runs_command::run(&paths, action)?,
         Command::Tunnel { action } => tunnel_command::run(&paths, action, machine)?,
         Command::Service { action } => service_command::run(&paths, action)?,
+        Command::Bot { action } => bot_command::run(&paths, *action)?,
         Command::Routine { action } => routine_command::run(&paths, *action)?,
         Command::Memory { action } => memory_command::run(&paths, *action)?,
         Command::Approvals { json } => approval_command::approvals(&paths, json)?,

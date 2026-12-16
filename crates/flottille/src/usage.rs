@@ -205,7 +205,13 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             }
         }
         let sessions: Vec<String> = then.keys().map(|session| (*session).to_owned()).collect();
-        let now = daemon.read(|store| store.agent_titles(&sessions))?;
+        let mut now = daemon.read(|store| store.agent_titles(&sessions))?;
+        // A bot is a part of its own, named by its name.
+        for bot in daemon.read(|store| store.bots())? {
+            if sessions.contains(&bot.id) {
+                now.insert(bot.id, bot.name);
+            }
+        }
         then.into_iter()
             .map(|(session, then)| {
                 let now = now.get(session).cloned();

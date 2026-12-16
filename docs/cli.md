@@ -1596,6 +1596,48 @@ agent bd7ed8152969, lead in shop, workspace login, on claude (sonnet): idle for 
   "add the login page" (agent 1eb211e2dbf2), worker in shop, workspace login, on opencode (openai/gpt-5): in a turn
 ```
 
+## Bots
+
+Someone you talk to, who works in a project of yours (`docs/bots.md`). A bot is always on: there is
+no stop and no start, only `remove`. `<bot>` is its name or its id. Every command takes `--json`,
+which prints the daemon's answer (`docs/protocol.md`, "The bot methods"), and `--machine` drives a
+bot of another machine as any command does.
+
+### `flottille bot list`
+
+Each bot on a line: its id, its name, its state (`in a turn`, `at rest`, `offline`), its home
+project, its machine when it is another, and `(default)` for the one the window opens at start.
+
+```
+$ flottille bot list
+3f9a1c2b7d04  Ada  at rest, in app (default)
+```
+
+### `flottille bot show <bot>`
+
+Its line, then its mode, the models of what it launches, and its role (`(empty)` until written).
+
+### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file>] [--role <text>]`
+
+Makes a bot. Its look is a colour (the default), an icon of the window's set, or a picture, kept
+as a 128 px square and never given to an agent. Its role starts empty; its home project is the
+first registered, its mode the one new sessions start in: `bot set` changes them.
+
+### `flottille bot send <bot> <message>`
+
+Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
+its answer, which is its conversation.
+
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--home <project>] [--default | --not-default]`
+
+Changes what is given and nothing else. `--default` marks the bot the window opens at start and
+unmarks the one that was. A new role or home project is taken by its next process, on its same
+conversation.
+
+### `flottille bot remove <bot>`
+
+Removes the bot, its conversation and its settings.
+
 ## Routines
 
 Work the daemon starts by itself: each run of a routine is a new session of its project, started

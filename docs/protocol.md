@@ -3677,6 +3677,63 @@ this machine (`local`). With a focused window the daemon sends no system notific
 `notification.rang` (`docs/events.md`) and the window draws a toast; for the session the window
 shows, it rings nothing (`docs/design.md`, §11).
 
+### The bot methods
+
+A bot (`docs/bots.md`): someone the user talks to, its own object and not a session. A bot in a
+result:
+
+```json
+{"id": "3f9a1c2b7d04", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"},
+ "mode": "ask", "models": {"sessions": null, "helpers": null}, "home": "app", "machine": null,
+ "default": false, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
+```
+
+- `look`: `{"colour": "#rrggbb"}`, `{"icon": "<name>"}` (an icon of the window's set) or
+  `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
+  to an agent.
+- `state`: `working` (a turn runs), `at_rest`, or `offline` (its process died or failed, or its
+  machine is off: it comes back by itself).
+- `machine`: null for a bot of this machine; the name of its machine for one another machine
+  lists, which its methods go to, signed and carried as any request (`--machine`).
+- `bot` in the parameters is a bot's id or its name.
+
+There is no `bot.stop` and no `bot.start`: a bot is always on, and only `bot.remove` ends it. The
+`agent.*` methods of a session's page (`agent.show`, `agent.image`, `agent.file`, `agent.read`,
+`agent.status`, `agent.cancel`, `agent.unqueue`, `agent.send_now`, `agent.answer`) read and answer
+its conversation by the bot's id; the others answer `not-found`: a bot is no session.
+
+#### `bot.create`
+
+`{"name", "look", "role"?, "picture"?, "mode"?, "home"?, "models"?, "default"?}` → `{"bot"}`.
+`picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty when none is
+given; its home project the first registered, its mode the one new sessions start in. Its agent
+record is made at once, at rest: no process runs until it has something to answer.
+
+#### `bot.list`
+
+`{}` → `{"bots": [...]}`: this machine's bots, then those other machines listed, each with its
+machine, `offline` while that machine is not linked.
+
+#### `bot.show`
+
+`{"bot"}` → `{"bot"}`, with `picture` (base64 PNG) when its look is one.
+
+#### `bot.send`
+
+`{"bot", "message", "images"?, "texts"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
+message, delivered as a session's is; its process starts in its home project's main checkout.
+
+#### `bot.set`
+
+`{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "home"?, "default"?}` →
+`{"bot"}`. Only what is given changes. `default: true` unmarks the bot that was. A new role or home
+is taken by its next process, on the same conversation.
+
+#### `bot.remove`
+
+`{"bot"}` → `{"bot": "<id>"}`: its process stops, and its settings, its conversation and its
+agent record go.
+
 ### The routine methods
 
 Routines (`docs/design.md`, "Routines"): work the daemon starts by itself, each run a new root

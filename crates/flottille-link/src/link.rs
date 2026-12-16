@@ -140,6 +140,11 @@ pub enum MachineMessage {
     /// sessions and again when they change, kept by the receiver beside them. A message of its own
     /// for the reason of `projects`. Answered `{}`, or refused.
     Pilots(crate::PilotList),
+    /// The sender's bots, light (`docs/bots.md`, "Machines are one"): sent by a runner after its
+    /// sessions and again when they change, kept by the receiver beside them, which lists them
+    /// with its own and says them `offline` while the sender is off. A message of its own for the
+    /// reason of `projects`. Answered `{}`, or refused.
+    Bots(crate::BotList),
     /// What is proper to each of the sender's projects that a global entry of the memory may not
     /// name: its private words, its tracker's keys, its workspaces' branches (`docs/memory.md`,
     /// "Global or project"). Sent by a runner after its projects and again when they change, kept

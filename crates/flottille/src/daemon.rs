@@ -397,6 +397,8 @@ pub struct Daemon {
     pub step_outputs: Lock<HashMap<(i64, u32), Arc<workspaces::StepLive>>>,
     /// The agents that have a task, and so maybe a process.
     pub agents: Live,
+    /// What the daemon keeps of its bots between their events (`bots`).
+    pub bots: crate::bots::Bots,
     /// The agents' MCP server: its tokens, and what its tools keep (reads, runs).
     pub mcp: mcp::Server,
     /// The services of the machine: their runs, and one start of each at a time.
@@ -609,6 +611,7 @@ impl Daemon {
             removing: Lock::named("removing", HashMap::new()),
             step_outputs: Lock::named("step_outputs", HashMap::new()),
             agents: Live::default(),
+            bots: Default::default(),
             mcp: mcp::Server::new(port),
             services: crate::services::Live::default(),
             notes: deliveries::Notes::default(),
@@ -1024,6 +1027,10 @@ async fn serve(
         daemon.stopping.subscribe(),
     ));
     tokio::spawn(crate::whatsnew::watch(daemon.clone()));
+    tokio::spawn(crate::bots::run(
+        daemon.clone(),
+        daemon.stopping.subscribe(),
+    ));
     crate::models::check(&daemon);
     crate::inactive::check(&daemon);
     crate::quota::check(&daemon);
@@ -1314,6 +1321,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         if [
             "workspace.",
             "agent.",
+            "bot.",
             "approval.",
             "draft.",
             "test.",
@@ -1360,6 +1368,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 let serving = crate::timings::Request::scope(timed.as_ref(), async move {
                     let answer = if request.method.starts_with("agent.") {
                         agents::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("bot.") {
+                        crate::bots::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("approval.") {
                         approvals::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("draft.") {

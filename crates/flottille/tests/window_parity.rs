@@ -197,6 +197,13 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("agent tree", Window(&["agent.tree"])),
     // ── What reaches you ─────────────────────────────────────────────────────────────────────
     // The bell and the sessions that need an answer say what `inbox` lists.
+    // ── Bots: the sidebar's Bots section, New bot, a bot's page and its ⋯ settings ───────────
+    ("bot list", Window(&["bot.list"])),
+    ("bot show", Window(&["bot.show"])),
+    ("bot create", Window(&["bot.create"])),
+    ("bot send", Window(&["bot.send"])),
+    ("bot set", Window(&["bot.set"])),
+    ("bot remove", Window(&["bot.remove"])),
     // ── Routines: the Routines tab of a project ──────────────────────────────────────────────
     ("routine add", Window(&["routine.add"])),
     ("routine list", Window(&["routine.list"])),

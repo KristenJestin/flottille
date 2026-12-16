@@ -2169,6 +2169,10 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         crate::extensions::launched(daemon, &agent.id)
             .map(|(extension, kind)| (extension.name, kind)),
     );
+    // A bot has a root's tools but those it has no use of.
+    if crate::bots::is_bot(daemon, &agent.id) {
+        crate::bots::trim_tools(provider, &mut tools);
+    }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
         tools.push(format!("{}{}", provider.tool_prefix, crate::routines::TOOL));
