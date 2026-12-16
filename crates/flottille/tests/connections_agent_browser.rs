@@ -5516,6 +5516,14 @@ fn browsers_of(user: &User, root: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Every browser open, as Settings › Connections lists them: no session's alone (#1937).
+fn every_browser(user: &User) -> Vec<Value> {
+    user.call("connection.browsers", json!({})).unwrap()["browsers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The card of the server's own session of agent-browser's, once it is there.
 fn server_card(user: &User, root: &str) -> Value {
     let mut card = None;
@@ -5661,11 +5669,13 @@ fn a_shown_browser_closed_after_its_server_stopped_ends_for_the_agent() {
     user.call("agent.stop", json!({"agent": id})).unwrap();
     server_stopped_by_a_review(&user);
     assert!(server_session_socket(&user).exists());
-    assert_eq!(browsers_of(&user, &id).len(), 1);
+    // Its tab closed with it: the session sees none, the browser's own view has the user's.
+    assert!(browsers_of(&user, &id).is_empty());
+    assert_eq!(every_browser(&user).len(), 1);
     // Then the user closes its window: the watch goes on without a server.
     window_closed_by_the_user(&user);
     eventually("the browser ends for the agent too", || {
-        browsers_of(&user, &id).is_empty()
+        every_browser(&user).is_empty()
     });
     // Its conversation says it (the agent stopped: no delivery waits for an ended agent).
     eventually("said closed", || {
@@ -6407,21 +6417,17 @@ fn an_agent_browser_whose_server_stopped_still_closes_an_ended_session_s_tabs() 
 }
 
 #[test]
-fn an_agent_browser_tab_another_session_works_in_stays_when_its_opener_ends() {
+fn an_agent_browser_session_s_action_after_another_s_goes_to_its_own_tab() {
     let user = user();
     let (a, _mcp_a) = tabs_ready_on(&user, &agent_browser_tabbed());
-    // b works in a's tab, the active one.
+    // b acts after a: in a tab of its own, never a's, the active one (#1937).
     let (b, mcp_b) = other_session(&user);
     open_page(&mcp_b, None);
+    assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
 
     user.call("agent.stop", json!({"agent": a})).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(
-        closed_tab_ids(&user).is_empty(),
-        "{:?}",
-        closed_tab_ids(&user)
-    );
-    assert!(browser_running(&user).is_some());
+    eventually("a's tab closed", || open_tab_ids(&user) == ["t2"]);
+    assert_eq!(closed_tab_ids(&user), ["t1"]);
     user.call("agent.stop", json!({"agent": b})).unwrap();
     eventually("the browser closed", || browser_running(&user).is_none());
 }
@@ -6504,18 +6510,15 @@ fn an_agent_browser_session_whose_look_failed_still_keeps_the_tab_it_acted_in() 
     script["answers"]["agent_browser_click"] =
         json!({"text": "clicked", "visit": "sess=s9-carried", "fails_next_list": true});
     let (a, _mcp_a) = tabs_ready_on(&user, &script);
-    // b clicks in a's tab, and the list after it fails once.
+    // b clicks in a tab of its own, and the list after it fails once.
     let (b, mcp_b) = other_session(&user);
     click_buy(&mcp_b);
     std::thread::sleep(Duration::from_millis(500));
 
     user.call("agent.stop", json!({"agent": a})).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(
-        closed_tab_ids(&user).is_empty(),
-        "{:?}",
-        closed_tab_ids(&user)
-    );
+    eventually("a's tab closed", || closed_tab_ids(&user) == ["t1"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(closed_tab_ids(&user), ["t1"], "b's tab stays for b");
     assert!(browser_running(&user).is_some());
     user.call("agent.stop", json!({"agent": b})).unwrap();
     eventually("the browser closed", || browser_running(&user).is_none());
@@ -6598,19 +6601,19 @@ fn a_tab_of_no_one_s_never_takes_an_agent_whose_look_failed() {
     script["answers"]["agent_browser_click"] =
         json!({"text": "clicked", "visit": "sess=s9-carried", "fails_next_list": true});
     let (a, mcp_a) = tabs_ready_on(&user, &script);
-    // The user's own tab, then b's click in a's tab, whose look fails; a's next look succeeds.
+    // The user's own tab, then b's click in a tab of its own, whose look fails; a's next look
+    // succeeds.
     a_tab_of_no_one_s(&user);
     let (b, mcp_b) = other_session(&user);
     click_buy(&mcp_b);
     open_page(&mcp_a, None);
 
     user.call("agent.stop", json!({"agent": b})).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(
-        closed_tab_ids(&user).is_empty(),
-        "{:?}",
-        closed_tab_ids(&user)
-    );
+    eventually("b's tab closed", || closed_tab_ids(&user).len() == 1);
+    std::thread::sleep(Duration::from_millis(1000));
+    let closed = closed_tab_ids(&user);
+    assert_eq!(closed.len(), 1, "b's own alone: {closed:?}");
+    assert!(!closed.contains(&"t1".to_owned()) && !closed.contains(&"t9".to_owned()));
     assert!(open_tab_ids(&user).contains(&"t9".to_owned()));
     assert_eq!(connection(&user, "browser")["running"], true);
     let _ = a;
@@ -7079,4 +7082,91 @@ fn agent_browser_without_its_network_tools_does_not_serve_the_read() {
         )
         .unwrap_err();
     assert!(refused_on.1.contains("not served"), "{}", refused_on.1);
+}
+
+// ── A session's own tabs (#1937) ─────────────────────────────────────────────────────────────
+
+/// `agent_browser_tabbed`, its tabs switched too, and a session whose page is open, the agents'
+/// actions on tabs passed.
+fn own_tabs_ready(user: &User) -> (String, Mcp) {
+    let mut script = agent_browser_tabbed();
+    script["tools"].as_array_mut().unwrap().push(json!({
+        "name": "agent_browser_tab_switch", "description": "agent_browser_tab_switch of the browser.",
+        "inputSchema": {"type": "object", "properties": {"tab": {"type": "string"}}}}));
+    browser(user, &script, json!({}));
+    let (id, mcp) = signed_up(user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"agent_browser_click": "passes",
+            "agent_browser_open": "passes", "agent_browser_close": "passes",
+            "agent_browser_tab_new": "passes", "agent_browser_tab_switch": "passes",
+            "agent_browser_tab_close": "passes", "agent_browser_tab_list": "passes"}}),
+    )
+    .unwrap();
+    restart(user, "browser");
+    open_page(&mcp, None);
+    server_card(user, &id);
+    (id, mcp)
+}
+
+/// The agent of `mcp` opens `url`.
+fn opens(mcp: &Mcp, url: &str) -> String {
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "agent_browser_open", "arguments": {"url": url}}),
+    ))
+}
+
+/// The place of the fake browser's active tab.
+fn active_tab(user: &User) -> u64 {
+    browser_running(user)
+        .and_then(|held| held["active"].as_u64())
+        .unwrap_or_default()
+}
+
+#[test]
+fn two_agent_browser_sessions_each_see_their_own_page() {
+    let user = user();
+    let (a, _mcp_a) = own_tabs_ready(&user);
+    let a_page = server_card(&user, &a)["url"].clone();
+    let (b, mcp_b) = other_session(&user);
+    help_tab(&mcp_b);
+    eventually("b's card shows b's page", || {
+        server_card(&user, &b)["url"] == "https://shop.example.com/help"
+    });
+    // a's card keeps a's page, though b's tab is the active one.
+    assert_eq!(server_card(&user, &a)["url"], a_page);
+    assert_eq!(server_card(&user, &a)["owners"], json!([a]));
+}
+
+#[test]
+fn an_agent_browser_session_that_opens_a_page_after_another_gets_a_tab_of_its_own() {
+    let user = user();
+    let (_a, mcp_a) = own_tabs_ready(&user);
+    let (_b, mcp_b) = other_session(&user);
+    opens(&mcp_b, "https://shop.example.com/help");
+    // b's page went to a tab of its own, the active one; a's stays.
+    assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
+    assert_eq!(active_tab(&user), 1);
+    // a's next action goes to a's tab, though b's is the active one.
+    click_buy(&mcp_a);
+    assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
+    assert_eq!(active_tab(&user), 0);
+}
+
+#[test]
+fn switching_to_or_closing_another_agent_browser_session_s_tab_is_refused_naming_it() {
+    let user = user();
+    let (_a, mcp_a) = own_tabs_ready(&user);
+    let (b, mcp_b) = other_session(&user);
+    opens(&mcp_b, "https://shop.example.com/help");
+    for action in ["agent_browser_tab_switch", "agent_browser_tab_close"] {
+        let said = refused(mcp_a.call(
+            "conn_browser",
+            json!({"action": action, "arguments": {"tab": "t2"}}),
+        ));
+        assert!(said.contains(&b), "{action}: {said}");
+        assert!(said.contains("another session"), "{action}: {said}");
+    }
+    assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
 }

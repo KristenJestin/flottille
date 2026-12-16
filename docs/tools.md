@@ -1352,7 +1352,8 @@ agent never talks to the server.
   adapter for, `help` also says Flottille's own words beside the server's: the browser is
   headless, and `browser_navigate` takes Flottille's own `headed` to show it on the user's
   screen, only when the user must act in the page (sign in, a captcha) or see it, never to read a
-  page (`extensions.md`, "Adapters", "Show the browser").
+  page (`extensions.md`, "Adapters", "Show the browser"), and that a session acts in its own tabs
+  only, its first action opening one (#1937).
 - **`arguments`** is the action's own object, checked against the accepted schema (types,
   properties, the required ones, the values taken, items, bounds) and the user's limits before the
   server sees anything: an unknown action, one turned off, arguments that do not fit or a value
