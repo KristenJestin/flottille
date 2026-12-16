@@ -238,7 +238,7 @@ fn notifications_is_a_tab_between_features_and_vault(cx: &mut TestAppContext) {
     );
 
     tab(&shell, cx, "notifications");
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 3);
+    assert_eq!(page.read_with(cx, |p, _| p.tab()), 4);
     assert_eq!(
         cx.update(|window, _| window.find("settings-tabs-notifications").selected()),
         Some(true)
