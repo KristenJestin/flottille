@@ -2150,7 +2150,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the **task** runs of the agent shown (the root by default, the child once the user opens it from
   the Agents list; a run belongs to the agent that started it), then those of the agents under it,
   its children and the sessions it leads at any depth, each row naming whose it is (the child's or
-  the led session's title, #1887), and the tasks the user ran in the
+  the led session's title, #1887), on any machine: those of a session it leads or a child it
+  launched on another machine are read there, as that session's own page reads them, with the
+  same rows and drawer (its Stop and Restart asked of that machine), and a machine that is off
+  keeps its last known runs, their row saying `server · offline since 22:14` after the title
+  (#1907); and the tasks the user ran in the
   session's place, whichever agent is shown (it is not called "Commands", which
   are the project's `/name` instructions), running first, each with its line, who started it (the
   agent, and the task), how long, its last output line and Stop, then the last five that ended,
