@@ -246,3 +246,58 @@ fn many_spellings_of_one_file_give_one_event() {
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(shown[0]["data"]["sources"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn a_file_of_secrets_or_of_a_repository_s_own_folder_is_never_said() {
+    let (user, agent, _, _) = saying(
+        |folder, _| {
+            format!(
+                "Set {f}/.env and {f}/.env.local, see {f}/.git/config, `{f}/.git` and \
+                 {f}/conf/.env/keys.txt, then {f}/notes.md.",
+                f = folder.display()
+            )
+        },
+        |folder, _| {
+            std::fs::write(folder.join(".env"), "TOKEN=abc\n").unwrap();
+            std::fs::write(folder.join(".env.local"), "TOKEN=def\n").unwrap();
+            std::fs::create_dir_all(folder.join("conf/.env")).unwrap();
+            std::fs::write(folder.join("conf/.env/keys.txt"), "key\n").unwrap();
+            std::fs::write(folder.join("notes.md"), "# notes\n").unwrap();
+        },
+    );
+
+    let shown = paths(&user, &agent);
+    let said: Vec<&str> = shown
+        .iter()
+        .map(|event| event["data"]["src"].as_str().unwrap())
+        .collect();
+    assert_eq!(said.len(), 1, "only the note is said: {said:?}");
+    assert!(said[0].ends_with("/work/app/notes.md"), "{said:?}");
+}
+
+#[test]
+fn a_path_going_up_out_of_the_place_or_a_file_address_outside_it_stays_text() {
+    let (user, agent, _, _) = saying(
+        |folder, _| {
+            format!(
+                "See {f}/../outside.html, file://{up}/outside.html and {f}/src/../notes.md.",
+                f = folder.display(),
+                up = folder.parent().unwrap().display()
+            )
+        },
+        |folder, _| {
+            std::fs::write(folder.parent().unwrap().join("outside.html"), "out").unwrap();
+            std::fs::create_dir_all(folder.join("src")).unwrap();
+            std::fs::write(folder.join("notes.md"), "# notes\n").unwrap();
+        },
+    );
+
+    let shown = paths(&user, &agent);
+    let said: Vec<&str> = shown
+        .iter()
+        .map(|event| event["data"]["src"].as_str().unwrap())
+        .collect();
+    // A `..` that stays inside the place is the place's: the one that leaves it is text.
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].ends_with("/work/app/src/../notes.md"), "{said:?}");
+}

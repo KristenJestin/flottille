@@ -3,7 +3,7 @@
 //! the window offers the user an Open button (`docs/events.md`). A picture the agent writes in its
 //! message is checked as a file shown is, and said in an event of its own.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flottille_core::{secrets, shown};
@@ -429,6 +429,15 @@ fn path_of(place: &Place, roots: &[PathBuf], named: &str) -> Option<Value> {
         if !resolved.inside || resolved.unfollowed.is_some() {
             return None;
         }
+        // A file of secrets, or anything of a repository's own folder, is never offered: as
+        // written, and where it really leads.
+        let written = resolved
+            .written
+            .strip_prefix(root)
+            .unwrap_or(&resolved.written);
+        if kept_back(written) || kept_back(Path::new(&resolved.shown)) {
+            return None;
+        }
         let meta = std::fs::symlink_metadata(&resolved.path).ok()?;
         let kind = if meta.is_dir() {
             "folder"
@@ -443,6 +452,15 @@ fn path_of(place: &Place, roots: &[PathBuf], named: &str) -> Option<Value> {
             json!({"kind": kind, "target": resolved.path, "shown": resolved.shown,
             "dev": meta.dev(), "ino": meta.ino()}),
         )
+    })
+}
+
+/// Whether `path` goes through a `.git` folder or names a file of secrets (`.env`, `.env.*`):
+/// what a path written in a message never offers, as a skill never serves it.
+fn kept_back(path: &Path) -> bool {
+    path.components().any(|part| {
+        let part = part.as_os_str().to_string_lossy();
+        part == ".git" || secrets::secret_file(&part)
     })
 }
 
@@ -556,6 +574,13 @@ pub async fn serve_file(
         })
         .ok_or_else(none)?;
     let target = event.data["target"].as_str().ok_or_else(none)?.to_owned();
+    let shown_as = event.data["shown"].as_str().unwrap_or_default();
+    if event.name == PATH_SHOWN && (kept_back(Path::new(shown_as)) || kept_back(Path::new(&target)))
+    {
+        return Err(Failure::refused(format!(
+            "{target} is a file of secrets or of a repository's own folder, which is never served"
+        )));
+    }
     // A path written in a message names a document of any kind, opened as it is.
     let mime = match media_type(&target) {
         Some(mime) => mime,
