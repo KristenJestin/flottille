@@ -215,9 +215,9 @@ fn a_proposal_never_changes_the_secret() {
     assert!(!refused.text.contains(OTHER), "{}", refused.text);
     assert!(asks(&user).is_empty());
 
-    // A field that is not the entry's metadata an agent may change is refused too: its name is
-    // the user's, and a proposal that changes nothing is no proposal.
-    for fields in [json!({"rename": "other"}), json!({})] {
+    // A field that is not the entry's metadata an agent may change is refused too, and a
+    // proposal that changes nothing is no proposal.
+    for fields in [json!({"shared_from": "pc"}), json!({})] {
         let refused = propose(&mcp, fields.clone());
         assert!(refused.error, "{fields}: {}", refused.text);
     }
@@ -354,4 +354,345 @@ fn a_proposal_that_moves_the_host_is_checked_as_a_hand_edit() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A second entry, `example-dev-login-2`: the same account's login on the staging realm.
+const STAGING: &str = "https://id.example.invalid/realms/staging/";
+
+fn second_entry(user: &User, secret: &str, extra: Value) {
+    let mut entry = json!({"name": "example-dev-login-2", "secret": secret,
+        "url": STAGING, "project": "app"});
+    entry
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    user.call("vault.set", entry).unwrap();
+}
+
+/// The vault's entries by name.
+fn names(user: &User) -> Vec<String> {
+    user.call("vault.list", json!({})).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The open request, accepted by the user: its number.
+fn accept_the_one(user: &User) -> u64 {
+    let open = asks(user);
+    assert_eq!(open.len(), 1, "{open:?}");
+    let number = open[0]["ask"].as_u64().unwrap();
+    user.call("vault.ask_accept", json!({"ask": number}))
+        .unwrap();
+    number
+}
+
+/// `notes`, a connection whose server is given `entry` in a header. It stays off: nothing
+/// reaches it.
+fn notes_naming(user: &User, entry: &str) {
+    user.call(
+        "connection.add",
+        json!({"name": "notes", "about": "The user's notes.", "enabled": false,
+            "url": "https://notes.example.invalid/mcp",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": entry}]}),
+    )
+    .unwrap();
+}
+
+fn connection_entries(user: &User) -> String {
+    user.call("connection.list", json!({})).unwrap()["connections"].to_string()
+}
+
+#[test]
+fn an_agent_proposes_a_group_and_the_user_accepts_it() {
+    let user = User::with_fake_agent().with_fake_acli();
+    project(&user);
+    login_entry(&user, json!({}));
+    let (mcp, agent) = root_in(&user);
+
+    let answer = propose(&mcp, json!({"group": "Dev SSO"}));
+    assert!(!answer.error, "{}", answer.text);
+    let request = asks(&user)[0].clone();
+    assert_eq!(
+        request["edit"],
+        json!({"group": {"before": null, "after": "Dev SSO"}}),
+        "{request}"
+    );
+    let number = accept_the_one(&user);
+    assert_eq!(entry_of(&user, "example-dev-login")["group"], "Dev SSO");
+    told(&user, number, &agent);
+
+    // An empty text clears it.
+    let answer = propose(&mcp, json!({"group": ""}));
+    assert!(!answer.error, "{}", answer.text);
+    accept_the_one(&user);
+    assert!(entry_of(&user, "example-dev-login")["group"].is_null());
+}
+
+#[test]
+fn an_agent_proposes_one_more_url_and_the_entry_keeps_both() {
+    let user = User::with_fake_agent().with_fake_acli();
+    project(&user);
+    login_entry(&user, json!({}));
+    let (mcp, _) = root_in(&user);
+
+    // An address in clear to another machine is refused as an ask refuses it.
+    let refused = propose(
+        &mcp,
+        json!({"add_url": "http://other.example.invalid/login"}),
+    );
+    assert!(refused.error, "{}", refused.text);
+    assert!(refused.text.contains("in clear"), "{}", refused.text);
+    // An address the entry does not have cannot be removed.
+    let refused = propose(&mcp, json!({"remove_url": STAGING}));
+    assert!(refused.error, "{}", refused.text);
+    assert!(asks(&user).is_empty());
+
+    let answer = propose(
+        &mcp,
+        json!({"add_url": "https://login.example.invalid/dev"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let request = asks(&user)[0].clone();
+    assert_eq!(
+        request["edit"]["url"]["after"],
+        json!([ROOT, "https://login.example.invalid/dev"]),
+        "{request}"
+    );
+    // Each host a new address sends the secret to.
+    assert_eq!(
+        request["hosts"],
+        json!(["login.example.invalid"]),
+        "{request}"
+    );
+    accept_the_one(&user);
+    assert_eq!(
+        entry_of(&user, "example-dev-login")["urls"],
+        json!([ROOT, "https://login.example.invalid/dev"])
+    );
+
+    // And one removed.
+    let answer = propose(&mcp, json!({"remove_url": ROOT}));
+    assert!(!answer.error, "{}", answer.text);
+    accept_the_one(&user);
+    assert_eq!(
+        entry_of(&user, "example-dev-login")["urls"],
+        json!(["https://login.example.invalid/dev"])
+    );
+}
+
+#[test]
+fn an_agent_proposes_to_remove_an_entry_a_connection_uses() {
+    let user = User::with_fake_agent().with_fake_acli();
+    project(&user);
+    login_entry(&user, json!({"project": null}));
+    notes_naming(&user, "example-dev-login");
+    let (mcp, agent) = root_in(&user);
+
+    let answer = mcp.call(
+        "vault",
+        json!({"action": "propose_remove", "name": "example-dev-login",
+            "why": "a duplicate of the staging login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert!(answer.text.contains("held for the user"), "{}", answer.text);
+    let request = asks(&user)[0].clone();
+    assert_eq!(request["proposal"], "remove", "{request}");
+    // The card says what uses it, the agent never.
+    assert_eq!(
+        request["used_by"],
+        json!(["the connection notes"]),
+        "{request}"
+    );
+    assert!(!answer.text.contains("notes"), "{}", answer.text);
+
+    let number = request["ask"].as_u64().unwrap();
+    let (_, refused) = user
+        .call("vault.ask_accept", json!({"ask": number}))
+        .unwrap_err();
+    assert!(refused.contains("the connection notes"), "{refused}");
+    assert_eq!(names(&user), ["example-dev-login"]);
+    // Still open, for Dismiss.
+    assert_eq!(asks(&user).len(), 1);
+    user.call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+    let body = told(&user, number, &agent);
+    assert!(body.contains("dismissed"), "{body}");
+}
+
+#[test]
+fn an_agent_proposes_to_remove_an_unused_entry_and_the_user_accepts_it() {
+    let user = User::with_fake_agent().with_fake_acli();
+    project(&user);
+    login_entry(&user, json!({"group": "Dev SSO"}));
+    let (mcp, agent) = root_in(&user);
+
+    let answer = mcp.call(
+        "vault",
+        json!({"action": "propose_remove", "name": "example-dev-login",
+            "why": "no realm of that name is left"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let request = asks(&user)[0].clone();
+    // What the card says of the entry.
+    assert_eq!(request["group"], "Dev SSO", "{request}");
+    assert_eq!(request["urls"], json!([ROOT]), "{request}");
+    assert_eq!(request["username"], "tester@example.invalid", "{request}");
+    assert_eq!(request["used_by"], json!([]), "{request}");
+
+    let number = accept_the_one(&user);
+    assert!(names(&user).is_empty());
+    // Its secret is gone with it: an edit of that name has none to keep.
+    let (_, refused) = user
+        .call(
+            "vault.set",
+            json!({"name": "example-dev-login", "url": ROOT}),
+        )
+        .unwrap_err();
+    assert!(refused.contains("needs its secret"), "{refused}");
+    let body = told(&user, number, &agent);
+    assert!(
+        body.contains("the user accepted your proposed removal of the vault entry"),
+        "{body}"
+    );
+    nothing_holds(&user, SECRET);
+}
+
+#[test]
+fn an_agent_proposes_a_merge_of_two_entries_of_the_same_secret() {
+    let user = User::with_fake_agent().with_fake_acli();
+    project(&user);
+    login_entry(&user, json!({"for": "connection:browser"}));
+    second_entry(
+        &user,
+        SECRET,
+        json!({"group": "Dev SSO", "for": "connection:browser_qa"}),
+    );
+    let (mcp, agent) = root_in(&user);
+
+    let answer = mcp.call(
+        "vault",
+        json!({"action": "propose_merge", "keep": "example-dev-login",
+            "remove": "example-dev-login-2", "why": "one account, one entry per realm"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    // Whether the secrets are the same is the user's alone to read.
+    for never in ["same", "differ", SECRET] {
+        assert!(
+            !answer.text.to_lowercase().contains(never),
+            "{never}: {}",
+            answer.text
+        );
+    }
+    let request = asks(&user)[0].clone();
+    assert_eq!(request["proposal"], "merge", "{request}");
+    assert_eq!(request["name"], "example-dev-login", "{request}");
+    assert_eq!(request["remove"], "example-dev-login-2", "{request}");
+    assert_eq!(request["same_secret"], true, "{request}");
+    assert_eq!(
+        request["edit"]["url"]["after"],
+        json!([ROOT, STAGING]),
+        "{request}"
+    );
+    assert_eq!(request["edit"]["group"]["after"], "Dev SSO", "{request}");
+
+    // A merge counts for both entries: neither takes another proposal.
+    for name in ["example-dev-login", "example-dev-login-2"] {
+        let again = mcp.call(
+            "vault",
+            json!({"action": "propose", "name": name, "why": "w", "group": "Other"}),
+        );
+        assert!(again.error, "{name}: {}", again.text);
+    }
+
+    let number = accept_the_one(&user);
+    assert_eq!(names(&user), ["example-dev-login"]);
+    let kept = entry_of(&user, "example-dev-login");
+    assert_eq!(kept["urls"], json!([ROOT, STAGING]), "{kept}");
+    assert_eq!(
+        kept["uses"],
+        json!(["connection:browser", "connection:browser_qa"]),
+        "{kept}"
+    );
+    assert_eq!(kept["group"], "Dev SSO", "{kept}");
+    let body = told(&user, number, &agent);
+    assert!(body.contains("accepted your proposed merge"), "{body}");
+    for never in ["same", "differ"] {
+        assert!(!body.contains(never), "{never}: {body}");
+    }
+    nothing_holds(&user, SECRET);
+}
+
+#[test]
+fn a_merge_of_two_secrets_that_differ_says_so_and_keeps_keep_s() {
+    let user = User::with_fake_agent().with_fake_acli();
+    project(&user);
+    login_entry(&user, json!({}));
+    second_entry(&user, "an0ther-st4ging-passw0rd", json!({}));
+    let (mcp, _) = root_in(&user);
+
+    let answer = mcp.call(
+        "vault",
+        json!({"action": "propose_merge", "keep": "example-dev-login",
+            "remove": "example-dev-login-2", "why": "one account"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(asks(&user)[0]["same_secret"], false);
+    accept_the_one(&user);
+    assert_eq!(names(&user), ["example-dev-login"]);
+    // A merge onto itself, or of an entry the project does not see, is refused.
+    let refused = mcp.call(
+        "vault",
+        json!({"action": "propose_merge", "keep": "example-dev-login",
+            "remove": "example-dev-login", "why": "w"}),
+    );
+    assert!(refused.error, "{}", refused.text);
+    nothing_holds(&user, "an0ther-st4ging-passw0rd");
+}
+
+#[test]
+fn an_agent_proposes_a_rename_and_every_reference_follows() {
+    let user = User::with_fake_agent().with_fake_acli();
+    project(&user);
+    login_entry(&user, json!({"project": null}));
+    second_entry(&user, "an0ther-st4ging-passw0rd", json!({}));
+    notes_naming(&user, "example-dev-login");
+    let (mcp, agent) = root_in(&user);
+
+    // A name taken, or one an entry cannot have, is refused before the user is asked.
+    for taken in ["example-dev-login-2", "no spaces", ""] {
+        let refused = propose(&mcp, json!({"rename": taken}));
+        assert!(refused.error, "{taken}: {}", refused.text);
+    }
+    assert!(asks(&user).is_empty());
+
+    let answer = propose(&mcp, json!({"rename": "dev-realm-login"}));
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(
+        asks(&user)[0]["edit"]["name"],
+        json!({"before": "example-dev-login", "after": "dev-realm-login"})
+    );
+    let number = accept_the_one(&user);
+    assert_eq!(names(&user), ["dev-realm-login", "example-dev-login-2"]);
+    let entry = entry_of(&user, "dev-realm-login");
+    assert_eq!(entry["url"], ROOT);
+    assert_eq!(entry["username"], "tester@example.invalid");
+    // The connection names the new name.
+    let declared = connection_entries(&user);
+    assert!(declared.contains("dev-realm-login"), "{declared}");
+    assert!(!declared.contains("\"example-dev-login\""), "{declared}");
+    // The old name holds no secret any more: it is no entry.
+    let (_, refused) = user
+        .call(
+            "vault.set",
+            json!({"name": "example-dev-login", "url": ROOT}),
+        )
+        .unwrap_err();
+    assert!(refused.contains("needs its secret"), "{refused}");
+    let body = told(&user, number, &agent);
+    assert!(body.contains("dev-realm-login"), "{body}");
+    nothing_holds(&user, SECRET);
 }

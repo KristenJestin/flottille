@@ -701,3 +701,42 @@ fn a_share_older_than_its_window_is_refused_by_both_machines() {
     );
     assert!(entry(&server, "tracker").is_none());
 }
+
+/// #1935: an entry renamed on the machine that shared it is renamed on the machine that holds its
+/// copy, as one machine; the copy keeps its secret and its metadata.
+#[test]
+fn a_renamed_entry_is_renamed_on_the_machine_that_holds_its_copy() {
+    let (_hub, pc, server) = pc_and_server(User::new());
+    pc.user
+        .call(
+            "vault.set",
+            json!({"name": "acme-preview-admin", "secret": SECRET,
+                "group": "Preview accounts", "url": "https://preview.example.com/login"}),
+        )
+        .unwrap();
+    json_of(share(&pc, "acme-preview-admin", "server"));
+
+    pc.user
+        .call(
+            "vault.set",
+            json!({"name": "acme-preview-admin", "rename": "acme-admin",
+                "group": "Preview accounts", "url": "https://preview.example.com/login"}),
+        )
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + WAIT;
+    while entry(&server, "acme-admin").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the copy is never renamed: {:?}",
+            entries(&server)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(entry(&server, "acme-preview-admin").is_none());
+    let copy = entry(&server, "acme-admin").unwrap();
+    assert_eq!(copy["group"], "Preview accounts", "{copy}");
+    assert_eq!(copy["url"], "https://preview.example.com/login", "{copy}");
+    assert_eq!(copy["shared_from"], "pc", "{copy}");
+    assert!(files_holding(&server.user.path("state"), SECRET).is_empty());
+}

@@ -1913,6 +1913,13 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                     received.answer(answered);
                 });
             }
+            Message::Machine(MachineMessage::VaultRenamed(renamed)) => {
+                let (remote, renamed, peer) = (remote.clone(), renamed.clone(), link.peer());
+                tokio::spawn(async move {
+                    let answered = remote.vault_renamed(&peer, renamed).await;
+                    received.answer(answered);
+                });
+            }
             Message::Machine(MachineMessage::ShareConnection(share)) => {
                 let (remote, share, peer) = (remote.clone(), share.clone(), link.peer());
                 tokio::spawn(async move {
@@ -3035,6 +3042,27 @@ impl Remote {
         Ok(json!({"name": share.connection["name"]}))
     }
 
+    /// The user renamed a vault entry of the machine `peer`: the copy of it that machine shared
+    /// with this one, if this one holds it, is renamed here through the user's own rename.
+    async fn vault_renamed(
+        &self,
+        peer: &PublicKey,
+        renamed: flottille_link::VaultRenamed,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed().map_err(|why| format!("refused: {why}"))?;
+        let from = members
+            .by_machine(peer)
+            .map(|member| member.name.clone())
+            .ok_or_else(|| "refused: this machine is no member's".to_owned())?;
+        let daemon = self
+            .daemon
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        crate::vault::copy_renamed(&daemon, &renamed.from, &renamed.to, &from).await?;
+        Ok(json!({}))
+    }
+
     async fn shared(&self, peer: &PublicKey, share: Share) -> Result<Value, String> {
         let (from, _, accepted) =
             self.share_checked(peer, &share.request, "vault.share", "a vault entry")?;
@@ -3074,6 +3102,39 @@ pub(crate) async fn share(daemon: &Daemon, machine: &str, share: Share) -> Resul
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// Tells each other runner machine of the user's that the user renamed this machine's vault entry
+/// `from` to `to`, for the copy of it it may hold: kept until it is taken, sent when that machine
+/// is linked (`across::keep_vault_renamed`).
+pub(crate) fn vault_renamed(daemon: &Arc<Daemon>, from: &str, to: &str) {
+    let Ok(remote) = remote_of(daemon) else {
+        return;
+    };
+    let Ok((members, _)) = remote.listed() else {
+        return;
+    };
+    let here = remote.endpoint.key();
+    for member in members.members() {
+        let Some(machine) = member.machine.filter(|machine| *machine != here) else {
+            continue;
+        };
+        if member.role != flottille_link::Role::Runner {
+            continue;
+        }
+        let Some(key) = serde_json::to_value(machine)
+            .ok()
+            .and_then(|key| key.as_str().map(str::to_owned))
+        else {
+            continue;
+        };
+        if let Err(why) = crate::across::keep_vault_renamed(daemon, &key, &member.name, from, to) {
+            eprintln!(
+                "flottille daemon: {} is not told the vault entry {from} is named {to}: {why}",
+                member.name
+            );
+        }
+    }
 }
 
 /// The machine link to the user's runner `machine`, which `what` is shared with.

@@ -4465,24 +4465,7 @@ impl Store {
     /// metadata, never a secret.
     pub fn put_vault_entry(&mut self, entry: &crate::vault::Entry) -> Result<((), Event)> {
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO vault_entries \
-             (name, description, url, username, project, updated_at, bound, shared_from, \
-             entry_group) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (name) DO \
-             UPDATE SET description = ?2, url = ?3, username = ?4, project = ?5, \
-             updated_at = ?6, bound = ?7, shared_from = ?8, entry_group = ?9",
-            params![
-                entry.name,
-                entry.description,
-                uses_kept(&entry.urls),
-                entry.username,
-                entry.project,
-                entry.updated_at,
-                uses_kept(&entry.bound),
-                entry.shared_from,
-                entry.group
-            ],
-        )?;
+        write_vault_entry(&transaction, entry)?;
         let event = append_event(
             &transaction,
             "vault.changed",
@@ -4530,6 +4513,27 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok((Some(removed), Some(event)))
+    }
+
+    /// Keeps `entry` and forgets the entry `gone` in one write, with one `vault.changed` event: a
+    /// rename (`gone` its old name) or a merge (`gone` the entry folded into it) is whole or not
+    /// at all (#1935).
+    pub fn replace_vault_entry(
+        &mut self,
+        gone: &str,
+        entry: &crate::vault::Entry,
+    ) -> Result<((), Event)> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM vault_entries WHERE name = ?1", params![gone])?;
+        write_vault_entry(&transaction, entry)?;
+        let event = append_event(
+            &transaction,
+            "vault.changed",
+            json!({"name": entry.name, "project": entry.project, "for": entry.bound.first(),
+                "uses": entry.bound, "gone": gone}),
+        )?;
+        transaction.commit()?;
+        Ok(((), event))
     }
 
     /// The draft of the composer `key` (`session:<agent>`, `project:<name>`): its text and the
@@ -7653,6 +7657,32 @@ pub fn now_ms() -> u64 {
 /// them: the daemon calls it only when `FLOTTILLE_TEST_CLOCK` is set (`docs/agents.md`).
 pub fn advance_clock(ms: u64) {
     CLOCK_AHEAD_MS.fetch_add(ms, Ordering::SeqCst);
+}
+
+/// Writes `entry` in place of the one of its name.
+fn write_vault_entry(
+    transaction: &rusqlite::Transaction,
+    entry: &crate::vault::Entry,
+) -> Result<()> {
+    transaction.execute(
+        "INSERT INTO vault_entries \
+         (name, description, url, username, project, updated_at, bound, shared_from, \
+         entry_group) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (name) DO \
+         UPDATE SET description = ?2, url = ?3, username = ?4, project = ?5, \
+         updated_at = ?6, bound = ?7, shared_from = ?8, entry_group = ?9",
+        params![
+            entry.name,
+            entry.description,
+            uses_kept(&entry.urls),
+            entry.username,
+            entry.project,
+            entry.updated_at,
+            uses_kept(&entry.bound),
+            entry.shared_from,
+            entry.group
+        ],
+    )?;
+    Ok(())
 }
 
 /// The uses or the URLs of a vault entry as its column keeps them: one a line, so that an entry of
