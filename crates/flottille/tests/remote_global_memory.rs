@@ -346,6 +346,20 @@ fn a_global_entry_says_whether_the_hub_has_it() {
     let hub = TestHub::new();
     set_up(&hub, &pc);
     eventually("the hub has the entry", || state(&kept)["state"] == "held");
+    // The window is told as the hub takes it.
+    let shared: Vec<Value> = pc
+        .user
+        .watch(&["--after", "0"])
+        .within(std::time::Duration::from_millis(1500))
+        .into_iter()
+        .filter(|event| event["name"] == "memory.shared")
+        .collect();
+    assert!(
+        shared
+            .iter()
+            .any(|event| event["data"]["id"] == kept.as_str()),
+        "{shared:?}"
+    );
     eventually("the other is held back", || {
         state(&held_back)["state"] == "not_shared"
     });

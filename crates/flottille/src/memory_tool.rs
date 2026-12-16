@@ -223,10 +223,13 @@ fn note(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         })
     });
     match kept {
-        Ok(Some(note)) => Outcome::Done(format!(
-            "noted ({}): the memory writer files it when this turn ends. Go on.",
-            note.name()
-        )),
+        Ok(Some(note)) => {
+            crate::mcp::call_said("memory", json!({"note": note.name()}));
+            Outcome::Done(format!(
+                "noted ({}): the memory writer files it when this turn ends. Go on.",
+                note.name()
+            ))
+        }
         Ok(None) => Outcome::Refused(format!(
             "refused: you have noted {cap} things in this session: put what is left in your \
              report"
@@ -420,6 +423,7 @@ fn recall(daemon: &Daemon, project: &str, asked: Asked) -> Outcome {
         branch: None,
         file: asked.file,
         session: asked.session,
+        by: None,
         all_states,
         limit: RECALL_PAGE,
         cursor: asked.cursor,
@@ -429,6 +433,7 @@ fn recall(daemon: &Daemon, project: &str, asked: Asked) -> Outcome {
         Err(flottille_core::Error::Refused(why)) => return Outcome::Invalid(why),
         Err(error) => return Outcome::Failed(error.to_string()),
     };
+    crate::mcp::call_said("memory", json!({"read": entries.len()}));
     if entries.is_empty() {
         let searched = match searched.is_empty() {
             true => "everything".to_owned(),
