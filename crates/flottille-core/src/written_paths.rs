@@ -1,0 +1,270 @@
+//! The paths of files an agent writes in its message (`docs/tools.md`, "A path in the message"):
+//! a `file://` address or an absolute path (`/…`, `~/…`), with an optional `:line`, in its text or
+//! in a code span. The daemon checks each one when the message ends; the window makes those it
+//! said a link, found by the same reading of the same text. Nothing here touches a file.
+
+use std::ops::Range;
+
+/// A path written in a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// What of the text is the path: a code span whole, backticks included, or the path alone in
+    /// a line of text.
+    pub range: Range<usize>,
+    /// It was written as a code span.
+    pub code: bool,
+    /// The path as it was written (`file:///w/a.html:12`): what names it in the message.
+    pub source: String,
+    /// The path it names, absolute or from the home (`~/…`), an address decoded.
+    pub path: String,
+    /// The line it points at, when it says one (`:12`).
+    pub line: Option<u32>,
+}
+
+/// What the kit's Markdown view parses a reply with: the paths found are in the nodes it draws.
+fn parse_options() -> markdown::ParseOptions {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    options
+}
+
+/// The paths `text` writes, in their order: in its lines of text and its code spans, never in a
+/// block of code, a link or a picture.
+pub fn written(text: &str) -> Vec<Written> {
+    use markdown::mdast::Node;
+    fn walk(node: &Node, text: &str, found: &mut Vec<Written>) {
+        let span = node
+            .position()
+            .map(|position| position.start.offset..position.end.offset);
+        match node {
+            Node::Link(_)
+            | Node::LinkReference(_)
+            | Node::Image(_)
+            | Node::ImageReference(_)
+            | Node::Code(_)
+            | Node::Html(_)
+            | Node::Definition(_)
+            | Node::Math(_)
+            | Node::InlineMath(_) => {}
+            Node::InlineCode(code) => {
+                if let (Some(range), Some((path, line))) = (span, named(code.value.trim())) {
+                    found.push(Written {
+                        range,
+                        code: true,
+                        source: code.value.trim().to_owned(),
+                        path,
+                        line,
+                    });
+                }
+            }
+            Node::Text(_) => {
+                if let Some(range) = span
+                    && let Some(source) = text.get(range.clone())
+                {
+                    in_line(source, range.start, found);
+                }
+            }
+            _ => {
+                for child in node.children().into_iter().flatten() {
+                    walk(child, text, found);
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    if let Ok(root) = markdown::to_mdast(text, &parse_options()) {
+        walk(&root, text, &mut found);
+    }
+    found
+}
+
+/// What may open a path in a line of text, and close it, without being of it.
+const OPENS: &[char] = &['(', '<', '"', '\'', '[', '*', '_'];
+const CLOSES: &[char] = &[
+    '.', ',', ';', ':', '!', '?', ')', '>', '"', '\'', ']', '*', '_',
+];
+
+/// The paths of a line of text, `at` the start of `source` in the message.
+fn in_line(source: &str, at: usize, found: &mut Vec<Written>) {
+    let mut start = 0;
+    for word in source.split(|c: char| c.is_whitespace()) {
+        let offset = start;
+        start += word.len() + 1;
+        let opened = word.trim_start_matches(OPENS);
+        let mut token = opened.trim_end_matches(CLOSES);
+        // A `:12` at its end is the line, and stays with it once the punctuation is cut.
+        if let Some(rest) = opened.get(token.len()..)
+            && let Some(digits) = rest.strip_prefix(':')
+        {
+            let line: String = digits.chars().take_while(char::is_ascii_digit).collect();
+            if !line.is_empty() {
+                token = &opened[..token.len() + 1 + line.len()];
+            }
+        }
+        let Some((path, line)) = named(token) else {
+            continue;
+        };
+        let from = at + offset + (word.len() - opened.len());
+        found.push(Written {
+            range: from..from + token.len(),
+            code: false,
+            source: token.to_owned(),
+            path,
+            line,
+        });
+    }
+}
+
+/// The path `token` names and its line, when it is one: a `file://` address of this machine, an
+/// absolute path or one from the home.
+fn named(token: &str) -> Option<(String, Option<u32>)> {
+    if token.contains(['\n', '\r', '\t']) {
+        return None;
+    }
+    let (token, line) = with_line(token);
+    let path = match token.strip_prefix("file://") {
+        Some(address) => {
+            let address = address.strip_prefix("localhost").unwrap_or(address);
+            if !address.starts_with('/') {
+                return None;
+            }
+            decoded(address)?
+        }
+        None => token.to_owned(),
+    };
+    let named = match path.strip_prefix("~/") {
+        Some(rest) => !rest.is_empty(),
+        None => path.starts_with('/') && !path.starts_with("//") && path.len() > 1,
+    };
+    named.then_some((path, line))
+}
+
+/// A path and the line it ends with (`:12`, or `:12:3` with its column), when it says one.
+fn with_line(token: &str) -> (&str, Option<u32>) {
+    let number = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+    };
+    let Some((before, last)) = token.rsplit_once(':') else {
+        return (token, None);
+    };
+    let Some(last) = number(last) else {
+        return (token, None);
+    };
+    match before.rsplit_once(':') {
+        Some((path, line)) if let Some(line) = number(line) => (path, Some(line)),
+        _ => (before, Some(last)),
+    }
+}
+
+/// An address's path with its `%xx` decoded; none when what it decodes to is not text.
+fn decoded(address: &str) -> Option<String> {
+    let bytes = address.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = address.get(at + 1..at + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(text: &str) -> Vec<(String, Option<u32>, bool)> {
+        written(text)
+            .into_iter()
+            .map(|w| {
+                assert_eq!(
+                    if w.code {
+                        format!("`{}`", w.source)
+                    } else {
+                        w.source.clone()
+                    },
+                    text[w.range.clone()],
+                    "the range is what is written"
+                );
+                (w.path, w.line, w.code)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_file_address_is_a_path_decoded() {
+        assert_eq!(
+            paths("Open file:///w/out/my%20report.html to see it."),
+            [("/w/out/my report.html".into(), None, false)]
+        );
+        assert_eq!(
+            paths("file://localhost/w/a.html"),
+            [("/w/a.html".into(), None, false)]
+        );
+        // An address of another host is no file of this machine.
+        assert!(paths("file://server/w/a.html").is_empty());
+    }
+
+    #[test]
+    fn an_absolute_path_and_one_from_the_home_are_paths() {
+        assert_eq!(
+            paths("Wrote /w/out/report.html and ~/notes/today.md."),
+            [
+                ("/w/out/report.html".into(), None, false),
+                ("~/notes/today.md".into(), None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_suffix_is_the_line() {
+        assert_eq!(
+            paths("See /w/src/main.rs:12, and `/w/src/lib.rs:40:7`."),
+            [
+                ("/w/src/main.rs".into(), Some(12), false),
+                ("/w/src/lib.rs".into(), Some(40), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_code_span_and_a_plain_line_are_both_read() {
+        assert_eq!(
+            paths("The prototype: `file:///w/out/badge.html`\n\n/w/out/badge.png"),
+            [
+                ("/w/out/badge.html".into(), None, true),
+                ("/w/out/badge.png".into(), None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn punctuation_around_a_path_is_not_of_it() {
+        assert_eq!(
+            paths("(see /w/a.html), or \"/w/b.html\"; *~/c.md*"),
+            [
+                ("/w/a.html".into(), None, false),
+                ("/w/b.html".into(), None, false),
+                ("~/c.md".into(), None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_no_path_stays_text() {
+        assert!(
+            paths("a / b, //host/x, ~, ~user/x, relative/path.md and https://example.org/a")
+                .is_empty()
+        );
+        assert!(paths("```\n/w/in/a/block.md\n```").is_empty());
+        assert!(paths("[the report](/w/out/report.html) ![shot](/w/shot.png)").is_empty());
+    }
+}
