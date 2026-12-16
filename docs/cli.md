@@ -186,10 +186,11 @@ codex: enabled, its agents cannot run: codex is not on PATH
 opencode: disabled
 Auto judge: claude (haiku), picked by Flottille: change it in Settings, or choose no judge there.
 New session mode: Auto.
+Title rule: none.
 New sessions: what the provider proposes.
 ```
 
-### `flottille provider new-session [<provider>] [--model <model>] [--effort <effort>] [--mode ask|auto|full]`
+### `flottille provider new-session [<provider>] [--model <model>] [--effort <effort>] [--mode ask|auto|full] [--title-rule <text>]`
 
 Chooses the provider, model and effort a new session starts on (`docs/agents.md`, "Providers"),
 as the window's settings page does ("New sessions"): `[new_session]` in `providers.toml`, the rest
@@ -200,6 +201,12 @@ to what the provider proposes. `provider list` says it on its last line, and `--
 session an agent starts and a child keep their own rules, and `agent start --mode` still names a
 session's own. It is kept for this machine, and `provider list` says it, and `--json` gives it as
 `"new_session_mode"`.
+`--title-rule` says how sessions are titled, in your words, on one line (the window's "Session
+titles", `new_session_title_rule`, `provider.set_new_session_title_rule`; `docs/tools.md`, "The
+session's title"), for every project that has no rule of its own; an empty text removes this
+machine's own, and it says the rule new sessions follow then: all machines' when they share one
+(`New sessions are titled by all machines' rule: …`), else Flottille's guidance alone.
+`provider list` says it ("Title rule: …"), and `--json` gives it as `"new_session_title_rule"`.
 
 ```
 $ flottille provider new-session claude --model opus --effort high
@@ -208,6 +215,8 @@ $ flottille provider new-session --clear
 New sessions start on what the provider proposes.
 $ flottille provider new-session --mode full
 New sessions start in Full.
+$ flottille provider new-session --title-rule "Start with the ticket's key, then what is done"
+New sessions are titled by your rule: Start with the ticket's key, then what is done.
 ```
 
 ### `flottille provider enable <name>`
@@ -879,16 +888,22 @@ api
     npx --no -- commitlint --edit {message_file}
 ```
 
-### `flottille project edit <name> --windows on|off`
+### `flottille project edit <name> [--windows on|off] [--title-rule <text>]`
 
-Whether the project's runs may open windows on your screen (`docs/tools.md`, "A run may open
-windows on the user's screen"): each run then gets a runtime folder of its own holding your
-session's Wayland socket alone. Off by default; only you set it, never an agent. Prints what it
-is now; `--json`, `project.set_settings`'s answer.
+`--windows`: whether the project's runs may open windows on your screen (`docs/tools.md`, "A run
+may open windows on the user's screen"): each run then gets a runtime folder of its own holding
+your session's Wayland socket alone. Off by default; only you set it, never an agent. Prints what
+it is now; `--json`, `project.set_settings`'s answer.
+
+`--title-rule`: how the project's sessions are titled, in your words, on one line, in place of the
+global rule (`docs/projects.md`, "The title rule"; the project's Settings, "Session titles"); an
+empty text follows the global one again. `--json`, `project.set_conventions`'s answer.
 
 ```
 $ flottille project edit shop --windows on
 Project shop: its agents' runs may open windows on your screen.
+$ flottille project edit shop --title-rule "Name the screen first, then the change"
+Project shop: its sessions are titled by its rule: Name the screen first, then the change.
 ```
 
 ### `flottille project remove <name> [--discard [--yes]]`

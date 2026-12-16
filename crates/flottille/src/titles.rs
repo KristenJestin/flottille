@@ -5,6 +5,11 @@
 //! their rename (#1788).
 //! Until either, the session keeps the first line of its first message. A child's title is its
 //! `agent_launch` title.
+//!
+//! The user may say how titles are made, in a title rule (#1889): one for every project
+//! (`new_session_title_rule` of `providers.toml`), replaced by a project's own (`title_rule` of its
+//! file). A root reads it beside its title guidance and an agent that launches reads it in
+//! `agent_launch`'s guide, never in a listed description; the limits above stay whatever it says.
 
 use std::sync::Arc;
 
@@ -49,6 +54,35 @@ pub fn checked(title: &str) -> Result<String, String> {
         ));
     }
     Ok(title.to_owned())
+}
+
+/// A title rule the user wrote, trimmed, none when empty, or why it is refused
+/// (`flottille_core::provider::check_title_rule`).
+pub fn checked_rule(rule: &str) -> Result<Option<String>, Failure> {
+    flottille_core::provider::check_title_rule(rule).map_err(Failure::refused)
+}
+
+/// The title rule in force for the sessions of `project`: its own, else the user's for every
+/// project, masked as the instructions it goes into; none when neither is set.
+pub fn rule_in_force(
+    daemon: &Daemon,
+    project: &flottille_core::project::Project,
+) -> Option<String> {
+    let rule = project.title_rule.clone().or_else(|| {
+        flottille_core::provider::Settings::load(&daemon.paths)
+            .ok()?
+            .new_session_title_rule
+    })?;
+    Some(secrets::mask(&rule, &std::env::vars_os().collect()))
+}
+
+/// What `agent_launch`'s guide says of the rule in force, after its text.
+pub fn launch_guidance(rule: &str) -> String {
+    format!(
+        "The user's rule for titles, for the title you give (led, handed or a child), within its \
+         few words: {}.",
+        rule.trim_end_matches('.')
+    )
 }
 
 #[derive(Deserialize)]

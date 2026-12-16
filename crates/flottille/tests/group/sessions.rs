@@ -91,6 +91,8 @@ mod task_params;
 mod task_restart;
 #[path = "../tasks.rs"]
 mod tasks;
+#[path = "../title_rule.rs"]
+mod title_rule;
 #[path = "../tree.rs"]
 mod tree;
 #[path = "../unanswered.rs"]

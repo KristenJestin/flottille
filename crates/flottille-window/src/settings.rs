@@ -60,10 +60,11 @@ pub const SECTIONS: [(&str, &str); 9] = [
 
 /// The blocks of the Agents tab, top to bottom: each one is a section of the page, entering on its
 /// own.
-const AGENTS_BLOCKS: [&str; 6] = [
+const AGENTS_BLOCKS: [&str; 7] = [
     "providers",
     "forges",
     "new-sessions",
+    "title-rule",
     "rules",
     "tool-results",
     "sessions",
@@ -431,6 +432,8 @@ pub struct SettingsPage {
     judge_guidance: Entity<RulesEditor>,
     /// The compactor's guidance, edited on this page.
     compaction_guidance: Entity<RulesEditor>,
+    /// The user's title rule for every project, edited in its dialog.
+    title_rule: Entity<crate::conventions::Convention>,
     /// The compaction, once the daemon said it.
     compaction: Option<Compaction>,
     /// A change asked, until the daemon answers.
@@ -610,10 +613,12 @@ impl SettingsPage {
         usage: Entity<crate::usage::UsageSection>,
         memory: Entity<crate::memory::MemorySettings>,
         all_settings: Entity<AllSettings>,
+        title_rule: Entity<crate::conventions::Convention>,
     ) -> Self {
         Self {
             memory,
             all_settings,
+            title_rule,
             of: None,
             sign_in,
             accounts,
@@ -766,6 +771,11 @@ impl SettingsPage {
 
     pub fn compaction_guidance(&self) -> &Entity<RulesEditor> {
         &self.compaction_guidance
+    }
+
+    /// The user's title rule for every project.
+    pub fn title_rule(&self) -> &Entity<crate::conventions::Convention> {
+        &self.title_rule
     }
 
     /// The compaction as the daemon last said it.
@@ -1488,6 +1498,11 @@ impl SettingsPage {
         let api_key = claude.and_then(|claude| claude.api_key.clone());
         self.accounts
             .update(cx, |section, cx| section.set(accounts, api_key, cx));
+        if providers.known && providers.error.is_none() {
+            let rule = providers.new_session_title_rule.clone().unwrap_or_default();
+            self.title_rule
+                .update(cx, |section, cx| section.known(rule, cx));
+        }
         self.memory
             .update(cx, |memory, cx| memory.set_providers(providers, cx));
         if self.providers != *providers {
@@ -3628,7 +3643,10 @@ impl Render for SettingsPage {
             self.scope("rules", cx),
             self.scope("guidance", cx),
             self.scope("version", cx),
+            self.scope("title-rule", cx),
         );
+        self.title_rule
+            .update(cx, |view, cx| view.scope.set(scopes.4, cx));
         self.workspaces
             .update(cx, |view, cx| view.scope.set(scopes.0, cx));
         self.rules
@@ -3682,6 +3700,7 @@ impl Render for SettingsPage {
                         "new-sessions",
                         self.new_sessions_section(cx).into_any_element(),
                     ),
+                    ("title-rule", self.title_rule.clone().into_any_element()),
                     ("rules", self.rules.clone().into_any_element()),
                     (
                         "tool-results",
@@ -3838,6 +3857,7 @@ impl Render for SettingsPage {
 fn part_of(block: &str) -> &'static str {
     match block {
         "new-sessions" => "new-sessions",
+        "title-rule" => "title-rule",
         "judge" => "judge",
         "sessions" => "sessions",
         "workspaces" => "workspaces",

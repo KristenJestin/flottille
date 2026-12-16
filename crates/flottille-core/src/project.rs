@@ -205,7 +205,8 @@ pub struct Task {
 pub enum Ready {
     /// Once a line of its output holds this text.
     Line(String),
-    /// Once a request to this address is answered, whatever the status.
+    /// Once a request to this address is answered, whatever the status; once ready, an answer of
+    /// 500 and above is a failed probe.
     Url(String),
     /// Once this line, run in the task's folder, exits with 0.
     Command(String),
@@ -568,6 +569,10 @@ pub struct Project {
     /// by default (`docs/projects.md`, "Branch format").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_format: Option<String>,
+    /// How the project's sessions are titled, in the user's words, in place of the global rule
+    /// (`docs/projects.md`, "Title rule"); none follows the global one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_rule: Option<String>,
     /// Where the workspaces are made; absolute: the project's own `workspaces_root` when it has
     /// one, else the user's default (`place`).
     pub workspaces_root: PathBuf,
@@ -703,6 +708,7 @@ struct File {
     folder: PathBuf,
     branch_prefix: Option<String>,
     branch_format: Option<String>,
+    title_rule: Option<String>,
     workspaces_root: Option<String>,
     #[serde(default = "all_repositories")]
     default_repositories: RepositorySet,
@@ -810,6 +816,7 @@ impl Project {
             folder,
             branch_prefix: slug(name),
             branch_format: None,
+            title_rule: None,
             workspaces_root: data.join("workspaces").join(name),
             workspaces_root_own: None,
             default_repositories: RepositorySet::All,
@@ -993,6 +1000,13 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
     if let Some(format) = &file.branch_format {
         check_branch_format(format).map_err(|why| format!("branch_format: {why}"))?;
     }
+    // Written by hand, it keeps the limits `project.set_conventions` checks.
+    let title_rule = match &file.title_rule {
+        Some(rule) => {
+            crate::provider::check_title_rule(rule).map_err(|why| format!("title_rule: {why}"))?
+        }
+        None => None,
+    };
     let own_root = match &file.workspaces_root {
         Some(own) => Some(place::typed(own, name, places.home, "workspaces_root")?),
         None => None,
@@ -1216,6 +1230,7 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
         folder: file.folder,
         branch_prefix,
         branch_format: file.branch_format,
+        title_rule,
         workspaces_root,
         workspaces_root_own: file.workspaces_root,
         default_repositories: file.default_repositories,
@@ -1867,12 +1882,13 @@ pub fn slug(text: &str) -> String {
 
 /// The keys of a project's file that travel with a launch to another machine (`docs/remote.md`,
 /// "What travels"): how its workspaces are prepared, its tasks and services, its checks, its
-/// rules, its branch and commit conventions. Its folder, its workspaces' folder, its caps, its
-/// provider, its forges, its tracker, its variables (whose values may be secrets) and every other
-/// key are the machine's own.
-pub const TRAVELLING: [&str; 11] = [
+/// rules and title rule, its branch and commit conventions. Its folder, its workspaces' folder,
+/// its caps, its provider, its forges, its tracker, its variables (whose values may be secrets)
+/// and every other key are the machine's own.
+pub const TRAVELLING: [&str; 12] = [
     "branch_prefix",
     "branch_format",
+    "title_rule",
     "never",
     "tasks",
     "setup",
@@ -2162,6 +2178,28 @@ mod tests {
             let refused = refusal(&format!("branch_format = '{format}'\n{MINIMAL}"));
             assert!(refused.contains(why), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_title_rule_written_by_hand_keeps_the_limits() {
+        let project = parse(&format!("title_rule = \" Say the screen \"\n{MINIMAL}")).unwrap();
+        assert_eq!(project.title_rule.as_deref(), Some("Say the screen"));
+        assert_eq!(
+            parse(&format!("title_rule = \"\"\n{MINIMAL}"))
+                .unwrap()
+                .title_rule,
+            None
+        );
+        let lines = refusal(&format!("title_rule = \"Ticket\\nthen\"\n{MINIMAL}"));
+        assert!(
+            lines.contains("title_rule: a title rule is one line"),
+            "{lines}"
+        );
+        let long = refusal(&format!("title_rule = \"{}\"\n{MINIMAL}", "x".repeat(501)));
+        assert!(
+            long.contains("title_rule: a title rule is at most 500 characters"),
+            "{long}"
+        );
     }
 
     #[test]

@@ -1195,6 +1195,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         rules.own.clear();
     }
     let about = crate::about::effective(daemon);
+    let title_rule = crate::titles::rule_in_force(daemon, project);
     let mut instructions = roles::instructions(
         new.role,
         &roles::Session {
@@ -1207,6 +1208,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
             skills: &skills,
             rules: &rules,
             about: &about,
+            title_rule: title_rule.as_deref(),
         },
         &files,
     );
