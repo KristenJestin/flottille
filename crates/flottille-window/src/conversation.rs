@@ -516,6 +516,92 @@ pub struct Call {
     pub retried: bool,
     /// What the failed call answered, for a step that is not counted as failed to say it.
     pub reason: Option<String>,
+    /// A call of `memory`: what its step says of it (`docs/memory.md`, "In the window").
+    pub memory: Option<MemoryCall>,
+}
+
+/// What a step of `memory` says beyond its line: the note it took, or what a recall read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MemoryCall {
+    /// `note`: the note's id once the call answered (`N-3`), which the memory writer files.
+    Note { note: Option<String> },
+    /// `recall`, `show` or `types`: what it read, once it answered.
+    Read { read: Option<String> },
+}
+
+/// What a step of `memory` says on its line, from its arguments: `Noted: <its first line>`.
+fn memory_args(input: &Value) -> String {
+    let first = |text: &str| {
+        text.lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    match input["action"].as_str() {
+        Some("note") => cut_args(format!(
+            "Noted: {}",
+            first(input["text"].as_str().unwrap_or_default())
+        )),
+        Some("recall") => match input["words"].as_str() {
+            Some(words) => cut_args(format!("Recalls \"{words}\"")),
+            None => "Recalls".to_owned(),
+        },
+        Some("show") => format!("Reads {}", input["id"].as_str().unwrap_or("an entry")),
+        Some("types") => "Reads the types".to_owned(),
+        _ => shown_args(input),
+    }
+}
+
+/// A step of `memory` before its answer: a note, or a read.
+fn memory_call(name: &str, input: &Value) -> Option<MemoryCall> {
+    if name != "memory" {
+        return None;
+    }
+    Some(match input["action"].as_str() {
+        Some("note") => MemoryCall::Note { note: None },
+        _ => MemoryCall::Read { read: None },
+    })
+}
+
+/// What a `memory` call answered, read into its step: the note's id, or what a recall read and
+/// how many entries, which its line then says (`Recalled 6 entries`).
+fn memory_answered(call: &mut Call, answer: &str) {
+    match &mut call.memory {
+        Some(MemoryCall::Note { note }) => {
+            *note = answer
+                .split("noted (")
+                .nth(1)
+                .and_then(|rest| rest.split(')').next())
+                .map(str::to_owned);
+        }
+        Some(MemoryCall::Read { read }) => {
+            // The framing's first lines say it is data: what was read is after them.
+            let inner = answer
+                .split_once("come first.")
+                .map_or(answer, |(_, rest)| rest)
+                .trim()
+                .trim_end_matches("</flottille_memory>")
+                .trim()
+                .replace("&lt;", "<")
+                .replace("&amp;", "&");
+            if call.args.starts_with("Recalls") {
+                let count = inner
+                    .lines()
+                    .filter(|line| {
+                        (line.starts_with("M-") || line.starts_with("G-")) && line.contains(" · ")
+                    })
+                    .count();
+                call.args = match count {
+                    0 => "Recalled no entry".to_owned(),
+                    1 => "Recalled 1 entry".to_owned(),
+                    count => format!("Recalled {count} entries"),
+                };
+            }
+            *read = Some(inner);
+        }
+        None => {}
+    }
 }
 
 impl Call {
@@ -1220,6 +1306,7 @@ impl Conversation {
                 }
                 let call = Call {
                     id: text("id"),
+                    memory: memory_call(&name, &data["raw_input"]),
                     args: args_of(&name, &data["raw_input"]),
                     path: path_of(&name, &data["raw_input"]),
                     shows: shows_link(&name, &data["raw_input"]),
@@ -1664,6 +1751,7 @@ impl Conversation {
                                 | "commands_status"
                                 | "session_send"
                                 | "agent_launch"
+                                | "memory"
                         )
                     })
             }
@@ -1854,6 +1942,7 @@ impl Conversation {
         let launch =
             (call.name == "agent_launch" && !data["raw_input"].is_null()).then(|| call.id.clone());
         if !data["raw_input"].is_null() {
+            call.memory = memory_call(&call.name, &data["raw_input"]).or(call.memory.take());
             call.args = args_of(&call.name, &data["raw_input"]);
             call.path = path_of(&call.name, &data["raw_input"]);
             call.shows = shows_link(&call.name, &data["raw_input"]);
@@ -1872,6 +1961,14 @@ impl Conversation {
             }
             if call.state != CallState::Running && call.until.is_none() {
                 call.until = Some(event.at);
+            }
+            if call.state == CallState::Done && call.memory.is_some() {
+                let mut texts = Vec::new();
+                strings(&data["raw_output"], &mut texts);
+                let answer = result_text(data).unwrap_or_else(|| texts.join("\n"));
+                if !answer.trim().is_empty() {
+                    memory_answered(call, &answer);
+                }
             }
         }
         let call = call.clone();
@@ -2139,6 +2236,21 @@ impl Conversation {
                 from: self.child_named_in(&body),
                 text: body,
             },
+            // The digest of the memory a root was given before its first message: one line that
+            // says how many, what it was given folded under it (`docs/memory.md`, "In the
+            // window").
+            (MEMORY_KIND, _) => {
+                let given = digest_given(&body);
+                let lines = given.lines().filter(|line| line.starts_with("- ")).count();
+                let said = match lines {
+                    1 => "Memory: 1 line".to_owned(),
+                    lines => format!("Memory: {lines} lines"),
+                };
+                Block::Notice {
+                    kind: MEMORY_KIND.into(),
+                    text: format!("{said}\n\n{given}"),
+                }
+            }
             // What woke the agent is the line, the forge's own text is folded under it.
             ("subscription", _) => Block::Notice {
                 kind: WOKEN_BY_KIND.into(),
@@ -2192,8 +2304,27 @@ fn sent_to(text: &str) -> Option<(String, Option<String>)> {
 /// (`tree.rs`).
 const STARTED_SESSION: &str = "Started a session ";
 
-/// The kind of the line that says what woke the agent: the only notice that folds its text.
+/// The kind of the line that says what woke the agent: a notice that folds its text.
 pub const WOKEN_BY_KIND: &str = "woken by";
+
+/// The kind of the digest of the memory a root is given (the daemon's `memory::digest::KIND`): a
+/// notice that folds what it was given under `Memory: 6 lines`.
+pub const MEMORY_KIND: &str = "memory";
+
+/// What a digest gave the agent, as the user reads it: inside its framing, unescaped.
+fn digest_given(body: &str) -> String {
+    let inner = body
+        .split_once('>')
+        .filter(|(open, _)| open.trim_start().starts_with("<flottille_memory"))
+        .map_or(body, |(_, rest)| rest);
+    inner
+        .trim()
+        .trim_end_matches("</flottille_memory>")
+        .trim()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
 
 /// The kind of the line that says a session was started for the user, before its title.
 pub const STARTED_SESSION_KIND: &str = "started the session";
@@ -2448,6 +2579,9 @@ fn shown_args(value: &Value) -> String {
 /// A call's arguments as its line shows them: a page read or a search says its URL or its words,
 /// which are what it asks.
 fn args_of(tool: &str, input: &Value) -> String {
+    if tool == "memory" {
+        return memory_args(input);
+    }
     // `ask` goes where the daemon says for its caller, its parent, its pilot or the user: its
     // line does not say who.
     if let (tool @ ("ask_user" | "ask"), Some(question)) = (tool, input["question"].as_str()) {

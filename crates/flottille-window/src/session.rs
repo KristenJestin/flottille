@@ -58,8 +58,9 @@ use crate::browsers::{BrowserCard, BrowserList};
 use crate::commands::{CommandInfo, spaced};
 use crate::conversation::{
     Activity, Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, Change,
-    ConnectionReview, Conversation, DiffLine, Ending, STARTED_SESSION_KIND, Summary,
-    TIME_LOGGING_KIND, USER, VaultAsk, WOKEN_BY_KIND, in_sight, is_hidden,
+    ConnectionReview, Conversation, DiffLine, Ending, MEMORY_KIND, MemoryCall,
+    STARTED_SESSION_KIND, Summary, TIME_LOGGING_KIND, USER, VaultAsk, WOKEN_BY_KIND, in_sight,
+    is_hidden,
 };
 use crate::end_led::{self, LedEnd};
 use crate::exceptions::ExceptionList;
@@ -601,6 +602,13 @@ pub struct SessionPage {
     /// asked for.
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
     asked_pictures: HashSet<String>,
+    /// What became of each note its agents took for the memory, by the note's id.
+    memory_notes: HashMap<String, crate::memory::session::NoteOutcome>,
+    /// The notes the memory writer dropped while the page was open, and why: a note dropped
+    /// leaves no entry to read it from.
+    memory_dropped: HashMap<String, String>,
+    memory_asked: u64,
+    memory_started: bool,
     /// The picture of a bubble opened large.
     viewer: Entity<PictureViewer>,
     /// The pasted texts of the shown conversation opened so far, read back by the name of their
@@ -818,6 +826,10 @@ impl SessionPage {
             histories: 0,
             pictures: HashMap::new(),
             asked_pictures: HashSet::new(),
+            memory_notes: HashMap::new(),
+            memory_dropped: HashMap::new(),
+            memory_asked: 0,
+            memory_started: false,
             viewer: cx.new(|_| PictureViewer::new()),
             texts: HashMap::new(),
             text_wanted: None,
@@ -962,6 +974,95 @@ impl SessionPage {
 
     pub fn project(&self) -> &str {
         &self.opened.project
+    }
+
+    /// Reads what became of the notes the session's agents took: the entries filed from them and
+    /// the notes still waiting (`docs/memory.md`, "In the window").
+    pub fn read_memory(&mut self, _: &mut Context<Self>) {
+        self.memory_asked += 1;
+        let asked = self.memory_asked;
+        let (session, project) = (self.opened.id.clone(), self.opened.project.clone());
+        let then = |then| {
+            crate::extensions::Then::Memory(crate::memory::Then::Session(session.clone(), then))
+        };
+        self.asks.send(Command::Ask {
+            method: "memory.list".to_owned(),
+            params: serde_json::json!({"project": project, "session": session, "scope": "project",
+                "state": "all", "limit": 200}),
+            then: then(crate::memory::session::Then::Entries { asked }),
+        });
+        self.asks.send(Command::Ask {
+            method: "memory.notes".to_owned(),
+            params: serde_json::json!({"project": project}),
+            then: then(crate::memory::session::Then::Notes { asked }),
+        });
+    }
+
+    /// An event of the memory of the session's project: what became of its notes is read again.
+    pub fn memory_event(&mut self, name: &str, data: &serde_json::Value, cx: &mut Context<Self>) {
+        if data["project"].as_str() != Some(self.opened.project.as_str()) {
+            return;
+        }
+        if name == "memory.filed"
+            && let (Some(note), Some(why)) = (data["note"].as_str(), data["dropped"].as_str())
+        {
+            self.memory_dropped.insert(note.to_owned(), why.to_owned());
+        }
+        if matches!(name, "memory.noted" | "memory.filed" | "memory.changed") {
+            self.read_memory(cx);
+        }
+    }
+
+    /// The daemon's answer to a read of what became of the notes.
+    pub fn memory_answered(
+        &mut self,
+        then: crate::memory::session::Then,
+        answer: Result<serde_json::Value, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(answer) = answer else {
+            return;
+        };
+        let changed = crate::memory::session::apply(
+            &mut self.memory_notes,
+            &self.opened.id,
+            then,
+            self.memory_asked,
+            &answer,
+        );
+        for (note, why) in &self.memory_dropped {
+            self.memory_notes.insert(
+                note.clone(),
+                crate::memory::session::NoteOutcome::Dropped(why.clone()),
+            );
+        }
+        if changed {
+            self.memory_drawn(cx);
+        }
+    }
+
+    /// The rows that say a note, and the rail's line, are drawn again.
+    fn memory_drawn(&mut self, cx: &mut Context<Self>) {
+        let rows = self.conversation.read(cx).rows.clone();
+        for row in rows {
+            let notes = matches!(&*row.read(cx).block, Block::Steps { calls }
+                if calls.iter().any(|call| matches!(call.memory, Some(MemoryCall::Note { .. }))));
+            if notes {
+                row.update(cx, |_, cx| cx.notify());
+            }
+        }
+        self.rail.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    /// What became of the note `note`: waiting, filed in an entry, updated one, or dropped.
+    pub fn memory_outcome(&self, note: &str) -> Option<&crate::memory::session::NoteOutcome> {
+        self.memory_notes.get(note)
+    }
+
+    /// How many notes the session's agents took, as the rail says it.
+    pub fn memory_noted(&self) -> usize {
+        self.memory_notes.len()
     }
 
     pub fn title(&self) -> &str {
@@ -3525,6 +3626,13 @@ impl SessionPage {
 impl Render for SessionPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        if !self.memory_started {
+            self.memory_started = true;
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |page, cx| page.read_memory(cx)).ok();
+            });
+        }
         let launched = cx
             .try_global::<crate::model::RemoteAgents>()
             .map(|launched| launched.0.clone())
@@ -6224,6 +6332,8 @@ pub struct Row {
     pictures: Option<Pictures>,
     /// It shows a reply of the agent: the pictures written in it are drawn.
     pictured: bool,
+    /// The steps of `memory` unfolded to what they read, by their call's id.
+    memory_open: HashSet<String>,
     renders: usize,
 }
 
@@ -6302,6 +6412,7 @@ impl Row {
                 links: LinksCard::default(),
                 pictures,
                 pictured: false,
+                memory_open: HashSet::new(),
                 renders: 0,
             };
             row.set_block(block, cx);
@@ -8011,6 +8122,35 @@ impl Render for Row {
                                             cx,
                                         ),
                                     })
+                                    .child({
+                                        let row = self.at;
+                                        let open = self.memory_open.contains(&call.id);
+                                        let this = cx.entity().downgrade();
+                                        let toggled = call.id.clone();
+                                        memory_step(
+                                            &self.page,
+                                            call,
+                                            &|part| {
+                                                ElementId::Name(
+                                                    format!("step-{row}-{at}-{part}").into(),
+                                                )
+                                            },
+                                            open,
+                                            move |_, cx| {
+                                                let toggled = toggled.clone();
+                                                this.update(cx, |row, cx| {
+                                                    if !row.memory_open.remove(&toggled) {
+                                                        row.memory_open.insert(toggled);
+                                                    }
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                            },
+                                            p,
+                                            window,
+                                            cx,
+                                        )
+                                    })
                                     .child(presence_of(
                                         ElementId::Name(
                                             format!("step-{}-{at}-refusal-line", self.at).into(),
@@ -8470,7 +8610,8 @@ impl Render for Row {
             // it until a click opens it; what woke the agent is its own line, the forge's text
             // folded under it.
             Block::Notice { kind, text } => {
-                let whole_first = kind == WOKEN_BY_KIND || kind == COMPACTED_KIND;
+                let whole_first =
+                    kind == WOKEN_BY_KIND || kind == COMPACTED_KIND || kind == MEMORY_KIND;
                 let (first, rest) = match (whole_first, text.split_once('\n')) {
                     (true, Some((first, rest))) => (first.trim().to_owned(), rest.trim()),
                     (true, None) => (text.trim().to_owned(), ""),
@@ -8490,7 +8631,10 @@ impl Render for Row {
                     .gap(space::SM)
                     .mono(12.)
                     .when(foldable, |d| d.cursor_pointer())
-                    .child(div().flex_none().child(SharedString::from(kind.clone())))
+                    // The digest's line says its kind in its own words: `Memory: 6 lines`.
+                    .when(kind != MEMORY_KIND, |d| {
+                        d.child(div().flex_none().child(SharedString::from(kind.clone())))
+                    })
                     .child(
                         div()
                             .id(id("notice-summary"))
@@ -11755,6 +11899,53 @@ impl Render for SessionRail {
             of_spec.is_some(),
             spec_content.unwrap_or_else(|| div().into_any_element()),
         );
+        // What the session noted for the memory: a link to the project's Memory tab, on what it
+        // noted (`docs/memory.md`, "In the window").
+        let noted = self.page.upgrade().map(|page| {
+            let page = page.read(cx);
+            (
+                page.memory_noted(),
+                page.id().to_owned(),
+                page.title().to_owned(),
+                page.shell(),
+            )
+        });
+        let memory_line = {
+            let count = noted.as_ref().map_or(0, |(count, ..)| *count);
+            let said = format!("{count} noted");
+            let value = noted.map(|(_, session, title, shell)| {
+                let project = self.project.clone();
+                hoverable(
+                    div()
+                        .id("rail-memory")
+                        .aria_label(SharedString::from(said.clone()))
+                        .cursor_pointer()
+                        .child(SharedString::from(said.clone()))
+                        .on_click(move |_, window, cx| {
+                            shell
+                                .update(cx, |shell, cx| {
+                                    shell.open_memory_of_session(
+                                        &project, &session, &title, window, cx,
+                                    )
+                                })
+                                .ok();
+                        }),
+                    move |d, t| d.text_color(mix(p.mute, p.text, t)),
+                )
+            });
+            presence(
+                "rail-memory-block",
+                count > 0,
+                fact_line(
+                    "rail-line-memory".to_owned(),
+                    Some(Icon::Text),
+                    "Memory",
+                    said.clone(),
+                    div().children(value),
+                    p,
+                ),
+            )
+        };
         let ticket_field = self
             .ticket_field
             .clone()
@@ -11837,6 +12028,7 @@ impl Render for SessionRail {
                         .child(held_line)
                         .child(wait_top)
                         .child(spec_line)
+                        .child(memory_line)
                         .children(lines)
                         .child(presence(
                             "rail-no-forge-block",
@@ -12102,6 +12294,113 @@ fn workspace_skeleton(repositories: usize, ticket: bool, from: bool) -> impl Int
 /// One fact of the Workspace section: the icon column, the label, then the value at the right
 /// edge. Every line of the section sits in the same columns: a fact with no icon keeps the
 /// column empty, so that its label starts where the others do. `said` is the value in words.
+/// What a step of `memory` says under its line (`docs/memory.md`, "In the window"): what became of
+/// a note once the memory writer filed it, `filed as M-230` or `updated M-230` (a link to the
+/// entry) or `dropped: <why>`, unfolding when it is known; or, for a recall, "What it read",
+/// which unfolds to what the agent was given. Nothing for any other call.
+#[allow(clippy::too_many_arguments)]
+fn memory_step(
+    page: &WeakEntity<SessionPage>,
+    call: &Call,
+    id: &dyn Fn(&str) -> ElementId,
+    open: bool,
+    toggle: impl Fn(&mut Window, &mut App) + 'static,
+    p: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    match &call.memory {
+        Some(MemoryCall::Note { note }) => {
+            let page = page.upgrade();
+            let outcome = note
+                .as_ref()
+                .and_then(|note| page.as_ref()?.read(cx).memory_outcome(note).cloned());
+            let project = page
+                .as_ref()
+                .map(|page| page.read(cx).project().to_owned())
+                .unwrap_or_default();
+            let shell = page.as_ref().map(|page| page.read(cx).shell());
+            let said = outcome
+                .as_ref()
+                .map(|outcome| SharedString::from(outcome.said()));
+            let entry = outcome
+                .as_ref()
+                .and_then(|outcome| outcome.entry().map(str::to_owned));
+            let line_id = id("memory");
+            presence_of(id("memory-line"), said, move |said| {
+                let line = div()
+                    .id(line_id)
+                    .aria_label(said.clone())
+                    .mono(11.5)
+                    .text_color(p.faint)
+                    .child(said);
+                match (entry, shell) {
+                    (Some(entry), Some(shell)) => hoverable(
+                        line.cursor_pointer().on_click(move |_, window, cx| {
+                            shell
+                                .update(cx, |shell, cx| {
+                                    shell.open_memory_entry(&project, &entry, window, cx)
+                                })
+                                .ok();
+                        }),
+                        move |d, t| d.text_color(mix(p.faint, p.text, t)),
+                    )
+                    .into_any_element(),
+                    _ => line.test_support().into_any_element(),
+                }
+            })
+            .into_any_element()
+        }
+        Some(MemoryCall::Read { read: Some(read) }) => {
+            let turned = turning(id("read-chevron"), open, window, cx);
+            let said = SharedString::from(read.clone());
+            let toggle_line =
+                hoverable(
+                    div()
+                        .id(id("read-toggle"))
+                        .aria_label("What it read")
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .child(icon(Icon::Chevron).size(px(11.)).with_transformation(
+                            Transformation::rotate(radians(-FRAC_PI_2 * turned)),
+                        ))
+                        .child("What it read")
+                        .on_click(move |_, window, cx| toggle(window, cx)),
+                    move |d, t| d.text_color(mix(p.faint, p.text, t)),
+                );
+            div()
+                .flex()
+                .flex_col()
+                .child(toggle_line)
+                .child(presence(
+                    id("read-block"),
+                    open,
+                    div().pt(space::XS).child(
+                        div()
+                            .id(id("read"))
+                            .aria_label(said.clone())
+                            .px(space::MD)
+                            .py(space::SM)
+                            .rounded(px(8.))
+                            .bg(p.field)
+                            .border_1()
+                            .border_color(p.line)
+                            .mono(11.5)
+                            .text_color(p.mute)
+                            .whitespace_normal()
+                            .child(said)
+                            .test_support(),
+                    ),
+                ))
+                .into_any_element()
+        }
+        _ => div().into_any_element(),
+    }
+}
+
 fn fact_line(
     id: String,
     glyph: Option<Icon>,
@@ -13926,6 +14225,7 @@ mod tests {
             input_refused: false,
             retried: false,
             reason: None,
+            memory: None,
         }
     }
 

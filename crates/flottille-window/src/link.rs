@@ -177,6 +177,13 @@ pub enum Update {
     /// A routine of the project changed, a run of it ended, or a result of it was opened: the
     /// Routines tab reads them again.
     Routines { project: String },
+    /// An event of the memory (`memory.*`): its name, the project it is of (none for a global
+    /// entry and for this machine's settings), and what it says.
+    Memory {
+        name: String,
+        project: Option<String>,
+        data: Value,
+    },
     /// A part of Flottille the window draws in its places was switched or changed what it keeps
     /// (`extension.changed`, `spec.*`), or a project changed: what it shows is read again.
     Extensions,
@@ -660,6 +667,13 @@ fn follow(
         }
         if let Some(project) = routines_of(event) {
             let _ = updates.unbounded_send(Update::Routines { project });
+        }
+        if event.name.starts_with("memory.") {
+            let _ = updates.unbounded_send(Update::Memory {
+                name: event.name.clone(),
+                project: event.data["project"].as_str().map(str::to_owned),
+                data: event.data.clone(),
+            });
         }
         if let Some(rang) = model::Rang::of(event) {
             let _ = updates.unbounded_send(Update::Rang(rang));

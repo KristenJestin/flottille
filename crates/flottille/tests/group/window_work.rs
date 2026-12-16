@@ -31,6 +31,8 @@ mod window_kept_state;
 mod window_leaves;
 #[path = "../window_led.rs"]
 mod window_led;
+#[path = "../window_memory.rs"]
+mod window_memory;
 #[path = "../window_new_session.rs"]
 mod window_new_session;
 #[path = "../window_polish.rs"]

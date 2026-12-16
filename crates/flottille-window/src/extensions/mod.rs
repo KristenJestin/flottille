@@ -276,6 +276,9 @@ pub enum Then {
     Tunnels(crate::tunnels::Then),
     /// The Routines tab of a project: the shell gives the answer to the open page's tab.
     Routines(crate::routines::Then),
+    /// The memory's: the shell gives the answer to its tab of Settings, a project's Memory tab or
+    /// a project's settings.
+    Memory(crate::memory::Then),
 }
 
 /// How long the events that change what is listed must stop before it is read again: a switch
@@ -640,7 +643,8 @@ impl Registry {
             | Then::Check(_)
             | Then::Usage(_)
             | Then::Tunnels(_)
-            | Then::Routines(_) => {}
+            | Then::Routines(_)
+            | Then::Memory(_) => {}
         }
     }
 
