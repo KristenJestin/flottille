@@ -330,6 +330,17 @@ fn clean(daemon: &Daemon, title: &str, body: &str, fields: &Value) -> Result<(),
     }
 }
 
+/// Refused when a global entry of `plain`, sealed for every machine, would pass what the hub keeps
+/// of one (`docs/memory.md`, "Machines and the hub", D16): it would never reach the other machines.
+fn fits_the_hub(daemon: &Daemon, plain: &Value) -> Result<(), Failure> {
+    match crate::memory_hub::too_large(daemon, plain) {
+        Some(why) => Err(Failure::refused(
+            why.strip_prefix("refused: ").unwrap_or(&why).to_owned(),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
     let project = place(daemon, &asked.scope, asked.project)?;
     let kind = type_of(daemon, &asked.kind)?;
@@ -364,6 +375,22 @@ fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
     };
     if written.project.is_none() {
         clean(daemon, &written.title, &written.body, &written.fields)?;
+        let links = written
+            .replaces
+            .iter()
+            .map(|old| json!({"kind": "replaces", "entry": old}))
+            .collect();
+        fits_the_hub(
+            daemon,
+            &crate::memory_hub::draft_plain(
+                &written.kind,
+                written.at,
+                &written.title,
+                &written.body,
+                &written.fields,
+                links,
+            ),
+        )?;
     }
     let entry = daemon.write_all(|store| store.user_write_memory(&written))?;
     Ok(json!({"entry": entry.to_json()}))
@@ -395,6 +422,14 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
             .map(|at| crate::memory::instant(at, false))
             .transpose()?,
     };
+    if entry.project.is_none() {
+        let mut changed = entry.clone();
+        changed.title = edited.title.clone().unwrap_or(changed.title);
+        changed.body = edited.body.clone().unwrap_or(changed.body);
+        changed.fields = edited.fields.clone().unwrap_or(changed.fields);
+        changed.at = edited.at.unwrap_or(changed.at);
+        fits_the_hub(daemon, &flottille_core::store::global_plain(&changed))?;
+    }
     let check = checker(daemon);
     let entry = daemon.write(|store| store.edit_memory(&asked.id, &edited, &check))?;
     Ok(json!({"entry": entry.to_json()}))
@@ -416,6 +451,9 @@ fn move_to(daemon: &Arc<Daemon>, asked: Move) -> Result<Value, Failure> {
             "{} is a {scopes} type: its entries are never of the {} scope",
             entry.kind, asked.scope
         )));
+    }
+    if project.is_none() {
+        fits_the_hub(daemon, &flottille_core::store::global_plain(&entry))?;
     }
     let check = checker(daemon);
     let moved =

@@ -52,7 +52,7 @@ pub use members::{
     MemberList, Members, Role, Signature, check_name,
 };
 pub use memory::{
-    ENTRY_LIMIT, Forgotten, MEMORY_PAGE, MOST_ENTRIES, REMOVAL_KEPT_FOR, Remembered,
+    Authored, ENTRY_LIMIT, Forgotten, MEMORY_PAGE, MOST_ENTRIES, REMOVAL_KEPT_FOR, Remembered,
     check_memory_id,
 };
 pub use offers::{Capabilities, MOST_AGENTS, MOST_PROJECTS, Offered};

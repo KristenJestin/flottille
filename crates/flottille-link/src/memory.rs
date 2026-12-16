@@ -22,6 +22,12 @@
 //! ```
 //!
 //! And of a tombstone: `"flottille-memory-removed-v1" 0x00`, the id with its length, `at`, `from`.
+//!
+//! What a copy holds, once opened, is an [`Authored`]: the entry or type as the machine that
+//! wrote it signed it, so that whichever machine seals it again (for a machine paired since, or for
+//! a hub that lost what it held) the entry stays its author's, and is dropped once its author
+//! leaves. Its signature covers `"flottille-memory-authored-v1" 0x00`, the id with its length,
+//! `at`, `author` and the text with its length.
 
 use ed25519_dalek::Signer;
 use serde::{Deserialize, Serialize};
@@ -31,6 +37,7 @@ use crate::{KeyError, MachineKey, Members, PublicKey, Role, Signature};
 
 const DOMAIN: &[u8] = b"flottille-memory-v1\0";
 const REMOVED: &[u8] = b"flottille-memory-removed-v1\0";
+const AUTHORED: &[u8] = b"flottille-memory-authored-v1\0";
 
 /// The most copies the hub keeps, the user's global entries and types together, and the most
 /// tombstones.
@@ -304,6 +311,96 @@ impl Forgotten {
     }
 }
 
+/// A global entry, or type, as the machine that wrote it signed it: what a copy holds once
+/// opened. The text is the entry as JSON, signed as it is sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Authored {
+    pub id: String,
+    /// When it was changed, in milliseconds since the Unix epoch: the copy's own time.
+    pub at: u64,
+    /// The machine that wrote it.
+    pub author: PublicKey,
+    pub text: String,
+    pub sig: Signature,
+}
+
+impl Authored {
+    /// `text`, the entry or type `id` as it is at `at`, signed with `machine`, its author.
+    pub fn sign(id: &str, at: u64, text: String, machine: &MachineKey) -> Authored {
+        let mut authored = Authored {
+            id: id.to_owned(),
+            at,
+            author: machine.public(),
+            text,
+            sig: Signature([0; 64]),
+        };
+        // An entry is bounded far below 4 GiB.
+        let bytes = authored.signed_bytes().expect("a text under 4 GiB");
+        authored.sig = Signature(machine.0.sign(&bytes).to_bytes());
+        authored
+    }
+
+    fn signed_bytes(&self) -> Option<Vec<u8>> {
+        let mut bytes = AUTHORED.to_vec();
+        bytes.extend_from_slice(&prefix(self.id.len())?);
+        bytes.extend_from_slice(self.id.as_bytes());
+        bytes.extend_from_slice(&self.at.to_be_bytes());
+        bytes.extend_from_slice(self.author.as_bytes());
+        bytes.extend_from_slice(&prefix(self.text.len())?);
+        bytes.extend_from_slice(self.text.as_bytes());
+        Some(bytes)
+    }
+
+    /// Whether it is the user's: an id the hub keeps, written by a member's machine whose role may
+    /// write (a runner's or a controller's), signed by it. Why not, in a sentence.
+    pub fn check(&self, members: &Members) -> Result<(), String> {
+        check_memory_id(&self.id)?;
+        may_write(members, &self.author)?;
+        if !signed(&self.author, self.signed_bytes(), &self.sig) {
+            return Err("this entry is not signed by the machine that wrote it".to_owned());
+        }
+        Ok(())
+    }
+
+    /// It, sealed by `machine` for each machine of `to`, of its id and time.
+    pub fn seal(&self, to: &[PublicKey], machine: &MachineKey) -> Result<Remembered, KeyError> {
+        let plain = serde_json::to_vec(self).map_err(|error| KeyError(error.to_string()))?;
+        Remembered::seal(&self.id, self.at, &plain, to, machine)
+    }
+
+    /// What `copy` holds, opened with `machine` and checked against `members`: an entry of the id
+    /// and time the copy says, the user's (`check`). None when it is not sealed for this machine;
+    /// why it is refused otherwise.
+    pub fn of(
+        copy: &Remembered,
+        machine: &MachineKey,
+        members: &Members,
+    ) -> Option<Result<Authored, String>> {
+        Some(Authored::opened(copy, machine)?.and_then(|authored| {
+            copy.check(members)?;
+            authored.check(members)?;
+            Ok(authored)
+        }))
+    }
+
+    /// What `copy` holds, opened with `machine`, when it is an entry of the id and time the copy
+    /// says: none when it is not sealed for this machine.
+    fn opened(copy: &Remembered, machine: &MachineKey) -> Option<Result<Authored, String>> {
+        let plain = copy.open(machine)?;
+        Some(
+            serde_json::from_slice::<Authored>(&plain)
+                .map_err(|_| "it holds nothing this version reads".to_owned())
+                .and_then(|authored| {
+                    if authored.id != copy.id || authored.at != copy.at {
+                        return Err("it holds another entry than its id and time say".to_owned());
+                    }
+                    Ok(authored)
+                }),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,6 +463,46 @@ mod tests {
 
         assert_eq!(posing.open(&pc), None);
         assert!(!signed(&posing.from, posing.signed_bytes(), &posing.sig));
+    }
+
+    #[test]
+    fn an_authored_entry_sealed_again_by_another_machine_stays_its_authors() {
+        let ((_a, pc), (_b, server), (_c, laptop)) = (machine(), machine(), machine());
+        let authored = Authored::sign("G-7Q2MXK4D", 7, "{}".into(), &server);
+        let to = [pc.public(), server.public(), laptop.public()];
+
+        // Sealed again by pc, for the laptop paired since: still the server's, its signature
+        // whole.
+        let resealed = authored.seal(&to, &pc).unwrap();
+        assert_eq!(resealed.from, pc.public());
+        let opened: Authored = serde_json::from_slice(&resealed.open(&laptop).unwrap()).unwrap();
+        assert_eq!(opened, authored);
+        assert!(signed(&opened.author, opened.signed_bytes(), &opened.sig));
+
+        // A text changed on the way is not its author's.
+        let mut changed = authored.clone();
+        changed.text = "{\"x\":1}".into();
+        assert!(!signed(
+            &changed.author,
+            changed.signed_bytes(),
+            &changed.sig
+        ));
+    }
+
+    #[test]
+    fn a_copy_holding_another_entry_than_its_id_and_time_say_is_refused() {
+        let (_a, pc) = machine();
+        let authored = Authored::sign("G-AAAAAAAA", 7, "{}".into(), &pc);
+        let plain = serde_json::to_vec(&authored).unwrap();
+        let to = [pc.public()];
+
+        let renamed = Remembered::seal("G-BBBBBBBB", 7, &plain, &to, &pc).unwrap();
+        let later = Remembered::seal("G-AAAAAAAA", 8, &plain, &to, &pc).unwrap();
+        let right = Remembered::seal("G-AAAAAAAA", 7, &plain, &to, &pc).unwrap();
+
+        assert!(Authored::opened(&renamed, &pc).unwrap().is_err());
+        assert!(Authored::opened(&later, &pc).unwrap().is_err());
+        assert_eq!(Authored::opened(&right, &pc).unwrap(), Ok(authored));
     }
 
     #[test]
