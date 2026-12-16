@@ -236,6 +236,49 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_the_project_page(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_memory_tab_with_an_entry_unfolded(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let id = user
+        .call(
+            "memory.write",
+            json!({"scope": "project", "project": "app", "type": "decision",
+                "title": "A fixed backoff of 20 s for the upload retry",
+                "fields": {"why": "the storage API limits each key to 30 requests a minute"}}),
+        )
+        .unwrap()["entry"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    until(&shell, cx, "the Memory tab shows", |cx| {
+        cx.update(|window, _| window.try_find("project-tabs-memory").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("project-tabs-memory", cx));
+    let row = format!("memory-entry-{id}");
+    until(&shell, cx, "the entry's row shows", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "the list");
+    cx.update(|window, cx| window.click(row.clone(), cx));
+    until(&shell, cx, "the entry unfolds", |cx| {
+        cx.update(|window, _| window.try_find(format!("{row}-pin")).is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "an entry unfolded");
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_the_routines_tab_its_page_and_a_result(
     cx: &mut TestAppContext,
 ) {
@@ -1133,6 +1176,8 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_pag
     for (tab, shown) in [
         ("approvals", "judge-model"),
         ("features", "features-review"),
+        // The memory of the work (#1906): its sections, its types and its global entries.
+        ("memory", "memory-types-title"),
         ("vault", "vault-title"),
         // Remote has a tab of its own: off, its notice and its button are all it shows.
         ("machines", "remote-notice"),

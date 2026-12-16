@@ -279,9 +279,9 @@ the wrong code first).
     the window (the kit's `Modal`, fitting its body; #1145), never a page that replaces it: Escape,
     its close button and a click outside close it, and the window is where it was; an edit inside
     opens its own dialog above it, which Escape closes first. A project's settings are the same
-    modal. Settings' tabs are these eight, across the top, in this order: Agents, Approvals, Features, Notifications, Vault,
+    modal. Settings' tabs are these nine, across the top, in this order: Agents, Approvals, Features, Memory, Notifications, Vault,
     Machines, Usage, General (layout A, #1145; Notifications
-    #1003). **A new part is a section of one of them until it grows sections of its own**: then
+    #1003; Memory #1906). **A new part is a section of one of them until it grows sections of its own**: then
     it may become a tab, when it is a subject the user goes to on its own, as Machines (Remote:
     whether it is on, the hub, the devices, the addresses) and Usage did. On a row, a switch is
     for what is on or off, a segmented choice for two to four values that exclude each other (a
@@ -296,7 +296,8 @@ the wrong code first).
     project's settings. A project's settings have seven tabs (Repositories,
     Workspaces, Tasks, Instructions, Features, Vault, Notifications); the project page has Work,
     Pull requests, Tickets, Specs while it is on, Progress for a project with a tracker, and
-    Routines in every project, after Progress (#1123). The limit is the mess, not a number: the
+    Routines in every project, after Progress (#1123), then Memory while the memory is on in the
+    project (#1906). The limit is the mess, not a number: the
     tabs stay few enough to read at a glance, and when they are no longer the structure is
     reviewed (#1145). A smaller part stays a row of the Features tab, which opens its page in
     place of the list (`Subpage`), when the user turns it on or off (Specs, Review, the

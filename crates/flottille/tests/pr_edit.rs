@@ -2178,3 +2178,95 @@ fn a_change_whose_checks_cannot_be_read_says_so_and_is_still_done() {
         answer.text
     );
 }
+
+/// The value each call starting with `start` gave the flag `flag`, as the program received it.
+fn sent(received: Vec<Value>, start: &str, flag: &str) -> Vec<String> {
+    received
+        .iter()
+        .map(|call| {
+            let args: Vec<&str> = call["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            (args.join(" "), args)
+        })
+        .filter(|(joined, _)| joined.starts_with(start))
+        .filter_map(|(_, args)| {
+            let at = args.iter().position(|a| *a == flag)?;
+            Some(args[at + 1].to_owned())
+        })
+        .collect()
+}
+
+/// A list right after a paragraph line, as GitHub renders it (#1908).
+const GLUED: &str = "Changes:\n- a\n- b";
+
+#[test]
+fn a_description_sent_to_bitbucket_gets_a_blank_line_before_its_list() {
+    let user = User::with_fake_agent().with_fake_bkt();
+    on_bitbucket(&user, "", "");
+    user.bkt_script(cloud_script());
+    let mcp = agent(&user);
+
+    let create = json!({"action": "create", "repository": ".", "title": "Login", "body": GLUED});
+    let edit = json!({"action": "edit", "number": 12, "body": "Steps:\n1. build\n2. test"});
+    let comment = json!({"action": "comment", "number": 12, "body": GLUED});
+    for args in [create, edit, comment] {
+        let answer = write(&user, &mcp, args);
+        assert!(!answer.error, "{}", answer.text);
+    }
+
+    let received = || user.bkt_received();
+    assert_eq!(
+        sent(received(), "pr create", "--description"),
+        ["Changes:\n\n- a\n- b"]
+    );
+    assert_eq!(
+        sent(received(), "pr edit", "--description"),
+        ["Steps:\n\n1. build\n2. test"]
+    );
+    assert_eq!(
+        sent(received(), "pr comment", "--text"),
+        ["Changes:\n\n- a\n- b"]
+    );
+}
+
+#[test]
+fn a_description_sent_to_github_is_unchanged() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user, "", "");
+    user.gh_script(github_pulls());
+    let mcp = agent(&user);
+
+    let create = json!({"action": "create", "repository": ".", "title": "Login", "body": GLUED});
+    let comment = json!({"action": "comment", "number": 12, "body": GLUED});
+    for args in [create, comment] {
+        let answer = write(&user, &mcp, args);
+        assert!(!answer.error, "{}", answer.text);
+    }
+
+    assert_eq!(sent(user.gh_received(), "pr create", "--body"), [GLUED]);
+    assert_eq!(sent(user.gh_received(), "pr comment", "--body"), [GLUED]);
+}
+
+#[test]
+fn a_list_in_a_code_block_or_already_separated_is_untouched_on_bitbucket() {
+    let user = User::with_fake_agent().with_fake_bkt();
+    on_bitbucket(&user, "", "");
+    user.bkt_script(cloud_script());
+    let mcp = agent(&user);
+
+    let untouched = "Changes:\n\n- a\n- b\n\n```\nOutput:\n- not a list\n```\nRun `cargo\n- test`.";
+    let answer = write(
+        &user,
+        &mcp,
+        json!({"action": "comment", "number": 12, "body": untouched}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(
+        sent(user.bkt_received(), "pr comment", "--text"),
+        [untouched]
+    );
+}

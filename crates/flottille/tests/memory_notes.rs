@@ -1594,3 +1594,43 @@ fn an_entry_the_user_edited_is_refused_to_the_writers_update() {
     );
     assert_eq!(after["corrected"], true);
 }
+
+#[test]
+fn a_note_and_a_recall_say_their_note_and_count_beside_their_text() {
+    let user = user(json!({"turns": [
+        {"when": BATCH, "do": [writes(json!({"action": "write", "type": "lesson",
+            "scope": "project", "title": "Build the fake storage server first",
+            "notes": ["N-1"]}))]},
+        {"when": "NOTE", "do": [note("Build the fake storage server first"), {"say": "noted"}]},
+        {"when": "RECALL", "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "recall", "words": "storage"}}},
+            {"say": "recalled"}]}
+    ]}));
+    project(&user, "app");
+    let id = root(&user, "app", "NOTE");
+    entries_once(&user, "lesson", 1);
+    send(&user, &id, "RECALL");
+    let served = |user: &User| -> Vec<Value> {
+        user.call("agent.show", json!({"agent": id})).unwrap()["events"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| {
+                event["name"] == "agent.tool_served" && event["data"]["tool"] == "memory"
+            })
+            .collect()
+    };
+    eventually("both calls served", || served(&user).len() >= 2);
+    let served = served(&user);
+    assert_eq!(
+        served[0]["data"]["memory"],
+        json!({"note": "N-1"}),
+        "{served:?}"
+    );
+    assert_eq!(
+        served[1]["data"]["memory"],
+        json!({"read": 1}),
+        "{served:?}"
+    );
+}

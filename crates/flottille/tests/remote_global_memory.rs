@@ -309,3 +309,64 @@ fn a_global_entry_larger_than_the_hub_keeps_is_refused_to_the_writer_with_why() 
     assert!(global_titled(&pc.user, LESSON).is_none());
     assert_eq!(kept_by(&hub), (Vec::new(), Vec::new()));
 }
+
+#[test]
+fn a_global_entry_says_whether_the_hub_has_it() {
+    let pc = Machine::of(writing(Vec::new()));
+    let write = |title: &str| {
+        pc.user
+            .call(
+                "memory.write",
+                json!({"scope": "global", "type": "memo", "title": title}),
+            )
+            .unwrap()["entry"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let kept = write(LESSON);
+    let held_back = write("Answers name Orbit first");
+    let state = |id: &str| {
+        globals(&pc.user)
+            .into_iter()
+            .find(|entry| entry["id"] == id)
+            .map(|entry| entry["hub"].clone())
+            .unwrap()
+    };
+    // No hub: nothing to say.
+    assert_eq!(state(&kept), Value::Null);
+
+    // A word that is a project's own now: that entry is held back, the other is kept.
+    pc.user
+        .call(
+            "memory.set",
+            json!({"project": "app", "private": ["Orbit"]}),
+        )
+        .unwrap();
+    let hub = TestHub::new();
+    set_up(&hub, &pc);
+    eventually("the hub has the entry", || state(&kept)["state"] == "held");
+    // The window is told as the hub takes it.
+    let shared: Vec<Value> = pc
+        .user
+        .watch(&["--after", "0"])
+        .within(std::time::Duration::from_millis(1500))
+        .into_iter()
+        .filter(|event| event["name"] == "memory.shared")
+        .collect();
+    assert!(
+        shared
+            .iter()
+            .any(|event| event["data"]["id"] == kept.as_str()),
+        "{shared:?}"
+    );
+    eventually("the other is held back", || {
+        state(&held_back)["state"] == "not_shared"
+    });
+    let why = state(&held_back)["why"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(why.contains("held back"), "{why}");
+    assert!(!kept_by(&hub).0.contains(&held_back));
+}

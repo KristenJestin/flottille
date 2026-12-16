@@ -1228,3 +1228,42 @@ fn an_entry_moved_to_another_project_keeps_of_its_notes_only_role_and_time() {
     assert_eq!(moved["noted_by"], json!([{"role": "lead", "at": 1_000}]));
     assert_eq!(show(&user, &id)["revisions"], json!([]));
 }
+
+#[test]
+fn the_list_says_its_total_and_filters_by_its_author() {
+    let user = user();
+    project(&user, "app");
+    for title in ["First memo", "Second memo", "Third memo"] {
+        memo(&user, title);
+    }
+    let first = user
+        .call(
+            "memory.list",
+            json!({"project": "app", "by": "user", "limit": 2}),
+        )
+        .unwrap();
+    assert_eq!(first["total"], 3, "{first}");
+    assert_eq!(first["entries"].as_array().unwrap().len(), 2);
+    let cursor = first["cursor"].as_str().expect("a next page").to_owned();
+    let next = user
+        .call(
+            "memory.list",
+            json!({"project": "app", "by": "user", "limit": 2, "cursor": cursor}),
+        )
+        .unwrap();
+    assert_eq!(next["entries"].as_array().unwrap().len(), 1);
+    assert!(next.get("total").is_none(), "said with the first page only");
+    let recorded = user
+        .call("memory.list", json!({"project": "app", "by": "flottille"}))
+        .unwrap();
+    assert!(
+        recorded["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["by"] == "flottille"),
+        "{recorded}"
+    );
+    let (code, _) = refused(&user, "memory.list", json!({"by": "someone"}));
+    assert_eq!(code, "invalid-params");
+}

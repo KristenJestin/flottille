@@ -279,6 +279,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// What was not given the hub, with why: the id, the time of the change, the sentence.
+    pub fn memory_hub_refused_why(&self) -> Result<Vec<(String, u64, String)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, at, why FROM memory_hub_refused ORDER BY id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_memory_hub_refused(&self, id: &str, at: u64, why: &str) -> Result<()> {
         self.connection.execute(
             "INSERT OR REPLACE INTO memory_hub_refused (id, at, why) VALUES (?1, ?2, ?3)",

@@ -331,6 +331,8 @@ pub struct Filter {
     pub branch: Option<String>,
     pub file: Option<String>,
     pub session: Option<String>,
+    /// Who wrote it: `flottille`, `writer` or `user`.
+    pub by: Option<String>,
     /// The replaced entries too.
     pub all_states: bool,
     pub limit: usize,

@@ -547,6 +547,8 @@ pub struct ProjectSettingsPage {
     rules: Entity<RulesEditor>,
     /// The checks of its agents' messages, under its rules (`docs/projects.md`, "Message checks").
     message_checks: Entity<MessageChecks>,
+    /// The project's switch of the memory, and its private words (`docs/memory.md`).
+    memory: Entity<crate::memory::ProjectMemory>,
     /// Each repository's commit checks, under the message checks (`docs/projects.md`, "Commit
     /// checks").
     commit_checks: Entity<CommitChecks>,
@@ -592,6 +594,7 @@ impl ProjectSettingsPage {
             cx.new(|_| RulesEditor::new(shell, Some(project)))
         };
         let message_checks = cx.new(|_| MessageChecks::new(shell.clone(), name.clone()));
+        let memory = cx.new(|_| crate::memory::ProjectMemory::new(shell.clone(), name.clone()));
         let commit_checks = cx.new(|_| CommitChecks::new(shell.clone(), name.clone()));
         let convention = |kind, cx: &mut Context<Self>| {
             cx.new(|_| Convention::new(shell.clone(), name.clone(), kind))
@@ -619,7 +622,9 @@ impl ProjectSettingsPage {
         );
         let checking = programs.clone();
         let committing = commit_checks.clone();
+        let remembering = memory.clone();
         cx.defer(move |cx| {
+            remembering.update(cx, |section, cx| section.read(cx));
             committing.update(cx, |section, cx| section.read(cx));
             checking.update(cx, |checks, cx| checks.refresh(cx));
             listing.update(cx, |section, cx| section.read(cx));
@@ -704,6 +709,7 @@ impl ProjectSettingsPage {
             machine_menu: false,
             rules,
             message_checks,
+            memory,
             commit_checks,
             branch_format,
             pull_request_template,
@@ -969,6 +975,11 @@ impl ProjectSettingsPage {
 
     pub fn removal_refused<'a>(&self, cx: &'a App) -> Option<&'a str> {
         self.removal.read(cx).refused()
+    }
+
+    /// The project's switch of the memory and its private words.
+    pub fn memory(&self) -> &Entity<crate::memory::ProjectMemory> {
+        &self.memory
     }
 
     /// The confirmation of the project's removal.
@@ -3472,6 +3483,7 @@ impl Render for ProjectSettingsPage {
                     "template",
                     self.pull_request_template.clone().into_any_element(),
                 ),
+                ("memory", self.memory.clone().into_any_element()),
             ],
             "vault" => vec![("vault", self.vault_tab(cx))],
             "notifications" => {
@@ -3565,6 +3577,10 @@ impl ProjectSettingsPage {
             .commit_checks
             .update(cx, |section, cx| section.dialog(window, cx))
             .into_any_element();
+        let memory = self
+            .memory
+            .update(cx, |section, cx| section.dialog(window, cx))
+            .into_any_element();
         let conventions = [
             self.branch_format.clone(),
             self.pull_request_template.clone(),
@@ -3581,6 +3597,7 @@ impl ProjectSettingsPage {
             self.branch_prefix_dialog(window, cx),
             message_checks,
             commit_checks,
+            memory,
             self.repositories.clone().into_any_element(),
             self.removal.clone().into_any_element(),
         ]

@@ -432,6 +432,12 @@ fn the_vault_s_list_holds_no_feature_key_its_section_lists_it_read_only_with_its
         );
     }
     cx.update(|window, cx| window.click("vault-key-open-tracker:app", cx));
+    // The project's settings are drawn once the daemon answered for them: under load, later.
+    until(&shell, cx, "the project's settings are open", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).project_settings_page().is_some()
+        })
+    });
     settle(cx);
     assert_eq!(
         shell.read_with(cx, |s, _| s.selected().cloned()),

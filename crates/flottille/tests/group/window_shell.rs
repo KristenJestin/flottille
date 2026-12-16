@@ -63,6 +63,8 @@ mod window_instance;
 mod window_link;
 #[path = "../window_machines.rs"]
 mod window_machines;
+#[path = "../window_memory_settings.rs"]
+mod window_memory_settings;
 #[path = "../window_menus.rs"]
 mod window_menus;
 #[path = "../window_modal_width.rs"]

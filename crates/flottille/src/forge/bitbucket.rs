@@ -10,6 +10,7 @@
 use serde_json::{Value, json};
 
 use super::ending::{Ending, Rerun};
+use super::markdown::for_bitbucket;
 use super::{
     Branch, Comment, Deletion, Forge, ForgeCall, Gh, MERGE_METHODS, Pull, Reviewer, Seen, after,
     blocks, commit_hash, gh_time, masked, masked_cut, method_refused, run, run_within,
@@ -1734,14 +1735,15 @@ pub(super) async fn note(
     body: Option<&str>,
 ) -> Result<(), String> {
     let context = Contexts::default().of(forge).await?;
+    let body = body.map(for_bitbucket);
     let mut flags = Vec::new();
     match action {
-        "comment" => flags.extend(["--text", body.unwrap_or_default()]),
+        "comment" => flags.extend(["--text", body.as_deref().unwrap_or_default()]),
         _ => {
             if let Some(title) = title {
                 flags.extend(["--title", title]);
             }
-            if let Some(body) = body {
+            if let Some(body) = &body {
                 flags.extend(["--description", body]);
             }
         }
@@ -1762,11 +1764,12 @@ pub(super) async fn edit(
     body: Option<&str>,
 ) -> Result<(), String> {
     let context = Contexts::default().of(forge).await?;
+    let body = body.map(for_bitbucket);
     let mut flags = Vec::new();
     if let Some(title) = title {
         flags.extend(["--title", title]);
     }
-    if let Some(body) = body {
+    if let Some(body) = &body {
         flags.extend(["--description", body]);
     }
     for name in asked.reviewers_add.iter().flatten() {
@@ -1899,6 +1902,7 @@ pub(super) async fn write(
                 );
             }
             let body = asked.body.unwrap_or_default();
+            let sent = for_bitbucket(&body);
             let mut flags = vec![
                 "--source",
                 branch,
@@ -1907,7 +1911,7 @@ pub(super) async fn write(
                 "--title",
                 &title,
                 "--description",
-                &body,
+                &sent,
             ];
             for reviewer in reviewers {
                 flags.extend(["--reviewer", reviewer.as_str()]);
@@ -2262,8 +2266,9 @@ pub(super) async fn decline(
     delete_source: bool,
 ) -> Result<(), String> {
     let context = Contexts::default().of(forge).await?;
+    let comment = comment.map(for_bitbucket);
     let mut flags = Vec::new();
-    if let Some(comment) = comment {
+    if let Some(comment) = &comment {
         flags.extend(["--comment", comment]);
     }
     if delete_source {

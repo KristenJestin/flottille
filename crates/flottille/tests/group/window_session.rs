@@ -41,6 +41,8 @@ mod window_header_title;
 mod window_inline_pictures;
 #[path = "../window_launched_requests.rs"]
 mod window_launched_requests;
+#[path = "../window_memory_steps.rs"]
+mod window_memory_steps;
 #[path = "../window_message_checks.rs"]
 mod window_message_checks;
 #[path = "../window_models.rs"]

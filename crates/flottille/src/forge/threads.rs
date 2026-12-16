@@ -589,6 +589,7 @@ async fn bitbucket_reply(
 ) -> Result<Option<String>, Refusal> {
     let context = bitbucket::Contexts::default().of(forge).await?;
     let parent: u64 = thread.parse().map_err(|_| Refusal::Failed(thread.into()))?;
+    let body = super::markdown::for_bitbucket(body);
     let input = match bitbucket::cloud(forge) {
         true => json!({"content": {"raw": body}, "parent": {"id": parent}}),
         false => json!({"text": body, "parent": {"id": parent}}),

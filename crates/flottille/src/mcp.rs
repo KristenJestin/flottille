@@ -378,7 +378,7 @@ const SERVED: [Definition; 36] = [
                 "detail": {"type": "string", "enum": ["short", "full"], "description": "show: full adds the comments, with their ids, and a Jira work item's custom fields (name, id, value)."},
                 "fresh": {"type": "boolean", "description": "show: read the pull request again; one read in the last 30 s is given again otherwise (detail full always reads)."},
                 "title": {"type": "string", "description": "create, edit: the pull request's title. create needs the branch pushed first (git push -u origin <branch>)."},
-                "body": {"type": "string", "description": "create, edit: description; comment: the comment. reply: the reply. review: its words. create without it takes the project's pull request template when it has one (project settings shows it): fill the template in body rather than replace it."},
+                "body": {"type": "string", "description": "create, edit: description; comment: the comment. reply: the reply. review: its words. Adapted to the forge's Markdown. create without it takes the project's pull request template when it has one (project settings shows it): fill the template in body rather than replace it."},
                 "draft": {"type": "boolean", "description": "create: open as a draft. edit: false marks it ready for review, true makes it a draft again."},
                 "reviewers": {"type": "array", "items": {"type": "string"}, "description": "create: reviewers asked when it is opened, on GitHub and Bitbucket alike (no edit afterwards), besides the project's; each by display name, nickname, account id or e-mail; people finds them. edit takes reviewers_add."},
                 "query": {"type": "string", "description": "people: lists who can be named a reviewer (a display name, nickname or e-mail does for reviewers); these words narrow it."},
@@ -2880,6 +2880,20 @@ tokio::task_local! {
 }
 
 tokio::task_local! {
+    /// What the call in progress says of itself beyond its text, for the window to read in its
+    /// `agent.tool_served` (the memory's note, what a recall read).
+    static CALL_SAID: Mutex<serde_json::Map<String, Value>>;
+}
+
+/// Says `value` of the call in progress, as `key` of its `agent.tool_served`: for the window,
+/// never in the agent's text.
+pub fn call_said(key: &str, value: Value) {
+    let _ = CALL_SAID.try_with(|served| {
+        served.lock().unwrap().insert(key.to_owned(), value);
+    });
+}
+
+tokio::task_local! {
     /// The pictures the call in progress gives the agent with its text, as names of files in the
     /// agent's folder of images.
     static PICTURES: Mutex<Vec<String>>;
@@ -2928,15 +2942,18 @@ async fn played(
     key: Option<&str>,
     cancelled: CancellationToken,
 ) -> Answer {
-    RUN_STARTED
-        .scope(Mutex::default(), async {
-            // Boxed: the call's future is deep, and a debug build runs it on a small stack.
-            let ((text, error), pictures) = with_pictures(Box::pin(played_in(
-                daemon, grant, tool, args, key, cancelled,
-            )))
-            .await;
-            (text, error, pictures)
-        })
+    CALL_SAID
+        .scope(
+            Mutex::default(),
+            RUN_STARTED.scope(Mutex::default(), async {
+                // Boxed: the call's future is deep, and a debug build runs it on a small stack.
+                let ((text, error), pictures) = with_pictures(Box::pin(played_in(
+                    daemon, grant, tool, args, key, cancelled,
+                )))
+                .await;
+                (text, error, pictures)
+            }),
+        )
         .await
 }
 
@@ -4290,6 +4307,12 @@ fn record(
     if !pictures.is_empty() {
         data["pictures"] = json!(pictures);
     }
+    // What the call said of itself beyond its text (`call_said`).
+    if let Ok(said) = CALL_SAID.try_with(|served| served.lock().unwrap().clone()) {
+        for (key, value) in said {
+            data[key] = value;
+        }
+    }
     // A call that broke the tool's own rule on its input: the window does not count it as a
     // failure when the agent then calls again right.
     if matches!(outcome, Outcome::Invalid(_)) {
@@ -4687,6 +4710,16 @@ mod tests {
     #[test]
     fn the_server_instructions_stay_short() {
         assert!(GUIDE.split_whitespace().count() < 400);
+    }
+
+    #[test]
+    fn the_forge_guide_says_texts_are_adapted_to_the_forge_s_markdown() {
+        // The body argument's sentence, read in the guide (#1908).
+        let guide = guide_of(definition("forge").unwrap()).unwrap();
+        assert!(
+            guide.contains("Adapted to the forge's Markdown."),
+            "{guide}"
+        );
     }
 
     #[test]

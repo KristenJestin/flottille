@@ -1510,11 +1510,14 @@ fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
         .expect("the settings' modal takes the focus");
     for key in TABS.into_iter().chain(["vault"]) {
         tab(cx, key);
-        let rules = page.read_with(cx, |page, cx| {
-            page.rules()
-                .read(cx)
-                .field()
+        // The rules editor's text, and what was added to it from the memory, under it.
+        let rules: Vec<_> = page.read_with(cx, |page, cx| {
+            let editor = page.rules().read(cx);
+            [editor.field(), editor.added_field()]
+                .into_iter()
+                .flatten()
                 .map(|field| field.read(cx).focus_handle(cx))
+                .collect()
         });
         cx.update(|window, cx| window.focus(&modal, cx));
         let mut seen = Vec::new();
@@ -1532,7 +1535,7 @@ fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
             let field = cx.update(|window, cx| {
                 modal.contains(&focused, window) && window.is_action_available(&Backspace, cx)
             });
-            if field && rules.as_ref() != Some(&focused) {
+            if field && !rules.contains(&focused) {
                 typed += 1;
             }
         }
