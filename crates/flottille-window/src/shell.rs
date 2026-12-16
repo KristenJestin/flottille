@@ -1354,6 +1354,7 @@ impl Shell {
                     settings.about().entity_id(),
                     settings.travelled_folder().entity_id(),
                     settings.workspaces_folder().entity_id(),
+                    settings.memory().entity_id(),
                 ];
                 self.shared
                     .modals
