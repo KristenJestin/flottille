@@ -246,12 +246,18 @@ pub async fn command_passes(
 
 /// Whether the address answers a request, whatever its status, within the probe's limit.
 pub async fn answers(address: &str) -> bool {
-    let Ok(url) = Url::parse(address) else {
-        return false;
-    };
+    status(address).await.is_some()
+}
+
+/// The status of the answer to a request to the address within the probe's limit, `None` without
+/// one.
+pub async fn status(address: &str) -> Option<u16> {
+    let url = Url::parse(address).ok()?;
     tokio::time::timeout(PROBE_LIMIT, request(&url))
         .await
-        .is_ok_and(|answered| answered.unwrap_or(false))
+        .ok()?
+        .ok()
+        .flatten()
 }
 
 /// A host of this machine: `localhost`, a name under `.localhost` (which always means this
@@ -267,7 +273,7 @@ fn local(host: &Host<&str>) -> bool {
     }
 }
 
-async fn request(url: &Url) -> std::io::Result<bool> {
+async fn request(url: &Url) -> std::io::Result<Option<u16>> {
     let host = url.host().ok_or(std::io::ErrorKind::InvalidInput)?;
     let port = url
         .port_or_known_default()
@@ -292,7 +298,8 @@ async fn request(url: &Url) -> std::io::Result<bool> {
         "GET {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: flottille\r\nConnection: close\r\n\r\n",
         &url[url::Position::BeforeHost..url::Position::AfterPort]
     );
-    let mut answer = [0; 5];
+    // `HTTP/1.1 502`: the version, a space and the status.
+    let mut answer = [0; 12];
     if url.scheme() == "https" {
         let name = match host {
             Host::Domain(name) => ServerName::try_from(name.to_owned())
@@ -315,7 +322,19 @@ async fn request(url: &Url) -> std::io::Result<bool> {
         stream.write_all(head.as_bytes()).await?;
         stream.read_exact(&mut answer).await?;
     }
-    Ok(&answer == b"HTTP/")
+    Ok(status_of(&answer))
+}
+
+/// The status of an answer's first bytes, `None` for what is not an HTTP answer.
+fn status_of(answer: &[u8; 12]) -> Option<u16> {
+    let (version, status) = answer.split_at(9);
+    if !version.starts_with(b"HTTP/")
+        || version[8] != b' '
+        || !status.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    std::str::from_utf8(status).ok()?.parse().ok()
 }
 
 /// Built once, the system's certificates read once, at the first probe that needs them.
@@ -324,7 +343,7 @@ static LOCAL_TLS: LazyLock<Result<Arc<ClientConfig>, String>> = LazyLock::new(||
 
 /// The TLS of a probe: the system's certificates, or, for a host of this machine only, any
 /// certificate, since a local development server serves one of its own authority (a probe sends
-/// nothing but a GET with no credential, and reads five bytes of the answer).
+/// nothing but a GET with no credential, and reads twelve bytes of the answer).
 fn tls(local: bool) -> Result<Arc<ClientConfig>, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
@@ -397,6 +416,14 @@ impl rustls::client::danger::ServerCertVerifier for AnyLocal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_says_its_status() {
+        assert_eq!(status_of(b"HTTP/1.1 502"), Some(502));
+        assert_eq!(status_of(b"HTTP/1.0 200"), Some(200));
+        assert_eq!(status_of(b"SSH-2.0-Open"), None);
+        assert_eq!(status_of(b"HTTP/1.1 2x4"), None);
+    }
 
     #[test]
     fn only_a_host_of_this_machine_is_local() {
