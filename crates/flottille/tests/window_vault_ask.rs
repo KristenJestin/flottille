@@ -504,20 +504,16 @@ fn the_vault_form_shows_the_binding_and_its_host(cx: &mut TestAppContext) {
     // What the entry will be bound to, and where its secret goes, said in the form itself.
     assert_eq!(
         label("vault-use-connection:browser", cx).as_deref(),
-        Some("For: the connection browser")
+        Some("Browser")
     );
     assert_eq!(
         label("vault-goes-to", cx).as_deref(),
         Some("Goes to: shop.example.com")
     );
-    assert_eq!(
-        label("vault-binding-remove", cx).as_deref(),
-        Some("Remove all uses")
-    );
 
     // The user may remove the binding: it folds away, moving, and the entry is saved bound to
     // no use.
-    cx.update(|window, cx| window.click("vault-binding-remove", cx));
+    cx.update(|window, cx| window.click("vault-use-remove-connection:browser", cx));
     assert!(
         cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
         "the binding leaves without moving"
@@ -610,6 +606,69 @@ fn the_goes_to_line_folds_with_the_url(cx: &mut TestAppContext) {
         label("vault-goes-to", cx).as_deref(),
         Some("Goes to: evil.example")
     );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// Where `id` is drawn, when it is.
+fn bounds(id: &str, cx: &mut VisualTestContext) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let id = id.to_owned();
+    cx.update(|window, _| window.try_find(id).map(|found| found.bounds()))
+}
+
+#[gpui_kit::test]
+fn the_goes_to_line_folds_out_of_the_url_that_stops_being_first(cx: &mut TestAppContext) {
+    let user = user();
+    let id = session(&user, "sign in to the bank");
+    let (shell, cx) = window(&user, cx);
+    let (_, at) = waiting_card(&user, &shell, &id, cx);
+    cx.update(|window, cx| window.click(format!("vault-ask-{at}-add"), cx));
+    settle(cx);
+    let vault = vault_form(&shell, cx);
+    assert_eq!(
+        label("vault-goes-to", cx).as_deref(),
+        Some("Goes to: evil.example"),
+        "under the URL asked"
+    );
+
+    // A second URL, another one, made first: the line folds out of the row of the URL asked.
+    cx.update(|window, cx| window.click("vault-url-add", cx));
+    settle(cx);
+    let other = vault.read_with(cx, |v, _| v.more_url_fields()[0].clone());
+    cx.update(|window, cx| {
+        other.update(cx, |f, cx| {
+            f.set_value("https://other.example/", window, cx)
+        })
+    });
+    settle(cx);
+    assert!(!has("vault-goes-to-1", cx), "said only under the first");
+    cx.update(|window, cx| window.click("vault-url-make-first-1", cx));
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let line = bounds("vault-goes-to-0", cx).expect("still drawn partway");
+    let row = bounds("vault-url-item-0", cx).expect("the row of the URL asked");
+    assert!(
+        row.contains(&line.origin),
+        "inside its row: {line:?} in {row:?}"
+    );
+    settle(cx);
+    assert!(!has("vault-goes-to-0", cx), "folded away");
+    assert!(
+        !has("vault-goes-to", cx),
+        "the first URL is not the one asked: no host to say"
+    );
+
+    // The URL asked made first again: the line comes back, under it alone.
+    cx.update(|window, cx| window.click("vault-url-make-first-0", cx));
+    settle(cx);
+    assert_eq!(
+        label("vault-goes-to", cx).as_deref(),
+        Some("Goes to: evil.example")
+    );
+    let line = bounds("vault-goes-to", cx).unwrap();
+    let row = bounds("vault-url-item-0", cx).unwrap();
+    assert!(row.contains(&line.origin), "{line:?} in {row:?}");
+    assert!(!has("vault-goes-to-1", cx));
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
 

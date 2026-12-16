@@ -11,6 +11,7 @@ use gpui_design_system::{
     Listing, Menu, MenuItem, Modal, Section, Select, SelectOption, Toast, icon, palette, presence,
     presence_of, space, toast,
 };
+use gpui_design_system::{fade, look, motion::PANEL};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
@@ -23,6 +24,7 @@ use crate::actions::{Command, VaultWrite};
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, perform_later, problem_line, spaced,
 };
+use crate::extensions::connections::Server;
 use crate::modals::Modals;
 
 /// What the section says the vault is for.
@@ -289,6 +291,8 @@ pub struct VaultSection {
     folded: HashSet<String>,
     /// Whether the dialog's menu of the groups that exist is open.
     groups_open: bool,
+    /// Whether the menu of the uses to add is open.
+    uses_open: bool,
     menus: HashMap<String, Entity<Menu>>,
     /// Why the list cannot be read.
     problem: Option<SharedString>,
@@ -306,9 +310,15 @@ pub struct VaultSection {
     use_rows: Listing<String>,
     /// The fields of the URLs after the first, each with its key, in order.
     more_urls: Vec<(u64, Entity<InputState>)>,
+    /// The key of the first URL's row, whose field is `fields.url`: removed or moved, another
+    /// URL's field takes its place.
+    first_url: u64,
     /// The key the next URL field gets.
     next_url: u64,
-    url_rows: Listing<u64>,
+    /// Every URL's row as drawn, the first's included: one removed folds away, one added
+    /// unfolds, one made first slides.
+    /// Each with whether it is the first: a row that leaves keeps the lines it had.
+    url_rows: Listing<(u64, Entity<InputState>, bool)>,
     /// The URLs the entry had when the dialog opened on it: one added widens where it goes.
     urls_before: Vec<String>,
     /// Why an agent asked for the new entry, when the dialog was opened from its request.
@@ -357,13 +367,13 @@ pub struct VaultSection {
 
 /// One `label: value` line of the form's facts, said to the screen reader as one.
 fn line(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: &'static str,
     value: SharedString,
     mute: gpui_kit::Hsla,
 ) -> gpui_kit::AnyElement {
     div()
-        .id(id)
+        .id(id.into())
         .flex()
         .gap(space::SM)
         .aria_label(SharedString::from(format!("{label}: {value}")))
@@ -440,6 +450,7 @@ impl VaultSection {
             rows: Grouped::new("vault-rows"),
             folded: HashSet::new(),
             groups_open: false,
+            uses_open: false,
             menus: HashMap::new(),
             problem: None,
             form: Form::Closed,
@@ -449,7 +460,8 @@ impl VaultSection {
             bound_before: Vec::new(),
             use_rows: Listing::default().at_rest(),
             more_urls: Vec::new(),
-            next_url: 0,
+            first_url: 0,
+            next_url: 1,
             url_rows: Listing::default().at_rest(),
             urls_before: Vec::new(),
             why: None,
@@ -598,16 +610,52 @@ impl VaultSection {
         let field = line_field("https://staging.example.com", window, cx);
         let text = url.to_owned();
         field.update(cx, |f, cx| f.set_value(text, window, cx));
-        // Typing clears what a refusal said.
+        // Typing clears what a refusal said; the host asked is said while the first URL is the
+        // one asked, and this field may become the first.
         self._subscriptions
             .push(cx.subscribe(&field, |this, _, event, cx| {
-                if matches!(event, InputEvent::Change) && this.form_error.take().is_some() {
+                if matches!(event, InputEvent::Change)
+                    && (this.form_error.take().is_some() || this.host.is_some())
+                {
                     cx.notify();
                 }
             }));
         self.more_urls.push((self.next_url, field.clone()));
         self.next_url += 1;
         field
+    }
+
+    /// Removes the URL of the row `key`: the first one removed, the next takes its place.
+    fn remove_url(&mut self, key: u64, cx: &mut Context<Self>) {
+        if key == self.first_url {
+            if self.more_urls.is_empty() {
+                return;
+            }
+            let (next, field) = self.more_urls.remove(0);
+            if let Some(fields) = &mut self.fields {
+                fields.url = field;
+            }
+            self.first_url = next;
+        } else {
+            self.more_urls.retain(|(own, _)| *own != key);
+        }
+        cx.notify();
+    }
+
+    /// "Make first": the URL of the row `key` becomes the one lists show, the first before it
+    /// coming second.
+    fn make_url_first(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(at) = self.more_urls.iter().position(|(own, _)| *own == key) else {
+            return;
+        };
+        let Some(fields) = &mut self.fields else {
+            return;
+        };
+        let (_, field) = self.more_urls.remove(at);
+        let first = std::mem::replace(&mut fields.url, field);
+        self.more_urls.insert(0, (self.first_url, first));
+        self.first_url = key;
+        cx.notify();
     }
 
     pub fn username_field(&self) -> Option<&Entity<InputState>> {
@@ -858,6 +906,8 @@ impl VaultSection {
             .unwrap_or_default();
         let listed_group = listed.and_then(|listed| listed.group.clone());
         self.more_urls.clear();
+        self.first_url = 0;
+        self.next_url = 1;
         self.url_rows = Listing::default().at_rest();
         for url in entry
             .map(|entry| entry.more_urls.clone())
@@ -871,6 +921,7 @@ impl VaultSection {
         self.connection = None;
         self.sent_secret = None;
         self.groups_open = false;
+        self.uses_open = false;
         // A form opened on an entry that exists from what a request says of it keeps the entry's
         // group: a request proposes none for it.
         let group = entry
@@ -1418,61 +1469,144 @@ impl VaultSection {
         .space(space::XS)
     }
 
-    /// The URLs after the first, one row each with its field and its Remove (a row folds away,
-    /// one added unfolds), "New URL", and the line a URL added says.
-    fn more_urls_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The URL's field: every URL an input of one width, one under the other with the field's
+    /// gap, the first marked as the one lists show and followed by where its secret goes; with
+    /// two or more, each its Remove and the others their "Make first" (a row folds away, one
+    /// added unfolds, one made first slides); "New URL" under them at the field's left, and the
+    /// line a URL added says.
+    fn urls_block(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
+        let Some(first) = self.fields.as_ref().map(|fields| fields.url.clone()) else {
+            return div().into_any_element();
+        };
+        let all: Vec<(u64, Entity<InputState>)> = std::iter::once((self.first_url, first))
+            .chain(self.more_urls.iter().cloned())
+            .collect();
         self.url_rows.sync(
-            self.more_urls
-                .iter()
-                .map(|(key, _)| (key.to_string(), *key)),
+            all.iter()
+                .enumerate()
+                .map(|(at, (key, field))| (key.to_string(), (*key, field.clone(), at == 0))),
             now,
             reduce,
         );
         let saving = self.saving;
-        let mut rows = div().id("vault-more-urls").flex().flex_col();
+        let many = all.len() > 1;
+        let button = look().sizes.icon_button;
+        // The buttons' room comes and goes in every row at once: the inputs keep one width.
+        let room = fade("vault-url-buttons", many, PANEL, window, cx);
+        let mute = palette(cx).mute;
+        let mut rows = div().id("vault-urls").flex().flex_col().gap(space::SM);
         let drawn: Vec<_> = self
             .url_rows
             .rows()
-            .map(|row| (*row.value, row.placement))
+            .map(|row| (row.value.clone(), row.placement))
             .collect();
-        for (key, placement) in drawn {
-            // A row folding away keeps no field: it draws its place alone.
-            let field = self
-                .more_urls
-                .iter()
-                .find(|(own, _)| *own == key)
-                .map(|(_, field)| field.clone());
+        for ((key, field, was_first), placement) in drawn {
+            // A row folding away keeps its field as it was, and no button.
+            let at = all.iter().position(|(own, _)| *own == key);
+            let is_first = at == Some(0);
+            let id = match is_first {
+                true => SharedString::from("vault-url"),
+                false => SharedString::from(format!("vault-url-{key}")),
+            };
+            let lifted = fade(
+                SharedString::from(format!("vault-url-make-first-fade-{key}")),
+                many && !is_first && at.is_some(),
+                PANEL,
+                window,
+                cx,
+            );
             let this = cx.entity().downgrade();
-            let content = div()
-                .id(SharedString::from(format!("vault-url-row-{key}")))
+            let make_first = (lifted > 0.).then(|| {
+                Button::icon(
+                    SharedString::from(format!("vault-url-make-first-{key}")),
+                    Icon::ChevronUp,
+                    "Make first",
+                )
+                .disabled(saving)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.make_url_first(key, cx))
+                        .ok();
+                })
+            });
+            let this = cx.entity().downgrade();
+            let remove = (room > 0. && at.is_some()).then(|| {
+                Button::icon(
+                    SharedString::from(format!("vault-url-remove-{key}")),
+                    Icon::Close,
+                    "Remove",
+                )
+                .disabled(saving)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.remove_url(key, cx)).ok();
+                })
+            });
+            let slot = |id: String, shown: f32, button_el: Option<Button>| {
+                div()
+                    .id(SharedString::from(id))
+                    .flex_none()
+                    .w(button * room)
+                    .ml(space::SM * room)
+                    .overflow_hidden()
+                    .opacity(shown)
+                    .children(button_el)
+            };
+            let line = div()
                 .flex()
                 .items_center()
-                .gap(space::SM)
-                .children(field.map(|field| {
+                .child(
                     div()
                         .flex_1()
-                        .child(boxed(
-                            SharedString::from(format!("vault-url-{key}")),
-                            Input::new(&field),
-                            cx,
-                        ))
-                        .into_any_element()
-                }))
+                        .min_w_0()
+                        .child(boxed(id.clone(), Input::new(&field), cx)),
+                )
+                .child(slot(
+                    format!("vault-url-make-first-slot-{key}"),
+                    room.min(lifted),
+                    make_first,
+                ))
+                .child(slot(format!("vault-url-remove-slot-{key}"), room, remove));
+            let mut content = div()
+                .id(SharedString::from(format!("vault-url-row-{key}")))
+                .flex()
+                .flex_col()
+                .child(line);
+            // Every row draws the first's lines, said only while it is first: they fold out of
+            // the row that stops being first, which keeps its height while it folds or slides.
+            // A row folding away keeps them as they were, and folds them with it.
+            let marked = match at {
+                Some(_) => is_first,
+                None => was_first,
+            };
+            let said =
+                (marked && (many || at.is_none())).then(|| SharedString::from("Shown first"));
+            let first_id = match is_first {
+                true => SharedString::from("vault-url-first"),
+                false => SharedString::from(format!("vault-url-first-{key}")),
+            };
+            content = content
+                .child(self.goes_to(key, marked, is_first, &field, cx))
                 .child(
-                    Button::quiet(
-                        SharedString::from(format!("vault-url-remove-{key}")),
-                        "Remove",
+                    presence_of(
+                        SharedString::from(format!("vault-url-first-block-{key}")),
+                        said,
+                        move |said| {
+                            div()
+                                .id(first_id.clone())
+                                .aria_label(said.clone())
+                                .text_size(px(12.5))
+                                .text_color(mute)
+                                .child(said)
+                                .test_support()
+                                .into_any_element()
+                        },
                     )
-                    .disabled(saving)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |this, cx| {
-                            this.more_urls.retain(|(own, _)| *own != key);
-                            cx.notify();
-                        })
-                        .ok();
-                    }),
+                    .space(space::XS),
                 );
             rows = rows.child(
                 Item::new(
@@ -1480,76 +1614,86 @@ impl VaultSection {
                     placement,
                     content,
                 )
-                .gap(space::XS),
+                .gap(space::SM),
             );
         }
-        let typed: Vec<String> = self
-            .fields
-            .as_ref()
-            .map(|fields| fields.url.read(cx).value().trim().to_owned())
-            .into_iter()
-            .chain(
-                self.more_urls
-                    .iter()
-                    .map(|(_, field)| field.read(cx).value().trim().to_owned()),
-            )
+        let typed: Vec<String> = all
+            .iter()
+            .map(|(_, field)| field.read(cx).value().trim().to_owned())
             .filter(|url| !url.is_empty())
             .collect();
         let widens = (matches!(self.form, Form::Editing(Some(_)))
             && typed.iter().any(|url| !self.urls_before.contains(url)))
         .then(|| SharedString::from(URL_WIDENS));
-        let mute = palette(cx).mute;
         let this = cx.entity().downgrade();
-        div()
-            .flex()
-            .flex_col()
-            .child(rows)
-            .child(spaced(
-                space::XS,
-                Button::quiet("vault-url-add", "New URL")
-                    .leading(Icon::Plus)
-                    .disabled(saving)
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| this.add_url(window, cx)).ok();
-                    }),
-            ))
-            .child(
-                presence_of("vault-url-widens-block", widens, move |said| {
-                    div()
-                        .id("vault-url-widens")
-                        .aria_label(said.clone())
-                        .text_size(px(12.5))
-                        .text_color(mute)
-                        .child(said)
-                        .test_support()
-                        .into_any_element()
-                })
-                .space(space::XS),
-            )
+        Field::new(
+            "vault-url-field",
+            "URL",
+            div()
+                .flex()
+                .flex_col()
+                .child(rows)
+                .child(spaced(
+                    space::SM,
+                    div().flex().child(
+                        Button::quiet("vault-url-add", "New URL")
+                            .leading(Icon::Plus)
+                            .disabled(saving)
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| this.add_url(window, cx)).ok();
+                            }),
+                    ),
+                ))
+                .child(
+                    presence_of("vault-url-widens-block", widens, move |said| {
+                        div()
+                            .id("vault-url-widens")
+                            .aria_label(said.clone())
+                            .text_size(px(12.5))
+                            .text_color(mute)
+                            .child(said)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .space(space::XS),
+                ),
+        )
+        .optional()
+        .into_any_element()
     }
 
-    /// The uses a select offers to add: each connection the window knows, but those the entry
-    /// has. A feature's own key is set in its settings, never lent from here.
-    fn uses_offered(&self, cx: &App) -> Vec<String> {
-        let mut offered: Vec<String> = Vec::new();
-        if let Some(shell) = self.shell.upgrade() {
-            let shell = shell.read(cx);
-            let connections = shell.connections(cx);
-            offered.extend(
-                connections
+    /// The connections the window knows, as `connection.list` said them.
+    fn servers(&self, cx: &App) -> Vec<Server> {
+        self.shell
+            .upgrade()
+            .map(|shell| {
+                shell
+                    .read(cx)
+                    .connections(cx)
                     .read(cx)
                     .servers()
                     .unwrap_or_default()
-                    .iter()
-                    .map(|server| flottille_core::vault::connection(&server.name)),
-            );
-        }
-        offered.retain(|bound| !self.bound.contains(bound));
-        offered
+                    .to_vec()
+            })
+            .unwrap_or_default()
     }
 
-    /// The entry's uses, one row each with its Remove (a row folds away, one added unfolds), the
-    /// select that adds one, the line a use added says, and the way to remove them all.
+    /// The entry's name as the dialog will save it.
+    fn entry_name(&self, cx: &App) -> String {
+        match &self.form {
+            Form::Editing(Some(name)) => name.clone(),
+            _ => self
+                .fields
+                .as_ref()
+                .map(|fields| fields.name.read(cx).value().trim().to_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The entry's uses, one row each of the kit's list (its kind's icon, its name, what it does
+    /// with the entry, and its Remove: a row folds away, one added unfolds), "Not used yet" when
+    /// there is none, the menu that adds one under them, and the line a use added says.
+    /// Removing the last row unbinds the entry.
     fn binding(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let now = cx.background_executor().now();
@@ -1562,77 +1706,92 @@ impl VaultSection {
             reduce,
         );
         let saving = self.saving;
-        let mut rows = div().id("vault-uses").flex().flex_col();
+        let servers = self.servers(cx);
+        let entry = self.entry_name(cx);
+        let mut card = ListCard::new("vault-uses");
         for row in self.use_rows.rows() {
             let bound = row.value.clone();
-            let said = SharedString::from(
-                flottille_core::vault::use_said(&bound).unwrap_or_else(|| bound.clone()),
-            );
             let this = cx.entity().downgrade();
-            let content = div()
-                .id(SharedString::from(format!("vault-use-{bound}")))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::SM)
-                .aria_label(SharedString::from(format!("For: {said}")))
-                .child(
-                    div()
-                        .flex()
-                        .gap(space::SM)
-                        .min_w_0()
-                        .child(div().text_color(p.mute).child("For"))
-                        .child(div().min_w_0().child(said)),
+            let mut list_row = ListRow::new(
+                SharedString::from(format!("vault-use-{bound}")),
+                SharedString::from(use_title(&bound)),
+            )
+            .leading(icon(use_icon(&bound)).size(px(14.)).text_color(p.faint))
+            .trailing(
+                Button::icon(
+                    SharedString::from(format!("vault-use-remove-{bound}")),
+                    Icon::Close,
+                    "Remove",
                 )
-                .child(
-                    Button::quiet(
-                        SharedString::from(format!("vault-use-remove-{bound}")),
-                        "Remove",
-                    )
-                    .disabled(saving)
-                    .on_click(move |_, _, cx| {
-                        let bound = bound.clone();
-                        this.update(cx, |this, cx| {
-                            this.bound.retain(|own| *own != bound);
-                            cx.notify();
-                        })
-                        .ok();
-                    }),
-                )
-                .test_support();
-            rows = rows.child(
-                Item::new(
-                    SharedString::from(format!("vault-use-item-{}", row.key)),
-                    row.placement,
-                    content,
-                )
-                .gap(space::XS),
+                .disabled(saving)
+                .on_click(move |_, _, cx| {
+                    let bound = bound.clone();
+                    this.update(cx, |this, cx| {
+                        this.bound.retain(|own| *own != bound);
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+            );
+            if let Some(line) = use_line(row.value, &servers, &entry) {
+                list_row = list_row.line(line);
+            }
+            card = card.item(
+                SharedString::from(format!("vault-use-item-{}", row.key)),
+                row.placement,
+                list_row,
             );
         }
-        let offered = self.uses_offered(cx);
-        let mut options = vec![SelectOption::new("none", "Add a use")];
-        options.extend(offered.iter().map(|bound| {
-            SelectOption::new(
-                SharedString::from(bound.clone()),
-                SharedString::from(
-                    flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.clone()),
-                ),
-            )
-        }));
-        let this = cx.entity().downgrade();
-        let add = Select::new("vault-use-add", options, 0)
-            .disabled(saving || offered.is_empty())
-            .on_choose(move |index, _, cx| {
-                let Some(bound) = index.checked_sub(1).and_then(|at| offered.get(at)).cloned()
-                else {
-                    return;
-                };
-                this.update(cx, |this, cx| {
-                    this.bound.push(bound);
-                    cx.notify();
+        let offered: Vec<String> = servers
+            .iter()
+            .map(|server| flottille_core::vault::connection(&server.name))
+            .filter(|bound| !self.bound.contains(bound))
+            .collect();
+        let mut items: Vec<MenuItem> = offered
+            .iter()
+            .map(|bound| {
+                let this = cx.entity().downgrade();
+                let chosen = bound.clone();
+                MenuItem::new(
+                    SharedString::from(format!("vault-use-add-{bound}")),
+                    SharedString::from(use_title(bound)),
+                )
+                .leading(use_icon(bound))
+                .detail("Connection")
+                .on_click(move |_, cx| {
+                    let chosen = chosen.clone();
+                    this.update(cx, |this, cx| {
+                        this.uses_open = false;
+                        this.bound.push(chosen);
+                        cx.notify();
+                    })
+                    .ok();
                 })
-                .ok();
-            });
+            })
+            .collect();
+        if items.is_empty() {
+            items.push(
+                MenuItem::new("vault-use-add-none", "No other connection")
+                    .leading(Icon::Lucide("plug"))
+                    .disabled(match servers.is_empty() {
+                        true => "No connection is declared",
+                        false => "Every connection uses it already",
+                    }),
+            );
+        }
+        let toggle = cx.entity().downgrade();
+        let add = Dropdown::new("vault-use-add", "Add a use")
+            .leading(Icon::Plus)
+            .open(self.uses_open && !saving)
+            .on_toggle(move |_, cx| {
+                toggle
+                    .update(cx, |this, cx| {
+                        this.uses_open = !this.uses_open;
+                        cx.notify();
+                    })
+                    .ok();
+            })
+            .items(items);
         let widens = self
             .bound
             .iter()
@@ -1640,21 +1799,20 @@ impl VaultSection {
             .then_some(())
             .filter(|_| matches!(self.form, Form::Editing(Some(_))))
             .map(|_| SharedString::from(WIDENS));
+        let none = self.bound.is_empty().then(|| SharedString::from(NOT_USED));
         let mute = p.mute;
-        let this = cx.entity().downgrade();
-        let remove_all = presence(
-            "vault-binding-remove-block",
-            !self.bound.is_empty(),
-            Button::quiet("vault-binding-remove", "Remove all uses")
-                .disabled(saving)
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.bound.clear();
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-        );
+        let quiet = move |id: &'static str| {
+            move |said: SharedString| {
+                div()
+                    .id(id)
+                    .aria_label(said.clone())
+                    .text_size(px(12.5))
+                    .text_color(mute)
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            }
+        };
         spaced(
             space::LG,
             Field::new(
@@ -1663,28 +1821,16 @@ impl VaultSection {
                 div()
                     .flex()
                     .flex_col()
-                    .child(rows)
-                    .child(spaced(
-                        space::XS,
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(div().flex_1().child(add))
-                            .child(remove_all),
+                    .child(presence("vault-uses-block", !self.bound.is_empty(), card))
+                    .child(presence_of(
+                        "vault-uses-none-block",
+                        none,
+                        quiet("vault-uses-none"),
                     ))
+                    .child(spaced(space::SM, div().flex().child(add)))
                     .child(
-                        presence_of("vault-widens-block", widens, move |said| {
-                            div()
-                                .id("vault-widens")
-                                .aria_label(said.clone())
-                                .text_size(px(12.5))
-                                .text_color(mute)
-                                .child(said)
-                                .test_support()
-                                .into_any_element()
-                        })
-                        .space(space::XS),
+                        presence_of("vault-widens-block", widens, quiet("vault-widens"))
+                            .space(space::XS),
                     ),
             )
             .optional(),
@@ -1694,25 +1840,39 @@ impl VaultSection {
     /// Where the secret goes, as the daemon read the URL asked (what a connection's login would
     /// use), under the URL's field whether the entry is bound or not: the URL's text can read
     /// like another host. It folds away once the URL is no longer the one asked.
-    fn goes_to(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    ///
+    /// Drawn under every URL's row, said only under the first's `field` (`said`: a row folding
+    /// away keeps it, the one that is `first` now is named `vault-goes-to`): the line folds out
+    /// of a row that stops being first.
+    fn goes_to(
+        &self,
+        key: u64,
+        said: bool,
+        first: bool,
+        field: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let mute = palette(cx).mute;
-        let url = self
-            .fields
-            .as_ref()
-            .map(|fields| fields.url.read(cx).value().trim().to_owned());
+        let url = field.read(cx).value().trim().to_owned();
         let host = self
             .host
             .clone()
-            .filter(|(_, asked)| url.as_deref() == Some(asked.trim()))
+            .filter(|(_, asked)| said && url == asked.trim())
             .map(|(host, _)| SharedString::from(host));
-        presence_of("vault-goes-to-block", host, move |host| {
-            line("vault-goes-to", "Goes to", host, mute)
-        })
+        let id = match first {
+            true => SharedString::from("vault-goes-to"),
+            false => SharedString::from(format!("vault-goes-to-{key}")),
+        };
+        presence_of(
+            SharedString::from(format!("vault-goes-to-block-{key}")),
+            host,
+            move |host| line(id.clone(), "Goes to", host, mute),
+        )
         .space(space::XS)
     }
 
     /// The entry's dialog, open or closing: the window's host draws it over the page shown.
-    pub fn dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> Modal {
+    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let this = cx.entity().downgrade();
         let open = self.form != Form::Closed;
@@ -1725,8 +1885,7 @@ impl VaultSection {
         };
         let select = self.project_select(cx);
         let binding = self.binding(cx);
-        let more_urls = self.more_urls_block(cx);
-        let goes_to = self.goes_to(cx);
+        let urls = self.urls_block(window, cx);
         let groups = self.groups_offered(cx);
         let error = problem_line("vault-error", self.form_error.clone(), space::LG, cx);
         let fields = self.fields.as_ref().expect("made when the form opens");
@@ -1773,22 +1932,7 @@ impl VaultSection {
                 }),
             ))
             .child(spaced(space::LG, description))
-            .child(spaced(
-                space::LG,
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        Field::new(
-                            "vault-url-field",
-                            "URL",
-                            boxed("vault-url", Input::new(&fields.url), cx),
-                        )
-                        .optional(),
-                    )
-                    .child(goes_to)
-                    .child(more_urls),
-            ))
+            .child(spaced(space::LG, urls))
             // The username and the group side by side: the form keeps its height.
             .child(spaced(
                 space::LG,
@@ -2161,5 +2305,157 @@ impl Render for VaultSection {
             .text_color(p.text)
             .child(section)
             .child(self.confirm(cx))
+    }
+}
+
+/// What the field of an entry's uses says when it has none.
+pub const NOT_USED: &str = "Not used yet";
+
+/// A use's name as the user knows it: a connection's name in words (`agent_browser` is
+/// `Agent browser`), what [`flottille_core::vault::use_said`] says of another use.
+fn use_title(bound: &str) -> String {
+    match bound.strip_prefix("connection:") {
+        Some(name) if !name.is_empty() => {
+            let words = name.replace(['_', '-'], " ");
+            let mut chars = words.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        }
+        _ => flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.to_owned()),
+    }
+}
+
+fn use_icon(bound: &str) -> Icon {
+    match bound.starts_with("connection:") {
+        true => Icon::Lucide("plug"),
+        false => Icon::Lucide("key-round"),
+    }
+}
+
+/// What the use does with the entry `entry`, as its connection's declaration says: a connection
+/// the window does not know says nothing.
+fn use_line(bound: &str, servers: &[Server], entry: &str) -> Option<String> {
+    let name = bound.strip_prefix("connection:")?;
+    let server = servers.iter().find(|server| server.name == name)?;
+    let to = server
+        .url
+        .as_deref()
+        .and_then(url_host)
+        .map(|host| format!(" to {host}"))
+        .unwrap_or_default();
+    if entry == format!("{name}.oauth") {
+        return Some("Holds the tokens it signs in with".to_owned());
+    }
+    if let Some((variable, _)) = server.env.iter().find(|(_, own)| *own == entry) {
+        return Some(format!("Gives it to its server as {variable}"));
+    }
+    if let Some((header, _)) = server.headers.iter().find(|(_, own)| *own == entry) {
+        return Some(format!("Sends it in the header {header}{to}"));
+    }
+    if let Some(secret) = server.secrets.iter().find(|secret| secret.entry == entry) {
+        let how = match secret.place.as_str() {
+            "header" if secret.prefix.trim().eq_ignore_ascii_case("bearer") => {
+                "as a bearer token".to_owned()
+            }
+            "header" => format!("in the header {}", secret.name),
+            "query" => format!("in the query parameter {}", secret.name),
+            "cookie" => format!("in the cookie {}", secret.name),
+            _ => "as basic authentication".to_owned(),
+        };
+        return Some(format!("Sends it {how}{to}"));
+    }
+    // Named nowhere in its declaration: its adapter's login reads it.
+    Some("Signs in with it".to_owned())
+}
+
+/// The host of `url`, without its scheme, port, path or user.
+fn url_host(url: &str) -> Option<&str> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next()?,
+        None => host.split(':').next()?,
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn server(declared: serde_json::Value) -> Vec<Server> {
+        vec![Server::of(&declared)]
+    }
+
+    #[test]
+    fn a_bearer_token_is_said_with_the_host_it_goes_to() {
+        let servers = server(
+            json!({"name": "notes", "url": "https://api.example.test/mcp",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "notes-key"}]}),
+        );
+        assert_eq!(
+            use_line("connection:notes", &servers, "notes-key").as_deref(),
+            Some("Sends it as a bearer token to api.example.test")
+        );
+    }
+
+    #[test]
+    fn a_header_is_said_by_its_name() {
+        let servers = server(
+            json!({"name": "notes", "url": "https://api.example.test/mcp",
+            "headers": {"X-Api-Key": {"vault": "notes-key"}}}),
+        );
+        assert_eq!(
+            use_line("connection:notes", &servers, "notes-key").as_deref(),
+            Some("Sends it in the header X-Api-Key to api.example.test")
+        );
+    }
+
+    #[test]
+    fn a_variable_is_said_by_its_name() {
+        let servers = server(json!({"name": "notes", "command": ["notes-server"],
+            "env": {"NOTES_KEY": {"vault": "notes-key"}}}));
+        assert_eq!(
+            use_line("connection:notes", &servers, "notes-key").as_deref(),
+            Some("Gives it to its server as NOTES_KEY")
+        );
+    }
+
+    #[test]
+    fn the_oauth_entry_holds_the_sign_in_tokens() {
+        let servers = server(json!({"name": "notes", "url": "https://api.example.test/mcp"}));
+        assert_eq!(
+            use_line("connection:notes", &servers, "notes.oauth").as_deref(),
+            Some("Holds the tokens it signs in with")
+        );
+    }
+
+    #[test]
+    fn an_entry_named_nowhere_signs_in() {
+        let servers = server(json!({"name": "agent_browser", "command": ["browser"]}));
+        assert_eq!(
+            use_line("connection:agent_browser", &servers, "shop").as_deref(),
+            Some("Signs in with it")
+        );
+        assert_eq!(use_line("connection:unknown", &servers, "shop"), None);
+    }
+
+    #[test]
+    fn the_host_of_a_url_has_no_sign_in_port_or_path() {
+        assert_eq!(
+            url_host("https://me:pw@api.example.test:8443/v1/items?all#top"),
+            Some("api.example.test")
+        );
+        assert_eq!(
+            url_host("me@api.example.test:8443/v1"),
+            Some("api.example.test")
+        );
+        assert_eq!(url_host("https://[::1]:8080/"), Some("::1"));
+        assert_eq!(url_host("https:///nothing"), None);
     }
 }
