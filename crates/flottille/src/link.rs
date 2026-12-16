@@ -3111,27 +3111,11 @@ pub(crate) fn vault_renamed(daemon: &Arc<Daemon>, from: &str, to: &str) {
     let Ok(remote) = remote_of(daemon) else {
         return;
     };
-    let Ok((members, _)) = remote.listed() else {
-        return;
-    };
-    let here = remote.endpoint.key();
-    for member in members.members() {
-        let Some(machine) = member.machine.filter(|machine| *machine != here) else {
-            continue;
-        };
-        if member.role != flottille_link::Role::Runner {
-            continue;
-        }
-        let Some(key) = serde_json::to_value(machine)
-            .ok()
-            .and_then(|key| key.as_str().map(str::to_owned))
-        else {
-            continue;
-        };
-        if let Err(why) = crate::across::keep_vault_renamed(daemon, &key, &member.name, from, to) {
+    for (key, name) in remote.runners() {
+        if let Err(why) = crate::across::keep_vault_renamed(daemon, &hex_of(&key), &name, from, to)
+        {
             eprintln!(
-                "flottille daemon: {} is not told the vault entry {from} is named {to}: {why}",
-                member.name
+                "flottille daemon: {name} is not told the vault entry {from} is named {to}: {why}"
             );
         }
     }

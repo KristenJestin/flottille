@@ -628,9 +628,16 @@ fn an_agent_proposes_a_merge_of_two_entries_of_the_same_secret() {
 
 #[test]
 fn a_merge_of_two_secrets_that_differ_says_so_and_keeps_keep_s() {
-    let user = User::with_fake_agent().with_fake_acli();
+    let site = Site::start();
+    let user = User::with_fake_agent()
+        .with_fake_acli()
+        .with_env("FLOTTILLE_TEST_WEB_OPEN", &site.addr.to_string());
     project(&user);
-    login_entry(&user, json!({}));
+    // No username: the site is given the secret alone, as a bearer token.
+    login_entry(
+        &user,
+        json!({"username": null, "url": [ROOT, site.url("/")]}),
+    );
     second_entry(&user, "an0ther-st4ging-passw0rd", json!({}));
     let (mcp, _) = root_in(&user);
 
@@ -643,6 +650,11 @@ fn a_merge_of_two_secrets_that_differ_says_so_and_keeps_keep_s() {
     assert_eq!(asks(&user)[0]["same_secret"], false);
     accept_the_one(&user);
     assert_eq!(names(&user), ["example-dev-login"]);
+    // keep's secret is the one the merged entry signs in with.
+    assert_eq!(
+        signs_with(&user, &site, "example-dev-login"),
+        format!("Bearer {SECRET}")
+    );
     // A merge onto itself, or of an entry the project does not see, is refused.
     let refused = mcp.call(
         "vault",
@@ -655,9 +667,15 @@ fn a_merge_of_two_secrets_that_differ_says_so_and_keeps_keep_s() {
 
 #[test]
 fn an_agent_proposes_a_rename_and_every_reference_follows() {
-    let user = User::with_fake_agent().with_fake_acli();
+    let site = Site::start();
+    let user = User::with_fake_agent()
+        .with_fake_acli()
+        .with_env("FLOTTILLE_TEST_WEB_OPEN", &site.addr.to_string());
     project(&user);
-    login_entry(&user, json!({"project": null}));
+    login_entry(
+        &user,
+        json!({"project": null, "username": null, "url": [ROOT, site.url("/")]}),
+    );
     second_entry(&user, "an0ther-st4ging-passw0rd", json!({}));
     notes_naming(&user, "example-dev-login");
     let (mcp, agent) = root_in(&user);
@@ -679,7 +697,11 @@ fn an_agent_proposes_a_rename_and_every_reference_follows() {
     assert_eq!(names(&user), ["dev-realm-login", "example-dev-login-2"]);
     let entry = entry_of(&user, "dev-realm-login");
     assert_eq!(entry["url"], ROOT);
-    assert_eq!(entry["username"], "tester@example.invalid");
+    // The secret is under the new name: a tool given it signs in with it.
+    assert_eq!(
+        signs_with(&user, &site, "dev-realm-login"),
+        format!("Bearer {SECRET}")
+    );
     // The connection names the new name.
     let declared = connection_entries(&user);
     assert!(declared.contains("dev-realm-login"), "{declared}");
@@ -695,4 +717,76 @@ fn an_agent_proposes_a_rename_and_every_reference_follows() {
     let body = told(&user, number, &agent);
     assert!(body.contains("dev-realm-login"), "{body}");
     nothing_holds(&user, SECRET);
+}
+
+/// A local API that answers every request, the `Authorization` each one carried kept in order.
+struct Site {
+    addr: std::net::SocketAddr,
+    authorizations: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Site {
+    fn start() -> Site {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let authorizations = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = authorizations.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut authorization = String::new();
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = header.trim_end().split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        authorization = value.trim().to_owned();
+                    }
+                }
+                kept.lock().unwrap().push(authorization);
+                let body = "{}";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                     connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Site {
+            addr,
+            authorizations,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+}
+
+/// What the site is sent when a session's `web read` signs in with the entry `entry`: read from
+/// a new session whose user names the address, the secret itself never seen by the test.
+fn signs_with(user: &User, site: &Site, entry: &str) -> String {
+    let url = site.url("/api/me");
+    let opened = user.received_requests("session/new").len();
+    user.call(
+        "agent.run",
+        json!({"project": "app", "message": format!("read {url}")}),
+    )
+    .unwrap();
+    let (server, authorization) = server_of(user, opened);
+    let mcp = Mcp::initialize(&server, &authorization);
+    let read = mcp.call("web", json!({"action": "read", "url": url, "entry": entry}));
+    assert!(!read.error, "{}", read.text);
+    site.authorizations
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap_or_default()
 }

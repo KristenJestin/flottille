@@ -408,7 +408,8 @@ connection's `<name>.oauth`) keeps it. In one step, under both names' locks:
   deleted after;
 - the store replaces the old row by the new one in one write;
 - each connection declared on this machine that names it (`env`, `secrets`) is edited to name the
-  new one, through the user's own edit of it;
+  new one, through the user's own edit of it (a connection of all machines names no entry,
+  `docs/extensions.md`, so none is left naming the old one);
 - each other machine of the user's is told (`vault_renamed`, kept until it is taken,
   `docs/remote.md`): there, the copy this machine shared, if that machine holds one, is renamed
   through the same rename, its connections following, as one machine.

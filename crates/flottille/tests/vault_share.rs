@@ -740,3 +740,56 @@ fn a_renamed_entry_is_renamed_on_the_machine_that_holds_its_copy() {
     assert_eq!(copy["shared_from"], "pc", "{copy}");
     assert!(files_holding(&server.user.path("state"), SECRET).is_empty());
 }
+
+/// Waits until `machine` holds the copy `name` and no copy `gone`.
+fn renamed_on(machine: &Machine, name: &str, gone: &str) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while entry(machine, name).is_none() || entry(machine, gone).is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{name} never replaced {gone}: {:?}",
+            entries(machine)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// #1935: every runner that holds a copy is told of each rename, the same rename made again
+/// later included: one message a machine and a rename.
+#[test]
+fn every_runner_holding_a_copy_follows_each_rename() {
+    let (hub, pc, server) = pc_and_server(User::new());
+    let laptop = Machine::new();
+    pair(&hub, &laptop, "laptop", "runner");
+    pc.wait_for("laptop", "online");
+    laptop.wait_for("pc", "online");
+    let save = |name: &str, rename: Option<&str>| {
+        pc.user
+            .call(
+                "vault.set",
+                json!({"name": name, "secret": rename.map_or(Some(SECRET), |_| None),
+                    "rename": rename, "group": "Preview accounts"}),
+            )
+            .unwrap();
+    };
+    save("acme-preview-admin", None);
+    json_of(share(&pc, "acme-preview-admin", "server"));
+    json_of(share(&pc, "acme-preview-admin", "laptop"));
+
+    // There and back, then the same rename again.
+    for (from, to) in [
+        ("acme-preview-admin", "acme-admin"),
+        ("acme-admin", "acme-preview-admin"),
+        ("acme-preview-admin", "acme-admin"),
+    ] {
+        save(from, Some(to));
+        for machine in [&server, &laptop] {
+            renamed_on(machine, to, from);
+        }
+    }
+    for machine in [&server, &laptop] {
+        let copy = entry(machine, "acme-admin").unwrap();
+        assert_eq!(copy["shared_from"], "pc", "{copy}");
+        assert_eq!(copy["group"], "Preview accounts", "{copy}");
+    }
+}

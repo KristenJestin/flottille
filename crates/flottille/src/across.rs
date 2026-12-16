@@ -1097,7 +1097,12 @@ pub(crate) fn keep_vault_renamed(
         machine,
         "",
         name,
-        format!("vault-rename-{from}-{to}"),
+        // One message a machine and a rename: the outbox keeps one row an id.
+        format!(
+            "vault-rename-{}-{}",
+            &machine[..machine.len().min(16)],
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
         &message,
         false,
         false,

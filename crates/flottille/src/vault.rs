@@ -248,6 +248,9 @@ impl Keyring {
     pub(crate) async fn delete_item(&self, item: Item<'_>) -> Result<(), String> {
         match self {
             Keyring::Memory { kept, file } => {
+                if refuses(file, "fail_deletes") {
+                    return Err("the keyring refused to delete it".to_owned());
+                }
                 Self::memory(kept, file)?.remove(item.kept());
                 Ok(())
             }
@@ -280,8 +283,18 @@ impl Keyring {
                 let Some(item) = items.first() else {
                     return Ok(false);
                 };
-                item.set_attributes(&to.attributes()).await.map_err(said)?;
+                // The label first: the item is found by its attributes, so until they change it is
+                // still the old entry's, and a refused attributes' write puts the label back.
                 item.set_label(&to.label()).await.map_err(said)?;
+                if let Err(error) = item.set_attributes(&to.attributes()).await {
+                    if let Err(back) = item.set_label(&from.label()).await {
+                        eprintln!(
+                            "flottille daemon: a keyring item keeps the label {}: {back}",
+                            to.label()
+                        );
+                    }
+                    return Err(said(error));
+                }
                 Ok(true)
             }
         }
@@ -299,7 +312,12 @@ pub fn memory_chosen(paths: &Paths) -> bool {
 /// For a test of a keyring that fails to store: `fail_stores = 2` in the memory keyring's file
 /// refuses the next two stores, counting down in the file.
 fn refuses_a_store(file: &Path) -> bool {
-    let Some(left) = setting(file, "fail_stores")
+    refuses(file, "fail_stores")
+}
+
+/// The same for the count `key` of the memory keyring's file (`fail_deletes` for its deletes).
+fn refuses(file: &Path, key: &str) -> bool {
+    let Some(left) = setting(file, key)
         .and_then(|left| left.parse::<i64>().ok())
         .filter(|left| *left > 0)
     else {
@@ -308,7 +326,7 @@ fn refuses_a_store(file: &Path) -> bool {
     if let Ok(text) = std::fs::read_to_string(file)
         && let Ok(mut document) = text.parse::<toml_edit::DocumentMut>()
     {
-        document["fail_stores"] = toml_edit::value(left - 1);
+        document[key] = toml_edit::value(left - 1);
         let _ = std::fs::write(file, document.to_string());
     }
     true
@@ -3033,7 +3051,8 @@ mod tests {
         };
         std::fs::create_dir_all(&paths.config).unwrap();
         std::fs::write(paths.config.join(CHOICE), "backend = \"memory\"\n").unwrap();
-        let store = flottille_core::store::Store::open_in_memory().unwrap();
+        let mut store = flottille_core::store::Store::open_in_memory().unwrap();
+        crate::extensions::migrate(&mut store).unwrap();
         let projects = crate::projects::Projects::open(&paths).unwrap();
         std::sync::Arc::new(Daemon::new(&paths, store, projects, 0, None))
     }
@@ -3875,5 +3894,188 @@ mod tests {
         ok(call(daemon.clone(), "vault.ask_accept", json!({"ask": proposed})).await);
         assert!(listed(&daemon).await.is_empty());
         assert_eq!(daemon.vault.read("sso").await.unwrap(), None);
+    }
+
+    /// The connection `notes`, off, whose requests carry the entry `entry`.
+    async fn notes_naming(daemon: &std::sync::Arc<Daemon>, entry: &str) {
+        ok(crate::extensions::call(
+            daemon.clone(),
+            "connection.add",
+            json!({"name": "notes", "about": "The user's notes.", "enabled": false,
+                "url": "https://notes.example.invalid/mcp",
+                "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                    "entry": entry}]}),
+        )
+        .await);
+    }
+
+    fn keyring_says(dir: &Path, extra: &str) {
+        std::fs::write(
+            dir.join("config/keyring.toml"),
+            format!("backend = \"memory\"\n{extra}"),
+        )
+        .unwrap();
+    }
+
+    /// The entries by name and uses, the secret of each name asked, and the entries `notes` names.
+    async fn state_of(
+        daemon: &std::sync::Arc<Daemon>,
+        names: &[&str],
+    ) -> (Vec<(String, Vec<String>)>, Vec<Option<String>>, Vec<String>) {
+        let entries = listed(daemon)
+            .await
+            .into_iter()
+            .map(|entry| (entry.name, entry.bound))
+            .collect();
+        let mut secrets = Vec::new();
+        for name in names {
+            secrets.push(daemon.vault.read(name).await.unwrap());
+        }
+        let naming = names
+            .iter()
+            .filter(|name| {
+                crate::extensions::naming(daemon, name)
+                    .unwrap()
+                    .contains(&"the connection notes".to_owned())
+            })
+            .map(|name| (*name).to_owned())
+            .collect();
+        (entries, secrets, naming)
+    }
+
+    /// #1935: a rename the keyring refuses changes no connection either.
+    #[tokio::test]
+    async fn a_rename_the_keyring_refuses_leaves_the_connections_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value"}),
+        )
+        .await);
+        notes_naming(&daemon, "sso").await;
+        let before = state_of(&daemon, &["sso", "dev-sso"]).await;
+        keyring_says(dir.path(), "locked = true\n");
+        let refused = call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "rename": "dev-sso"}),
+        )
+        .await;
+        assert!(refused.is_err());
+        keyring_says(dir.path(), "");
+        assert_eq!(state_of(&daemon, &["sso", "dev-sso"]).await, before);
+    }
+
+    /// #1935: a rename whose connection edit is refused, after the keyring item moved and the
+    /// store wrote the new name, puts the item and the row back: the old entry is whole.
+    #[tokio::test]
+    async fn a_rename_a_connection_refuses_leaves_the_old_entry_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value"}),
+        )
+        .await);
+        notes_naming(&daemon, "sso").await;
+        let before = state_of(&daemon, &["sso", "dev-sso"]).await;
+        assert_eq!(before.1[0].as_deref(), Some("ss0-s3cret-value"));
+        assert_eq!(before.2, ["sso"]);
+        // Bound to another connection alone, the renamed entry is refused by notes' edit.
+        let refused = call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "rename": "dev-sso", "for": ["connection:other"]}),
+        )
+        .await;
+        let refused = refused
+            .expect_err("the connection's edit should refuse it")
+            .message;
+        assert!(refused.contains("serves no other use"), "{refused}");
+        assert_eq!(state_of(&daemon, &["sso", "dev-sso"]).await, before);
+    }
+
+    /// #1935: a merge whose delete of the other item the keyring refuses changes nothing.
+    #[tokio::test]
+    async fn a_merge_the_keyring_refuses_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        for (name, secret) in [("sso", "ss0-s3cret-value"), ("sso-2", "an0ther-s3cret")] {
+            ok(call(
+                daemon.clone(),
+                "vault.set",
+                json!({"name": name, "secret": secret, "url": format!("https://{name}.example.com")}),
+            )
+            .await);
+        }
+        notes_naming(&daemon, "sso-2").await;
+        let listed_before = listed(&daemon).await;
+        let before = state_of(&daemon, &["sso", "sso-2"]).await;
+        keyring_says(dir.path(), "fail_deletes = 1\n");
+        let refused = call(
+            daemon.clone(),
+            "vault.merge",
+            json!({"keep": "sso", "remove": "sso-2"}),
+        )
+        .await;
+        let refused = refused.expect_err("the delete is refused").message;
+        assert!(refused.contains("refused to delete"), "{refused}");
+        let mut after = listed(&daemon).await;
+        for entry in after.iter_mut() {
+            entry.updated_at = listed_before
+                .iter()
+                .find(|was| was.name == entry.name)
+                .unwrap()
+                .updated_at;
+        }
+        assert_eq!(after, listed_before);
+        assert_eq!(state_of(&daemon, &["sso", "sso-2"]).await, before);
+    }
+
+    /// #1935: a merge whose connection edit is refused, after the store and the keyring changed,
+    /// puts both entries and both secrets back.
+    #[tokio::test]
+    async fn a_merge_a_connection_refuses_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value", "for": ["connection:other"]}),
+        )
+        .await);
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso-2", "secret": "an0ther-s3cret"}),
+        )
+        .await);
+        notes_naming(&daemon, "sso-2").await;
+        let listed_before = listed(&daemon).await;
+        let before = state_of(&daemon, &["sso", "sso-2"]).await;
+        assert_eq!(before.2, ["sso-2"]);
+        let refused = call(
+            daemon.clone(),
+            "vault.merge",
+            json!({"keep": "sso", "remove": "sso-2"}),
+        )
+        .await;
+        let refused = refused
+            .expect_err("notes' edit should refuse sso, bound to another")
+            .message;
+        assert!(refused.contains("serves no other use"), "{refused}");
+        let mut after = listed(&daemon).await;
+        for entry in after.iter_mut() {
+            entry.updated_at = listed_before
+                .iter()
+                .find(|was| was.name == entry.name)
+                .unwrap()
+                .updated_at;
+        }
+        assert_eq!(after, listed_before);
+        assert_eq!(state_of(&daemon, &["sso", "sso-2"]).await, before);
     }
 }
