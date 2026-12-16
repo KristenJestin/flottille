@@ -465,3 +465,50 @@ fn a_note_s_step_fades_from_waiting_to_filed(cx: &mut TestAppContext) {
         "it fades, never jumps"
     );
 }
+
+#[gpui_kit::test]
+fn the_steps_of_an_agent_that_sends_no_call_key_say_their_note_and_count(cx: &mut TestAppContext) {
+    // Only Claude Code gives a call's key: any other agent's step reads the answer.
+    let user = user(json!([
+        {"when": BATCH, "times": 1, "do": [], "error": "the model is overloaded"},
+        {"when": "NOTE", "do": [
+            {"mcp": {"tool": "memory", "arguments": {"action": "note",
+                "text": "Build the fake storage server before the upload tests"}}},
+            {"mcp": {"tool": "memory", "arguments": {"action": "recall", "words": "staging"}}},
+            {"say": "noted"}]}
+    ]));
+    for title in [
+        "The staging database is reset on Mondays",
+        "Staging deploys wait for the nightly run",
+    ] {
+        user.call(
+            "memory.write",
+            json!({"scope": "project", "project": "app", "type": "memo", "title": title}),
+        )
+        .unwrap();
+    }
+    let id = root(&user, "NOTE");
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    until(&shell, cx, "the recall's count", |cx| {
+        memory_step(&page, cx, |call| {
+            matches!(call, MemoryCall::Read { read: Some(_) })
+        })
+        .is_some()
+    });
+    let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Read { .. })).unwrap();
+    assert_eq!(args(&page, at, n, cx), "Recalled 2 entries");
+    until(&shell, cx, "the note's id", |cx| {
+        memory_step(&page, cx, |call| {
+            matches!(call, MemoryCall::Note { note: Some(_) })
+        })
+        .is_some()
+    });
+    let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).unwrap();
+    open_steps(&shell, &page, at, cx);
+    shows(
+        &shell,
+        cx,
+        &format!("step-{at}-{n}-memory"),
+        "waits for the memory writer",
+    );
+}
