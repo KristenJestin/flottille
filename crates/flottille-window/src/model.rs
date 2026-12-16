@@ -41,6 +41,87 @@ pub struct Snapshot {
     /// The name of the machine this was read from, once there is another machine: this one, or the
     /// one in front.
     pub this_machine: Option<String>,
+    /// The bots of every machine, as `bot.list` gives them (`docs/bots.md`): the sidebar's Bots
+    /// section.
+    pub bots: Vec<Bot>,
+}
+
+/// A bot, as its row and its page draw it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bot {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub look: BotLook,
+    /// `working`, `at_rest` or `offline`.
+    pub state: String,
+    pub mode: String,
+    pub home: String,
+    /// Its machine when it is another; `None` for the one read.
+    pub machine: Option<String>,
+    pub default: bool,
+    pub sessions_model: Option<String>,
+    pub helpers_model: Option<String>,
+}
+
+/// What a bot's avatar is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotLook {
+    /// `#rrggbb`.
+    Colour(String),
+    Icon(String),
+    /// Read with `bot.show`.
+    Picture,
+}
+
+impl Bot {
+    pub fn of(value: &Value) -> Option<Bot> {
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
+        let look = &value["look"];
+        let look = if let Some(colour) = look["colour"].as_str() {
+            BotLook::Colour(colour.to_owned())
+        } else if let Some(icon) = look["icon"].as_str() {
+            BotLook::Icon(icon.to_owned())
+        } else if look.get("picture").is_some() {
+            BotLook::Picture
+        } else {
+            BotLook::Colour("#808080".to_owned())
+        };
+        Some(Bot {
+            id: text("id")?,
+            name: text("name")?,
+            role: text("role").unwrap_or_default(),
+            look,
+            state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
+            mode: text("mode").unwrap_or_default(),
+            home: text("home").unwrap_or_default(),
+            machine: text("machine"),
+            default: value["default"] == true,
+            sessions_model: value["models"]["sessions"].as_str().map(str::to_owned),
+            helpers_model: value["models"]["helpers"].as_str().map(str::to_owned),
+        })
+    }
+
+    /// What its state is called on its row and its page.
+    pub fn state_word(&self) -> &'static str {
+        match self.state.as_str() {
+            "working" => "In a turn",
+            "offline" => "Offline",
+            _ => "At rest",
+        }
+    }
+}
+
+impl Snapshot {
+    /// Takes the bots as `bot.list` answered them.
+    pub fn set_bots(&mut self, answer: &Value) {
+        self.bots = list(answer, "bots").iter().filter_map(Bot::of).collect();
+    }
+
+    /// The bot of this id.
+    pub fn bot(&self, id: &str) -> Option<&Bot> {
+        self.bots.iter().find(|bot| bot.id == id)
+    }
 }
 
 /// A project with no settings file that the daemon still holds something of.
@@ -1786,6 +1867,7 @@ impl Snapshot {
                 .collect(),
             homes: Vec::new(),
             this_machine: None,
+            bots: Vec::new(),
         };
         snapshot.carry_launched();
         snapshot

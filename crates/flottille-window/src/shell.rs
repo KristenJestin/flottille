@@ -145,6 +145,8 @@ struct JustStarted {
 pub enum Selection {
     Project(String),
     Session(String),
+    /// A bot's page, its conversation (`docs/bots.md`).
+    Bot(String),
     Settings,
     /// A project's own settings.
     ProjectSettings(String),
@@ -411,6 +413,21 @@ pub struct Shell {
     run_params: Entity<crate::run_params::RunParams>,
     /// The dialog that makes a group of projects.
     group_form: Entity<GroupName>,
+    /// The sidebar's Bots section, the dialog that makes a bot and a bot's settings.
+    bots_section: Entity<crate::bots::BotsSection>,
+    new_bot: Entity<crate::bots::NewBot>,
+    bot_settings: Entity<crate::bots::BotSettings>,
+    /// Each bot's state, as its page reads it, and its picture once read.
+    bot_statuses: HashMap<String, Entity<Status>>,
+    bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
+    /// The ⋯ menu of each bot's page.
+    bot_menus: HashMap<String, Entity<gpui_design_system::Menu>>,
+    /// Whether the default bot was opened, as the window opens: once.
+    default_bot_opened: bool,
+    /// The bots whose picture was asked for.
+    bot_pictures_asked: HashSet<String>,
+    /// The bot just made, opened once the list has it.
+    bot_to_open: Option<String>,
     /// The user's order and groups of projects.
     arrangement: Arrangement,
     /// The quick switcher (Ctrl K): sessions, projects and actions found by what is typed.
@@ -1059,6 +1076,15 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| GroupName::new(this, window, cx))
         };
+        let bots_section = cx.new(|_| crate::bots::BotsSection::new(this.clone()));
+        let new_bot = {
+            let this = this.clone();
+            cx.new(|cx| crate::bots::NewBot::new(this, window, cx))
+        };
+        let bot_settings = {
+            let this = this.clone();
+            cx.new(|cx| crate::bots::BotSettings::new(this, window, cx))
+        };
         let focus = cx.focus_handle();
         modals.update(cx, |modals, _| modals.fallback(focus.clone()));
         // A dialog opened or closed draws the shell again: the overlays open are said as it is
@@ -1193,6 +1219,15 @@ impl Shell {
             rename,
             run_params,
             group_form,
+            bots_section,
+            new_bot,
+            bot_settings,
+            bot_statuses: HashMap::new(),
+            bot_pictures: HashMap::new(),
+            bot_menus: HashMap::new(),
+            default_bot_opened: false,
+            bot_pictures_asked: HashSet::new(),
+            bot_to_open: None,
             arrangement: Arrangement::default(),
             switcher,
             extensions,
@@ -2052,6 +2087,7 @@ impl Shell {
     /// the page they were opened from, and Settings the machine chosen in it.
     fn machine_of(&self, selection: &Selection, cx: &App) -> Option<String> {
         match selection {
+            Selection::Bot(id) => self.snapshot.bot(id).and_then(|bot| bot.machine.clone()),
             Selection::Session(id) => self
                 .snapshot
                 .elsewhere(id)
@@ -3219,6 +3255,9 @@ impl Shell {
             self.session_page = Some(kept.clone());
             return Some(kept);
         }
+        if let Some(bot) = self.snapshot.bot(id).cloned() {
+            return Some(self.bot_page(bot, status.clone(), window, cx));
+        }
         let (project, started_by, led_by, child_of, folder) = match self.snapshot.session(id) {
             Some(session) => {
                 let project = session.project.clone();
@@ -4219,6 +4258,7 @@ impl Shell {
                 self.read = Some(snapshot.clone());
                 let snapshot = self.with_elsewhere(snapshot, cx);
                 self.show(snapshot, window, cx);
+                self.sync_bots(window, cx);
                 if let Some((page, tab)) = self.reopen.take()
                     && (page == Selection::WhatsNew || self.page_of(&page, cx) != Page::Empty)
                 {
@@ -5325,6 +5365,10 @@ impl Shell {
             } => self
                 .services
                 .update(cx, |page, cx| page.tunnels_answered(then, answer, cx)),
+            Outcome::Asked {
+                then: crate::extensions::Then::Bot(then),
+                answer,
+            } => self.bot_answered(then, answer, window, cx),
             Outcome::Asked { then, answer } => {
                 let page = match &then {
                     crate::extensions::Then::Specs(specs) => specs.for_page(),
@@ -6372,6 +6416,7 @@ impl Shell {
     pub fn page_name(&self, cx: &gpui_kit::App) -> Option<String> {
         Some(match self.selected.as_ref()? {
             Selection::Session(id) => format!("session:{id}"),
+            Selection::Bot(id) => format!("bot:{id}"),
             Selection::Project(name) => format!("project:{name}"),
             Selection::Settings => format!("settings:{}", self.settings.read(cx).tab()),
             Selection::ProjectSettings(name) => format!("project-settings:{name}"),
@@ -8429,6 +8474,17 @@ impl Shell {
     /// The page of what is selected, as the daemon last gave it.
     fn page_of(&self, selection: &Selection, cx: &App) -> Page {
         match selection {
+            // A bot's page is its conversation, drawn by a session's page with the bot's header.
+            Selection::Bot(id) => match (self.snapshot.bot(id), self.bot_statuses.get(id)) {
+                (Some(bot), Some(status)) => Page::Session {
+                    id: id.clone(),
+                    title: bot.name.clone(),
+                    header: bot.name.clone(),
+                    place: None,
+                    status: status.clone(),
+                },
+                _ => Page::Empty,
+            },
             Selection::Settings => Page::Settings,
             Selection::Services => Page::Services,
             // A dialog over the page, never a page.
@@ -8683,6 +8739,7 @@ impl Shell {
         let project = match &self.selected {
             Some(Selection::Project(name)) => Some(name.clone()),
             Some(Selection::Session(id)) => self.snapshot.session(id).map(|s| s.project.clone()),
+            Some(Selection::Bot(id)) => self.snapshot.bot(id).map(|bot| bot.home.clone()),
             Some(Selection::ProjectSettings(name)) => Some(name.clone()),
             Some(Selection::Spec { project, .. }) => Some(project.clone()),
             Some(Selection::Settings | Selection::Services | Selection::WhatsNew) | None => None,
@@ -8990,6 +9047,8 @@ impl Render for Shell {
             .child(self.add_project.clone())
             .child(self.rename.clone())
             .child(self.group_form.clone())
+            .child(self.new_bot.clone())
+            .child(self.bot_settings.clone())
             .child(self.switcher.clone())
             .when(bell_drawn, |d| {
                 let scrim = div()
@@ -9888,5 +9947,273 @@ mod share_refused_tests {
             silent.contains("sent again at the next session"),
             "{silent}"
         );
+    }
+}
+
+/// The bots (`docs/bots.md`): the sidebar's section, their pages, their dialogs.
+impl Shell {
+    pub fn bots_section(&self) -> &Entity<crate::bots::BotsSection> {
+        &self.bots_section
+    }
+
+    pub fn new_bot_dialog(&self) -> &Entity<crate::bots::NewBot> {
+        &self.new_bot
+    }
+
+    pub fn bot_settings_dialog(&self) -> &Entity<crate::bots::BotSettings> {
+        &self.bot_settings
+    }
+
+    /// The bots as the last read says them: their rows, their states, their pictures, the open
+    /// page's header, and the default bot, opened as the window opens.
+    fn sync_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bots = self.snapshot.bots.clone();
+        self.bot_statuses
+            .retain(|id, _| bots.iter().any(|bot| &bot.id == id));
+        for bot in &bots {
+            let state = match bot.state.as_str() {
+                "working" => AgentState::Running,
+                "offline" => AgentState::Failed,
+                _ => AgentState::Idle,
+            };
+            match self.bot_statuses.get(&bot.id) {
+                Some(status) => status.update(cx, |status, cx| status.set(state, cx)),
+                None => {
+                    let status = cx.new(|_| Status::new(state));
+                    self.bot_statuses.insert(bot.id.clone(), status);
+                }
+            }
+            if bot.look == crate::model::BotLook::Picture
+                && self.bot_pictures_asked.insert(bot.id.clone())
+            {
+                self.ask_bot(
+                    "bot.show",
+                    serde_json::json!({"bot": bot.id}),
+                    crate::bots::Then::Shown(bot.id.clone()),
+                    bot.machine.clone(),
+                    cx,
+                );
+            }
+        }
+        let selected = match &self.selected {
+            Some(Selection::Bot(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let pictures = self.bot_pictures.clone();
+        let listed = bots.clone();
+        self.bots_section.update(cx, |section, cx| {
+            section.set(listed, selected, pictures, cx)
+        });
+        if let Some(page) = self.session_page.clone() {
+            let id = page.read(cx).id().to_owned();
+            if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
+                let head = self.bot_head(bot, window, cx);
+                page.update(cx, |page, cx| page.set_bot(Some(head), cx));
+            }
+        }
+        // The default bot opens at start; with no bot, the window opens as it did.
+        if !std::mem::replace(&mut self.default_bot_opened, true)
+            && let Some(bot) = bots.iter().find(|bot| bot.default)
+        {
+            self.reopen = None;
+            self.open(Selection::Bot(bot.id.clone()), window, cx);
+        }
+        if let Some(made) = self.bot_to_open.clone()
+            && bots.iter().any(|bot| bot.id == made)
+        {
+            self.bot_to_open = None;
+            self.open(Selection::Bot(made), window, cx);
+        }
+    }
+
+    fn bot_head(
+        &mut self,
+        bot: &crate::model::Bot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::session::BotHead {
+        let shell = cx.entity().downgrade();
+        let menu = self
+            .bot_menus
+            .entry(bot.id.clone())
+            .or_insert_with(|| crate::bots::page_menu(shell, &bot.id, window, cx))
+            .clone();
+        crate::session::BotHead {
+            bot: bot.clone(),
+            picture: self.bot_pictures.get(&bot.id).cloned(),
+            menu,
+        }
+    }
+
+    /// The page of `bot`: a session's page of its conversation, its composer writing to the bot,
+    /// its header the bot's.
+    fn bot_page(
+        &mut self,
+        bot: crate::model::Bot,
+        status: Entity<Status>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SessionPage> {
+        let folder = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|project| project.name == bot.home)
+            .map(|project| project.folder.clone());
+        let opened = Opened {
+            id: bot.id.clone(),
+            title: bot.name.clone(),
+            header: bot.name.clone(),
+            project: bot.home.clone(),
+            place: None,
+            folder: folder.map(Into::into),
+            started_by: None,
+            led_by: None,
+            child_of: None,
+        };
+        let this = cx.entity().downgrade();
+        let asks = self.actions.clone();
+        let reply = self.reply_for(&bot.id, &bot.id, &bot.home, None, window, cx);
+        reply.update(cx, |reply, _| reply.to_bot());
+        let dock = self
+            .docks
+            .entry(bot.id.clone())
+            .or_insert_with(|| cx.new(|_| crate::ask_dock::AskDock::new()))
+            .clone();
+        let (follow, layout) = (self.follow.clone(), self.layout);
+        let page = cx.new(|cx| {
+            SessionPage::new(
+                this,
+                opened,
+                status,
+                reply,
+                dock,
+                follow,
+                (None, asks),
+                layout,
+                cx,
+            )
+        });
+        let head = self.bot_head(&bot, window, cx);
+        let providers = self.providers.clone();
+        page.update(cx, |page, cx| {
+            page.set_providers(&providers, cx);
+            page.set_bot(Some(head), cx);
+        });
+        self.chose_on(&page, &bot.id, cx);
+        self.session_page = Some(page.clone());
+        page
+    }
+
+    pub fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Selection::Bot(id.to_owned()), window, cx);
+    }
+
+    pub fn new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_bot
+            .update(cx, |dialog, cx| dialog.open(window, cx));
+    }
+
+    /// Asks the machine of a bot (`None`: the one in front) a `bot.*` method.
+    pub fn ask_bot(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+        then: crate::bots::Then,
+        machine: Option<String>,
+        _: &mut Context<Self>,
+    ) {
+        let asks = self
+            .actions_of(machine.as_deref())
+            .unwrap_or_else(|| self.actions.clone());
+        asks.send(Command::Ask {
+            method: method.to_owned(),
+            params,
+            then: crate::extensions::Then::Bot(then),
+        });
+    }
+
+    pub fn open_bot_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        let projects = self.project_names();
+        self.bot_settings
+            .update(cx, |settings, cx| settings.open(bot, projects, window, cx));
+    }
+
+    pub fn mark_default_bot(&mut self, id: &str, cx: &mut Context<Self>) {
+        let machine = self.snapshot.bot(id).and_then(|bot| bot.machine.clone());
+        self.ask_bot(
+            "bot.set",
+            serde_json::json!({"bot": id, "default": true}),
+            crate::bots::Then::Set(id.to_owned()),
+            machine,
+            cx,
+        );
+    }
+
+    pub fn open_bot_removal(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        self.bot_settings
+            .update(cx, |settings, cx| settings.open_removal(bot, cx));
+    }
+
+    fn bot_answered(
+        &mut self,
+        then: crate::bots::Then,
+        answer: Result<serde_json::Value, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_design_system::{Toast, toast};
+        let refused = answer.as_ref().err().cloned();
+        match then {
+            crate::bots::Then::Created => {
+                self.new_bot
+                    .update(cx, |dialog, cx| dialog.answered(refused.clone(), cx));
+                if let Ok(made) = &answer
+                    && let Some(id) = made["bot"]["id"].as_str()
+                {
+                    self.bot_to_open = Some(id.to_owned());
+                    toast(Toast::success("Bot made"), cx);
+                    self.sync_bots(window, cx);
+                }
+            }
+            crate::bots::Then::Set(_) => {
+                let open = self.bot_settings.read(cx).is_open();
+                self.bot_settings
+                    .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                match refused {
+                    Some(why) if !open => {
+                        toast(Toast::failure("The bot was not changed").detail(why), cx)
+                    }
+                    Some(_) => {}
+                    None => toast(Toast::success("Bot saved"), cx),
+                }
+            }
+            crate::bots::Then::Removed(id) => {
+                self.bot_settings
+                    .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                if refused.is_none() {
+                    toast(Toast::success("Bot removed"), cx);
+                    // Its page gives way to its home project's.
+                    if self.selected == Some(Selection::Bot(id.clone()))
+                        && let Some(home) = self.snapshot.bot(&id).map(|bot| bot.home.clone())
+                    {
+                        self.open(Selection::Project(home), window, cx);
+                    }
+                    self.bot_menus.remove(&id);
+                }
+            }
+            crate::bots::Then::Shown(id) => {
+                if let Some(picture) = answer.ok().as_ref().and_then(crate::bots::picture_of) {
+                    self.bot_pictures.insert(id, picture);
+                    self.sync_bots(window, cx);
+                }
+            }
+        }
     }
 }

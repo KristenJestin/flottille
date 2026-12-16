@@ -279,6 +279,8 @@ pub enum Then {
     /// The memory's: the shell gives the answer to its tab of Settings, a project's Memory tab or
     /// a project's settings.
     Memory(crate::memory::Then),
+    /// A bot's (`bots`): the shell takes it.
+    Bot(crate::bots::Then),
 }
 
 /// How long the events that change what is listed must stop before it is read again: a switch
@@ -644,7 +646,8 @@ impl Registry {
             | Then::Usage(_)
             | Then::Tunnels(_)
             | Then::Routines(_)
-            | Then::Memory(_) => {}
+            | Then::Memory(_)
+            | Then::Bot(_) => {}
         }
     }
 

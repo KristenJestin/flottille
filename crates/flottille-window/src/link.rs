@@ -1010,6 +1010,8 @@ pub(crate) fn matters(event: &Event) -> bool {
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
+        // A bot made, changed, removed, or its state.
+        Some("bot") => true,
         // The notification centre: a notification came, was read or was answered, in any client.
         // (What rings, or when, is a setting the settings views follow, not a notification.)
         Some("notifications") => name != "notifications.settings_changed",
@@ -1152,6 +1154,10 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
         subscriptions: &subscriptions,
     });
     snapshot.set_notifications(&notifications);
+    // A daemon of before has no bot.
+    if let Ok(bots) = conn.ask("bot.list", json!({}))? {
+        snapshot.set_bots(&bots);
+    }
     // A daemon that does not know the method says nothing of it: the machine shown may be older.
     snapshot.desktop_why = conn
         .ask("notifications.status", json!({}))?
