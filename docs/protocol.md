@@ -3934,6 +3934,11 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
   `state` `current` (the default) or `all`. A page holds `limit` entries (50 by default, 200 at
   most), and `cursor` is the next page's, `null` after the last. `not-found` for a project there
   is none of, `invalid-params` for a scope, a state, a date or a cursor that is not one.
+- With a hub, `memory.list` and `memory.show` give each global entry `hub`, whether the hub has
+  it (`docs/memory.md`, "Machines and the hub"): `{"state": "held"}` when it holds this machine's
+  version, `{"state": "waiting"}` while that version waits here to be given, `{"state":
+  "not_shared", "why"}` when this machine held it back or the hub refused it (`memory.not_shared`);
+  `null` without a hub.
 - `memory.show {id}` answers `{"entry", "revisions"}`, whole, `revisions` the texts updates
   replaced, oldest first (`{at, by, title, body, fields}`; `by` says who wrote that text,
   `{"by", "noted_by"}`, and `"edited": true` when the user's edit replaced it); `not-found` when

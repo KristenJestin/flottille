@@ -1199,10 +1199,9 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
                     error => Failure::from(error),
                 },
             )?;
-            Ok(json!({
-                "entries": entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
-                "cursor": cursor,
-            }))
+            let mut entries: Vec<Value> = entries.iter().map(|entry| entry.to_json()).collect();
+            hub_said(daemon, &mut entries);
+            Ok(json!({"entries": entries, "cursor": cursor}))
         }
         "memory.show" => {
             let asked: Show = serde_json::from_value(asked)?;
@@ -1221,6 +1220,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
                 entry.ok_or_else(|| Failure::new("not-found", format!("no entry {}", asked.id)))?;
             let revisions = daemon.read(|store| store.memory_revisions(&entry.id))?;
             let mut shown = json!({"entry": entry.to_json(), "revisions": revisions});
+            hub_said(daemon, std::slice::from_mut(&mut shown["entry"]));
             if moved {
                 shown["moved_from"] = json!(asked.id);
             }
@@ -1243,6 +1243,24 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
             crate::memory_writer::file_now(daemon)
         }
         _ => crate::memory_corrections::call(daemon, method, asked),
+    }
+}
+
+/// Says, on each global entry, whether the hub has it (`hub`, `docs/protocol.md`): read only when
+/// one is listed, and only with a hub.
+fn hub_said(daemon: &Arc<Daemon>, entries: &mut [Value]) {
+    if !entries.iter().any(|entry| entry["scope"] == "global") {
+        return;
+    }
+    let states = crate::memory_hub::hub_states(daemon);
+    for entry in entries
+        .iter_mut()
+        .filter(|entry| entry["scope"] == "global")
+    {
+        let state = entry["id"]
+            .as_str()
+            .and_then(|id| states.as_ref()?.get(id).cloned());
+        entry["hub"] = state.unwrap_or(Value::Null);
     }
 }
 

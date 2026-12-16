@@ -604,6 +604,15 @@ A type of the memory was defined, added, edited or retired.
 | `name` | Its name. |
 | `change` | `defined` (by the memory writer), `added` or `edited` (by the user, `memory.type_set`), `retired`. |
 
+### `memory.shared`
+
+The hub took a global entry or type of this machine as it is now (`docs/memory.md`, "Machines and
+the hub"): its `hub` of `memory.list` says `held`.
+
+| Field | |
+|---|---|
+| `id` | The entry's id, or `type.<name>`. |
+
 ### `memory.not_shared`
 
 A change of a global entry or type was not given the hub (`docs/memory.md`, "Machines and the
