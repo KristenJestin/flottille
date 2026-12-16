@@ -206,9 +206,9 @@ with the result sizes, descriptions and annotations of `reference/mcp.md` §4:
   their checks (`forges.md`), and opens, comments, edits or merges them or re-runs a failed
   pipeline, each write a call to judge (§7); in `main` it names the workspace;
 - the workspace (every agent): `workspace`, which lists and reads the workspaces, and, for a root,
-  creates and prepares them, and removes one, always held for the user, its card saying what
-  would be lost: the one it works in too, once its work is done, which stops its commands there
-  and moves the session to `main`;
+  creates and prepares them, and removes one, which follows the session's mode as any write, and
+  is held for the user's discard whatever the mode when work would be lost: the one it works in
+  too, once its work is done, which stops its commands there and moves the session to `main`;
 - skills: `skill_read`, one of the project's skills, texts read when relevant (`skills.md`);
 - the web (every agent): `web`, which reads a page (its main content as Markdown, a PDF's text)
   or searches through DuckDuckGo, never this machine nor a private network; a URL the agent was
@@ -407,7 +407,8 @@ its pilot** (`docs/tools.md`, "The pilot ends"). A led session the user wants to
 detached first and is then theirs.
 
 A led session stays open after its report: once its work is integrated, its pilot stops it and
-removes its workspace. When a led session reported, is idle and its work is integrated, its
+removes its workspace, a removal that follows the pilot's mode (no card in Full; the user is
+asked only for work that would be lost). When a led session reported, is idle and its work is integrated, its
 pilot is reminded once, by `led-integrated` (`"Login" (agent …) reported and its branch is in
 main: stop it and remove its workspace?`; for a session led in another project, only to stop it:
 its workspace is in that project, which the pilot's tools do not reach), checked at the end of a
@@ -922,9 +923,9 @@ with says so. Reading another session says the mode of that session's tree too.
 - In **Auto**, it goes to the **judge**, which allows it or asks the user: it cannot refuse, and
   base calls never reach it.
 - In **Full**, nothing is asked: the agent acts as the user. Every call the gate would hold
-  passes at once, base calls included (a forced push, a workspace removed with what it would
-  lose, inline interpreter code, a script the agent wrote), with no request and no judge, but for
-  the first message of a session to another it did not start, whose leave only the user gives
+  passes at once, base calls included (a forced push, inline interpreter code, a script the agent
+  wrote), with no request and no judge, but for a workspace's removal that would lose work, which
+  only the user discards (`docs/workspaces.md`, "Removal"), the first message of a session to another it did not start, whose leave only the user gives
   (§7.2), a tracker change that would send the worklog's token to another site or name
   another entry for it (`docs/tickets.md`, "Logging time"), a worklog deleted
   (`docs/tickets.md`, "Correcting a worklog"), and a change of About you (§8, "Instructions"),
@@ -976,7 +977,7 @@ auth token`, `aws configure get`, `kubectl config view --raw`, `gcloud auth prin
 `secret-tool`, `docker-credential-*`),
 the daemon driven from a command (`flottille`), a brief, a title or a body longer than the judge
 is given whole, a path that goes up out of a folder that is not there, a text the call does not take, a project write that cannot be done
-as asked, the removal of the agent's own workspace or of one another agent works in, and a call
+as asked, the removal of a workspace another agent works in, and a call
 of an agent that was replaced. It is also what would let an agent reach the user's logins, or
 drive Flottille later or from outside its tree of processes, through a file tool or any path a
 line names, every program a wrapper or a runner runs included:
