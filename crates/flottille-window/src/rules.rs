@@ -126,6 +126,8 @@ pub struct RulesEditor {
     waiting: bool,
     /// What waits is a reset.
     resetting: bool,
+    /// What waits is a save of the part added from the memory, not of the text.
+    saving_added: bool,
     /// The global rules above a project's editor are unfolded.
     global_open: bool,
     problem: Option<SharedString>,
@@ -149,6 +151,7 @@ impl RulesEditor {
             shown: None,
             waiting: false,
             resetting: false,
+            saving_added: false,
             global_open: false,
             problem: None,
             scope: Default::default(),
@@ -300,6 +303,7 @@ impl RulesEditor {
             return;
         }
         self.waiting = true;
+        self.saving_added = true;
         self.problem = None;
         let project = self.project.clone();
         perform_later(&self.shell, Command::RulesAdded { project, added }, cx);
@@ -490,14 +494,17 @@ impl RulesEditor {
                 cx,
             );
         }
+        // What was written is shown as saved; what is typed, unsaved, in the other part stays as
+        // it is.
+        let added = std::mem::take(&mut self.saving_added);
         match said {
             Ok(shown) => {
                 self.problem = None;
-                let keep = !written && self.is_edited(cx);
+                let keep = (!written || added) && self.is_edited(cx);
                 if !keep && let Some(field) = self.field.clone() {
                     field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
                 }
-                let keep_added = !written && self.added_edited(cx);
+                let keep_added = (!written || !added) && self.added_edited(cx);
                 if !keep_added && let Some(field) = self.added_field.clone() {
                     field.update(cx, |field, cx| field.set_value(&shown.added, window, cx));
                 }

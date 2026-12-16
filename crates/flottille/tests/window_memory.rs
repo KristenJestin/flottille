@@ -879,3 +879,45 @@ fn a_next_page_that_fails_keeps_the_entries_shown(cx: &mut TestAppContext) {
     let first = tab.read_with(cx, |tab, _| tab.entries()[0].id.clone());
     assert!(present(cx, &format!("memory-entry-{first}")));
 }
+
+#[gpui_kit::test]
+fn saving_the_rules_keeps_what_is_typed_unsaved_in_the_added_part(cx: &mut TestAppContext) {
+    let user = user();
+    user.call("rules.append", json!({"text": "Answers are short."}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    click(&shell, cx, "settings");
+    shows(&shell, cx, "rules-added-label-", "Added from the memory");
+    let (text, added) = shell
+        .read_with(cx, |s, cx| {
+            let page = s.main().read(cx).settings_page()?.clone();
+            let editor = page.read(cx).rules().read(cx);
+            Some((editor.field()?.clone(), editor.added_field()?.clone()))
+        })
+        .expect("the rules' fields");
+    until(&shell, cx, "the added part is read", |cx| {
+        added.read_with(cx, |f, _| f.value() == "Answers are short.")
+    });
+    // Typed in both; only the text is saved.
+    cx.update(|window, cx| {
+        added.update(cx, |f, cx| {
+            f.set_value("Answers are short and precise.", window, cx)
+        });
+        text.update(cx, |f, cx| f.set_value("Answer in English.", window, cx));
+    });
+    settle(cx);
+    click(&shell, cx, "rules-save-");
+    until(&shell, cx, "the text is saved", |_| {
+        user.call("rules.show", json!({})).unwrap()["text"] == "Answer in English."
+    });
+    settle(cx);
+    assert_eq!(
+        added.read_with(cx, |f, _| f.value().to_string()),
+        "Answers are short and precise.",
+        "what was typed in the added part stays, unsaved"
+    );
+    assert_eq!(
+        user.call("rules.show", json!({})).unwrap()["added"],
+        "Answers are short."
+    );
+}
