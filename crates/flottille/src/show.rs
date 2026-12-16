@@ -348,6 +348,104 @@ fn picture_of(place: &Place, src: &str) -> Result<Value, String> {
     )
 }
 
+// ── A path written in a message ─────────────────────────────────────────────────────────────
+
+/// The event that says a path of a file an agent wrote in its message (`docs/events.md`).
+pub const PATH_SHOWN: &str = "agent.path_shown";
+
+/// The most paths of one message that are checked: the rest stay text, unread.
+pub const MOST_PATHS: usize = 50;
+
+/// The data of the events that say the paths of files a message `agent` ended with `text` writes
+/// (`docs/tools.md`, "A path in the message"): each path that leads to a file or a folder of the
+/// session's place (its own folder, the project's folder, any workspace of the project), checked
+/// as a file shown is, is said once with every way it was written. A path that leads nowhere, or
+/// out of the place, is not said: it stays text. It reads the disk: run it off the async workers.
+pub fn paths(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
+    let written = flottille_core::written_paths::written(text);
+    if written.is_empty() {
+        return Vec::new();
+    }
+    let Some((place, roots)) = roots_of(daemon, agent) else {
+        return Vec::new();
+    };
+    let file_of = |data: &Value| data["dev"].as_u64().zip(data["ino"].as_u64());
+    let mut said: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for path in written {
+        if !seen.insert(path.source.clone()) {
+            continue;
+        }
+        if seen.len() > MOST_PATHS {
+            break;
+        }
+        let Some(mut data) = path_of(&place, &roots, &path.path) else {
+            continue;
+        };
+        // The same file written another way (`/w/a.html`, `file:///w/a.html`) is one path.
+        if let Some(id) = file_of(&data)
+            && let Some(same) = said.iter_mut().find(|other| file_of(other) == Some(id))
+        {
+            if let Some(sources) = same["sources"].as_array_mut() {
+                sources.push(path.source.into());
+            }
+            continue;
+        }
+        data["src"] = path.source.clone().into();
+        data["sources"] = json!([path.source]);
+        data["line"] = path.line.into();
+        said.push(data);
+    }
+    said
+}
+
+/// The session's place, and the folders a path written in its message may lead into: its own
+/// folder, the project's, and each workspace of the project.
+fn roots_of(daemon: &Daemon, agent: &str) -> Option<(Place, Vec<PathBuf>)> {
+    let agent = daemon.read(|store| store.agent(agent)).ok().flatten()?;
+    let place = crate::mcp::grant_of(daemon, &agent).ok()?.place;
+    let mut roots = vec![place.root.clone()];
+    if let Ok(project) = crate::projects::load_project(daemon, &agent.project) {
+        roots.push(project.folder.clone());
+    }
+    let workspaces = daemon
+        .read(|store| store.workspaces(Some(&agent.project)))
+        .unwrap_or_default();
+    roots.extend(workspaces.into_iter().map(|workspace| workspace.folder));
+    roots.dedup();
+    Some((place, roots))
+}
+
+/// The file or the folder `named` leads to inside one of `roots`, checked as a file shown is (no
+/// link followed out of it, a document, never a program), or nothing.
+fn path_of(place: &Place, roots: &[PathBuf], named: &str) -> Option<Value> {
+    use std::os::unix::fs::MetadataExt as _;
+    roots.iter().find_map(|root| {
+        let within = Place {
+            root: root.clone(),
+            ..place.clone()
+        };
+        let resolved = within.resolve(root, named);
+        if !resolved.inside || resolved.unfollowed.is_some() {
+            return None;
+        }
+        let meta = std::fs::symlink_metadata(&resolved.path).ok()?;
+        let kind = if meta.is_dir() {
+            "folder"
+        } else {
+            let file = shown::open_document(&resolved.path).ok()?;
+            let meta = file.metadata().ok()?;
+            return Some(json!({"kind": "file", "target": resolved.path,
+                "shown": resolved.shown, "dev": meta.dev(), "ino": meta.ino(),
+                "size": meta.len()}));
+        };
+        Some(
+            json!({"kind": kind, "target": resolved.path, "shown": resolved.shown,
+            "dev": meta.dev(), "ino": meta.ino()}),
+        )
+    })
+}
+
 // ── A file shown, served to another device ───────────────────────────────────────────────────
 
 /// The most of a file one answer of `agent.file` carries: in base64, with its JSON, it stays
@@ -453,16 +551,22 @@ pub async fn serve_file(
         .next()
         .filter(|event| {
             event.seq == shown
-                && (event.name == "agent.link_shown" || event.name == PICTURE_SHOWN)
+                && ["agent.link_shown", PICTURE_SHOWN, PATH_SHOWN].contains(&event.name.as_str())
                 && event.data["kind"] == "file"
         })
         .ok_or_else(none)?;
     let target = event.data["target"].as_str().ok_or_else(none)?.to_owned();
-    let mime = media_type(&target).ok_or_else(|| {
-        Failure::refused(format!(
-            "{target} is no picture or video: only a picture or a video a session showed is served"
-        ))
-    })?;
+    // A path written in a message names a document of any kind, opened as it is.
+    let mime = match media_type(&target) {
+        Some(mime) => mime,
+        None if event.name == PATH_SHOWN => "application/octet-stream",
+        None => {
+            return Err(Failure::refused(format!(
+                "{target} is no picture or video: only a picture or a video a session showed, \
+                 or a file of its place written in its message, is served"
+            )));
+        }
+    };
     let identity = event.data["dev"].as_u64().zip(event.data["ino"].as_u64());
     let busy = || {
         Failure::refused(
