@@ -1610,3 +1610,115 @@ fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
         Some("team")
     );
 }
+
+/// The bottom edge of the element `id`.
+fn bottom(cx: &mut VisualTestContext, id: &str) -> f32 {
+    let id = id.to_owned();
+    cx.update(|window, _| f32::from(window.find(id).bounds().bottom()))
+}
+
+/// The project's settings `name` as the daemon reads them, with nothing to say above the tabs,
+/// whatever the host's kernel lends a push: the page is given them.
+fn said_nothing(user: &User, name: &str) -> Value {
+    let mut settings = user
+        .call("project.settings", json!({"name": name}))
+        .unwrap();
+    settings["pushes_unlent"] = Value::Null;
+    settings["pushes_unlifted"] = Value::Null;
+    settings["obsolete"] = json!([]);
+    settings
+}
+
+/// Within a pixel: layout rounds.
+fn about(a: f32, b: f32, what: &str) {
+    assert!((a - b).abs() <= 1.0, "{what}: {a} and {b}");
+}
+
+#[gpui_kit::test]
+fn the_tabs_sit_under_the_header_with_the_page_s_usual_space(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    let settings = said_nothing(&user, "app");
+    page.update_in(cx, |page, window, cx| {
+        page.answered(Ok(settings), false, window, cx)
+    });
+    settle(cx);
+
+    // Nothing sits between the header (the project's folder, its last line) and the tabs: the
+    // modal's own padding alone, as in Settings, and no empty band.
+    for notice in [
+        "project-settings-unread",
+        "project-settings-unlent",
+        "project-settings-error",
+    ] {
+        assert!(!present(cx, notice), "{notice} is not drawn");
+    }
+    about(
+        top(cx, "project-settings-tabs") - bottom(cx, "project-settings-header-path"),
+        f32::from(gpui_design_system::space::LG),
+        "the space between the header and the tabs",
+    );
+}
+
+#[gpui_kit::test]
+fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    let settings = said_nothing(&user, "app");
+    page.update_in(cx, |page, window, cx| {
+        page.answered(Ok(settings), false, window, cx)
+    });
+    settle(cx);
+    let usual = f32::from(gpui_design_system::space::LG);
+    let rest = top(cx, "project-settings-tabs");
+    let header = bottom(cx, "project-settings-header-path");
+
+    // A settings read that fails says so above the tabs: the notice unfolds, the tabs slide down.
+    page.update_in(cx, |page, window, cx| {
+        page.answered(Err("the store is busy".into()), false, window, cx)
+    });
+    run_for(gpui_design_system::motion::PANEL / 2, cx);
+    let midway = top(cx, "project-settings-tabs");
+    settle(cx);
+    assert!(visible(cx, "project-settings-error"));
+    let notice = top(cx, "project-settings-error");
+    let shown = top(cx, "project-settings-tabs");
+    about(notice - header, usual, "the space above the notice");
+    about(
+        shown - bottom(cx, "project-settings-error"),
+        usual,
+        "the space between the notice and the tabs",
+    );
+    assert!(
+        rest < midway && midway < shown,
+        "the tabs slide down as the notice unfolds: {rest}, {midway}, {shown}"
+    );
+
+    // Read again, it folds away with its space: the tabs slide back under the header.
+    let settings = said_nothing(&user, "app");
+    page.update_in(cx, |page, window, cx| {
+        page.answered(Ok(settings), false, window, cx)
+    });
+    run_for(gpui_design_system::motion::PANEL / 2, cx);
+    let midway = top(cx, "project-settings-tabs");
+    assert!(
+        rest < midway && midway < shown,
+        "the tabs slide back as the notice folds away: {rest}, {midway}, {shown}"
+    );
+    settle(cx);
+    assert!(!present(cx, "project-settings-error"));
+    about(
+        top(cx, "project-settings-tabs"),
+        rest,
+        "the tabs back under the header",
+    );
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "nothing moves at rest"
+    );
+}

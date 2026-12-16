@@ -3376,69 +3376,74 @@ impl Render for ProjectSettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         // A project's settings are a modal (#1145): its title, folder, menu and machine's picker
-        // are the modal's header; what the page says of its read stays above the tabs.
+        // are the modal's header; what the page says of its read stays above the tabs, under the
+        // modal's own padding, each line with its space under it inside its fold: it holds no space
+        // while it says nothing (#1890).
         let header = div()
             .flex()
             .flex_col()
-            .child(
-                presence_of(
-                    "project-settings-unread-block",
-                    (!self.obsolete.is_empty()).then(|| {
-                        SharedString::from(format!(
-                            "Some settings were not read: {}",
-                            self.obsolete.join(", ")
-                        ))
-                    }),
-                    move |line| {
-                        div()
-                            .id("project-settings-unread")
-                            .aria_label(line.clone())
-                            .text_size(px(12.5))
-                            .text_color(p.wait)
-                            .child(line)
-                            .test_support()
-                            .into_any_element()
-                    },
-                )
-                .space(space::MD),
-            )
-            .child(
-                presence_of(
-                    "project-settings-unlent-block",
-                    // Where no push is run, the agent's lending to one is moot.
-                    match self.pushes_unlifted.as_deref() {
-                        Some(why) => Some(unlifted_said(why)),
-                        None => self.pushes_unlent.as_deref().map(unlent_said),
-                    },
-                    move |line| {
-                        div()
-                            .id("project-settings-unlent")
-                            .aria_label(line.clone())
-                            .text_size(px(12.5))
-                            .text_color(p.wait)
-                            .child(line)
-                            .test_support()
-                            .into_any_element()
-                    },
-                )
-                .space(space::MD),
-            )
-            .child(
-                presence_of(
-                    "project-settings-error-block",
-                    self.error.clone().map(SharedString::from),
-                    move |error| {
-                        div()
-                            .id("project-settings-error")
-                            .text_size(px(12.5))
-                            .text_color(p.fail)
-                            .child(error)
-                            .test_support()
-                            .into_any_element()
-                    },
-                )
-                .space(space::MD),
-            );
+            .child(presence_of(
+                "project-settings-unread-block",
+                (!self.obsolete.is_empty()).then(|| {
+                    SharedString::from(format!(
+                        "Some settings were not read: {}",
+                        self.obsolete.join(", ")
+                    ))
+                }),
+                move |line| {
+                    div()
+                        .pb(space::LG)
+                        .child(
+                            div()
+                                .id("project-settings-unread")
+                                .aria_label(line.clone())
+                                .text_size(px(12.5))
+                                .text_color(p.wait)
+                                .child(line)
+                                .test_support(),
+                        )
+                        .into_any_element()
+                },
+            ))
+            .child(presence_of(
+                "project-settings-unlent-block",
+                // Where no push is run, the agent's lending to one is moot.
+                match self.pushes_unlifted.as_deref() {
+                    Some(why) => Some(unlifted_said(why)),
+                    None => self.pushes_unlent.as_deref().map(unlent_said),
+                },
+                move |line| {
+                    div()
+                        .pb(space::LG)
+                        .child(
+                            div()
+                                .id("project-settings-unlent")
+                                .aria_label(line.clone())
+                                .text_size(px(12.5))
+                                .text_color(p.wait)
+                                .child(line)
+                                .test_support(),
+                        )
+                        .into_any_element()
+                },
+            ))
+            .child(presence_of(
+                "project-settings-error-block",
+                self.error.clone().map(SharedString::from),
+                move |error| {
+                    div()
+                        .pb(space::LG)
+                        .child(
+                            div()
+                                .id("project-settings-error")
+                                .text_size(px(12.5))
+                                .text_color(p.fail)
+                                .child(error)
+                                .test_support(),
+                        )
+                        .into_any_element()
+                },
+            ));
         if let Some((at, until)) = self.scroll_to {
             self.scroll.scroll_to_top_of_item(at);
             if cx.background_executor().now() < until {
@@ -3524,10 +3529,7 @@ impl Render for ProjectSettingsPage {
             .flex()
             .flex_col()
             .items_center()
-            .pt(space::XXL)
-            .child(column(
-                enter(key("header"), 0, div().pb(space::LG).child(header)).into_any_element(),
-            ))
+            .child(column(enter(key("header"), 0, header).into_any_element()))
             .child(column(enter(key("tabs"), 1, tabs).into_any_element()));
         // Each section of the tab enters as it is shown (its state is dropped while it is not
         // drawn, so it plays again), one after the other, after the tabs.
