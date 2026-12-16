@@ -1566,6 +1566,25 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             }
             Ok(json!({"new_session_mode": mode.as_str()}))
         }
+        "provider.set_new_session_title_rule" => {
+            // The user's choice only: no tool of an agent reaches this method.
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Chosen {
+                title_rule: String,
+            }
+            let Chosen { title_rule } = serde_json::from_value(params)?;
+            let rule = crate::titles::checked_rule(&title_rule)?;
+            if set_new_session_title_rule(&daemon.paths, rule.as_deref())? {
+                daemon
+                    .emit(
+                        "provider.new_session_title_rule_changed",
+                        json!({"title_rule": rule}),
+                    )
+                    .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+            }
+            Ok(json!({"new_session_title_rule": rule}))
+        }
         "provider.add_account" | "provider.remove_account" | "provider.set_account" => {
             // The user's choice only: no tool of an agent reaches these methods.
             crate::accounts::call(&daemon, method, params)
@@ -1740,6 +1759,21 @@ fn set_new_session_mode(paths: &Paths, mode: GateMode) -> Result<bool, Failure> 
         match mode {
             GateMode::Auto => document.remove("new_session_mode"),
             _ => document.insert("new_session_mode", toml_edit::value(mode.as_str())),
+        };
+        true
+    })
+}
+
+/// Sets `new_session_title_rule` in `providers.toml`, or removes it for none: how the user wants
+/// sessions titled. The rest of the file is kept as the user wrote it. Whether it changed.
+fn set_new_session_title_rule(paths: &Paths, rule: Option<&str>) -> Result<bool, Failure> {
+    edit_judge(paths, |before, document| {
+        if before.new_session_title_rule.as_deref() == rule {
+            return false;
+        }
+        match rule {
+            None => document.remove("new_session_title_rule"),
+            Some(rule) => document.insert("new_session_title_rule", toml_edit::value(rule)),
         };
         true
     })
@@ -2055,6 +2089,17 @@ pub fn new_session_mode_text(answer: &Value) -> String {
     )
 }
 
+/// What `flottille provider new-session --title-rule` says once it set the rule.
+pub fn new_session_title_rule_text(answer: &Value) -> String {
+    match answer["new_session_title_rule"].as_str() {
+        Some(rule) => format!(
+            "New sessions are titled by your rule: {}.\n",
+            rule.trim_end_matches('.')
+        ),
+        None => "New sessions are titled by Flottille's guidance alone.\n".to_owned(),
+    }
+}
+
 /// `flottille provider list`: each provider, whether its agents can run, and the Auto judge,
 /// said picked by Flottille until the user saw it.
 pub fn list_text(answer: &Value) -> String {
@@ -2088,6 +2133,12 @@ pub fn list_text(answer: &Value) -> String {
     shown.push_str(&format!(
         "New session mode: {}.\n",
         mode_word(&answer["new_session_mode"])
+    ));
+    shown.push_str(&format!(
+        "Title rule: {}.\n",
+        answer["new_session_title_rule"]
+            .as_str()
+            .map_or("none", |rule| rule.trim_end_matches('.'))
     ));
     shown.push_str(&format!(
         "New sessions: {}.\n",
@@ -2129,6 +2180,7 @@ fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
         "judge": settings.judge,
         "new_session": settings.new_session,
         "new_session_mode": settings.new_session_mode.as_str(),
+        "new_session_title_rule": settings.new_session_title_rule,
     });
     if let Some(project) = project {
         let provider = project_provider(project, &settings);

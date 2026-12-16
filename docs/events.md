@@ -136,6 +136,15 @@ The user chose the mode a session the user starts is in, through the daemon
 |---|---|
 | `mode` | `"ask"`, `"auto"` or `"full"`. |
 
+### `provider.new_session_title_rule_changed`
+
+The user changed how sessions are titled, for every project, through the daemon
+(`provider.set_new_session_title_rule`). An edit of `providers.toml` by hand is not announced.
+
+| Field | |
+|---|---|
+| `title_rule` | The rule, one line, or `null` for none. |
+
 ### `provider.judge_changed`
 
 The user chose the Auto judge, or none, through the daemon (`provider.set_judge`), Flottille picked

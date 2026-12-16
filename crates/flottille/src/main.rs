@@ -496,10 +496,11 @@ enum ProviderAction {
     Enable { name: String },
     /// Start no more agents on it: those running now go on, and fail at their next start
     Disable { name: String },
-    /// Choose the provider, model and effort, and the mode, a new session starts in
+    /// Choose the provider, model and effort, and the mode, a new session starts in, and the
+    /// rule its title follows
     NewSession {
         /// The provider; with no model or effort, they are the ones it proposes
-        #[arg(required_unless_present_any = ["clear", "mode"])]
+        #[arg(required_unless_present_any = ["clear", "mode", "title_rule"])]
         provider: Option<String>,
         #[arg(long, requires = "provider")]
         model: Option<String>,
@@ -511,6 +512,9 @@ enum ProviderAction {
         /// The mode a session you start is in: ask, auto or full
         #[arg(long, value_parser = ["ask", "auto", "full"])]
         mode: Option<String>,
+        /// How sessions are titled, in your words, for every project; empty for none
+        #[arg(long)]
+        title_rule: Option<String>,
     },
 }
 
@@ -719,6 +723,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     effort,
                     clear,
                     mode,
+                    title_rule,
                 } => {
                     let mut client = Client::connect_or_start(&paths)?;
                     // The mode alone leaves what a new session starts on as it is.
@@ -735,6 +740,13 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                             serde_json::json!({"mode": mode}),
                         )?;
                         print!("{}", providers::new_session_mode_text(&answer));
+                    }
+                    if let Some(title_rule) = title_rule {
+                        let answer = client.request(
+                            "provider.set_new_session_title_rule",
+                            serde_json::json!({"title_rule": title_rule}),
+                        )?;
+                        print!("{}", providers::new_session_title_rule_text(&answer));
                     }
                     return Ok(ExitCode::SUCCESS);
                 }

@@ -58,10 +58,11 @@ pub const SECTIONS: [(&str, &str); 8] = [
 
 /// The blocks of the Agents tab, top to bottom: each one is a section of the page, entering on its
 /// own.
-const AGENTS_BLOCKS: [&str; 6] = [
+const AGENTS_BLOCKS: [&str; 7] = [
     "providers",
     "forges",
     "new-sessions",
+    "title-rule",
     "rules",
     "tool-results",
     "sessions",
@@ -429,6 +430,8 @@ pub struct SettingsPage {
     judge_guidance: Entity<RulesEditor>,
     /// The compactor's guidance, edited on this page.
     compaction_guidance: Entity<RulesEditor>,
+    /// The user's title rule for every project, edited in its dialog.
+    title_rule: Entity<crate::conventions::Convention>,
     /// The compaction, once the daemon said it.
     compaction: Option<Compaction>,
     /// A change asked, until the daemon answers.
@@ -605,9 +608,11 @@ impl SettingsPage {
         check: Entity<crate::check::CheckSection>,
         usage: Entity<crate::usage::UsageSection>,
         all_settings: Entity<AllSettings>,
+        title_rule: Entity<crate::conventions::Convention>,
     ) -> Self {
         Self {
             all_settings,
+            title_rule,
             of: None,
             sign_in,
             accounts,
@@ -760,6 +765,11 @@ impl SettingsPage {
 
     pub fn compaction_guidance(&self) -> &Entity<RulesEditor> {
         &self.compaction_guidance
+    }
+
+    /// The user's title rule for every project.
+    pub fn title_rule(&self) -> &Entity<crate::conventions::Convention> {
+        &self.title_rule
     }
 
     /// The compaction as the daemon last said it.
@@ -1482,6 +1492,11 @@ impl SettingsPage {
         let api_key = claude.and_then(|claude| claude.api_key.clone());
         self.accounts
             .update(cx, |section, cx| section.set(accounts, api_key, cx));
+        if providers.known && providers.error.is_none() {
+            let rule = providers.new_session_title_rule.clone().unwrap_or_default();
+            self.title_rule
+                .update(cx, |section, cx| section.known(rule, cx));
+        }
         if self.providers != *providers {
             self.providers = providers.clone();
             cx.notify();
@@ -3653,6 +3668,7 @@ impl Render for SettingsPage {
                         "new-sessions",
                         self.new_sessions_section(cx).into_any_element(),
                     ),
+                    ("title-rule", self.title_rule.clone().into_any_element()),
                     ("rules", self.rules.clone().into_any_element()),
                     (
                         "tool-results",

@@ -1388,6 +1388,21 @@ fn guide_of(definition: &Definition) -> Option<String> {
     Some(text)
 }
 
+/// `agent_launch`'s guide with the user's title rule in force for the agent's project, which the
+/// title it gives follows (#1889): never in the listed description, which is near its limit.
+fn with_title_rule(daemon: &Daemon, grant: &Grant, family: Option<&str>, guide: String) -> String {
+    if family != Some("agent_launch") {
+        return guide;
+    }
+    let rule = crate::projects::load_project(daemon, &grant.place.project)
+        .ok()
+        .and_then(|project| crate::titles::rule_in_force(daemon, &project));
+    match rule {
+        Some(rule) => format!("{guide}\n\n{}", crate::titles::launch_guidance(&rule)),
+        None => guide,
+    }
+}
+
 /// A schema without the sentence of any argument, nested ones included: what a family read on
 /// demand lists, the sentences being in its guide.
 fn without_sentences(schema: &mut Value) {
@@ -2658,7 +2673,9 @@ impl ServerHandler for Handler {
             .find_map(|provider| provider.tool_of(&request.name))
             .unwrap_or(&request.name);
         let family = on_demand(name).filter(|family| grant.tools.contains(family));
-        let guide = family.and_then(|family| guide_of(definition(family)?));
+        let guide = family
+            .and_then(|family| guide_of(definition(family)?))
+            .map(|guide| with_title_rule(&self.daemon, &grant, family, guide));
         if let (Some(family), Some(guide)) = (family, &guide)
             && args["action"] == "guide"
         {

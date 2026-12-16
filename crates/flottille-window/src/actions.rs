@@ -421,6 +421,9 @@ pub enum Command {
         key: &'static str,
         value: String,
     },
+    /// Writes the user's title rule for every project (`provider.set_new_session_title_rule`),
+    /// empty for none.
+    SaveTitleRule(String),
     /// Reads each repository's commit checks and what its hooks propose (`project.commit_checks`).
     ReadCommitChecks(String),
     /// Writes one repository's commit checks (`project.set_commit_checks`).
@@ -1220,6 +1223,8 @@ pub enum Outcome {
         key: &'static str,
         saved: Result<String, String>,
     },
+    /// The user's title rule for every project as saved, empty for none, or why nothing was.
+    TitleRule(Result<String, String>),
     /// Each repository's commit checks and proposals, read or after the save of `saved`'s
     /// repository, or why nothing was read or written.
     CommitChecks {
@@ -3607,6 +3612,20 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             key,
         },
+        Command::SaveTitleRule(value) => Outcome::TitleRule(
+            answer(ask_alone(
+                connect,
+                "provider.set_new_session_title_rule",
+                json!({"title_rule": value}),
+                bounds.quick,
+            ))
+            .map(|saved| {
+                saved["new_session_title_rule"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
+        ),
         Command::ReadCommitChecks(project) => Outcome::CommitChecks {
             read: answer(ask_alone(
                 connect,

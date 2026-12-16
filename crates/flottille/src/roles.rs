@@ -69,6 +69,9 @@ pub struct Session<'a> {
     pub rules: &'a Rules,
     /// What the user says of themselves.
     pub about: &'a About,
+    /// How the user wants sessions titled, masked: the project's rule, else the global one; a
+    /// root reads it beside its title guidance.
+    pub title_rule: Option<&'a str>,
 }
 
 /// What the instructions say of the agent's place: `place` is `main`, or `workspace <name>`.
@@ -156,12 +159,28 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
         session.folder,
     )];
     part.push(match session.title {
-        None => "You are the root agent of this session: the user started you and writes to \
-                 you, and what your children's requests need from the user reaches them through \
-                 you. In your first turn, title the session with session_title, in the user's \
-                 language: 3 to 8 words that say the work. Call it again only when the user asks \
-                 you to rename the session: then the title you give is theirs."
-            .to_owned(),
+        None => {
+            let mut said = "You are the root agent of this session: the user started you and \
+                            writes to you, and what your children's requests need from the user \
+                            reaches them through you. In your first turn, title the session with \
+                            session_title, in the user's language: 3 to 8 words that say the \
+                            work."
+                .to_owned();
+            // The rule says how, never how long: the limits stay as `session_title` checks them.
+            if let Some(rule) = session.title_rule {
+                said.push_str(&format!(
+                    " The user's rule for titles, within those limits (one line, {} characters \
+                     at most): {}.",
+                    crate::titles::LONGEST,
+                    rule.trim_end_matches('.')
+                ));
+            }
+            said.push_str(
+                " Call it again only when the user asks you to rename the session: then the \
+                 title you give is theirs.",
+            );
+            said
+        }
         Some(title) => format!(
             "Your task: {title}. Your parent launched you for it; you never talk to the user."
         ),
@@ -262,6 +281,7 @@ mod tests {
             skills: &[],
             rules: &DEFAULT_RULES,
             about: &NO_ABOUT,
+            title_rule: None,
         }
     }
 

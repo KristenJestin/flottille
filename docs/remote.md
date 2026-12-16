@@ -1192,8 +1192,8 @@ local child's work; nothing moves your branch.*
   project it runs in, and when it makes one.
 - **The project's settings travel with each launch**: its branch rules (`branch_prefix`,
   `branch_format`), `never`, its tasks and services (`tasks`), its `setup`, its `message_checks`,
-  its pull request conventions, its `rules` and `rules_alone`, and each repository's `base`,
-  `depends_on` and `commit_checks`. A project Flottille made takes them, each replaced by the
+  its pull request conventions, its `rules` and `rules_alone`, its `title_rule`, and each
+  repository's `base`, `depends_on` and `commit_checks`. A project Flottille made takes them, each replaced by the
   caller's at every launch, **once the launch is allowed** (by the gate at once or by the user's
   answer): a launch held or refused lays nothing. Every other key, its folder, its workspaces'
   folder, its caps, its provider, its forges, its tracker and its `variables` (whose values may be

@@ -321,6 +321,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("provider.set_judge", Drive),
     ("provider.set_new_session", Drive),
     ("provider.set_new_session_mode", Drive),
+    ("provider.set_new_session_title_rule", Drive),
     ("provider.judge_noticed", Drive),
     // The user's accounts of a provider's program (#1772): no tool of an agent reaches them.
     ("provider.add_account", Drive),

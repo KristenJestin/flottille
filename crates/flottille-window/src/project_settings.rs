@@ -554,6 +554,8 @@ pub struct ProjectSettingsPage {
     branch_format: Entity<Convention>,
     /// The description of a pull request opened without one, beside the message checks.
     pull_request_template: Entity<Convention>,
+    /// How the project's sessions are titled, in place of the global rule.
+    title_rule: Entity<Convention>,
     skills: Entity<SkillsSection>,
     commands: Entity<CommandsSection>,
     tasks: Entity<TasksSection>,
@@ -596,6 +598,7 @@ impl ProjectSettingsPage {
         };
         let branch_format = convention(Kind::BranchFormat, cx);
         let pull_request_template = convention(Kind::PullRequestTemplate, cx);
+        let title_rule = convention(Kind::TitleRule, cx);
         let skills = cx.new(|_| SkillsSection::new(shell.clone(), name.clone()));
         let commands = cx.new(|_| CommandsSection::new(shell.clone(), name.clone()));
         let tasks = cx.new(|_| TasksSection::new(shell.clone(), name.clone()));
@@ -704,6 +707,7 @@ impl ProjectSettingsPage {
             commit_checks,
             branch_format,
             pull_request_template,
+            title_rule,
             skills,
             commands,
             tasks,
@@ -735,12 +739,13 @@ impl ProjectSettingsPage {
         &self.commit_checks
     }
 
-    /// The section of the convention whose key is `key`: the branch format, or the pull request
-    /// template.
+    /// The section of the convention whose key is `key`: the branch format, the pull request
+    /// template or the title rule.
     pub fn convention(&self, key: &str) -> &Entity<Convention> {
-        match key == Kind::BranchFormat.key() {
-            true => &self.branch_format,
-            false => &self.pull_request_template,
+        match key {
+            "branch_format" => &self.branch_format,
+            "title_rule" => &self.title_rule,
+            _ => &self.pull_request_template,
         }
     }
 
@@ -1084,7 +1089,11 @@ impl ProjectSettingsPage {
         self.tasks
             .update(cx, |section, cx| section.set_repositories(paths, cx));
         self.tracker = serde_json::from_value::<ProjectTracker>(settings["tracker"].clone()).ok();
-        for kind in [Kind::BranchFormat, Kind::PullRequestTemplate] {
+        for kind in [
+            Kind::BranchFormat,
+            Kind::PullRequestTemplate,
+            Kind::TitleRule,
+        ] {
             let value = settings[kind.key()].as_str().unwrap_or_default().to_owned();
             self.convention(kind.key())
                 .clone()
@@ -3451,6 +3460,7 @@ impl Render for ProjectSettingsPage {
             ],
             "instructions" => vec![
                 ("rules", self.rules.clone().into_any_element()),
+                ("title-rule", self.title_rule.clone().into_any_element()),
                 ("commands", self.commands.clone().into_any_element()),
                 ("skills", self.skills.clone().into_any_element()),
                 ("checks", self.message_checks.clone().into_any_element()),
@@ -3558,6 +3568,7 @@ impl ProjectSettingsPage {
         let conventions = [
             self.branch_format.clone(),
             self.pull_request_template.clone(),
+            self.title_rule.clone(),
         ]
         .map(|convention| {
             convention

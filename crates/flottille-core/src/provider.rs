@@ -105,6 +105,9 @@ pub struct Settings {
     /// The mode a session the user starts is in (`new_session_mode`): the user's choice, Auto when
     /// the file says none. A session an agent starts, and a child, keep their own rules.
     pub new_session_mode: GateMode,
+    /// How the user wants sessions titled (`new_session_title_rule`), in their words; none keeps
+    /// Flottille's guidance alone. A project's `title_rule` replaces it.
+    pub new_session_title_rule: Option<String>,
     /// Claude's accounts the user added (`[[claude.accounts]]`), after its first one.
     pub accounts: Vec<Account>,
     /// The account new sessions start on (`account` under `[claude]`); none is the first one.
@@ -203,6 +206,7 @@ impl Default for Settings {
             judge_from_all: false,
             new_session: None,
             new_session_mode: GateMode::default(),
+            new_session_title_rule: None,
             accounts: Vec::new(),
             account: None,
             removed_folders: Vec::new(),
@@ -270,6 +274,7 @@ impl Settings {
         let judge = table.remove("judge");
         let new_session = table.remove("new_session");
         let new_session_mode = table.remove("new_session_mode");
+        let title_rule = table.remove("new_session_title_rule");
         let entries: BTreeMap<String, Entry> = serde_path_to_error::deserialize(table)
             .map_err(|error| refuse(format!("{}: {}", error.path(), error.inner().message())))?;
         let mut settings = Settings {
@@ -298,6 +303,13 @@ impl Settings {
                 mode.as_str().and_then(GateMode::parse).ok_or_else(|| {
                     refuse("new_session_mode: the modes are ask, auto and full".into())
                 })?;
+        }
+        if let Some(rule) = title_rule {
+            let rule = rule
+                .as_str()
+                .ok_or_else(|| refuse("new_session_title_rule: it is text".into()))?;
+            settings.new_session_title_rule =
+                Some(rule.trim().to_owned()).filter(|rule| !rule.is_empty());
         }
         if let Some(new_session) = new_session {
             let chosen: NewSession =
@@ -576,6 +588,17 @@ mod tests {
         );
         let key = Settings::parse("[new_session]\nprovider = \"claude\"\nwho = 1\n").unwrap_err();
         assert!(key.contains("new_session"), "{key}");
+    }
+
+    #[test]
+    fn the_title_rule_of_new_sessions_is_read_trimmed_and_none_when_empty() {
+        assert_eq!(Settings::default().new_session_title_rule, None);
+        let set = Settings::parse("new_session_title_rule = \" Ticket first \"\n").unwrap();
+        assert_eq!(set.new_session_title_rule.as_deref(), Some("Ticket first"));
+        let empty = Settings::parse("new_session_title_rule = \"\"\n").unwrap();
+        assert_eq!(empty.new_session_title_rule, None);
+        let error = Settings::parse("new_session_title_rule = 1\n").unwrap_err();
+        assert!(error.contains("new_session_title_rule"), "{error}");
     }
 
     #[test]

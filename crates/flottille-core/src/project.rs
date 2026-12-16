@@ -568,6 +568,10 @@ pub struct Project {
     /// by default (`docs/projects.md`, "Branch format").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_format: Option<String>,
+    /// How the project's sessions are titled, in the user's words, in place of the global rule
+    /// (`docs/projects.md`, "Title rule"); none follows the global one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_rule: Option<String>,
     /// Where the workspaces are made; absolute: the project's own `workspaces_root` when it has
     /// one, else the user's default (`place`).
     pub workspaces_root: PathBuf,
@@ -699,6 +703,7 @@ struct File {
     folder: PathBuf,
     branch_prefix: Option<String>,
     branch_format: Option<String>,
+    title_rule: Option<String>,
     workspaces_root: Option<String>,
     #[serde(default = "all_repositories")]
     default_repositories: RepositorySet,
@@ -805,6 +810,7 @@ impl Project {
             folder,
             branch_prefix: slug(name),
             branch_format: None,
+            title_rule: None,
             workspaces_root: data.join("workspaces").join(name),
             workspaces_root_own: None,
             default_repositories: RepositorySet::All,
@@ -1210,6 +1216,10 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
         folder: file.folder,
         branch_prefix,
         branch_format: file.branch_format,
+        title_rule: file
+            .title_rule
+            .filter(|rule| !rule.trim().is_empty())
+            .map(|rule| rule.trim().to_owned()),
         workspaces_root,
         workspaces_root_own: file.workspaces_root,
         default_repositories: file.default_repositories,
@@ -1860,12 +1870,13 @@ pub fn slug(text: &str) -> String {
 
 /// The keys of a project's file that travel with a launch to another machine (`docs/remote.md`,
 /// "What travels"): how its workspaces are prepared, its tasks and services, its checks, its
-/// rules, its branch and commit conventions. Its folder, its workspaces' folder, its caps, its
+/// rules and title rule, its branch and commit conventions. Its folder, its workspaces' folder, its caps, its
 /// provider, its forges, its tracker, its variables (whose values may be secrets) and every other
 /// key are the machine's own.
-pub const TRAVELLING: [&str; 10] = [
+pub const TRAVELLING: [&str; 11] = [
     "branch_prefix",
     "branch_format",
+    "title_rule",
     "never",
     "tasks",
     "setup",

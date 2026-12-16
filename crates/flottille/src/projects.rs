@@ -696,6 +696,7 @@ async fn settings_of(project: &Project) -> Value {
         "branch_prefix": project.branch_prefix,
         "branch_format": project.branch_format,
         "pull_request_template": project.pull_requests.template,
+        "title_rule": project.title_rule,
         "windows": project.windows,
         "obsolete": project.obsolete,
     })
@@ -1085,9 +1086,10 @@ pub fn set_commit_checks(daemon: &Daemon, params: Value) -> std::result::Result<
     Ok(commit_checks_of(&saved))
 }
 
-/// `project.set_conventions`: the project's branch format and pull request template, the user's
-/// alone (an agent's `project` tool never writes them); a pattern that is no regular expression
-/// is refused with its reason, nothing written.
+/// `project.set_conventions`: the project's branch format, pull request template and title rule,
+/// the user's alone (an agent's `project` tool never writes them); a pattern that is no regular
+/// expression, or a rule on several lines or too long, is refused with its reason, nothing
+/// written.
 pub fn set_conventions(daemon: &Daemon, params: Value) -> std::result::Result<Value, Failure> {
     let asked: Conventions = serde_json::from_value(params)?;
     let format = asked.branch_format.as_deref().map(str::trim);
@@ -1096,7 +1098,20 @@ pub fn set_conventions(daemon: &Daemon, params: Value) -> std::result::Result<Va
             Failure::refused(format!("the branch format {why}; nothing was saved"))
         })?;
     }
+    let rule = match &asked.title_rule {
+        Some(rule) => Some(crate::titles::checked_rule(rule)?),
+        None => None,
+    };
     let saved = rewrite(daemon, &asked.name, |_, document| {
+        match &rule {
+            Some(None) => {
+                document.remove("title_rule");
+            }
+            Some(Some(rule)) => {
+                document.insert("title_rule", toml_edit::value(rule.as_str()));
+            }
+            None => {}
+        }
         match format {
             Some("") => {
                 document.remove("branch_format");
@@ -1138,6 +1153,7 @@ pub fn set_conventions(daemon: &Daemon, params: Value) -> std::result::Result<Va
         "name": saved.name,
         "branch_format": saved.branch_format,
         "pull_request_template": saved.pull_requests.template,
+        "title_rule": saved.title_rule,
     }))
 }
 

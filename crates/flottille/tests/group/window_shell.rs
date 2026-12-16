@@ -133,6 +133,8 @@ mod window_task_restart;
 mod window_this_machine_behind;
 #[path = "../window_timings.rs"]
 mod window_timings;
+#[path = "../window_title_rule.rs"]
+mod window_title_rule;
 #[path = "../window_tunnels.rs"]
 mod window_tunnels;
 #[path = "../window_unconfigured.rs"]

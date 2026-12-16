@@ -102,8 +102,12 @@ pub enum ProjectAction {
         /// Whether its agents' runs may open windows on your screen: each run gets the session's
         /// Wayland socket alone (X11 only without Wayland, where a client can read what is typed
         /// in other windows and type into them)
-        #[arg(long, value_parser = ["on", "off"], required = true)]
-        windows: String,
+        #[arg(long, value_parser = ["on", "off"], required_unless_present = "title_rule")]
+        windows: Option<String>,
+        /// How its sessions are titled, in your words, in place of the global rule; empty to
+        /// follow the global one
+        #[arg(long)]
+        title_rule: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -317,31 +321,55 @@ pub fn run(paths: &Paths, action: ProjectAction) -> Result<ExitCode> {
         ProjectAction::Edit {
             name,
             windows,
+            title_rule,
             json,
         } => {
-            // The tracker is given as it stands: `project.set_settings` removes one left out.
-            let current = ask(
-                "project.settings",
-                serde_json::to_value(ProjectName { name: name.clone() })?,
-            )?;
-            let on = windows == "on";
-            let saved = ask(
-                "project.set_settings",
-                serde_json::json!({"name": name, "tracker": current["tracker"], "windows": on}),
-            )?;
-            match json {
-                true => println!("{saved}"),
-                false => println!(
-                    "{}",
-                    match saved["windows"] == true {
-                        true => format!(
-                            "Project {name}: its agents' runs may open windows on your screen."
-                        ),
-                        false => format!(
-                            "Project {name}: its agents' runs open no window on your screen."
-                        ),
-                    }
-                ),
+            if let Some(windows) = windows {
+                // The tracker is given as it stands: `project.set_settings` removes one left out.
+                let current = ask(
+                    "project.settings",
+                    serde_json::to_value(ProjectName { name: name.clone() })?,
+                )?;
+                let on = windows == "on";
+                let saved = ask(
+                    "project.set_settings",
+                    serde_json::json!({"name": name, "tracker": current["tracker"], "windows": on}),
+                )?;
+                match json {
+                    true => println!("{saved}"),
+                    false => println!(
+                        "{}",
+                        match saved["windows"] == true {
+                            true => format!(
+                                "Project {name}: its agents' runs may open windows on your screen."
+                            ),
+                            false => format!(
+                                "Project {name}: its agents' runs open no window on your screen."
+                            ),
+                        }
+                    ),
+                }
+            }
+            if let Some(title_rule) = title_rule {
+                let saved = ask(
+                    "project.set_conventions",
+                    serde_json::json!({"name": name, "title_rule": title_rule}),
+                )?;
+                match json {
+                    true => println!("{saved}"),
+                    false => println!(
+                        "{}",
+                        match saved["title_rule"].as_str() {
+                            Some(rule) => format!(
+                                "Project {name}: its sessions are titled by its rule: {}.",
+                                rule.trim_end_matches('.')
+                            ),
+                            None => format!(
+                                "Project {name}: its sessions are titled by the global rule."
+                            ),
+                        }
+                    ),
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

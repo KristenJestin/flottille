@@ -389,6 +389,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `provider.set_judge` | drive |
 | `provider.set_new_session` | drive |
 | `provider.set_new_session_mode` | drive |
+| `provider.set_new_session_title_rule` | drive |
 | `provider.judge_noticed` | drive |
 | `provider.add_account` | drive |
 | `provider.remove_account` | drive |
@@ -686,14 +687,16 @@ project lacks or closes a cycle (`projects/app.toml: repositories[0].depends_on:
 
 #### `project.set_conventions`
 
-`{"name", "branch_format"?, "pull_request_template"?}`. Writes the project's branch format (the
-top-level `branch_format`) and pull request template (`[pull_requests]`'s `template`) in its file,
-where they stand (`docs/projects.md`, "Branch format", "Pull request template"): each is kept when
-left out and removed when empty (a template of blanks is empty). Answers `{"name",
-"branch_format", "pull_request_template"}`, `null` for one that is off; `project.settings` gives
-them too. `refused`, nothing written, when the branch format is not a regular expression, with the
-reason (`the branch format ^(feat is not a regular expression (unclosed group); nothing was
-saved`). It is the user's alone: no tool of an agent writes them.
+`{"name", "branch_format"?, "pull_request_template"?, "title_rule"?}`. Writes the project's branch
+format (the top-level `branch_format`), pull request template (`[pull_requests]`'s `template`) and
+title rule (the top-level `title_rule`) in its file, where they stand (`docs/projects.md`, "Branch
+format", "Pull request template", "The title rule"): each is kept when left out and removed when
+empty (a template of blanks is empty). Answers `{"name", "branch_format", "pull_request_template",
+"title_rule"}`, `null` for one that is off; `project.settings` gives them too. `refused`, nothing
+written, when the branch format is not a regular expression, with the reason (`the branch format
+^(feat is not a regular expression (unclosed group); nothing was saved`), or the title rule is on
+several lines or longer than 500 characters. It is the user's alone: no tool of an agent writes
+them.
 
 #### `project.set_message_checks`
 
@@ -3287,7 +3290,8 @@ there is none. `new_session` is what the user chose for new sessions to start on
 (`provider.set_new_session`), `{"provider", "model"?, "effort"?}`, `model` and `effort` left out for
 the provider's to propose, or `null` when none is chosen. `new_session_mode` is the mode a session
 the user starts is in (`provider.set_new_session_mode`): `"ask"`, `"auto"` or `"full"`, `"auto"`
-when the user chose none. `not-found` when the project
+when the user chose none. `new_session_title_rule` is how the user wants sessions titled
+(`provider.set_new_session_title_rule`), `null` when they said nothing. `not-found` when the project
 does not exist; `invalid-config` when `providers.toml` cannot be read (the sentence names the key
 at fault).
 
@@ -3333,6 +3337,18 @@ affected: they keep the rules of `docs/design.md` §7.1. When this changes the f
 `provider.new_session_mode_changed` (`docs/events.md`). `invalid-params` when the word is none of
 the three; `invalid-config` when `providers.toml` cannot be read. The user's door alone reaches
 it: no tool of an agent chooses it.
+
+### `provider.set_new_session_title_rule`
+
+`{"title_rule"}`. Says how sessions are titled, in the user's words, for every project that has no
+`title_rule` of its own (`docs/tools.md`, "The session's title"): one line, at most 500
+characters, an empty text for none. The daemon writes `new_session_title_rule` in
+`providers.toml`, or removes it for none, keeping the rest of the file as `provider.enable` keeps
+it, and answers `{"new_session_title_rule"}`, `null` for none, as `provider.list` gives it. It
+reaches the roots created after it, frozen in their instructions, and the `agent_launch` guides
+given after it. When this changes the file it emits `provider.new_session_title_rule_changed`
+(`docs/events.md`). `refused` for a rule on several lines or too long; `invalid-config` when
+`providers.toml` cannot be read. The user's door alone reaches it: no tool of an agent writes it.
 
 ### `provider.add_account`, `provider.remove_account`, `provider.set_account`
 
