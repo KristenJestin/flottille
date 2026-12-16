@@ -41,6 +41,7 @@ mod ending;
 pub(crate) mod events;
 pub(crate) mod followed;
 mod logs;
+mod markdown;
 pub(crate) mod people;
 mod pipelines;
 mod review;
