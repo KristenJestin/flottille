@@ -45,6 +45,8 @@ mod window_launched_requests;
 mod window_memory_steps;
 #[path = "../window_message_checks.rs"]
 mod window_message_checks;
+#[path = "../window_message_paths.rs"]
+mod window_message_paths;
 #[path = "../window_models.rs"]
 mod window_models;
 #[path = "../window_new_session_page.rs"]

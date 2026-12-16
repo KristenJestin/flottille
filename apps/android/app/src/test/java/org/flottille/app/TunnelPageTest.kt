@@ -20,6 +20,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.FileLink
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.OpenedTunnel
@@ -322,5 +323,33 @@ class TunnelPageTest {
         assertEquals(Intent.ACTION_VIEW, started?.action)
         assertEquals("https://example.org/guide", started?.dataString)
         assertTrue(phone.opened.isEmpty())
+    }
+
+    @Test
+    fun a_path_of_a_message_opens_the_copy_its_machine_sends() {
+        val text = "The report: /w/out/report.html now."
+        val link = FileLink("/w/out/report.html", 7, "report.html", false)
+        val phone = phone(runs = emptyList(), entries = listOf(Entry(1, "agent", text, files = listOf(link))))
+        phone.fileBytes[7] = "<h1>report</h1>".toByteArray()
+        start(phone, SystemTunnelHost(rule.activity))
+        tapLink(text, "report.html")
+        rule.waitForIdle()
+        // The machine sent a copy into the app's cache, and the phone's handler is given it, read only.
+        assertEquals(1, phone.copied.size)
+        assertEquals("<h1>report</h1>", java.io.File(phone.copied[0]).readText())
+        assertTrue(phone.copied[0].endsWith("/files/7-report.html"))
+        val started = shadowOf(rule.activity).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, started?.action)
+        assertTrue(started!!.dataString!!.startsWith("content://"))
+        assertTrue(started.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        assertTrue(phone.opened.isEmpty())
+    }
+
+    @Test
+    fun a_path_its_machine_did_not_say_stays_text() {
+        val phone = startWithTheSystem("See /w/missing.md here.")
+        tapLink("See /w/missing.md here.", "missing")
+        assertNull(shadowOf(rule.activity).nextStartedActivity)
+        assertTrue(phone.copied.isEmpty())
     }
 }

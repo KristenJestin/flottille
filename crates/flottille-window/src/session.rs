@@ -4424,6 +4424,8 @@ pub struct ConversationView {
     loading: Entity<ConversationLoading>,
     /// The pictures written in its replies, read from the machine of the session.
     pictures: Pictures,
+    /// The paths of files written in its replies that the daemon said: drawn as links.
+    paths: crate::inline_paths::Paths,
     renders: usize,
 }
 
@@ -4555,6 +4557,7 @@ impl ConversationView {
             writing: None,
             loading,
             pictures: Pictures::default(),
+            paths: crate::inline_paths::Paths::default(),
             renders: 0,
         };
         this.watch(cx);
@@ -5451,6 +5454,7 @@ impl ConversationView {
         let me = self.model.me().to_owned();
         let root = self.id == page.id();
         let pictures = Some(self.pictures.clone());
+        let paths = Some(self.paths.clone());
         let row = Row::view(
             at,
             block,
@@ -5460,6 +5464,7 @@ impl ConversationView {
             page,
             self.page.clone(),
             pictures,
+            paths,
             cx,
         );
         self.rows.push(row);
@@ -5591,6 +5596,15 @@ impl ConversationView {
         let (said, to_read) = self.pictures.said(self.model.pictures());
         for src in &said {
             self.picture_changed(src, cx);
+        }
+        // A path the daemon said is a link from now on, in every reply that writes it.
+        for src in self.paths.said(self.model.paths()) {
+            for row in &self.rows {
+                if row.read(cx).writes(&src) {
+                    row.update(cx, |row, cx| row.paths_changed(cx));
+                }
+            }
+            cx.notify();
         }
         let connect = crate::shown_files::connect(cx);
         for crate::inline_pictures::ToRead { src, link, mime } in to_read {
@@ -6330,6 +6344,8 @@ pub struct Row {
     links: LinksCard,
     /// The pictures of the conversation, which its reply draws where it wrote them.
     pictures: Option<Pictures>,
+    /// The paths of files the daemon said, which its reply draws as links where it wrote them.
+    paths: Option<crate::inline_paths::Paths>,
     /// It shows a reply of the agent: the pictures written in it are drawn.
     pictured: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
@@ -6370,6 +6386,7 @@ impl Row {
         page: &SessionPage,
         weak: WeakEntity<SessionPage>,
         pictures: Option<Pictures>,
+        paths: Option<crate::inline_paths::Paths>,
         cx: &mut gpui_kit::App,
     ) -> Entity<Row> {
         let sub_agents = match block {
@@ -6411,6 +6428,7 @@ impl Row {
                 sent: None,
                 links: LinksCard::default(),
                 pictures,
+                paths,
                 pictured: false,
                 memory_open: HashSet::new(),
                 renders: 0,
@@ -6444,6 +6462,7 @@ impl Row {
             root,
             page,
             weak,
+            None,
             None,
             cx,
         );
@@ -6752,7 +6771,15 @@ impl Row {
                 true => crate::stream_markdown::arriving(piece),
                 false => piece.into(),
             };
-            let piece: &str = &piece;
+            // The paths of a reply the daemon said are written as links, which only a piece
+            // given their plugin parses: the others keep the view's own parser.
+            let linked = self
+                .paths
+                .as_ref()
+                .filter(|_| self.pictured && !arriving)
+                .and_then(|paths| paths.linked(&piece));
+            let paths = linked.as_ref().and(self.paths.clone());
+            let piece: &str = linked.as_deref().unwrap_or(&piece);
             // Only a piece that writes a picture is given the parser of pictures: another parser
             // configuration than the view's own parses the piece again, whole and at once.
             let pictures = self
@@ -6779,6 +6806,10 @@ impl Row {
                             markdown.pictures = pictures;
                             cx.notify();
                         }
+                        if markdown.paths.is_none() && paths.is_some() {
+                            markdown.paths = paths;
+                            cx.notify();
+                        }
                         let grew = markdown.bytes != piece.len();
                         markdown.bytes = piece.len();
                         (markdown.state.clone(), grew)
@@ -6803,6 +6834,7 @@ impl Row {
                         draws: crate::drawn_blocks::may_draw(piece),
                         bytes: piece.len(),
                         pictures,
+                        paths,
                         renders: 0,
                     }));
                 }
@@ -6974,6 +7006,15 @@ impl Row {
     /// Whether it shows a reply of the agent whose text holds `written`.
     fn writes(&self, written: &str) -> bool {
         matches!(&*self.block, Block::Text { text } if text.contains(written))
+    }
+
+    /// A path it writes was said: its text is drawn again, the path a link.
+    fn paths_changed(&mut self, cx: &mut Context<Self>) {
+        if let Block::Text { text } = &*self.block {
+            let text = text.clone();
+            self.set_markdown(&text, false, false, cx);
+            cx.notify();
+        }
     }
 
     /// A picture it writes was said, read or no longer awaited: its pieces draw it again.
@@ -7183,6 +7224,7 @@ impl MarkdownText {
                     draws: false,
                     bytes: piece.len(),
                     pictures: None,
+                    paths: None,
                     renders: 0,
                 })
             })
@@ -7246,6 +7288,9 @@ pub struct MarkdownPiece {
     /// The pictures of the conversation, when it is a piece of the agent's reply: a paragraph
     /// made of one picture is drawn as it (`crate::inline_pictures`).
     pictures: Option<Pictures>,
+    /// The paths of the conversation the daemon said, when its text writes one as a link: drawn
+    /// by their plugin (`crate::inline_paths`).
+    paths: Option<crate::inline_paths::Paths>,
     /// How many times it was drawn.
     renders: usize,
 }
@@ -7254,6 +7299,12 @@ impl MarkdownPiece {
     /// Whether it is given the parser of pictures: only a piece of a reply that writes one.
     pub fn draws_pictures(&self) -> bool {
         self.pictures.is_some()
+    }
+
+    /// Whether it is given the plugin of paths: only a piece of a reply that writes one the
+    /// daemon said.
+    pub fn draws_paths(&self) -> bool {
+        self.paths.is_some()
     }
 
     /// Its highlighter, made again only when the colours, the highlights made or its text while
@@ -7309,11 +7360,23 @@ impl Render for MarkdownPiece {
                 // Each plugin behind its own gate: a piece of the conversation holding a mermaid
                 // fence draws it, a piece of a reply writing a picture shows it. A piece given
                 // neither is never parsed again for them.
-                if let (true, Some(page)) = (self.draws, self.page.clone()) {
-                    view = view.markdown_extensions(crate::drawn_blocks::DrawnBlocks::extensions(
+                let drawn = match (self.draws, self.page.clone()) {
+                    (true, Some(page)) => Some(crate::drawn_blocks::DrawnBlocks::extensions(
                         self.arriving,
                         page,
-                    ));
+                    )),
+                    _ => None,
+                };
+                let drawn = match (drawn, self.paths.clone()) {
+                    (drawn, Some(paths)) => Some(
+                        drawn
+                            .unwrap_or_default()
+                            .plugin(crate::inline_paths::PathLinks(paths)),
+                    ),
+                    (drawn, None) => drawn,
+                };
+                if let Some(drawn) = drawn {
+                    view = view.markdown_extensions(drawn);
                 }
                 let view = view
                     .image_source(no_image)

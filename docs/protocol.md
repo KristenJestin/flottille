@@ -2811,13 +2811,15 @@ same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 #### `agent.file`
 
 `{"agent", "shown", "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
-(`web` `show_link`, or a picture written in its message), named by `shown`, the number of the
-`agent.link_shown` or `agent.picture_shown` event that showed it,
+(`web` `show_link`, or a picture written in its message), or of a file of its place whose path it
+wrote in its message, named by `shown`, the number of the `agent.link_shown`,
+`agent.picture_shown` or `agent.path_shown` event that showed it,
 never by a path (`docs/remote.md`, "A file an agent showed"): `{"mime", "size", "offset", "data"}`,
 `data` at most 512 KiB (`length`, 512 KiB by default and at most, so that a chunk in base64 fits a
 link's frame) of the file from `offset` (0 by
 default), in base64; nothing past its end. `not-found` when `shown` is no file the agent showed;
-`refused` when the file is no picture or video (by its extension), is larger than 2 GiB, or is no
+`refused` when the file is no picture or video (by its extension; any document for a path written
+in a message, whose `mime` is then `application/octet-stream` unless it is one), is larger than 2 GiB, or is no
 longer the file shown (a link, a folder made a link, another file at its path, a file with
 several hard links, a program). The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
