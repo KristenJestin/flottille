@@ -499,6 +499,10 @@ all machines do (`remote.md`, "Settings for all machines"), by the same means:
   on the machine where it was made, given to the hub at the next session. **The latest of two
   changes of one entry wins**, by its time (then by its signature, so that every machine keeps the
   same); the text that lost is kept as a revision on the machine that wrote it.
+- **A machine that leaves**: an entry it wrote stays its own whoever seals it again, and is
+  refused by every machine once the list no longer has it; what a machine kept of it is dropped,
+  as a value of all machines is. The user's other machines still have what they changed themselves
+  (`remote.md`, "The user's global memory").
 - **A removal** is a tombstone the hub keeps (the id and its time): an older copy of that id is
   refused, so that a machine that was off does not bring a removed entry back.
 - **A machine paired later** is given every copy, sealed again for it by the first machine that

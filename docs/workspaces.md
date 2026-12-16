@@ -349,8 +349,9 @@ or a forge that cannot be read (Flottille never deletes on a guess). **The remot
 deleted**, nor anything asked of the forge but the pull request's state. Work that is pushed but
 not merged is not lost by the removal: the workspace is removed and its branch kept.
 
-A root agent removes a workspace the same way, with `workspace` `remove`, always held for the
-user, its card saying what would be lost (`docs/tools.md`, "The workspace"); the one it works in
+A root agent removes a workspace the same way, with `workspace` `remove`, which follows the
+session's mode as any write: held for the user in Ask, judged in Auto, done in Full. Work that
+would be lost holds it for the user in every mode, never judged, its card saying what would be lost (`docs/tools.md`, "The workspace"); the one it works in
 too, once its work is done ("Its own workspace", below). What would be lost refuses it unless the user's answer said to discard it, and the losses
 are still those of the card and the workspace's state still the one read when it was asked
 (its digest, as `project.removal` reads it, kept with the request; a file written into since changes it, and a state
@@ -364,11 +365,12 @@ are.
 
 ### Its own workspace
 
-A root removes the workspace it works in when its work is done (a child removes none), held for
-the user whatever the mode, Full included. Its card says, besides what would be lost, the commands
-of its tree running in it that are stopped (`Stop the commands of this session running in it:
-pnpm dev:api, pnpm dev:front`) and that the session then goes on in the project's folder. Once
-the user allows it, in this order:
+A root removes the workspace it works in when its work is done (a child removes none), under the
+session's mode as any other removal: in Full, with nothing to lose, it is done at once. Its card,
+when it is held, says, besides what would be lost, the commands of its tree running in it that
+are stopped (`Stop the commands of this session running in it: pnpm dev:api, pnpm dev:front`) and
+that the session then goes on in the project's folder. Once it is allowed (by the user, the judge
+or Full), in this order:
 
 1. what the removal of any workspace refuses, nothing touched: another agent not ended works in
    it, of the tree or not, or a command run of another tree runs there; it is being prepared;

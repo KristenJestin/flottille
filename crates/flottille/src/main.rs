@@ -71,6 +71,7 @@ mod memory;
 mod memory_clean;
 mod memory_command;
 mod memory_corrections;
+mod memory_hub;
 mod memory_tool;
 mod memory_writer;
 mod message_checks;

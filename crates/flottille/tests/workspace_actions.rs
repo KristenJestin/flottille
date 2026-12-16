@@ -446,7 +446,7 @@ fn an_agent_s_create_in_a_repository_with_no_remote_starts_from_the_local_branch
     assert_eq!(user.escalations(), Vec::<String>::new(), "a call ran");
 }
 
-// An agent removes its own workspace (#375): always held for the user; once allowed, the tree's
+// An agent removes its own workspace (#375), in its session's mode (#1921); once allowed, the tree's
 // commands in it are stopped, the removal checks as the user's does, and the session goes on in
 // `main`.
 
@@ -493,10 +493,7 @@ fn an_agent_removes_its_own_workspace_once_the_user_allows_it() {
     let user = user();
     project(&user);
     let folder = login(&user);
-    let (id, mcp) = root_in_login(&user);
-    // Held whatever the mode: Full performs what it holds, but not this.
-    user.call("agent.mode", json!({"agent": id, "mode": "full"}))
-        .unwrap();
+    let (_, mcp) = root_in_login(&user);
 
     let number = held(mcp.call("workspace", json!({"action": "remove"})));
 
@@ -915,14 +912,129 @@ fn a_command_ending_before_the_answer_does_not_refuse_the_removal() {
 }
 
 #[test]
-fn the_own_workspace_removal_is_held_in_ask_and_auto() {
-    for user in [user(), judged_user()] {
-        project(&user);
-        let folder = login(&user);
-        let (_, mcp) = root_in_login(&user);
-        held(mcp.call("workspace", json!({"action": "remove"})));
-        assert!(folder.exists(), "removed without the user");
-    }
+fn in_ask_the_removal_is_held_as_today() {
+    let user = judged_user();
+    project(&user);
+    let folder = login(&user);
+    let (id, mcp) = root_in_login(&user);
+    user.call("agent.mode", json!({"agent": id, "mode": "ask"}))
+        .unwrap();
+
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+
+    assert_eq!(request(&user, number)["class"], "judge");
+    assert!(
+        judge_prompts(&user).is_empty(),
+        "{:?}",
+        judge_prompts(&user)
+    );
+    assert!(folder.exists(), "removed without the user");
+}
+
+#[test]
+fn in_full_a_root_removes_its_own_finished_workspace_with_nothing_to_lose() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    let (id, mcp) = root_in_login(&user);
+    user.call("agent.mode", json!({"agent": id, "mode": "full"}))
+        .unwrap();
+
+    let text = done(mcp.call("workspace", json!({"action": "remove"})));
+
+    assert!(no_request(&user), "a request was held");
+    assert!(
+        text.contains(
+            "The workspace login is removed; you now work in the project's folder (main)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("Workspace login of project app is removed"),
+        "{text}"
+    );
+    assert!(!folder.exists());
+    assert_eq!(workspace(&user, "login").unwrap_err().0, "not-found");
+    assert_eq!(agent(&user, &id)["workspace"], Value::Null);
+}
+
+#[test]
+fn in_full_a_workspace_with_commits_on_no_remote_is_held_until_the_discard() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    std::fs::write(folder.join("login.ts"), "login\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "add the login"]);
+    let (id, mcp) = root_in_login(&user);
+    user.call("agent.mode", json!({"agent": id, "mode": "full"}))
+        .unwrap();
+
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+
+    let asked = request(&user, number);
+    assert_eq!(asked["class"], "base", "{asked}");
+    let says = asked["says"].to_string();
+    assert!(says.contains("has commits on no remote"), "{says}");
+    assert!(says.contains("add the login"), "{says}");
+    assert!(folder.exists(), "removed without the user's discard");
+    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    eventually("the removal", || !folder.exists());
+    assert_eq!(agent(&user, &id)["workspace"], Value::Null);
+}
+
+#[test]
+fn in_auto_the_removal_goes_to_the_judge() {
+    let user = judged_user();
+    project(&user);
+    let folder = login(&user);
+    let (id, mcp) = root_in_login(&user);
+
+    let text = done(mcp.call("workspace", json!({"action": "remove"})));
+
+    assert!(no_request(&user), "a request was held");
+    let prompts = judge_prompts(&user);
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("Tool: workspace"), "{prompts:?}");
+    assert!(
+        text.contains(
+            "The workspace login is removed; you now work in the project's folder (main)"
+        ),
+        "{text}"
+    );
+    assert!(!folder.exists());
+    assert_eq!(agent(&user, &id)["workspace"], Value::Null);
+}
+
+#[test]
+fn in_auto_a_removal_that_would_lose_work_is_held_without_the_judge() {
+    let user = judged_user();
+    project(&user);
+    let folder = login(&user);
+    std::fs::write(folder.join("notes.txt"), "notes\n").unwrap();
+    let (_, mcp) = root_in_login(&user);
+
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+
+    let asked = request(&user, number);
+    assert_eq!(asked["class"], "base", "{asked}");
+    assert!(
+        asked["says"]
+            .to_string()
+            .contains("notes.txt holds work that is not committed"),
+        "{asked}"
+    );
+    assert!(
+        judge_prompts(&user).is_empty(),
+        "{:?}",
+        judge_prompts(&user)
+    );
+    assert!(folder.join("notes.txt").exists());
 }
 
 #[test]

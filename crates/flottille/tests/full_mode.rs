@@ -190,7 +190,7 @@ fn in_full_a_call_to_judge_is_allowed_without_the_judge() {
 }
 
 #[test]
-fn in_full_removing_a_workspace_with_work_in_it_is_allowed_without_a_request() {
+fn in_full_removing_a_workspace_with_work_in_it_is_held_until_the_discard() {
     let user = User::with_fake_agent().with_fake_launchers();
     session(&user);
     let other = workspace(&user, "spike");
@@ -205,10 +205,15 @@ fn in_full_removing_a_workspace_with_work_in_it_is_allowed_without_a_request() {
     let mcp = Mcp::initialize(&url, &authorization);
     set_mode(&user, &id, "full");
 
-    done(mcp.call("workspace", json!({"action": "remove", "name": "spike"})));
+    let answer = mcp.call("workspace", json!({"action": "remove", "name": "spike"}));
 
-    assert!(!other.exists(), "the workspace is still there");
-    assert!(no_request(&user));
+    assert!(
+        answer.text.starts_with("Waiting for the user's approval"),
+        "{}",
+        answer.text
+    );
+    assert!(other.join("draft.txt").exists(), "the work was discarded");
+    assert!(!no_request(&user));
 }
 
 #[test]
