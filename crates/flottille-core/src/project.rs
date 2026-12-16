@@ -1881,10 +1881,10 @@ pub fn slug(text: &str) -> String {
 
 /// The keys of a project's file that travel with a launch to another machine (`docs/remote.md`,
 /// "What travels"): how its workspaces are prepared, its tasks and services, its checks, its
-/// rules and title rule, its branch and commit conventions. Its folder, its workspaces' folder, its caps, its
-/// provider, its forges, its tracker, its variables (whose values may be secrets) and every other
-/// key are the machine's own.
-pub const TRAVELLING: [&str; 11] = [
+/// rules and title rule, its branch and commit conventions. Its folder, its workspaces' folder,
+/// its caps, its provider, its forges, its tracker, its variables (whose values may be secrets)
+/// and every other key are the machine's own.
+pub const TRAVELLING: [&str; 12] = [
     "branch_prefix",
     "branch_format",
     "title_rule",
