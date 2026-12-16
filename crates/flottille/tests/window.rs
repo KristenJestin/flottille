@@ -11533,6 +11533,7 @@ fn the_rules_editor_says_when_rules_edited_by_hand_were_cut(cx: &mut TestAppCont
     cx.update(|window, _| assert!(window.find("rules-cut-").visible()));
     // The editor holds what agents get; saving it makes the file fit.
     assert!(editor.read_with(cx, |e, cx| e.savable(cx)));
+    scroll_settings_to(&shell, cx, "rules-save-");
     cx.update(|window, cx| window.click("rules-save-", cx));
     until(&shell, cx, "the cut rules are saved", |cx| {
         editor.read_with(cx, |e, _| e.shown().unwrap().cut.is_none())
@@ -13413,6 +13414,7 @@ fn the_switch_that_says_a_file_is_unchanged_is_off_until_it_is_turned_on(cx: &mu
         Some(false)
     );
 
+    scroll_settings_to(&shell, cx, "tool-results-unchanged-switch");
     cx.update(|window, cx| window.click("tool-results-unchanged-switch", cx));
     until(&shell, cx, "the daemon says it is on", |cx| {
         page.read_with(cx, |page, _| page.unchanged_said() == Some(true))
@@ -13447,6 +13449,7 @@ fn the_switch_that_offers_the_outline_of_a_file_is_on_until_it_is_turned_off(
         Some(true)
     );
 
+    scroll_settings_to(&shell, cx, "tool-results-outline-switch");
     cx.update(|window, cx| window.click("tool-results-outline-switch", cx));
     until(&shell, cx, "the daemon says it is off", |cx| {
         page.read_with(cx, |page, _| page.outline_said() == Some(false))
