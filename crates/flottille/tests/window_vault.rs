@@ -1075,6 +1075,63 @@ fn the_first_url_removed_folds_away_and_the_next_is_first(cx: &mut TestAppContex
     );
 }
 
+/// A frame some way into a motion.
+fn partway(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn shown_first_folds_away_with_the_first_url_removed(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (_, _, cx) = two_urls(&user, cx);
+    assert!(shown("vault-url-first", cx));
+    click("vault-url-remove-0", cx);
+    partway(cx);
+    // Still drawn in its row, which folds it away with itself (the row clips it as it closes).
+    let (line, row) = cx.update(|window, _| {
+        (
+            window
+                .try_find("vault-url-first-0")
+                .map(|found| found.bounds()),
+            window.find("vault-url-item-0").bounds(),
+        )
+    });
+    let line = line.expect("the line folds away with its row");
+    assert!(line.origin.y >= row.origin.y, "{line:?} in {row:?}");
+    settle(cx);
+    assert!(!shown("vault-url-first-0", cx));
+    assert!(
+        !shown("vault-url-first", cx),
+        "one URL left: nothing to mark"
+    );
+}
+
+#[gpui_kit::test]
+fn shown_first_moves_to_the_url_made_first(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (_, _, cx) = two_urls(&user, cx);
+    click("vault-url-make-first-1", cx);
+    partway(cx);
+    assert!(
+        shown("vault-url-first-0", cx),
+        "the line folds out of the row that was first"
+    );
+    settle(cx);
+    assert!(!shown("vault-url-first-0", cx));
+    assert_eq!(
+        label_of("vault-url-first", cx).as_deref(),
+        Some("Shown first")
+    );
+    let line = bounds_of("vault-url-first", cx);
+    let row = bounds_of("vault-url-item-1", cx);
+    assert!(
+        row.contains(&line.origin),
+        "under the URL made first: {line:?} in {row:?}"
+    );
+}
+
 #[gpui_kit::test]
 fn make_first_moves_a_url_to_the_top(cx: &mut TestAppContext) {
     let user = User::new();

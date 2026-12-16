@@ -317,7 +317,8 @@ pub struct VaultSection {
     next_url: u64,
     /// Every URL's row as drawn, the first's included: one removed folds away, one added
     /// unfolds, one made first slides.
-    url_rows: Listing<(u64, Entity<InputState>)>,
+    /// Each with whether it is the first: a row that leaves keeps the lines it had.
+    url_rows: Listing<(u64, Entity<InputState>, bool)>,
     /// The URLs the entry had when the dialog opened on it: one added widens where it goes.
     urls_before: Vec<String>,
     /// Why an agent asked for the new entry, when the dialog was opened from its request.
@@ -366,13 +367,13 @@ pub struct VaultSection {
 
 /// One `label: value` line of the form's facts, said to the screen reader as one.
 fn line(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: &'static str,
     value: SharedString,
     mute: gpui_kit::Hsla,
 ) -> gpui_kit::AnyElement {
     div()
-        .id(id)
+        .id(id.into())
         .flex()
         .gap(space::SM)
         .aria_label(SharedString::from(format!("{label}: {value}")))
@@ -1487,7 +1488,9 @@ impl VaultSection {
             .chain(self.more_urls.iter().cloned())
             .collect();
         self.url_rows.sync(
-            all.iter().map(|row| (row.0.to_string(), row.clone())),
+            all.iter()
+                .enumerate()
+                .map(|(at, (key, field))| (key.to_string(), (*key, field.clone(), at == 0))),
             now,
             reduce,
         );
@@ -1496,7 +1499,6 @@ impl VaultSection {
         let button = look().sizes.icon_button;
         // The buttons' room comes and goes in every row at once: the inputs keep one width.
         let room = fade("vault-url-buttons", many, PANEL, window, cx);
-        let mut goes_to = Some(self.goes_to(cx));
         let mute = palette(cx).mute;
         let mut rows = div().id("vault-urls").flex().flex_col().gap(space::SM);
         let drawn: Vec<_> = self
@@ -1504,7 +1506,7 @@ impl VaultSection {
             .rows()
             .map(|row| (row.value.clone(), row.placement))
             .collect();
-        for ((key, field), placement) in drawn {
+        for ((key, field, was_first), placement) in drawn {
             // A row folding away keeps its field as it was, and no button.
             let at = all.iter().position(|(own, _)| *own == key);
             let is_first = at == Some(0);
@@ -1574,24 +1576,38 @@ impl VaultSection {
                 .flex()
                 .flex_col()
                 .child(line);
-            if is_first {
-                let said = many.then(|| SharedString::from("Shown first"));
-                content = content
-                    .children(goes_to.take().map(IntoElement::into_any_element))
-                    .child(
-                        presence_of("vault-url-first-block", said, move |said| {
+            // Every row draws the first's lines, said only while it is first: they fold out of
+            // the row that stops being first, which keeps its height while it folds or slides.
+            // A row folding away keeps them as they were, and folds them with it.
+            let marked = match at {
+                Some(_) => is_first,
+                None => was_first,
+            };
+            let said =
+                (marked && (many || at.is_none())).then(|| SharedString::from("Shown first"));
+            let first_id = match is_first {
+                true => SharedString::from("vault-url-first"),
+                false => SharedString::from(format!("vault-url-first-{key}")),
+            };
+            content = content
+                .child(self.goes_to(key, marked, is_first, &field, cx))
+                .child(
+                    presence_of(
+                        SharedString::from(format!("vault-url-first-block-{key}")),
+                        said,
+                        move |said| {
                             div()
-                                .id("vault-url-first")
+                                .id(first_id.clone())
                                 .aria_label(said.clone())
                                 .text_size(px(12.5))
                                 .text_color(mute)
                                 .child(said)
                                 .test_support()
                                 .into_any_element()
-                        })
-                        .space(space::XS),
-                    );
-            }
+                        },
+                    )
+                    .space(space::XS),
+                );
             rows = rows.child(
                 Item::new(
                     SharedString::from(format!("vault-url-item-{key}")),
@@ -1824,20 +1840,34 @@ impl VaultSection {
     /// Where the secret goes, as the daemon read the URL asked (what a connection's login would
     /// use), under the URL's field whether the entry is bound or not: the URL's text can read
     /// like another host. It folds away once the URL is no longer the one asked.
-    fn goes_to(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    ///
+    /// Drawn under every URL's row, said only under the first's `field` (`said`: a row folding
+    /// away keeps it, the one that is `first` now is named `vault-goes-to`): the line folds out
+    /// of a row that stops being first.
+    fn goes_to(
+        &self,
+        key: u64,
+        said: bool,
+        first: bool,
+        field: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let mute = palette(cx).mute;
-        let url = self
-            .fields
-            .as_ref()
-            .map(|fields| fields.url.read(cx).value().trim().to_owned());
+        let url = field.read(cx).value().trim().to_owned();
         let host = self
             .host
             .clone()
-            .filter(|(_, asked)| url.as_deref() == Some(asked.trim()))
+            .filter(|(_, asked)| said && url == asked.trim())
             .map(|(host, _)| SharedString::from(host));
-        presence_of("vault-goes-to-block", host, move |host| {
-            line("vault-goes-to", "Goes to", host, mute)
-        })
+        let id = match first {
+            true => SharedString::from("vault-goes-to"),
+            false => SharedString::from(format!("vault-goes-to-{key}")),
+        };
+        presence_of(
+            SharedString::from(format!("vault-goes-to-block-{key}")),
+            host,
+            move |host| line(id.clone(), "Goes to", host, mute),
+        )
         .space(space::XS)
     }
 
@@ -2350,4 +2380,82 @@ fn url_host(url: &str) -> Option<&str> {
         None => host.split(':').next()?,
     };
     (!host.is_empty()).then_some(host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn server(declared: serde_json::Value) -> Vec<Server> {
+        vec![Server::of(&declared)]
+    }
+
+    #[test]
+    fn a_bearer_token_is_said_with_the_host_it_goes_to() {
+        let servers = server(
+            json!({"name": "notes", "url": "https://api.example.test/mcp",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "notes-key"}]}),
+        );
+        assert_eq!(
+            use_line("connection:notes", &servers, "notes-key").as_deref(),
+            Some("Sends it as a bearer token to api.example.test")
+        );
+    }
+
+    #[test]
+    fn a_header_is_said_by_its_name() {
+        let servers = server(
+            json!({"name": "notes", "url": "https://api.example.test/mcp",
+            "headers": {"X-Api-Key": {"vault": "notes-key"}}}),
+        );
+        assert_eq!(
+            use_line("connection:notes", &servers, "notes-key").as_deref(),
+            Some("Sends it in the header X-Api-Key to api.example.test")
+        );
+    }
+
+    #[test]
+    fn a_variable_is_said_by_its_name() {
+        let servers = server(json!({"name": "notes", "command": ["notes-server"],
+            "env": {"NOTES_KEY": {"vault": "notes-key"}}}));
+        assert_eq!(
+            use_line("connection:notes", &servers, "notes-key").as_deref(),
+            Some("Gives it to its server as NOTES_KEY")
+        );
+    }
+
+    #[test]
+    fn the_oauth_entry_holds_the_sign_in_tokens() {
+        let servers = server(json!({"name": "notes", "url": "https://api.example.test/mcp"}));
+        assert_eq!(
+            use_line("connection:notes", &servers, "notes.oauth").as_deref(),
+            Some("Holds the tokens it signs in with")
+        );
+    }
+
+    #[test]
+    fn an_entry_named_nowhere_signs_in() {
+        let servers = server(json!({"name": "agent_browser", "command": ["browser"]}));
+        assert_eq!(
+            use_line("connection:agent_browser", &servers, "shop").as_deref(),
+            Some("Signs in with it")
+        );
+        assert_eq!(use_line("connection:unknown", &servers, "shop"), None);
+    }
+
+    #[test]
+    fn the_host_of_a_url_has_no_sign_in_port_or_path() {
+        assert_eq!(
+            url_host("https://me:pw@api.example.test:8443/v1/items?all#top"),
+            Some("api.example.test")
+        );
+        assert_eq!(
+            url_host("me@api.example.test:8443/v1"),
+            Some("api.example.test")
+        );
+        assert_eq!(url_host("https://[::1]:8080/"), Some("::1"));
+        assert_eq!(url_host("https:///nothing"), None);
+    }
 }
