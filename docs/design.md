@@ -1839,7 +1839,13 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   message (§7.1); while Full is chosen, a note under it says once what Full lends ("In Full, a
   session's commands run as yours, as in your terminal: nothing is held back, the vault included."),
   which unfolds and fades in, and folds away with its gap. It
-  enters with the page's other sections and its fold of the line fades in and out. **Rules for every project**
+  enters with the page's other sections and its fold of the line fades in and out. **Session
+  titles** ("How sessions are titled, for every project unless it has its own rule…"): the user's
+  title rule as a value row ("None" while there is none) whose Edit opens its dialog, one labelled
+  field and Save; a refusal is said under the field, a save in a toast, and the row's words fade
+  to the new ones (`provider.set_new_session_title_rule`, `docs/tools.md`, "The session's title").
+  A project's Settings, Instructions, holds the same section for its own rule ("The global rule"
+  while it follows it). **Rules for every project**
   ("What every agent is told, in every project. A project adds its own, or uses only its own."):
   its editor, Reset to default and Save once it changed; saving says in a toast that the agents
   started from now on follow them. **Long tool results** ("A longer result reaches the agent as

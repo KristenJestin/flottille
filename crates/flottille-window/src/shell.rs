@@ -670,6 +670,13 @@ fn settings_of(
     let usage = cx.new(|_| crate::usage::UsageSection::new(asks.clone()));
     let memory = cx.new(|_| crate::memory::MemorySettings::new(asks.clone(), modals.clone()));
     let all_settings = cx.new(|_| crate::all_settings::AllSettings::new(asks.clone()));
+    let title_rule = cx.new(|_| {
+        crate::conventions::Convention::new(
+            asks.clone(),
+            String::new(),
+            crate::conventions::Kind::GlobalTitleRule,
+        )
+    });
     let settings = cx.new(|cx| {
         // Its blocks' marks and the sections of All machines follow what it read.
         cx.observe(&all_settings, |_, _, cx| cx.notify()).detach();
@@ -696,6 +703,7 @@ fn settings_of(
             usage,
             memory.clone(),
             all_settings,
+            title_rule.clone(),
         )
         .of_machine(machine.map(str::to_owned))
     });
@@ -706,6 +714,14 @@ fn settings_of(
             |about, window, cx| about.dialog(window, cx),
             crate::about::AboutEditor::is_open,
             crate::about::AboutEditor::focus_handle,
+            cx,
+        );
+        modals.add(
+            crate::conventions::GLOBAL_TITLE_RULE_MODAL,
+            &title_rule,
+            |section, window, cx| section.dialog(window, cx),
+            crate::conventions::Convention::is_open,
+            crate::conventions::Convention::focus_handle,
             cx,
         );
         modals.add(
@@ -1354,6 +1370,7 @@ impl Shell {
                     settings.about().entity_id(),
                     settings.travelled_folder().entity_id(),
                     settings.workspaces_folder().entity_id(),
+                    settings.title_rule().entity_id(),
                     settings.memory().entity_id(),
                 ];
                 self.shared
@@ -4860,6 +4877,13 @@ impl Shell {
                 }
                 let section = self.settings.read(cx).accounts().clone();
                 section.update(cx, |section, cx| section.written(refused, cx));
+            }
+            Outcome::TitleRule(saved) => {
+                if saved.is_ok() {
+                    self.actions.send(Command::ReadProviders);
+                }
+                let section = self.settings.read(cx).title_rule().clone();
+                section.update(cx, |section, cx| section.answered_global(saved, window, cx));
             }
             Outcome::NewSessionModeSet { refused } => {
                 if refused.is_none() {

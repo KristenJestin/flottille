@@ -136,6 +136,15 @@ The user chose the mode a session the user starts is in, through the daemon
 |---|---|
 | `mode` | `"ask"`, `"auto"` or `"full"`. |
 
+### `provider.new_session_title_rule_changed`
+
+The user changed how sessions are titled, for every project, through the daemon
+(`provider.set_new_session_title_rule`). An edit of `providers.toml` by hand is not announced.
+
+| Field | |
+|---|---|
+| `title_rule` | The rule, one line, or `null` for none. |
+
 ### `provider.judge_changed`
 
 The user chose the Auto judge, or none, through the daemon (`provider.set_judge`), Flottille picked
@@ -1601,7 +1610,8 @@ each time it is ready after it was down; never after it ended.
 #### `run.down`
 
 A ready run is down, its process still running: a line held its task's `down` text, or two of
-its probes in a row failed (`docs/projects.md`, "Tasks"). Never after it ended.
+its probes in a row failed, an address answering 500 and above included (`docs/projects.md`,
+"Tasks"). Never after it ended.
 
 | Field | |
 |---|---|

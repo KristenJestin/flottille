@@ -1729,8 +1729,10 @@ fn a_task(daemon: &Daemon, place: &Place, words: &[String]) -> bool {
 
 /// Probes the run, one probe at a time, until it ends: once a second while it starts or is down,
 /// until it answers; every [`ready::ready_probe_every`] once it is ready, a task's run going down
-/// once two probes in a row fail. A command runs in the sandbox's environment `env`. A service's
-/// run is probed until it is ready only.
+/// once two probes in a row fail. An address answered at all makes a starting run ready; once it
+/// was ready, an answer of 500 and above is a failed probe, the server answering but broken. A
+/// command runs in the sandbox's environment `env`. A service's run is probed until it is ready
+/// only.
 async fn probing(
     daemon: Arc<Daemon>,
     going: Arc<Going>,
@@ -1740,6 +1742,8 @@ async fn probing(
     let mut end = going.end.subscribe();
     let keeps = !going.run.project.is_empty();
     let mut failed = 0;
+    // The status of the last failed probe's answer, if it had one: why the run is down.
+    let mut broken = None;
     loop {
         let readiness = *going.readiness.lock().unwrap();
         match readiness {
@@ -1749,25 +1753,37 @@ async fn probing(
         }
         let passed = async {
             match &probe {
-                Probe::Url(address) => ready::answers(address).await,
+                Probe::Url(address) => match ready::status(address).await {
+                    Some(status) if status >= 500 && readiness != Some(Readiness::Starting) => {
+                        Err(Some(status))
+                    }
+                    Some(_) => Ok(()),
+                    None => Err(None),
+                },
                 Probe::Command(words) => {
                     ready::command_passes(&daemon, &going.run.id, words, &env, &going.run.folder)
                         .await
+                        .then_some(())
+                        .ok_or(None)
                 }
-                Probe::Line(_) => false,
+                Probe::Line(_) => Err(None),
             }
         };
         let passed = tokio::select! {
             passed = passed => passed,
             _ = end.wait_for(Option::is_some) => return,
         };
+        if let Err(status) = passed {
+            broken = status;
+        }
+        let passed = passed.is_ok();
         match (readiness, passed) {
             (Some(Readiness::Ready), true) => failed = 0,
             (Some(Readiness::Ready), false) => {
                 failed += 1;
                 if failed == 2 {
                     failed = 0;
-                    mark_down(&daemon, &going, &probe_failure(&going, &probe));
+                    mark_down(&daemon, &going, &probe_failure(&going, &probe, broken));
                 }
             }
             (_, true) => {
@@ -1787,12 +1803,14 @@ async fn probing(
     }
 }
 
-/// Why a ready run is down when its probe failed twice in a row, masked.
-fn probe_failure(going: &Going, probe: &Probe) -> String {
-    let why = match probe {
-        Probe::Url(address) => format!("{address} did not answer twice in a row"),
-        Probe::Command(words) => format!("`{}` failed twice in a row", words.join(" ")),
-        Probe::Line(_) => String::new(),
+/// Why a ready run is down when its probe failed twice in a row, masked: the status of its last
+/// failure's answer, when the address answered.
+fn probe_failure(going: &Going, probe: &Probe, status: Option<u16>) -> String {
+    let why = match (probe, status) {
+        (Probe::Url(address), Some(status)) => format!("{address} answered HTTP {status}"),
+        (Probe::Url(address), None) => format!("{address} did not answer twice in a row"),
+        (Probe::Command(words), _) => format!("`{}` failed twice in a row", words.join(" ")),
+        (Probe::Line(_), _) => String::new(),
     };
     secrets::mask_also(&why, &going.env, &going.secrets)
 }

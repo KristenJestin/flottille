@@ -348,7 +348,8 @@ fn every_exception_names_exactly_one_place_of_its_file() {
 }
 
 /// The copy button of a code block (`copy-code-<at>`), of a message and of a path is a button of
-/// the kit, which shows the pointer: none is drawn by hand from a bare element.
+/// the kit, which shows the pointer: none is drawn by hand from a bare element. A menu entry with
+/// the copy icon (`.entry(`) is a row of the kit's menu, which shows the pointer too.
 #[test]
 fn the_copy_button_of_a_code_block_shows_the_pointer() {
     let mut copies = 0;
@@ -361,8 +362,10 @@ fn the_copy_button_of_a_code_block_shows_the_pointer() {
             copies += 1;
             let around = lines[at.saturating_sub(4)..=at].join("\n");
             assert!(
-                around.contains("Button::icon(") || around.contains("Button::quiet("),
-                "{name}:{}: a copy button is a kit `Button`, which sets the pointer",
+                around.contains("Button::icon(")
+                    || around.contains("Button::quiet(")
+                    || around.contains(".entry("),
+                "{name}:{}: a copy button is a kit `Button` or menu entry, which sets the pointer",
                 at + 1
             );
         }
