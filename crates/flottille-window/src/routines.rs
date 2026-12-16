@@ -10,6 +10,9 @@ mod tab;
 pub use form::RoutineForm;
 pub use tab::{RoutinesTab, Then};
 
+use flottille_core::routine::Schedule;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use crate::session::{local_offset, said_at};
@@ -221,6 +224,69 @@ impl Event {
         }
         if let Some(per) = &self.at_most_once {
             line.push_str(&format!(", at most once a {per}"));
+        }
+        line
+    }
+}
+
+impl Event {
+    /// What starts the routine, said as the form's summary says it: `Runs when nightly.yml fails
+    /// on dev, not before 08:00, at most once a day`.
+    pub fn runs_when(&self) -> String {
+        let within = |place: &Option<String>| {
+            place
+                .as_ref()
+                .map(|place| format!(" in {place}"))
+                .unwrap_or_default()
+        };
+        let what = match self.kind.as_str() {
+            "workflow_run" => {
+                let run = self
+                    .workflow
+                    .clone()
+                    .unwrap_or_else(|| "a workflow run".into());
+                let ends = if self.outcome == "failed" {
+                    "fails"
+                } else {
+                    "ends"
+                };
+                let mut what = format!("{run}{} {ends}", within(&self.repository));
+                if let Some(branch) = &self.branch {
+                    what.push_str(&format!(" on {branch}"));
+                }
+                match self.started_by.as_str() {
+                    "schedule" => what.push_str(", started by its schedule"),
+                    "push" => what.push_str(", started by a push"),
+                    "manual" => what.push_str(", started by hand"),
+                    _ => {}
+                }
+                what
+            }
+            "review_requested" => {
+                format!("a review is asked of you{}", within(&self.repository))
+            }
+            "mentioned" => format!("you are mentioned{}", within(&self.tracker_project)),
+            "assigned" => {
+                let ticket = match &self.ticket_type {
+                    Some(kind) => format!("a ticket of type {kind}"),
+                    None => "a ticket".into(),
+                };
+                format!(
+                    "{ticket} is assigned to you{}",
+                    within(&self.tracker_project)
+                )
+            }
+            _ => "an event happens".into(),
+        };
+        let mut line = format!("Runs when {what}");
+        if let Some(hour) = &self.not_before {
+            line.push_str(&format!(", not before {hour}"));
+        }
+        if let Some(per) = &self.at_most_once {
+            line.push_str(&format!(
+                ", at most once a{} {per}",
+                if per == "hour" { "n" } else { "" }
+            ));
         }
         line
     }
@@ -483,18 +549,6 @@ pub const DAYS: [(&str, &str); 10] = [
     ("sundays", "Sundays"),
 ];
 
-fn day_allows(days: &str, weekday: usize) -> bool {
-    match days {
-        "every day" => true,
-        "weekdays" => (1..=5).contains(&weekday),
-        "weekends" => weekday == 0 || weekday == 6,
-        other => WEEKDAYS
-            .iter()
-            .position(|name| other.eq_ignore_ascii_case(&format!("{}s", name.to_lowercase())))
-            .is_some_and(|at| at == weekday),
-    }
-}
-
 /// `08:30` read as an hour and a minute; none for anything else.
 pub fn hour_of(typed: &str) -> Option<(i64, i64)> {
     let (hour, minute) = typed.trim().split_once(':')?;
@@ -505,20 +559,35 @@ pub fn hour_of(typed: &str) -> Option<(i64, i64)> {
     ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some((hour, minute))
 }
 
-/// When `days` at `hour` next comes after `now`, on the machine's clock: what the form says
-/// before the daemon keeps the routine (which says it again, in the routine's own zone).
-pub fn next_run(days: &str, hour: (i64, i64), now: u64) -> Option<u64> {
-    let (today, _) = local_day(now);
-    (0..=7).find_map(|ahead| {
-        let day = today + ahead;
-        if !day_allows(days, weekday_of(day)) {
-            return None;
+/// What a schedule gives, in a line: `Runs every weekday at 08:00 (Europe/Paris) · next: Mon 14
+/// Dec 08:00`. The next run is the daemon's own reading of the schedule (`Schedule`), in `zone`.
+pub fn schedule_said(days: &str, hour: (i64, i64), zone: &TimeZone, now: u64) -> String {
+    let clock = format!("{:02}:{:02}", hour.0, hour.1);
+    let every = match days {
+        "every day" => "every day".to_owned(),
+        "weekdays" => "every weekday".to_owned(),
+        "weekends" => "every weekend day".to_owned(),
+        day => {
+            let day = day.strip_suffix('s').unwrap_or(day);
+            let mut letters = day.chars();
+            let first = letters.next().map(|c| c.to_ascii_uppercase());
+            format!(
+                "every {}",
+                first.into_iter().chain(letters).collect::<String>()
+            )
         }
-        let local = day * 86_400 + hour.0 * 3600 + hour.1 * 60;
-        let guess = (local - local_offset(now)) * 1000;
-        let at = (local - local_offset(guess.max(0) as u64)) * 1000;
-        (at > now as i64).then_some(at as u64)
-    })
+    };
+    let named = zone.iana_name().unwrap_or("the machine's time zone");
+    let mut line = format!("Runs {every} at {clock} ({named})");
+    let next = Schedule::parse(&format!("{days} {clock}"))
+        .ok()
+        .and_then(|schedule| schedule.next_after(zone, now))
+        .and_then(|at| Timestamp::from_millisecond(i64::try_from(at).ok()?).ok());
+    if let Some(at) = next {
+        let at = at.to_zoned(zone.clone()).strftime("%a %-d %b %H:%M");
+        line.push_str(&format!(" · next: {at}"));
+    }
+    line
 }
 
 #[cfg(test)]
@@ -690,21 +759,58 @@ mod tests {
     }
 
     #[test]
-    fn the_next_run_follows_the_days_and_the_hour() {
-        // Monday the 23rd of November 2026, 10:00 on the machine's clock, whatever its zone.
-        let (days, _) = local_day(1_795_000_000_000);
-        let monday = (0..7)
-            .map(|d| days + d)
-            .find(|d| weekday_of(*d) == 1)
-            .unwrap();
-        let now = ((monday * 86_400 + 10 * 3600) - local_offset(1_795_000_000_000)) as u64 * 1000;
-        let said =
-            |days: &str, hour: (i64, i64)| next_said(next_run(days, hour, now).unwrap(), now);
-        assert_eq!(said("weekdays", (8, 30)), "Tuesday 08:30");
-        assert_eq!(said("weekdays", (11, 0)), "Monday 11:00");
-        assert_eq!(said("every day", (7, 0)), "Tuesday 07:00");
-        // A week ahead is a date: the weekday alone would read as today.
-        assert!(said("mondays", (9, 0)).starts_with(|c: char| c.is_ascii_digit()));
-        assert_eq!(said("weekends", (10, 0)), "Saturday 10:00");
+    fn the_summary_says_a_weekday_schedule_and_its_next_run() {
+        // Saturday 12 December 2026, 10:00 in Paris: a fixed clock.
+        let paris = TimeZone::get("Europe/Paris").unwrap();
+        let now = 1_797_066_000_000;
+        assert_eq!(
+            schedule_said("weekdays", (8, 0), &paris, now),
+            "Runs every weekday at 08:00 (Europe/Paris) · next: Mon 14 Dec 08:00"
+        );
+        assert_eq!(
+            schedule_said("every day", (11, 30), &paris, now),
+            "Runs every day at 11:30 (Europe/Paris) · next: Sat 12 Dec 11:30"
+        );
+        assert_eq!(
+            schedule_said("mondays", (9, 5), &TimeZone::UTC, now),
+            "Runs every Monday at 09:05 (UTC) · next: Mon 14 Dec 09:05"
+        );
+        assert_eq!(
+            schedule_said("weekends", (7, 0), &paris, now),
+            "Runs every weekend day at 07:00 (Europe/Paris) · next: Sun 13 Dec 07:00"
+        );
+    }
+
+    #[test]
+    fn the_summary_says_an_event_trigger_in_words() {
+        let event = Event::of(&json!({"kind": "workflow_run", "workflow": "nightly.yml",
+            "branch": "dev", "outcome": "failed", "not_before": "08:00",
+            "at_most_once": "day"}))
+        .unwrap();
+        assert_eq!(
+            event.runs_when(),
+            "Runs when nightly.yml fails on dev, not before 08:00, at most once a day"
+        );
+        let review = Event::of(
+            &json!({"kind": "review_requested", "repository": "acme/app",
+            "at_most_once": "hour"}),
+        )
+        .unwrap();
+        assert_eq!(
+            review.runs_when(),
+            "Runs when a review is asked of you in acme/app, at most once an hour"
+        );
+        let assigned =
+            Event::of(&json!({"kind": "assigned", "tracker_project": "ABC", "type": "Bug"}))
+                .unwrap();
+        assert_eq!(
+            assigned.runs_when(),
+            "Runs when a ticket of type Bug is assigned to you in ABC"
+        );
+        let any = Event::of(&json!({"kind": "workflow_run", "started_by": "push"})).unwrap();
+        assert_eq!(
+            any.runs_when(),
+            "Runs when a workflow run ends, started by a push"
+        );
     }
 }

@@ -1,9 +1,10 @@
-//! The form that creates and edits a routine, in the kit's dialog: its name, project and prompt;
+//! The form that creates and edits a routine of a project, in the kit's dialog: its name and prompt
+//! (the project is the page's, said in the title: a routine is made in the tab it shows in);
 //! the agent, model and effort side by side as the session's composer offers them; the trigger
 //! (on a schedule: days and an hour, never a cron line; or on an event: its kind, then the fields
-//! of that kind); the mode, each with its one line; where the result rings; and one sentence that
-//! says the next run. The fields a choice needs unfold when it is chosen and fold away when
-//! another is.
+//! of that kind), with one line under it that says what it gives as it is typed; the mode, each
+//! with its one line; and where the result rings. The fields a choice needs unfold when it is
+//! chosen and fold away when another is.
 
 use gpui_design_system::{
     Button, Chosen, Field, ModelChoice, RadioChoices, Select, SelectOption, Switch, changing,
@@ -15,10 +16,11 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _,
     Window, div, px,
 };
+use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::tab::Then;
-use super::{DAYS, Event, Routine, hour_of, mode_line, mode_said, next_run, next_said};
+use super::{DAYS, Event, Routine, hour_of, mode_line, mode_said, schedule_said};
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
 use crate::extensions::Then as Extension;
@@ -84,8 +86,8 @@ pub struct RoutineForm {
     editing: Option<String>,
     /// Its fields, made the first time the form opens (they need the window).
     fields: Option<Fields>,
-    /// The project the routine belongs to.
-    chosen_project: String,
+    /// The time zone of the routine edited, when it names one; the machine's otherwise.
+    zone: Option<String>,
     model: Chosen,
     effort: Option<String>,
     trigger: Trigger,
@@ -104,8 +106,8 @@ impl RoutineForm {
     pub fn new(shell: ShellOf, project: String) -> Self {
         Self {
             shell,
-            chosen_project: project.clone(),
             project,
+            zone: None,
             open: false,
             editing: None,
             fields: None,
@@ -206,7 +208,7 @@ impl RoutineForm {
             self.fields = Some(Self::make_fields(window, cx));
         }
         self.editing = None;
-        self.chosen_project = self.project.clone();
+        self.zone = None;
         Self::set(&self.f().name.clone(), "", window, cx);
         self.f()
             .prompt
@@ -236,7 +238,7 @@ impl RoutineForm {
     pub fn open_edit(&mut self, routine: &Routine, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new(window, cx);
         self.editing = Some(routine.id.clone());
-        self.chosen_project = routine.project.clone();
+        self.zone = routine.zone.clone();
         Self::set(&self.f().name.clone(), &routine.name, window, cx);
         self.f()
             .prompt
@@ -353,15 +355,16 @@ impl RoutineForm {
     }
 
     /// Why the hour typed is none; `None` when it is one.
-    fn hour_problem(&self, cx: &Context<Self>) -> Option<SharedString> {
-        hour_of(&Self::typed(&self.f().hour, cx))
-            .is_none()
-            .then(|| "An hour as 08:30.".into())
+    fn hour_problem(&self, cx: &Context<Self>) -> Option<String> {
+        not_an_hour(&Self::typed(&self.f().hour, cx))
     }
 
-    fn not_before_problem(&self, cx: &Context<Self>) -> Option<SharedString> {
+    fn not_before_problem(&self, cx: &Context<Self>) -> Option<String> {
         let typed = Self::typed(&self.f().texts.not_before, cx);
-        (!typed.is_empty() && hour_of(&typed).is_none()).then(|| "An hour as 08:00.".into())
+        if typed.is_empty() {
+            return None;
+        }
+        not_an_hour(&typed).map(|why| format!("Not before: {why}"))
     }
 
     fn ready(&self, cx: &Context<Self>) -> bool {
@@ -384,7 +387,6 @@ impl RoutineForm {
             params.insert(key.to_owned(), value);
         };
         put("name", name.clone().into());
-        put("project", self.chosen_project.clone().into());
         put(
             "prompt",
             self.f().prompt.read(cx).value().trim().to_owned().into(),
@@ -419,6 +421,7 @@ impl RoutineForm {
                 "routine.edit"
             }
             None => {
+                put("project", self.project.clone().into());
                 for (key, value) in [("provider", provider), ("model", model), ("effort", effort)] {
                     if !value.is_empty() {
                         put(key, value.into());
@@ -611,7 +614,7 @@ impl RoutineForm {
                     "routine-event-not-before",
                     "Not before",
                     &self.f().texts.not_before,
-                    self.not_before_problem(cx),
+                    None,
                     cx,
                 ),
             ))
@@ -632,28 +635,45 @@ impl RoutineForm {
             "routine-hour",
             "At",
             input_frame("routine-hour-box", &self.f().hour, cx),
-        )
-        .hint("In your time zone, as 08:30.")
-        .error(self.hour_problem(cx));
+        );
         stack(space::MD)
             .child(spaced(space::MD, days))
             .child(spaced(space::MD, hour))
             .into_any_element()
     }
 
-    /// The one sentence that says when the routine runs next.
-    fn next_sentence(&self, cx: &Context<Self>) -> Option<String> {
+    /// What the trigger chosen gives, in a line, and whether it is why a field does not parse.
+    fn summary(&self, cx: &Context<Self>) -> (String, bool) {
         match self.trigger {
-            Trigger::Event => Some("Runs when it happens.".into()),
-            Trigger::Schedule => {
-                let hour = hour_of(&Self::typed(&self.f().hour, cx))?;
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
-                let at = next_run(DAYS[self.days].0, hour, now)?;
-                Some(format!("Next: {}", next_said(at, now)))
-            }
+            Trigger::Event => match self.not_before_problem(cx) {
+                Some(why) => (why, true),
+                None => (self.event(cx).runs_when(), false),
+            },
+            Trigger::Schedule => match hour_of(&Self::typed(&self.f().hour, cx)) {
+                None => (self.hour_problem(cx).unwrap_or_default(), true),
+                Some(hour) => {
+                    let zone = self
+                        .zone
+                        .as_deref()
+                        .and_then(|name| TimeZone::get(name).ok())
+                        .unwrap_or_else(TimeZone::system);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as u64);
+                    (schedule_said(DAYS[self.days].0, hour, &zone, now), false)
+                }
+            },
         }
+    }
+}
+
+/// Why `typed` is no hour of the day, said in words, never as a format to copy; `None` when it
+/// is one.
+fn not_an_hour(typed: &str) -> Option<String> {
+    match hour_of(typed) {
+        Some(_) => None,
+        None if typed.is_empty() => Some("An hour is needed.".into()),
+        None => Some(format!("{typed} is not an hour of the day.")),
     }
 }
 
@@ -665,40 +685,6 @@ impl Render for RoutineForm {
         }
         let p = palette(cx);
         let this = cx.entity().downgrade();
-        let projects: Vec<String> = self
-            .shell
-            .upgrade()
-            .map(|shell| {
-                shell
-                    .read(cx)
-                    .snapshot()
-                    .projects
-                    .iter()
-                    .map(|project| project.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let project_at = projects
-            .iter()
-            .position(|name| *name == self.chosen_project)
-            .unwrap_or(0);
-        let project = {
-            let (this, names) = (cx.entity().downgrade(), projects.clone());
-            Select::new(
-                "routine-project",
-                projects
-                    .iter()
-                    .map(|name| SelectOption::new(name.replace(' ', "-"), name.clone())),
-                project_at,
-            )
-            .on_choose(move |at, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.chosen_project = names[at].clone();
-                    cx.notify();
-                })
-                .ok();
-            })
-        };
         let model = {
             let (entries, chosen) = match self.shell.upgrade() {
                 Some(shell) => {
@@ -784,17 +770,22 @@ impl Render for RoutineForm {
                     .ok();
                 })
         };
-        let said = self.next_sentence(cx).unwrap_or_default();
-        let next = changing("routine-next-text", SharedString::from(said), move |said| {
-            div()
-                .id("routine-next")
-                .aria_label(said.clone())
-                .text_size(px(12.5))
-                .text_color(p.mute)
-                .child(said)
-                .test_support()
-                .into_any_element()
-        });
+        let (said, wrong) = self.summary(cx);
+        let ink = if wrong { p.fail } else { p.mute };
+        let summary = changing(
+            "routine-summary-text",
+            SharedString::from(said),
+            move |said| {
+                div()
+                    .id("routine-summary")
+                    .aria_label(said.clone())
+                    .text_size(px(12.5))
+                    .text_color(ink)
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            },
+        );
         let prompt = Field::new(
             "routine-prompt-field",
             "Prompt",
@@ -823,10 +814,6 @@ impl Render for RoutineForm {
                     input_frame("routine-name-box", &self.f().name, cx),
                 ),
             ))
-            .child(spaced(
-                space::MD,
-                Field::new("routine-project-field", "Project", project),
-            ))
             .child(spaced(space::MD, prompt))
             .child(spaced(space::MD, model))
             .child(spaced(space::MD, trigger))
@@ -837,16 +824,16 @@ impl Render for RoutineForm {
             .child(
                 presence("routine-event-block", !schedule, self.event_fields(cx)).space(space::MD),
             )
+            .child(spaced(space::MD, summary))
             .child(spaced(space::MD, mode))
-            .child(spaced(space::MD, rings))
-            .child(spaced(space::MD, next));
+            .child(spaced(space::MD, rings));
         let ready = self.ready(cx);
         let saving = self.saving;
         let editing = self.editing.is_some();
         let title = if editing {
-            "Edit routine"
+            format!("Edit routine in {}", self.project)
         } else {
-            "New routine"
+            format!("New routine in {}", self.project)
         };
         crate::dialogs::modal("routine-form", title, self.open, cx)
             .sentence("A prompt that starts a session by itself, and where its result goes.")
