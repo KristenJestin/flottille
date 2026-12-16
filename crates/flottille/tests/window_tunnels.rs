@@ -63,8 +63,8 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 }
 
 /// What the server's agent does: it leads, then shows a link of its own machine's dev server, a
-/// public one, and a file.
-fn script(port: u16) -> Value {
+/// public one, and a file, or writes a path of its project's folder (`folder`) in its message.
+fn script(port: u16, folder: &Path) -> Value {
     let link = |url: &str| json!({"mcp": {"tool": "web", "arguments": {"action": "show_link", "url": url}}});
     let file = |path: &str| json!({"mcp": {"tool": "web", "arguments": {"action": "show_link", "path": path}}});
     json!({"turns": [
@@ -76,7 +76,8 @@ fn script(port: u16) -> Value {
         {"when": "SHOW FILE", "do": [file("shot.png")]},
         {"when": "SHOW CLIP", "do": [file("clip.mp4")]},
         {"when": "SHOW NOTES", "do": [file("notes.md")]},
-        {"when": "SAY PICTURE", "do": [{"say": "Here:\n\n![A shot](shot.png)\n"}]}
+        {"when": "SAY PICTURE", "do": [{"say": "Here:\n\n![A shot](shot.png)\n"}]},
+        {"when": "SAY PATH", "do": [{"say": format!("The report: file://{}/report.html", folder.display())}]}
     ]})
 }
 
@@ -132,7 +133,7 @@ fn machines() -> (std::sync::MutexGuard<'static, ()>, Machines) {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let port = free_port();
     let user = User::with_fake_agent();
-    user.fake_script(script(port));
+    user.fake_script(script(port, &user.path("work/app")));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (hub, pc, server) = pc_and_server_on(Machine::new(), user);
     std::fs::write(pc.user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
@@ -866,4 +867,39 @@ fn the_tunnels_of_another_machine_are_listed(cx: &mut TestAppContext) {
         !present(cx, "tunnels-machine-server"),
         "nothing left to list"
     );
+}
+
+#[gpui_kit::test]
+fn a_path_written_in_a_message_on_another_machine_opens_the_copy_it_sends(cx: &mut TestAppContext) {
+    let (_turn, machines) = machines();
+    std::fs::write(
+        machines.server.user.path("work/app/report.html"),
+        "<h1>report</h1>",
+    )
+    .unwrap();
+    let (shell, cx, opened) = window(&machines.pc, cx);
+    on_the_server(&shell, cx);
+    open_session(&shell, &machines.agent, cx);
+    tell(&machines.server, &machines.agent, "SAY PATH");
+    let src = format!(
+        "file://{}/report.html",
+        machines.server.user.path("work/app").display()
+    );
+    let text = format!("The report: {src}");
+    let link = format!("path-{src}-{}", text.find(&src).unwrap());
+
+    // The server checked the path: it is a link here too.
+    until(&shell, cx, "the path is a link", |cx| present(cx, &link));
+    settle(&shell, cx);
+    assert_eq!(pending_frames(cx), 0, "at rest once the link is drawn");
+
+    // A click fetches the file through the link and hands the handler the copy written here.
+    click(&shell, cx, &link);
+    let copy = opened_file(&shell, &opened, cx);
+    let path = std::fs::canonicalize(machines.server.user.path("work/app/report.html")).unwrap();
+    assert_ne!(copy, path, "the server's path is not on this machine");
+    assert!(copy.to_str().unwrap().ends_with("report.html"), "{copy:?}");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"<h1>report</h1>");
+    settle(&shell, cx);
+    assert_eq!(pending_frames(cx), 0, "its fade back ended once it opened");
 }
