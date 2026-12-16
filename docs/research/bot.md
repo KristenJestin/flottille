@@ -4,7 +4,7 @@ Research for #1895, milestone `v0.7 - Bot`. **No code in it.** It is the design 
 before any code: what the maintainer decided (2026-12-14 and after), what Flottille already has
 that a bot is made of, what is new, and a first slice to build and try. Everything that is not
 one of the maintainer's decisions is a **proposal**, numbered in "Proposals for the maintainer"
-(P1 to P28, some since decided or removed, said there) so that an answer can name it, and marked
+(P1 to P29, some since decided or removed, said there) so that an answer can name it, and marked
 **(P<n>, proposed)** where the text says it. Nothing here is decided by this note.
 
 ## In short
@@ -20,10 +20,12 @@ one of the maintainer's decisions is a **proposal**, numbered in "Proposals for 
   it, write to it, answer its questions, launch new sessions, close them. The scope is the user's
   leave. **Several bots may act on the same session.** Nothing is handed over or owned.
 - **A bot hears about every root session of its scope**, every one, with nothing to follow or
-  unfollow. Every turn end is an event; a few rules wake the bot at once (a message of the user,
-  a question or request for the user, a failure, an end, a session writing to it), and the rest
-  waits in its digest for the next wake. An optional cheap triage reads each waiting event and may
-  wake the bot sooner.
+  unfollow, and **no session ever knows about any bot**: the scope is a filter in the daemon over
+  events it already sees. Each event is one line in the bot's inbox: *waits for you*, *asks you*,
+  *needs your leave*, *failed*, *closed*. The user's message, *asks you* and *failed* wake it at
+  once; *waits for you* and *closed* are gathered for a short window (2 min) and delivered
+  together; *needs your leave* never wakes it. An optional cheap triage, visible on the bot's page,
+  reads the *waits for you* lines and may keep them for later.
 - **Several bots, each with its own role, scope and look**: a dev bot over the code projects, a
   docs bot over the site, a personal one. A "Bots" section heads the sidebar, above the projects,
   and the default bot opens at start: one place to look.
@@ -35,8 +37,11 @@ one of the maintainer's decisions is a **proposal**, numbered in "Proposals for 
   fit a session that lives for months, this note says where, and proposes; 0.7 may change it.
 - **The gate's requests stay the user's.** A bot presents them; it never answers them. That is the
   one rule common to every bot. Every call of a bot is judged in its tree's mode.
-- **First slice**: one bot, pinned, with its page, the default role, its scope, hearing its scope
-  with the rules that wake it, in a project's main workspace, reusing the rest. Nothing in it
+- **Cost, honestly**: a bot that must answer for every session reads every *waits for you*;
+  gathering saves the re-reading of its context, not the reading. A guess for ten busy sessions:
+  about 200 wakes a day with the 2-minute window, against 300 to 500 without.
+- **First slice**: one bot, pinned, with its page, the default role, its scope, its inbox and when
+  it wakes, in a project's main workspace, reusing the rest. Nothing in it
   limits the user to one bot. Nine steps, at the end.
 
 ## Decided (maintainer)
@@ -104,6 +109,25 @@ clickable prototype (2026-12-16):
     sources (tracker mentions, chat tools) later, all arriving at a bot, which dispatches.
 20. **Both ways in**: the user keeps opening sessions directly; a bot is the default way in. A
     transition, not a switch.
+21. **A session never knows about any bot** (2026-12-16). Nothing is coupled: the bot's scope is a
+    filter in the daemon over the events it already sees for every root session. A bot made at any
+    time receives events from then on, and at its first wake the list of its scope's current root
+    sessions with their states; deleting a bot stops its events. No session names a bot, and no
+    rule wakes a bot because a session named it.
+22. **The events and when the bot wakes** (2026-12-16). For each root session of its scope, the
+    daemon puts one line in the bot's inbox: the project, the session's title and the event, one of
+    *waits for you* (the turn ended and it waits for a message; the last lines of its message),
+    *asks you* (a question card; the questions), *needs your leave* (a gate request; information
+    only, the decision stays the user's), *failed* (an error, the agent down, a quota) and *closed*.
+    The user's own message to the bot is an event too. The user's message, *asks you* and *failed*
+    wake it at once; *waits for you* and *closed* are gathered during a short window, then delivered
+    together; while the bot works, every line waits and comes in one wake at its turn's end; one
+    wake covers everything waiting; *needs your leave* never wakes it.
+23. **The triage is visible** (2026-12-16). It applies to the *waits for you* lines: is there
+    something for the bot to answer or decide, or only progress to keep for the next digest? The
+    bot's page has an Activity list with each verdict (woke, kept, dropped) and a one-line reason;
+    when the triage wakes the bot, a quiet line in its conversation says `Woken by the triage:
+    <event>`.
 
 ## What exists and is reused
 
@@ -157,8 +181,8 @@ session is only:
   be;
 - **its scope** and **its look**: where it acts and hears, and how it is drawn ("Scope", "Its
   look");
-- **hearing its scope**: every root session of its scope reports to it, gathered, a few rules
-  waking it ("Hearing its scope");
+- **its inbox**: every root session of its scope reports to it through the daemon, one line per
+  event, and a few kinds wake it ("What a bot hears, from whom, how");
 - **its page**: its row in the sidebar's Bots section, its rail ("The bot's page");
 - **the memory points** of a session that lives for months ("Memory").
 
@@ -193,9 +217,9 @@ open a session to unblock it:
 | A session… | Today the user | With a bot |
 |---|---|---|
 | asks the user a question (`ask`) | opens the card or the session, answers | the bot answers it (P23); what is the user's it asks in its own conversation, the question restated whole, and relays the answer |
-| holds a call for approval, asks a vault entry, a connection's write | answers the card | **the user still answers**: the card holds the whole call and comes as a notification, Allow and Deny on it, on the phone too; nothing to read in the session. The bot says it in its conversation, with what it knows of it |
+| holds a call for approval, asks a vault entry, a connection's write (*needs your leave*) | answers the card | **the user still answers**: the card holds the whole call and comes as a notification, Allow and Deny on it, on the phone too; nothing to read in the session. The bot says it in its conversation, with what it knows of it |
 | reports | reads the report, decides what next | the bot reads it, checks the work (its tools, `forge`), merges or asks for changes, closes the session |
-| ends a turn and stops, waiting for something | notices, reads, writes to it | the bot hears the turn end, reads, writes to it |
+| ends a turn and waits for a message (*waits for you*) | notices, reads, writes to it | the bot gets the line with its last words, reads more if needed, writes to it |
 | fails, or ends | reads why, resumes or starts again | the bot reads why and resumes it (P27) or starts a new session |
 | is integrated (`led-integrated`) | closes it, removes its workspace | the bot closes it and removes its workspace, in any project of its scope (P25) |
 | talks with the bot fifty times without the user (the pause today's followings have, kept for a bot and a session, P26) | reads the exchange, writes or Resumes | a card in the bot's "Waiting for you" says the bot and the session are paused, with their last line each and Resume (P26); nothing else to read |
@@ -208,8 +232,8 @@ user, and every bot whose scope holds it hears them and may answer (P23). Nothin
 but its own helpers: a session it launched lives on when the bot stops. "No chain without the user"
 holds as for any session an agent launched: such a session starts one of its own only as base.
 
-**A bot answers a session's question** (P23, proposed). A session's `ask` to the user is a rule
-that wakes the bot ("Hearing its scope"); a bot may answer it with `session_send`, judged as any
+**A bot answers a session's question** (P23, proposed). A session's `ask` to the user is an *asks you*
+line, which wakes the bot at once ("What a bot hears, from whom, how"); a bot may answer it with `session_send`, judged as any
 write, and that message closes the question as the user's message would: the card folds, saying
 `answered by Dev`, and the user may still write their own word after it. A question the bot does
 not answer stays the user's, and the bot restates it in its own conversation so that the user
@@ -231,73 +255,91 @@ the user to read why.
 (decision 11), and both may write to it; their messages are queued as any message is
 (`docs/design.md` §5.2), each delivered between the session's turns, under a line that names its
 sender (`Dev wrote to this session:`). The session's agent reads both and answers each in turn.
-**Each bot sees the other's messages in its digest**, one line each (`Docs wrote to "Login": "keep
-the old wording for the error…"`), and in `session_read`, which gives the messages of other agents
+**Each bot sees the other's messages**: the *waits for you* line of the turn that followed says
+so (`after a message of Docs`), and `session_read` which gives the messages of other agents
 framed as theirs (today it leaves them out). A bot that sees another at work on a session may leave
 it or write to the other bot; its role text says which. Nothing stops two bots from disagreeing;
 the user sees both in the session if they ever open it.
 
 ### The user talks to any session
 
-**Proposed (P7)**: the user may always talk to any session directly, as today. Their message is an
-event of that session, gathered for every bot whose scope holds it, said in one line, shortened
-(`You wrote to "Login": "use the new token format…"`), so that no bot is surprised or steps into
-the user's talk.
+**Proposed (P7)**: the user may always talk to any session directly, as today. The *waits for you*
+line of the turn that followed says so (`after your message: "use the new token format…"`,
+shortened), so that no bot is surprised or steps into the user's talk. It is no event of its own.
 
-### Hearing its scope
+### What a bot hears, from whom, how
 
-Without following (decision 11), **every root session of the bot's scope reports to it**. A bot's
-own sessions, and other bots, are not sessions it hears: bots talk to each other with
-`session_send`. **(P28, proposed)**
+**Nothing is coupled** (decision 21). No session is told of a bot, no tool of a session names one,
+and nothing a session writes is read to find one. The daemon already sees, for every root session,
+the events it says today (`docs/events.md`): `agent.turn_ended`, `agent.asked`,
+`approval.requested`, `agent.failed`, `agent.quota`, `agent.ended`. **A bot's scope is a filter
+over them**: for each such event of a root session of a project in its scope, the daemon puts one
+line in that bot's inbox, kept in the store, so a restart loses none.
 
-**Events.** Every turn end of every root session of the scope is an event: its title, why the turn
-ended (asked, reported, failed, ended, a plain end), its last message, the questions and requests
-waiting for the user. On a busy day (ten active sessions in the scope, each ending six turns an
-hour for eight hours) that is **about 530 events a day**. Every event is **always gathered** into
-the bot's digest, kept in the store, a restart losing none.
+- **From whom**: every root session of the scope, whoever opened it, the user or a bot. Not their
+  children (decision 8), and not a bot's session, its own included: bots talk to each other with
+  `session_send` (P28, proposed).
+- **From when**: a bot made at any time receives events from then on; its first wake carries the
+  list of its scope's current root sessions with their states (`agent.list` filtered by its
+  scope), so it starts knowing where everything stands. A project added to the scope is listed the
+  same way at the next wake.
+- **Until when**: deleting a bot stops its events; a project taken out of its scope stops that
+  project's. A stopped bot keeps receiving: its inbox is read when it is resumed.
 
-**The rules that wake at once**, by default (P16, proposed):
+**The lines** (decision 22), each `<project> · <session title> · <event>`:
 
-- a message of the user to the bot;
-- a question or a gate request addressed to the user, in a session of the scope or below one;
-- a session of the scope that fails;
-- a session of the scope that ends;
-- a session that names the bot: writes to it with `session_send`. (Flottille reads no text to find
-  a name: naming is that call.)
+| Event | When | The line carries | Wakes the bot |
+|---|---|---|---|
+| *waits for you* | the turn ended and the session waits for a message (`agent.turn_ended`, nothing running) | the last lines of its message (500 characters, the rest a `session_read` away), and that the turn followed the user's own message or another bot's when it did (P6, P7) | gathered (window) |
+| *asks you* | a question card (`agent.asked`) | the questions, each with its options | at once |
+| *needs your leave* | a gate request (`approval.requested`): a call held, a vault entry, a connection's write | the call in one line; **information only**, the decision is the user's | never |
+| *failed* | an error, the agent down, a quota (`agent.failed`, `agent.quota`) | why, and the reset for a quota | at once |
+| *closed* | the session ended (`agent.ended`) | why, and who closed it | gathered (window) |
+| the user's message | the user writes to the bot | the message | at once |
 
-That is **about 50 wakes a day**. Every other event waits in the digest for the next wake.
+**When the bot wakes** (decision 22):
 
-**The digest** is given with each wake, in front of what woke the bot: one entry per session
-(several turn ends of one session since the last wake are one entry, the latest message and the
-count), its title, why it is there, and its last message cut short (500 characters), the rest a
-`session_read` away; the user's messages to sessions (P7) and another bot's (P6) are a line each.
-It is said exactly as a single wake would say it (the same text producer as `session-turn-ended`).
-The bot's page shows the pile ("12 updates waiting") so the user sees what the bot has not read
-yet; a message of theirs ("anything new?") hands it over.
+- **at once** for the user's message, *asks you* and *failed*;
+- **after a short window** for *waits for you* and *closed*: the first such line opens the window,
+  and when it closes every line gathered is delivered together. **2 minutes, proposed (P16)**: a
+  setting of each bot, `Updates from its sessions: gathered for 2 min (your messages, questions
+  for you and failures come at once)`;
+- **while the bot is working**, every line waits, and all come in one wake at the end of its turn;
+- **one wake covers everything waiting**: a wake at once for *asks you* carries the lines gathered
+  so far with it, and closes the window; there is never a wake per line;
+- ***needs your leave* never wakes it**: the line is in the inbox for the bot to see at its next
+  wake, and the request reaches the user as a notification, answered without opening the session
+  (decision 13).
 
-**The triage** (P17, proposed). **Off by default; a switch on the bot's page.** When on, a small,
-cheap model (Haiku, say; its provider, model and effort chosen per bot, as the judge's are) reads
-**each gathered event that no rule woke on**, with only that event and the bot's role text, and
-answers **one word**:
+**What a wake gives**: one delivery, its lines in order, several *waits for you* of one session
+since the last wake folded into one (the latest message, and how many turns). It is framed as data,
+masked, its session texts escaped, as `session-turn-ended` is today.
 
-- **wake**: the bot is woken now, the digest with it, and the triage's word said on the entry;
-- **keep**: it stays in the digest for the next wake;
-- **drop**: it leaves the digest (it stays in the session).
+**The triage** (decision 23; P17, proposed: its model and default). Off by default; a switch on the
+bot's page, **"Sorted by a small model"**, with its model (Haiku, say; chosen per bot, as the
+judge's is). It applies to the *waits for you* lines only, each as it comes: a small model reads
+that line and the bot's role text, and answers one word, with a one-line reason:
 
-Example: a session ends a plain turn writing "I'm stuck, I need a decision on the token format",
-asking nothing with `ask`: no rule catches it, the triage says **wake**, and the bot decides or
-asks the user. It is run as the judge and the compactor are: one process, no tool, the event given
-as data. It never answers anything, for the user or the session. **Its cost**: about 530 cheap
-calls a day on a busy day (one per event, a few thousand tokens each), and 5 to 15 strong wakes
-added.
+- **wake**: there is something for the bot to answer or decide; the bot is woken now, with
+  everything waiting, and a quiet line in its conversation says `Woken by the triage: app · Login ·
+  waits for you`;
+- **keep**: only progress; it stays for the next wake;
+- **drop**: nothing for the bot; it leaves the inbox (it stays in the session).
 
-The setting reads **"Updates from its sessions: with its next wake (your messages, questions and
-requests for you, failures and ends come at once)"**, the switch **"Sorted by a small model"** (its
-model and the role it reads), and **"At once"** (every turn end wakes it, the costliest) as the
-other choice.
+Example: a session ends a turn writing "I'm stuck, I need a decision on the token format", asking
+nothing with `ask`: the triage says **wake**, "it asks for a decision in its text". A session that
+writes "tests pass, moving on to the docs" is **keep**. With the triage on, *waits for you* lines
+the triage keeps wait for the next wake instead of closing a window: only its **wake** and the
+lines that wake at once wake the bot.
 
-**Rejected: a timed wake** ("every N minutes", P18): it added nothing that the rules and the triage
-do not cover, and it spent the quota while nothing happened.
+**The Activity list** on the bot's page shows each verdict, newest first: the line, woke, kept or
+dropped, and the reason. The user sees what the triage decided and corrects the role text when it
+is wrong. It is run as the judge and the compactor are: one process, no tool, the line given as
+data; it never answers anything, for the user or the session. Its calls are a part of the Usage
+tab.
+
+**Rejected: a periodic timer** ("every N minutes", P18): it woke the bot while nothing happened.
+The 2-minute window is not one: it opens only when a line comes.
 
 ### Work sessions and helpers
 
@@ -345,7 +387,7 @@ A pinned bot is never closed for inactivity. It stops only:
   any ended session for the days an ended root is kept). Its helpers stop with it, as any
   session's children do. **No session is handed back, because none was owned**: what it launched
   lives on, the user's, still heard by any other bot whose scope holds it. A stopped bot is resumed
-  as any ended root (`agent.resume`); what was gathered meanwhile is in its first digest.
+  as any ended root (`agent.resume`); what came meanwhile is in its first wake.
 - **when its machine is off**: it is off with it, as any session of that machine, and what is
   gathered for it waits there; it resumes when the machine is back (`docs/design.md` §5.5).
 - **when its agent process fails**: it is restarted as a session is resumed after a death (the same
@@ -474,18 +516,20 @@ Variant A of the prototype (decision 5):
 - **Its page is its conversation and a rail.** The conversation is the session page's, with
   **cards** for its actions, each drawn from an event that exists: a session started (a launch of
   `agent_launch`, `launched_by` in `agent.show`), a session closed, a result (a report it read),
-  a question it answered, "your call needed" (an `ask` of the bot's, the ask card; a request
+  a question it answered, `Woken by the triage: <event>` as a quiet line, "your call needed" (an `ask` of the bot's, the ask card; a request
   waiting for the user, its card with Allow and Deny), a routine's result (`routine.ran`). A click
   on a card's session opens that session's page.
 - **The rail, three sections**:
   - **Waiting for you**: every request and question waiting for the user in the bot's scope and its
     own tree, each answered in place; a pause of the bot with a session (P26);
   - **Following** (the name the prototype gave it): with no following (decision 11), it lists the
-    sessions of its scope that are active, each with its project and state, the updates waiting in
-    the digest, its helpers while they run, folded, and its other subscriptions (`subscription.list`)
+    sessions of its scope that are active, each with its project and state, the lines waiting in its inbox, its helpers while they run, folded, and its other subscriptions (`subscription.list`)
     with Cancel. Its name is the maintainer's to keep or change ("Its sessions", say);
   - **Role**: its role text, its scope, its look, "Updates from its sessions" (and the triage's
     switch and model), the models of its work sessions and helpers, "Stays open", with Edit.
+- **Activity**: the triage's verdicts, each line with woke, kept or dropped and its reason (decision
+  23). Proposed as a fourth section of the rail, folded at first, shown only while the triage is
+  on (P29, proposed: its place).
 - **The projects stay below**, their sessions as today; nothing marks which bot hears them, since
   every bot of the scope does.
 - Every row, card or section that appears unfolds and fades in, every state that changes moves,
@@ -537,37 +581,43 @@ What stays, and what the scope changes:
 
 ## Cost
 
-- **What a wake costs**: a turn of a bot's strong model reads its whole context, cached while warm,
-  and its tools list (10,000 to 14,000 tokens for a root at its start,
-  `docs/research/tool-list-cost.md`). The cost is the number of wakes times the size of the context.
-- **Wakes per day.** An estimate, not a measure, for a busy day: ten active sessions in the bot's
-  scope, each ending six turns an hour for eight hours (about 530 events counting the rest), and in
-  the day 20 messages of the user to the bot, 15 messages of sessions to it, 10 questions and
-  requests for the user, 5 failures or ends (about 50 rule wakes; some fall together).
+**Under "the user never reads a session", the bot reads every *waits for you*.** A session that
+waits for a message needs someone to answer it, and that someone is the bot. Gathering does not
+save that reading: the lines are read all the same. **What gathering saves is the re-reading of
+the bot's own context**, paid at every wake. The earlier estimate of about 50 wakes a day assumed a
+bot that ignores most turn ends; under the principle it cannot, and that figure is withdrawn.
 
-  | Mode | Strong wakes a day | Cheap calls a day |
-  |---|---|---|
-  | **Rules, the default (P16)** | **about 50** | none |
-  | Rules and the triage (P17) | about 55 to 65 (50, plus 5 to 15 "wake") | about 530, one per event, a few thousand tokens each |
-  | At once (every event wakes it) | about 530 | none |
+**An estimate, with its guesses said.** Ten busy root sessions in the scope, each ending a turn
+about every 10 minutes for 8 hours: **about 480 *waits for you* a day** (a guess at a busy day;
+measured nowhere yet), with about 10 *asks you*, 5 *failed*, 5 *closed* and 20 messages of the
+user. The bot's context at a wake: about 40,000 tokens (a guess: its tools list, 10,000 to 14,000
+at its start, `docs/research/tool-list-cost.md`, and its compacted conversation), mostly read from
+the prompt cache, which a bot woken every few minutes keeps warm. Each line about 200 tokens (500
+characters of message and its header).
 
-  With the rules, the bot is woken only when something needed it anyway; what was gathered rides
-  on that wake at a few hundred tokens a session. The triage trades about 530 small calls for the
-  5 to 15 events a rule would have left waiting; a bot whose sessions ask with `ask` when they need
-  a decision needs none.
-- **Overlapping scopes**: each bot hears every session of its scope (decision 11). Two bots whose
-  scopes both hold the same ten busy sessions each get their events and their rule wakes: about
-  100 strong wakes a day together, and twice the triage's calls when both have it on. That is the
-  price of overlapping scopes, which the user chooses.
-- **A quiet scope is cheap**: a scope with few active sessions makes few events, and a bot at rest
-  costs nothing: no timer wakes it, and its cache is left to expire.
-- **The cache**: a bot is woken at irregular times and its cache often expires between them;
-  "compact a session resumed after its cache expired" (`docs/design.md` §5.8, 6) keeps such a wake
-  small.
-- **Compaction keeps the context small**: a bot's context is mostly digests and its own short
-  answers; long work goes to work sessions (P19), which is what keeps it so.
-- **Helpers are cheap by default**: a lookup on a small model costs a fraction of the bot reading
-  many files itself.
+| Mode | Strong wakes a day | Context re-read a day | Lines read a day | Small-model calls |
+|---|---|---|---|---|
+| No window: each line wakes it, lines coalescing only while it works | about 300 to 500 (a guess: it depends on how long its turns are) | about 12 to 20 million tokens, mostly cached | about 100,000 tokens | none |
+| **The 2-minute window (the default)** | **about 200** (a guess: about one window every 2 to 3 minutes of a busy day, plus the 35 at-once wakes, which also take what waits) | **about 8 million tokens, mostly cached** | about 100,000 tokens | none |
+| The window and the triage | about 60 to 120 (a guess: the at-once wakes, plus the triage's "wake" on 10 to 20 % of the lines) | about 2.5 to 5 million tokens | about 100,000 tokens, read when the bot next wakes | about 480 calls, about 2,000 tokens each (about 1 million small-model tokens) |
+
+- **The lines are the floor.** About 100,000 tokens a day of *waits for you* are read whatever the
+  mode; what changes is how often the bot's 40,000-token context is read again around them, and
+  what the bot then does (a `session_read`, an answer, a launch), which no mode changes and this
+  estimate does not count.
+- **The window halves the wakes** of a busy day; the triage halves them again, at the price of a
+  small model's call per line. Which is cheaper depends on the provider's prices and on how often
+  the triage says **wake**: the first slice measures both before the triage's default is chosen.
+- **A quiet scope is cheap**: few sessions, few lines, few wakes; a bot at rest costs nothing, no
+  timer waking it.
+- **Overlapping scopes**: each bot gets the lines of every session of its scope (decision 11). Two
+  bots whose scopes both hold the same ten busy sessions pay each its own wakes: about twice the
+  figures above together. That is the price of overlapping scopes, which the user chooses.
+- **The cache**: on a busy day the bot's cache stays warm between wakes; on a quiet one it expires,
+  and "compact a session resumed after its cache expired" (`docs/design.md` §5.8, 6) keeps that
+  wake small.
+- **Compaction**: 480 lines a day fill the bot's context; it compacts as any session does, more
+  often than a lead, and long work goes to work sessions (P19), which keeps its own turns short.
 - **Usage shows it**: each bot's session is a session of the Usage tab; the triage is a part of
   its own beside the judge, the compactor and the memory writer.
 
@@ -592,13 +642,13 @@ case for it:
 - **A personal bot** for what is not a project's work: the user's notes, their routines, their
   machines; it would be the first to want a place in no project (P10).
 
-**What each costs**: a session woken by its rules (above), its own context and compactions, its
+**What each costs**: a session woken by its inbox (above), its own context and compactions, its
 own memory notes. Nothing is shared but the memory's global entries, which every bot reads as any
 session does. A bot whose scope is quiet costs nothing but its row.
 
 **Scopes may overlap** (decision 11): the dev bot and the docs bot both hear the site's code; each
 acts as its role says, their messages queue in a session they share, and each sees the other's in
-its digest (P6).
+its lines (P6).
 
 **One place to look all the same**: the sidebar's Bots section lists every bot with what each
 waits for the user on, and the window opens on the default one; "Needs you" on the phone and the
@@ -615,8 +665,8 @@ another bot by writing to it with `session_send`.
 | P3 | Outside its scope a bot's call is refused before it is asked | proposed | "Scope" |
 | P4 | A picture as a bot's look is kept small by Flottille, never sent to an agent | proposed | "Its look" |
 | P5 | Following as the bot's own act, marks on the rows | removed: decision 11, no following | |
-| P6 | Two bots on one session: no locking; messages queued; each sees the other's in its digest and in `session_read` | proposed | "Two bots on one session" |
-| P7 | The user's messages to a session are a line of every scope's bot's digest | proposed | "The user talks to any session" |
+| P6 | Two bots on one session: no locking; messages queued; each sees the other's in its lines and in `session_read` | proposed | "Two bots on one session" |
+| P7 | The *waits for you* line says when the turn followed the user's own message | proposed | "The user talks to any session" |
 | P8 | A bot's summary is written by its own agent: the existing `summary` option, settable per session | proposed | "Long life" |
 | P9 | First slice: a bot's home is the main workspace (main checkout, no new worktree) of a project of its scope | proposed | "Long life" |
 | P10 | Later: a place of its own, in no project | proposed | "Long life" |
@@ -625,9 +675,9 @@ another bot by writing to it with `session_send`.
 | P13 | The note cap counts per day for a pinned session | proposed | "Memory" |
 | P14 | A pinned session's digest is built again at each compaction | proposed | "Memory" |
 | P15 | A bot recalls another project's memory through a session of that project | proposed | "Memory" |
-| P16 | Every turn end of the scope is gathered; rules wake at once (the user's message, a question or request for the user, a failure, an end, a session writing to the bot) | proposed | "Hearing its scope" |
-| P17 | The triage: a cheap model reads each event no rule woke on, with the bot's role, and answers wake, keep or drop; off by default, a switch | proposed | "Hearing its scope" |
-| P18 | A timed batch, every N minutes | removed: rejected, the rules and the triage cover it | "Hearing its scope" |
+| P16 | *waits for you* and *closed* gathered for a window of 2 minutes, a setting of each bot | proposed | "What a bot hears, from whom, how" |
+| P17 | The triage's model (a small one, chosen per bot) and its default: off | proposed | "What a bot hears, from whom, how" |
+| P18 | A periodic timed wake | removed: rejected, it woke the bot while nothing happened | "What a bot hears, from whom, how" |
 | P19 | Guidance: a work session for anything long, a helper for a short task, small things itself | proposed | "Work sessions and helpers" |
 | P20 | A bot has no file write and no `run` | removed: decision 14, a session's tools | |
 | P21 | A bot's role text is a copy of `roles/bot.md`, kept and edited per bot, applied from its next new session | proposed | "The bot role" |
@@ -637,7 +687,8 @@ another bot by writing to it with `session_send`.
 | P25 | A bot's `workspace`, `tickets` and `forge` take a `project` of its scope | proposed | "What a bot may do" |
 | P26 | The fifty-message pause, today a following's, applies to a bot and a session that talk without the user; it is a card in the bot's "Waiting for you", with Resume | proposed | "What a bot may do" |
 | P27 | A bot resumes a failed or ended session of its scope, judged as a write | proposed | "What a bot may do" |
-| P28 | A bot hears no bot's session, its own included: bots talk with `session_send` | proposed | "Hearing its scope" |
+| P28 | A bot hears no bot's session, its own included: bots talk with `session_send` | proposed | "What a bot hears, from whom, how" |
+| P29 | The triage's Activity list is a fourth section of the rail, folded, shown while the triage is on | proposed | "The bot's page" |
 
 ## The first slice
 
@@ -661,23 +712,25 @@ fake agent:
 4. **The scope** (P3, decisions 12 and 13): the list of projects or all, kept with the bot;
    refused outside it before the gate; inside it, the leave per pair not asked, launches and closes
    judged; sessions launched as the user's.
-5. **Hearing the scope** (P16, P6, P7, P28): every root of the scope reporting its turn ends to the
-   bot, gathered in the store; the rules that wake at once; the digest, one entry per session,
-   another bot's and the user's messages in it, and `session_read` showing other agents' messages;
-   the setting with "At once".
+5. **The bot's inbox** (decisions 21, 22; P16, P6, P7, P28): the scope as a filter in the daemon
+   over the events it already sees; the five kinds of line and the user's message; the list of the
+   scope's sessions at the first wake; at once, the 2-minute window, what waits while the bot
+   works, one wake for all; *needs your leave* never waking it; `session_read` showing other
+   agents' messages.
 6. **Doing what the user would read for** (P23, P25, P26, P27): a bot's answer closing a session's
    question, its project tools taking a `project` of its scope, resuming a session, the pause as a
    card.
 7. **The bot's page** (variant A): the sidebar's Bots section and "New bot", the default bot at
-   start, the conversation's cards, the rail's three sections, the pile waiting; every motion of
+   start, the conversation's cards, the rail's sections, the lines waiting; every motion of
    `docs/reference/gpui.md`; and the phone (P22), the same cards.
 8. **The memory for a long life** (P13, P14): the note cap per day and the digest built again at
    each compaction, for a pinned session.
-9. **The triage** (P17): the switch on the bot's page, its model, one call per event no rule woke
-   on, its word said on the digest's entry, its part in the Usage tab.
+9. **The triage** (decision 23; P17, P29): the switch on the bot's page, its model, one call per
+   *waits for you* line, wake / keep / drop with a reason, the Activity list, `Woken by the
+   triage: <event>` in the conversation, its part in the Usage tab.
 
-What the slice measures, for the next decisions: how many events a scope makes and how many the
-rules wake on, how often the user still opens a session (the principle's own measure), how often
+What the slice measures, for the next decisions: how many lines a scope makes, how many wakes
+with and without the window and the triage, and the tokens each reads, how often the user still opens a session (the principle's own measure), how often
 two bots meet on a session, and what a bot costs a day in the Usage tab, with and without the
 triage.
 
