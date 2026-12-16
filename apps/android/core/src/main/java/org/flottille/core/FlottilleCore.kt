@@ -128,6 +128,9 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** The bytes of a picture of the conversation. */
     suspend fun image(machine: String, agent: String, name: String): ByteArray = core.image(machine, agent, name)
 
+    /** The file a message's path names, said by the event `shown`, copied whole to `to`. */
+    suspend fun file(machine: String, agent: String, shown: ULong, to: String) = core.file(machine, agent, shown, to)
+
     /** The tunnel to the run of `machine` that `url` names, and the address read through it. */
     suspend fun openAddress(machine: String, run: String?, url: String, browser: Boolean) =
         core.openAddress(machine, run, url, browser)
