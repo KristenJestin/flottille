@@ -91,10 +91,10 @@ impl UpdateBar {
                     }
                     button.into_any_element()
                 },
-                move |_, cx| {
+                move |window, cx| {
                     let news = news_of(&panel_news, cx);
                     let close = close.clone();
-                    panel_version.update(cx, |section, cx| section.panel(news, close, cx))
+                    panel_version.update(cx, |section, cx| section.panel(news, close, window, cx))
                 },
                 cx,
             )
