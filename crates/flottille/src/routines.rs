@@ -21,12 +21,10 @@ use std::sync::atomic::Ordering;
 use flottille_core::address;
 use flottille_core::agent::{AgentState, GateMode, new_id};
 use flottille_core::approval;
-use flottille_core::routine::{self, Left, ResultItem, Routine, Run};
+use flottille_core::routine::{self, Left, ResultItem, Routine, Run, Schedule};
 use flottille_core::secrets;
 use flottille_core::store::{Listed, NewRun, Store, now_ms};
-use jiff::civil::{Time, Weekday};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -46,108 +44,6 @@ const SUMMARY_CHARS: usize = 300;
 const REMINDER: &str = "routine-reminder";
 
 // The schedule.
-
-/// When a routine runs: days of the week and a time of day, never a cron line.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Schedule {
-    /// Monday first.
-    days: [bool; 7],
-    time: Time,
-}
-
-const DAYS: [(&str, Weekday); 7] = [
-    ("monday", Weekday::Monday),
-    ("tuesday", Weekday::Tuesday),
-    ("wednesday", Weekday::Wednesday),
-    ("thursday", Weekday::Thursday),
-    ("friday", Weekday::Friday),
-    ("saturday", Weekday::Saturday),
-    ("sunday", Weekday::Sunday),
-];
-
-const SCHEDULE_SAID: &str = "a schedule is the days and an hour: `every day 07:00`, \
-    `weekdays 08:30`, `mondays 09:00`";
-
-impl Schedule {
-    /// `every day 07:00`, `weekdays 08:30`, `weekends 10:00`, `mondays 09:00` (`monday` too).
-    pub fn parse(text: &str) -> Result<Schedule, String> {
-        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-        let (days, time) = match words.as_slice() {
-            [every, day, time] if every == "every" && day == "day" => ([true; 7], time),
-            [days, time] => {
-                let days = match days.as_str() {
-                    "daily" => [true; 7],
-                    "weekdays" => [true, true, true, true, true, false, false],
-                    "weekends" => [false, false, false, false, false, true, true],
-                    day => {
-                        let day = day.strip_suffix('s').unwrap_or(day);
-                        let at = DAYS
-                            .iter()
-                            .position(|(name, _)| *name == day)
-                            .ok_or_else(|| format!("{text}: {SCHEDULE_SAID}"))?;
-                        let mut days = [false; 7];
-                        days[at] = true;
-                        days
-                    }
-                };
-                (days, time)
-            }
-            _ => return Err(format!("{text}: {SCHEDULE_SAID}")),
-        };
-        let time = time
-            .split_once(':')
-            .filter(|(_, minute)| minute.len() == 2)
-            .and_then(|(hour, minute)| {
-                Time::new(hour.parse().ok()?, minute.parse().ok()?, 0, 0).ok()
-            })
-            .ok_or_else(|| format!("{text}: the hour is HH:MM, as 08:30 ({SCHEDULE_SAID})"))?;
-        Ok(Schedule { days, time })
-    }
-
-    /// The first time after `after` it names, in `zone`.
-    pub fn next_after(&self, zone: &TimeZone, after: u64) -> Option<u64> {
-        let here = Timestamp::from_millisecond(i64::try_from(after).ok()?)
-            .ok()?
-            .to_zoned(zone.clone());
-        let mut date = here.date();
-        for _ in 0..8 {
-            let day = DAYS
-                .iter()
-                .position(|(_, weekday)| *weekday == date.weekday())?;
-            if self.days[day] {
-                let at: Zoned = date.to_datetime(self.time).to_zoned(zone.clone()).ok()?;
-                if at.timestamp() > here.timestamp() {
-                    return u64::try_from(at.timestamp().as_millisecond()).ok();
-                }
-            }
-            date = date.tomorrow().ok()?;
-        }
-        None
-    }
-}
-
-impl Schedule {
-    /// The last time at or before `now` it names, in `zone`.
-    pub fn last_at_or_before(&self, zone: &TimeZone, now: u64) -> Option<u64> {
-        let here = Timestamp::from_millisecond(i64::try_from(now).ok()?)
-            .ok()?
-            .to_zoned(zone.clone());
-        let mut date = here.date();
-        for _ in 0..8 {
-            let day = DAYS
-                .iter()
-                .position(|(_, weekday)| *weekday == date.weekday())?;
-            if self.days[day] {
-                let at: Zoned = date.to_datetime(self.time).to_zoned(zone.clone()).ok()?;
-                if at.timestamp() <= here.timestamp() {
-                    return u64::try_from(at.timestamp().as_millisecond()).ok();
-                }
-            }
-            date = date.yesterday().ok()?;
-        }
-        None
-    }
-}
 
 /// The routine's time zone: its own, else the machine's.
 pub(crate) fn zone_of(routine: &Routine) -> TimeZone {
@@ -1399,6 +1295,7 @@ pub fn refuses(daemon: &Daemon, agent: &str, tool: &str, args: &Value) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::Timestamp;
 
     /// Monday 9 November 2026, 10:00 UTC.
     const MONDAY: u64 = 1_794_218_400_000;

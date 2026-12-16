@@ -2438,6 +2438,7 @@ dependencies = [
  "base64 0.22.1",
  "flottille-protocol",
  "image",
+ "jiff",
  "libc",
  "regex",
  "rusqlite",
