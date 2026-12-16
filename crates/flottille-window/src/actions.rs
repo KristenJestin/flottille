@@ -1229,8 +1229,9 @@ pub enum Outcome {
         key: &'static str,
         saved: Result<String, String>,
     },
-    /// The user's title rule for every project as saved, empty for none, or why nothing was.
-    TitleRule(Result<String, String>),
+    /// The title rule new sessions follow once the user's was saved, empty for none, and
+    /// whether it is all machines' (this machine's emptied under it), or why nothing was saved.
+    TitleRule(Result<(String, bool), String>),
     /// Each repository's commit checks and proposals, read or after the save of `saved`'s
     /// repository, or why nothing was read or written.
     CommitChecks {
@@ -3626,10 +3627,13 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             ))
             .map(|saved| {
-                saved["new_session_title_rule"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
+                (
+                    saved["new_session_title_rule"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    saved["from"] == "all",
+                )
             }),
         ),
         Command::ReadCommitChecks(project) => Outcome::CommitChecks {

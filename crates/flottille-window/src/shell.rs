@@ -4883,7 +4883,7 @@ impl Shell {
                     self.actions.send(Command::ReadProviders);
                 }
                 let section = self.settings.read(cx).title_rule().clone();
-                section.update(cx, |section, cx| section.answered(saved, window, cx));
+                section.update(cx, |section, cx| section.answered_global(saved, window, cx));
             }
             Outcome::NewSessionModeSet { refused } => {
                 if refused.is_none() {

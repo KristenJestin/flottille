@@ -1575,15 +1575,18 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             }
             let Chosen { title_rule } = serde_json::from_value(params)?;
             let rule = crate::titles::checked_rule(&title_rule)?;
-            if set_new_session_title_rule(&daemon.paths, rule.as_deref())? {
+            let changed = set_new_session_title_rule(&daemon.paths, rule.as_deref())?;
+            // What new sessions follow now: emptied here, all machines' rule may still be one.
+            let (in_force, from) = title_rule_in_force(&daemon.paths)?;
+            if changed {
                 daemon
                     .emit(
                         "provider.new_session_title_rule_changed",
-                        json!({"title_rule": rule}),
+                        json!({"title_rule": in_force}),
                     )
                     .map_err(|error| Failure::new("unavailable", error.to_string()))?;
             }
-            Ok(json!({"new_session_title_rule": rule}))
+            Ok(json!({"new_session_title_rule": in_force, "from": from}))
         }
         "provider.add_account" | "provider.remove_account" | "provider.set_account" => {
             // The user's choice only: no tool of an agent reaches these methods.
@@ -1696,6 +1699,24 @@ fn set_judge(paths: &Paths, judge: Option<&Judge>) -> Result<bool, Failure> {
 /// Drops this machine's own `[new_session]`: all machines' applies again.
 pub(crate) fn forget_new_session(paths: &Paths) -> Result<(), Failure> {
     set_new_session(paths, None).map(drop)
+}
+
+/// The title rule new sessions follow and where it comes from: `own` (this machine's), `all`
+/// (all machines', while this machine has none) or none.
+fn title_rule_in_force(paths: &Paths) -> Result<(Option<String>, Option<&'static str>), Failure> {
+    let invalid = |error| Failure::new("invalid-config", error);
+    let own = Settings::own(paths)
+        .map_err(invalid)?
+        .new_session_title_rule;
+    let in_force = Settings::load(paths)
+        .map_err(invalid)?
+        .new_session_title_rule;
+    let from = match (&own, &in_force) {
+        (Some(_), _) => Some("own"),
+        (None, Some(_)) => Some("all"),
+        (None, None) => None,
+    };
+    Ok((in_force, from))
 }
 
 /// Drops this machine's own title rule: all machines' applies again.
@@ -2101,14 +2122,22 @@ pub fn new_session_mode_text(answer: &Value) -> String {
     )
 }
 
-/// What `flottille provider new-session --title-rule` says once it set the rule.
+/// What `flottille provider new-session --title-rule` says once it set the rule: the rule new
+/// sessions follow now, all machines' when this machine's was emptied under it.
 pub fn new_session_title_rule_text(answer: &Value) -> String {
-    match answer["new_session_title_rule"].as_str() {
-        Some(rule) => format!(
+    match (
+        answer["new_session_title_rule"].as_str(),
+        answer["from"].as_str(),
+    ) {
+        (Some(rule), Some("all")) => format!(
+            "New sessions are titled by all machines' rule: {}.\n",
+            rule.trim_end_matches('.')
+        ),
+        (Some(rule), _) => format!(
             "New sessions are titled by your rule: {}.\n",
             rule.trim_end_matches('.')
         ),
-        None => "New sessions are titled by Flottille's guidance alone.\n".to_owned(),
+        (None, _) => "New sessions are titled by Flottille's guidance alone.\n".to_owned(),
     }
 }
 

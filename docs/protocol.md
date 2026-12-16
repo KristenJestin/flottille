@@ -3354,7 +3354,9 @@ it: no tool of an agent chooses it.
 `title_rule` of its own (`docs/tools.md`, "The session's title"): one line, at most 500
 characters, an empty text for none. The daemon writes `new_session_title_rule` in
 `providers.toml`, or removes it for none, keeping the rest of the file as `provider.enable` keeps
-it, and answers `{"new_session_title_rule"}`, `null` for none, as `provider.list` gives it. It
+it, and answers `{"new_session_title_rule", "from"}`: the rule new sessions follow now, as
+`provider.list` gives it, and where it comes from, `"own"` (this machine's), `"all"` (all
+machines', when this machine's was emptied under it) or `null` for none. It
 reaches the roots created after it, frozen in their instructions, and the `agent_launch` guides
 given after it. When this changes the file it emits `provider.new_session_title_rule_changed`
 (`docs/events.md`). `refused` for a rule on several lines or too long; `invalid-config` when

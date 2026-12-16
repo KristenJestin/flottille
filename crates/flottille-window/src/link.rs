@@ -806,6 +806,7 @@ fn settings_changed(event: &Event) -> Option<Update> {
         "about.changed" => Update::AboutChanged,
         "settings.shared_changed"
         | "provider.new_session_changed"
+        | "provider.new_session_title_rule_changed"
         | "provider.judge_changed"
         | "extension.changed"
         | "connection.changed" => Update::SharedChanged,

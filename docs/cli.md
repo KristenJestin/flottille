@@ -203,7 +203,9 @@ session's own. It is kept for this machine, and `provider list` says it, and `--
 `"new_session_mode"`.
 `--title-rule` says how sessions are titled, in your words, on one line (the window's "Session
 titles", `new_session_title_rule`, `provider.set_new_session_title_rule`; `docs/tools.md`, "The
-session's title"), for every project that has no rule of its own; an empty text removes it.
+session's title"), for every project that has no rule of its own; an empty text removes this
+machine's own, and it says the rule new sessions follow then: all machines' when they share one
+(`New sessions are titled by all machines' rule: …`), else Flottille's guidance alone.
 `provider list` says it ("Title rule: …"), and `--json` gives it as `"new_session_title_rule"`.
 
 ```

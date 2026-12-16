@@ -323,6 +323,24 @@ impl Convention {
         cx.notify();
     }
 
+    /// The daemon's answer to a save of the global title rule: the rule new sessions follow now,
+    /// and whether it is all machines' (this machine's emptied under it), which the toast says.
+    pub fn answered_global(
+        &mut self,
+        saved: Result<(String, bool), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let said = match &saved {
+            Ok((rule, true)) => Some(
+                Toast::success("This machine follows all machines' title rule")
+                    .detail(format!("New sessions follow it: {rule}")),
+            ),
+            _ => None,
+        };
+        self.settled(saved.map(|(rule, _)| rule), said, window, cx);
+    }
+
     /// The daemon's answer to a save: the convention it wrote, or why it wrote nothing, said
     /// under the field.
     pub fn answered(
@@ -331,10 +349,21 @@ impl Convention {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settled(saved, None, window, cx);
+    }
+
+    /// A save answered, its toast `said` when it is not the kind's own.
+    fn settled(
+        &mut self,
+        saved: Result<String, String>,
+        said: Option<Toast>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.waiting = false;
         match saved {
             Ok(value) => {
-                toast(self.kind.saved(&value), cx);
+                toast(said.unwrap_or_else(|| self.kind.saved(&value)), cx);
                 // Saved: its dialog closes.
                 self.editing = false;
                 if let Some(field) = self.field.clone() {

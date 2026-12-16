@@ -1135,3 +1135,43 @@ fn a_title_rule_shared_from_one_machine_reaches_a_root_started_on_another() {
     let error = refused(&pc, "new_session_title_rule", "Ticket first\nthen the rest");
     assert!(error.contains("a title rule is one line"), "{error}");
 }
+
+/// #1889: a machine's own title rule emptied while all machines share one says the rule in force,
+/// all machines', never Flottille's guidance alone.
+#[test]
+fn a_title_rule_emptied_here_says_all_machines_rule_is_in_force() {
+    let (_hub, pc, server) = machines();
+    let rule = "Start with the ticket's key, then what is done";
+    share(&pc, "pc", "new_session_title_rule", rule);
+    eventually("the server follows the title rule", || {
+        call(&server, "provider.list", json!({}))["new_session_title_rule"] == rule
+    });
+    let said = |args: &[&str]| {
+        let output = server.user.run(args);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    assert_eq!(
+        said(&[
+            "provider",
+            "new-session",
+            "--title-rule",
+            "Name the screen first"
+        ]),
+        "New sessions are titled by your rule: Name the screen first.\n"
+    );
+    assert_eq!(
+        said(&["provider", "new-session", "--title-rule", ""]),
+        format!("New sessions are titled by all machines' rule: {rule}.\n")
+    );
+    let answer = call(
+        &server,
+        "provider.set_new_session_title_rule",
+        json!({"title_rule": ""}),
+    );
+    assert_eq!(
+        answer,
+        json!({"new_session_title_rule": rule, "from": "all"})
+    );
+}
