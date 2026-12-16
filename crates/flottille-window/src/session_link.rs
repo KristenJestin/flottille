@@ -817,9 +817,10 @@ pub fn spawn_conversation(
     start(link, connect, updates, agent)
 }
 
-/// A link that follows the tree of the session `agent` and the requests it asked the user, and
-/// no conversation: a launch of another machine of a page's tree, whose requests wait in that
-/// page's rail while it is open (#1696). `ghost` is where that machine's ghost of it is read
+/// A link that follows the tree of the session `agent`, the requests it asked the user and the
+/// runs of its tree, and no conversation: a launch of another machine of a page's tree, whose
+/// requests wait in that page's rail while it is open (#1696) and whose runs its Runs list
+/// (#1907). `ghost` is where that machine's ghost of it is read
 /// first, which says them while the machine is off.
 pub fn spawn_requests(
     connect: Connect,
@@ -885,7 +886,8 @@ struct Link {
     watched: Arc<Mutex<Option<String>>>,
     /// It follows the shown agent's conversation and state alone ([`spawn_conversation`]).
     conversation_only: bool,
-    /// It follows its tree and the requests it asked the user alone ([`spawn_requests`]).
+    /// It follows its tree, the requests it asked the user and its runs alone
+    /// ([`spawn_requests`]).
     requests_only: bool,
 }
 
@@ -1189,14 +1191,27 @@ impl Link {
         mut tree: HashSet<String>,
         resume: &mut Resume,
     ) -> Result<(), String> {
-        let mut stale = None;
+        let mut stale: Option<Instant> = None;
         let mut requests = false;
         let mut browsers = false;
+        // A launch of the tree on another machine: the runs of its tree there are the page's
+        // too, read as its own page reads them (#1907).
+        let mut rows = match self.requests_only {
+            true => self.read_commands(conn)?,
+            false => Vec::new(),
+        };
+        let mut commands: Option<Instant> = None;
+        let mut next_commands = Instant::now() + COMMANDS_EVERY;
+        let mut read_output: Option<String> = None;
         loop {
             if self.stopped() {
                 return Ok(());
             }
-            let wait = quiet_wait(stale).unwrap_or(COMMANDS_EVERY);
+            let since = match (stale, commands) {
+                (Some(tree), Some(runs)) => Some(tree.min(runs)),
+                (tree, runs) => tree.or(runs),
+            };
+            let wait = quiet_wait(since).unwrap_or(COMMANDS_EVERY);
             let Some(event) = conn.next_event(Some(wait))? else {
                 if stale.take().is_some() {
                     tree = self.read_tree(conn)?;
@@ -1206,6 +1221,26 @@ impl Link {
                 }
                 if std::mem::take(&mut browsers) {
                     self.read_browsers(conn)?;
+                }
+                if self.requests_only {
+                    let due =
+                        rows.iter().any(CommandRow::running) && Instant::now() >= next_commands;
+                    let listed = commands.take().is_some();
+                    if listed {
+                        rows = self.read_commands(conn)?;
+                    } else if due {
+                        self.read_going(conn, &mut rows)?;
+                    }
+                    if listed || due {
+                        next_commands = Instant::now() + COMMANDS_EVERY;
+                    }
+                    let watched = self.watched.lock().unwrap().clone();
+                    if watched != read_output || ((listed || due) && watched.is_some()) {
+                        if let Some(run) = &watched {
+                            self.read_output(conn, run)?;
+                        }
+                        read_output = watched;
+                    }
                 }
                 continue;
             };
@@ -1222,6 +1257,9 @@ impl Link {
                         "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
                     ));
             requests |= approval;
+            if self.requests_only && name.starts_with("run.") {
+                commands.get_or_insert_with(Instant::now);
+            }
             let browser = self.requests_only && self.browser_of_its_tree(name, &event.data);
             browsers |= browser;
             if TREE_EVENTS.contains(&name) || approval || browser {
