@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::input::{Input, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
 use serde_json::json;
 
 use gpui_design_system::color::mix;
@@ -49,6 +50,9 @@ use crate::session::{SessionPage, clock};
 
 /// How often a shown browser whose view is open, and no live one, is looked at again.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
+/// What marks the key of a child's heading among a browser's tabs (#1937): no key of a browser
+/// or a tab holds it.
+pub const GROUP: &str = "|group|";
 /// The thumbnail's size in the rail: 16:9, as a page usually is.
 const THUMB_HEIGHT: f32 = 132.;
 /// The height of the live view's box: the page is given its size.
@@ -89,6 +93,13 @@ pub struct BrowserCard {
     pub current: bool,
     /// The browser's tabs, each its own card under the browser's line ([`BrowserCard::pages`]).
     pub tabs: Vec<BrowserCard>,
+    /// The agents of the session that acted in this tab (#1937): its root's, or a child's.
+    pub agents: Vec<String>,
+    /// The machine its browser runs on, `None` for this one: its address is that machine's.
+    pub machine: Option<String>,
+    /// The child of the session whose tab it is, by its name, under whose heading it is listed;
+    /// `None` for the root's own.
+    pub group: Option<String>,
 }
 
 impl BrowserCard {
@@ -114,6 +125,9 @@ impl BrowserCard {
             tab: None,
             current: true,
             tabs: Vec::new(),
+            agents: strings(&value["owners"]),
+            machine: None,
+            group: None,
         };
         card.tabs = value["tabs"]
             .as_array()
@@ -123,6 +137,7 @@ impl BrowserCard {
                 let mut of = BrowserCard::of(tab);
                 of.tab = Some(tab["id"].as_u64()?);
                 of.current = tab["current"] == true;
+                of.agents = strings(&tab["agents"]);
                 Some(of)
             })
             .collect();
@@ -147,10 +162,52 @@ impl BrowserCard {
                 lost: self.lost.clone(),
                 live: self.live,
                 via: self.via.clone(),
+                machine: self.machine.clone(),
                 tabs: Vec::new(),
                 ..tab.clone()
             })
             .collect()
+    }
+
+    /// Its tabs placed under the heading of the child whose they are (#1937): `group` set on
+    /// each tab by `name`, which names the agent that owns it, `None` for the root's own.
+    pub fn grouped(&mut self, name: impl Fn(&[String]) -> Option<String>) {
+        self.group = name(&self.agents);
+        for tab in &mut self.tabs {
+            tab.group = name(&tab.agents);
+        }
+    }
+
+    /// The tab of the session's own where its root acts, else its first: what Show opens again
+    /// (#1937). `None` for a browser that lists no tabs.
+    pub fn own_tab(&self) -> Option<u64> {
+        let own = || self.tabs.iter().filter(|tab| tab.group.is_none());
+        own()
+            .find(|tab| tab.current)
+            .or_else(|| own().next())
+            .or_else(|| self.tabs.first())
+            .and_then(|tab| tab.tab)
+    }
+
+    /// Whether its address opens here (#1937): a web address, unless it is a local one of a
+    /// machine the page's own daemon does not reach through a tunnel (a child's of another
+    /// machine, `via`), which is that machine's server, not this one's.
+    pub fn opens(&self) -> bool {
+        let web = self.url.starts_with("http://") || self.url.starts_with("https://");
+        web && !(self.via.is_some() && flottille_core::address::is_local(&self.url))
+    }
+
+    /// What the address's tooltip says: the whole address, and the machine it is of when it is
+    /// another's.
+    pub fn address_tip(&self) -> String {
+        match (&self.machine, self.opens()) {
+            (None, _) => self.url.clone(),
+            (Some(machine), true) => format!("{} · on {machine}", self.url),
+            (Some(machine), false) => format!(
+                "{} · on {machine}: an address of that machine, not opened here",
+                self.url
+            ),
+        }
     }
 
     /// The key of its browser among the browsers: one per session of a connection's browser, of
@@ -239,6 +296,35 @@ impl BrowserCard {
             false => "Showing…",
         }
     }
+}
+
+/// The strings of a JSON array; none for anything else.
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|each| each.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The heading of a child's tabs under its browser's line (#1937): the child's name.
+fn group_heading(key: &str, name: &str, cx: &mut App) -> AnyElement {
+    let p = palette(cx);
+    let said = SharedString::from(name.to_owned());
+    div()
+        .id(ElementId::Name(format!("browser-group-{key}").into()))
+        .px(space::SM)
+        .pt(space::SM)
+        .mono(11.)
+        .text_color(p.mute)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .aria_label(said.clone())
+        .child(said)
+        .test_support()
+        .into_any_element()
 }
 
 /// The pictures decoded, by the text the daemon sent: each is decoded once.
@@ -894,8 +980,33 @@ impl BrowserList {
         let pages = card.pages();
         // The mark says which tab the agent acts in, once there is another to tell it from.
         let marked = pages.len() > 1;
-        let entries: Vec<(String, BrowserCard)> =
-            pages.into_iter().map(|page| (page.key(), page)).collect();
+        // The root's tabs first, then each child's under its heading (#1937), a heading being an
+        // entry of the list, which unfolds and folds away as its tabs come and go.
+        let mut groups: Vec<Option<String>> = Vec::new();
+        for page in &pages {
+            if !groups.contains(&page.group) {
+                groups.push(page.group.clone());
+            }
+        }
+        groups.sort_by_key(Option::is_some);
+        let mut entries: Vec<(String, BrowserCard)> = Vec::new();
+        for group in groups {
+            if let Some(name) = &group {
+                let heading = BrowserCard {
+                    tab: None,
+                    tabs: Vec::new(),
+                    group: Some(name.clone()),
+                    ..card.clone()
+                };
+                entries.push((format!("{key}{GROUP}{name}"), heading));
+            }
+            entries.extend(
+                pages
+                    .iter()
+                    .filter(|page| page.group == group)
+                    .map(|page| (page.key(), page.clone())),
+            );
+        }
         let at = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         let tabs = self.tab_lists.entry(key.clone()).or_default();
@@ -913,7 +1024,10 @@ impl BrowserList {
         let tabs: Vec<AnyElement> = listed
             .into_iter()
             .map(|(tab_key, page, placement)| {
-                let content = self.tab_card(&page, marked, window, cx);
+                let content = match tab_key.contains(GROUP) {
+                    true => group_heading(&tab_key, page.group.as_deref().unwrap_or_default(), cx),
+                    false => self.tab_card(&page, marked, window, cx),
+                };
                 Item::new(
                     ElementId::Name(format!("browser-tab-item-{tab_key}").into()),
                     placement,
@@ -1034,22 +1148,7 @@ impl BrowserList {
                 },
             )
         };
-        let address = changing(id("url-fade"), card.url.clone(), {
-            let line = id("url");
-            move |said| {
-                div()
-                    .id(line)
-                    .mono(11.)
-                    .text_color(p.faint)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .aria_label(said.clone())
-                    .child(said)
-                    .test_support()
-                    .into_any_element()
-            }
-        });
+        let address = self.address(card, window, cx);
         let changed = presence_of(
             id("changed-block"),
             card.changed_line().map(SharedString::from),
@@ -1089,6 +1188,86 @@ impl BrowserList {
             .child(address)
             .child(changed)
             .test_support()
+            .into_any_element()
+    }
+
+    /// A tab's address (#1937): a link that opens it with the system's default handler, in the
+    /// user's own browser, its ink fading with the hover and the press as any link's; its tooltip
+    /// the whole address, and the machine it is of when it is another's; beside it, a button that
+    /// copies it, said by a toast. An address that does not open here is no link.
+    fn address(
+        &self,
+        card: &BrowserCard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let key = card.key();
+        let id = |part: &str| ElementId::Name(format!("browser-{part}-{key}").into());
+        let opens = card.opens();
+        let text = changing(id("url-fade"), card.url.clone(), {
+            let line = id("url");
+            move |said| {
+                div()
+                    .id(line)
+                    .mono(11.)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .aria_label(said.clone())
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            }
+        });
+        let url = card.url.clone();
+        let link = pressable(
+            div()
+                .id(id("link"))
+                .min_w_0()
+                .text_color(p.faint)
+                .when(opens, |link| link.cursor_pointer())
+                .child(text)
+                .on_click(move |_, _, cx| {
+                    if opens {
+                        crate::tunnels::open_address(None, &url, cx);
+                    }
+                }),
+            move |d, hover, press| match opens {
+                true => d
+                    .text_color(mix(p.faint, p.acc, hover))
+                    .opacity(1.0 - 0.15 * press),
+                false => d,
+            },
+        );
+        let tipped = gpui_design_system::tipped(
+            div()
+                .id(id("address"))
+                .flex_1()
+                .min_w_0()
+                .aria_label(SharedString::from(card.address_tip()))
+                .child(link),
+            card.address_tip(),
+            18.,
+            window,
+            cx,
+        );
+        let copied = card.url.clone();
+        let copy =
+            Button::icon(id("copy"), Icon::Copy, "Copy the address").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copied.clone()));
+                gpui_design_system::toast(
+                    gpui_design_system::Toast::success(crate::session::COPIED)
+                        .detail(copied.clone()),
+                    cx,
+                );
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .child(tipped)
+            .when(!card.url.is_empty(), |line| line.child(copy))
             .into_any_element()
     }
 

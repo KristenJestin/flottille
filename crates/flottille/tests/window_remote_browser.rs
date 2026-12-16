@@ -680,3 +680,59 @@ fn a_session_on_another_machine_shows_the_same_tab_cards(cx: &mut TestAppContext
         "browser"
     );
 }
+
+// ── A tab's address (#1937) ──────────────────────────────────────────────────────────────────
+
+#[gpui_kit::test]
+fn a_local_address_of_another_machine_s_tab_says_its_machine_and_is_not_opened_here(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    // The child's page is its own machine's server.
+    act(
+        &child,
+        "browser_navigate",
+        json!({"url": "http://localhost:4173/"}),
+    );
+    let (shell, cx) = window(&pc, cx);
+    let opened: Arc<std::sync::Mutex<Vec<PathBuf>>> = Default::default();
+    let given = opened.clone();
+    shell.update(cx, |s, _| {
+        s.set_opener(Arc::new(move |path: &Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    until(&shell, cx, "the root is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the root's page shows", |cx| {
+        page(&shell, cx).is_some_and(|page| page.read_with(cx, |page, _| page.id() == id))
+    });
+    let shown = page(&shell, cx).unwrap();
+    until(&shell, cx, "the child's tab at its address", |cx| {
+        cards(&shown, cx)
+            .iter()
+            .flat_map(BrowserCard::pages)
+            .any(|card| card.via.is_some() && card.url.starts_with("http://localhost:4173"))
+    });
+    settle(cx);
+    let tab = cards(&shown, cx)
+        .iter()
+        .flat_map(BrowserCard::pages)
+        .find(|card| card.url.starts_with("http://localhost:4173"))
+        .unwrap();
+    let machine = tab.machine.clone().expect("the child's machine");
+    let key = tab.key();
+    let tip = label(cx, format!("browser-address-{key}")).unwrap();
+    assert!(tip.contains(&format!("on {machine}")), "{tip}");
+    assert!(tip.contains("not opened here"), "{tip}");
+
+    cx.update(|window, cx| window.click(format!("browser-link-{key}"), cx));
+    settle(cx);
+    assert!(opened.lock().unwrap().is_empty(), "{:?}", opened.lock());
+    // Its heading is the child's.
+    assert!(tab.group.is_some());
+}
