@@ -22,8 +22,9 @@ use gpui_kit::base::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast,
 };
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, EntityId, Global, Image, ImageFormat, IntoElement,
-    ObjectFit, Styled, StyledImage as _, WeakEntity, Window, img, px,
+    App, AppContext as _, ClipboardItem, EntityId, Global, Image, ImageFormat, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement as _, Styled,
+    StyledImage as _, TestSupportExt as _, WeakEntity, Window, img, px,
 };
 
 use crate::chart::{self, Type};
@@ -34,8 +35,13 @@ use crate::session::{COPIED, SessionPage};
 const NAME: &str = "drawn-block";
 /// What a block still arriving, or still being drawn, says under its source.
 pub const ARRIVING: &str = "Drawn when complete";
-/// The tallest a diagram is drawn in the conversation; Open larger shows it whole.
-const TALLEST: f32 = 480.;
+/// The tallest a diagram's card is in the conversation; a taller diagram scrolls in it, and Open
+/// larger shows it whole.
+pub const TALLEST: f32 = 480.;
+/// The smallest part of its own size a diagram is drawn at in the conversation: its text (13 px,
+/// `diagram::Colours::site_config`) no smaller than the code text of the message (12 px,
+/// `session::markdown_style`).
+pub const READABLE: f32 = 12. / 13.;
 /// How many sources [`Diagrams`] keeps the drawing of.
 const KEPT: usize = 64;
 
@@ -176,12 +182,28 @@ impl MarkdownPlugin for DrawnBlocks {
             Looked::Pending => block.arriving(ARRIVING),
             Looked::Failed(why) => block.failed(format!("This diagram could not be drawn: {why}.")),
             Looked::Drawn(drawn) => {
-                let scale = (TALLEST / drawn.height).min(1.);
-                let picture = img(drawn.image.clone())
-                    .w(px(drawn.width * scale))
+                // Its width fits the card down to the readable scale, its height follows; past
+                // that, and past the card's most, it scrolls in the card as a long code block does.
+                let picture = gpui_kit::div()
+                    .id(format!("{id}-view"))
                     .max_w_full()
-                    .h(px(drawn.height * scale))
-                    .object_fit(ObjectFit::Contain);
+                    .max_h(px(TALLEST))
+                    .overflow_scroll()
+                    .child(
+                        gpui_kit::div()
+                            .id(format!("{id}-picture"))
+                            .w(px(drawn.width))
+                            .max_w_full()
+                            .min_w(px(drawn.width * READABLE))
+                            .aspect_ratio(drawn.width / drawn.height)
+                            .child(
+                                img(drawn.image.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                            .test_support(),
+                    )
+                    .test_support();
                 let face = DrawnBlock::source_face(id.clone(), source);
                 let page = self.page.clone();
                 let image = drawn.image.clone();
@@ -281,6 +303,15 @@ impl Diagrams {
     pub fn renders(cx: &App) -> usize {
         cx.try_global::<Self>()
             .map_or(0, |diagrams| diagrams.renders)
+    }
+
+    /// The size in points `source` was drawn at, once it is.
+    pub fn size_of(source: &str, cx: &App) -> Option<(f32, f32)> {
+        let entry = cx.try_global::<Self>()?.entries.get(source)?;
+        match &entry.drawn {
+            Some((_, Ok(drawn))) => Some((drawn.width, drawn.height)),
+            _ => None,
+        }
     }
 }
 

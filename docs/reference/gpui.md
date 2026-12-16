@@ -441,7 +441,14 @@ The components that hold them:
   reason; merman's interactive limits (a nesting deeper than 256, too many edges, too much layout
   work) and a deadline of 3 s, which cancels the drawing, give theirs. The
   block is the kit's `DrawnBlock` (Diagram | Source, copy, open larger in the picture viewer, the
-  source while the fence is open or the drawing is made, the reason when it cannot be drawn).
+  source while the fence is open or the drawing is made, the reason when it cannot be drawn). The
+  drawing Flottille gives it (`<id>-view`, `<id>-picture`) is its own size narrowed to the card down
+  to `READABLE` (12/13: the diagram's 13 px text at the code text's 12), its height following by
+  its aspect ratio, in a frame of at most `TALLEST` (480 px) that scrolls: a tall diagram scrolls
+  in the card, never shrunk to it. The picture viewer reads an SVG's own size from its view box
+  (`diagram::size`), opens it fitted, zooms by steps, Ctrl and the wheel and a pinch around the
+  pointer (`anchor`, from the body's middle), says its scale, and pans with the arrows over `PANEL`
+  (`glide`).
 - A reply's ` ```chart ` fence (any case) is a chart (#1732), another `Kind` of the same plugin.
   `chart.rs` reads its JSON where the block is drawn (it is cheap: no task, no cache), and refuses
   with a reason anything beyond `type` (bar or line), `title`, `unit`, `x` and `series`
