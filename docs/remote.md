@@ -2459,6 +2459,49 @@ values of all machines, without reading it, in a file of its own, `memory.json` 
 - **A hub of before** says nothing of it in its welcome (`memory`), and is asked nothing. What it
   sees: ids, times, which machines a copy is sealed for, sizes; never a word of an entry.
 
+Each machine keeps the copies itself (`crates/flottille/src/memory_hub.rs`, the same code on every
+machine), while a session to a hub that keeps them is open and the memory is on there:
+
+- **What a copy holds is its author's** (`Authored`): the entry or type as the machine that wrote
+  it signed it, its id and time bound to the copy's. A machine that seals it again (for a machine
+  paired since, or for a hub that lost what it held) seals that same text and signature: an entry
+  stays its author's whoever carries it.
+- **It asks from its last mark**, kept in its store with the epoch (`memory_hub_mark`), and takes
+  the pages in order: a page that does not start at that mark (pushed while the memory was off
+  there, say) is not applied, and the hub is asked again from the mark. A copy that does not check,
+  or whose author is not a member's runner or controller, is **refused**; one not sealed for this
+  machine waits for another to seal it again for it; one whose type has not come yet, or is of the
+  project scope here, waits for it (200 copies and a day at most, then dropped with a line), and a
+  link to an entry of a later page is made once it comes. Once a machine may write again (paired
+  again, or no longer a viewer), every machine asks from the start, so that what it wrote, dropped
+  meanwhile, comes back, on that machine too. **The latest change wins**, by
+  its time, then by its author's signature; the text that lost is kept as a revision. A tombstone
+  removes what this machine has of that id, unless its own change is later. A page of another
+  epoch (another hub, or this one reset) has it give everything again, each entry as its author
+  signed it, and each removal not given yet.
+- **It gives what changed here**, found by comparing its global entries and types (types first)
+  with what it knows the hub holds (`memory_hub`): one the hub lacks or holds older is signed by
+  this machine and sealed for every machine of the members; one sealed for fewer machines than the
+  members have now is sealed again for them, as its author signed it. A removal here of what the
+  hub held (or a move into a project) is kept with its own time (`memory_hub_removed`) and given as
+  a tombstone of that time, so that a later change made elsewhere meanwhile wins over it; it stays
+  kept a year after that time, as the hub keeps a tombstone, and is given again to a hub of another
+  epoch, so that a machine that was off brings nothing removed back. A give the hub did not answer
+  is tried again, later each time (5 minutes at most). A change made with the hub
+  out of reach, or before there was a hub, goes at the next session. A viewer's machine gives
+  nothing.
+- **Held back, said once**: an entry that names what is proper to a project of this machine now
+  (its clean check run again when it is given), one that would pass the hub's 8 KiB sealed for
+  every machine, and one the hub refused are not given, said in the log and as `memory.not_shared`,
+  until they change. The memory writer and the user are refused a global write, edit or move to the
+  global scope that would pass the 8 KiB, with why, before anything is written.
+- **What a machine that left wrote is dropped**: once the list no longer has its author as a
+  runner's or a controller's machine, each machine removes the entry, as a value of all machines
+  is; one changed here since stays, and is given as this machine's.
+- Only global entries and the types of the global scope that are not built in are read to be
+  given: a project's entry never is, and a type of the project scope here is never overwritten nor
+  retired by a global one of its name.
+
 ## The repository
 
 One monorepo. The crates and folders this milestone adds:
