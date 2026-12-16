@@ -57,9 +57,11 @@ The same account often signs in on several addresses (a dev and a staging realm 
 page): an entry holds them all, and everywhere its URL is used, **any of its URLs counts, and
 nothing else** (a browser's login fills it on a page whose origin is one of them, a header goes
 to a connection on the host of one of them, `web` signs a call on the origin of one of them). The
-entry's dialog lists them under the URL's field: **New URL** (its row unfolds), **Remove** on
-each (it folds away), each checked as one is; a URL added widens where the secret can be sent,
-and the dialog says it in one line. They are kept one a line in the store's column, so an entry
+entry's dialog lists them in the URL's field, inputs of one width one under the other: **New
+URL** under them at the field's left (its row unfolds and takes the focus); once there are two
+or more, each has its **Remove** (×, it folds away), the first included, the first is marked
+**Shown first**, and the others have **Make first** (the row slides to the top). Each is checked
+as one is; a URL added widens where the secret can be sent, and the dialog says it in one line. They are kept one a line in the store's column, so an entry
 saved with one URL reads as before; `vault.list` gives `urls`, and `url` its first. An entry
 shared to another machine carries them all.
 
@@ -101,8 +103,12 @@ project's Settings, Tracker ("Feature keys", below).
   bound to others is refused, naming those it has. Settings, Vault shows the uses of each entry on
   its row (`For the connection jira_api alone`).
 - **The user changes them at any time**, without typing the secret again: the entry's dialog
-  (Settings, Vault, and a project's Vault tab) lists its uses under **Uses**, each with
-  **Remove** (its row folds away), a select **Add a use** (each connection; the row unfolds) and **Remove all uses** (the entry is unbound again). Save sends
+  (Settings, Vault, and a project's Vault tab) lists its uses under **Uses**, each a row of the
+  list (its kind's icon, its name in words, `Agent browser` for `agent_browser`, a line saying
+  what it does with the entry, `Signs in with it`, `Sends it as a bearer token to
+  api.example.test`, and its **Remove**, ×: the row folds away), then **Add a use**, a menu of the
+  connections it does not have yet (the row unfolds). Removing the last unbinds the entry, and
+  the field says `Not used yet`. Save sends
   them as a list (`vault.set {name, for: [..]}`, `[]` unbinds), which replaces them; the keyring
   item is not touched. A use added widens who reads the secret: the dialog says it in one line.
   `vault.list` gives each entry's `uses`, and `for` its
@@ -333,14 +339,19 @@ proposes the edit, which the user accepts, edits or dismisses. It is the request
 with the same card, the same place and the same answer; only what the card says and its buttons
 differ.
 
-- **`vault {action: "propose", name, why, url?, username?, description?, project?, for?}`.**
+- **`vault {action: "propose", name, why, rename?, url?, add_url?, remove_url?, username?,
+  description?, project?, for?, group?}`.**
   `name` is an entry the agent's project sees (another project's is no entry for it); each field
-  given is its new value, an empty text clearing it: `url`, read as an ask reads it (refused when it
-  is no `https` address, or `http` on this machine), `username`, `description`, `project` (`this`,
-  the agent's project alone, or `every`) and `for` (`connection:<name>` for a connection the user
-  declared), one more use for the entry, which keeps those it has (the card
-  says them before → after; the tool never says them to the agent). An entry's group is not
-  proposed: `group` is a new entry's, in an ask. A proposal that changes nothing is refused, and so is a second one
+  given is its new value, an empty text clearing it: `rename`, its new name, checked as a new
+  entry's (the name rules, a name the vault holds or a request asks for refused, and an entry whose
+  name is its use's, a file's or a connection's sign-in, keeps it; "Renaming an entry", below);
+  `url`, its only address (or the list of them), `add_url` one address more and `remove_url` one of
+  its addresses less (refused when it has no such address), each new one read as an ask reads it
+  (refused when it is no `https` address, or `http` on this machine); `username`, `description`,
+  `project` (`this`, the agent's project alone, or `every`), `for` (`connection:<name>` for a
+  connection the user declared), one more use for the entry, which keeps those it has (the card
+  says them before → after; the tool never says them to the agent), and `group`, the group it is
+  listed under (empty, none). A proposal that changes nothing is refused, and so is a second one
   for an entry while one waits.
 - **Never the secret.** The schema has no field for it and an argument it does not know is
   refused; Accept rewrites the metadata only, as an edit that keeps the secret does: the keyring
@@ -352,13 +363,14 @@ differ.
   session's "waits for you" mark, the conversation's quiet line `proposed an edit of the vault
   entry <name> · waiting for you`, then `… · accepted`, `… · saved` or `… · dismissed`): **Proposes
   a vault edit**, the entry's name, each field changed on a line of its own as before → after
-  (`URL: https://id.example.invalid/realms/dev/ → https://id.example.invalid/realms/dev/account`),
-  the host a new URL sends the secret to (**Goes to**, the daemon's reading), and the agent's
-  reason. Its buttons: **Dismiss**, **Edit** and **Accept**, all disabled while Accept or Dismiss
-  runs. Accept applies it in one action; Edit opens the entry's own form of an edit (`Edit
-  <name>`, the secret left empty to keep it) prefilled with the proposal and the agent's reason,
-  where the user changes what they want and saves, or closes it and nothing changes; Dismiss
-  changes nothing.
+  (`URL: https://id.example.invalid/realms/dev/ → https://id.example.invalid/realms/dev/account`,
+  `Name: sso → dev-sso`, `Group: (empty) → Dev SSO`), each host a new URL sends the secret to on a
+  line of its own (**Goes to**, the daemon's reading), and the agent's reason. Its buttons:
+  **Dismiss**, **Edit** and **Accept**, all disabled while Accept or Dismiss runs. Accept applies it
+  in one action; Edit opens the entry's own form of an edit (`Edit <name>`, the secret left empty
+  to keep it) prefilled with the proposal and the agent's reason (its new name in **Name**, its
+  group in **Group** with the existing groups offered), where the user changes what they want and
+  saves, or closes it and nothing changes; Dismiss changes nothing.
 - **Checked as a hand edit.** Accept is the user's own Save of the entry as it is then with the
   fields proposed, in the daemon: every check of that Save applies (a login's entry on plain
   `http` to another machine, an address login cannot read, a project the use refuses), its refusal
@@ -368,8 +380,59 @@ differ.
   `the user accepted your proposed edit of the vault entry <name>`, or, saved from its form or any
   other way, `the user saved the vault entry <name> from its form after your proposed edit`; on
   Dismiss, `the user dismissed your proposed edit of the vault entry <name>: nothing of it
-  changed`. Like the card of an asked entry, it has no command of its own: the user's
-  `flottille vault edit` saves the entry, which answers it.
+  changed`; a rename accepted adds the name it has now. Like the card of an asked entry, it has no
+  command of its own: the user's `flottille vault edit` saves the entry, which answers it.
+- **A removal or a merge is proposed the same way**, held for the user in every mode, Full
+  included, one request an entry (a merge holds both of its entries), its card in **Waiting for
+  you** with **Dismiss** and **Accept** alone, nothing to edit:
+  - `vault {action: "propose_remove", name, why}`: the card says **Proposes to remove a vault
+    entry**, its name, group, URLs and username, **Used by** (each connection whose declaration
+    names it, and its uses: `the connection notes`; `Nothing`) and the reason. Accept removes it as
+    the window's Remove does, its keyring item first; it is refused while a connection names it,
+    the refusal naming which, and the request stays open. The agent is told `the user accepted
+    your proposed removal of the vault entry <name>: it is gone, its secret with it`, or that it
+    stays.
+  - `vault {action: "propose_merge", keep, remove, why}`: the card says **Proposes to merge two
+    vault entries**, **Keep** and **Remove**, what `keep` becomes as before → after ("Merging two
+    entries", below), each host a URL it gains sends the secret to, and **Secret**: **Same
+    secret** or **The secrets differ: `keep`'s is kept**. The daemon reads and compares the two
+    secrets itself when the window lists the request (`vault.asks` says `same_secret`, `null` when
+    the keyring cannot tell now), and says it to the user alone: never to the agent, in no answer,
+    delivery, event or log. Accept is `vault.merge`.
+
+## Renaming an entry
+
+An entry is renamed from its form (its **Name** field, editable in an edit; the hint says its
+secret is kept and what names it follows), with `flottille vault edit <name> --rename <new>`, or by
+accepting an agent's proposal of it: `vault.set {name, rename, …}`. The new name is checked as a new
+entry's (the name rules, unique); an entry whose name is its use's (a file's `<project>-<path>`, a
+connection's `<name>.oauth`) keeps it. In one step, under both names' locks:
+
+- the keyring item moves under the new name inside the daemon: on the system's keyring its label
+  and attributes are rewritten, its secret never read; the memory keyring of the tests moves it
+  likewise. A secret typed with the rename is stored under the new name instead, and the old item
+  deleted after;
+- the store replaces the old row by the new one in one write;
+- each connection declared on this machine that names it (`env`, `secrets`) is edited to name the
+  new one, through the user's own edit of it (a connection of all machines names no entry,
+  `docs/extensions.md`, so none is left naming the old one);
+- each other machine of the user's is told (`vault_renamed`, kept until it is taken,
+  `docs/remote.md`): there, the copy this machine shared, if that machine holds one, is renamed
+  through the same rename, its connections following, as one machine.
+
+A failure midway puts back what was done (the item, the row, the connections): the old entry is
+whole. A request open for the old name is answered as the entry saved.
+
+## Merging two entries
+
+Two entries of one account (one per realm) are folded into one: by accepting an agent's proposal,
+or with `flottille vault merge <keep> <remove>` (`vault.merge {keep, remove}`). `keep` gains
+`remove`'s URLs and uses, and, when it has none, its group and its description; its own name,
+username, project and secret stay. The result is checked as a Save of `keep` is (a use that makes
+it every project's, an address in clear). Then, in one step: the store writes `keep` and removes
+`remove` in one write, `remove`'s keyring item is deleted, and each connection that named `remove`
+names `keep`; a failure puts back what was done, both entries as they were. The answer says
+`same_secret`, whether the two secrets were the same, and never either.
 
 ## How a secret is used
 

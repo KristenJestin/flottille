@@ -957,3 +957,105 @@ fn what_is_new_left_open_does_not_hold_the_update_back(cx: &mut TestAppContext) 
     let holds = user.call("update.show", serde_json::json!({})).unwrap()["holds"].clone();
     assert_eq!(holds, 0);
 }
+
+/// The popover open on an unread What's new, its line unfolded.
+fn popover_with_news<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    kept(user, Some(SINCE), false, betas());
+    let (shell, cx) = window(user, cx);
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    // Unfolded: a click on a button still folding in lands on nothing.
+    settle(cx);
+    click(cx, "update");
+    (shell, cx)
+}
+
+#[gpui_kit::test]
+fn the_popover_dismisses_what_is_new_without_opening_it(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = popover_with_news(&user, cx);
+    assert!(visible(cx, "update-whats-new-dot"));
+    assert!(
+        visible(cx, "update-whats-new-dismiss"),
+        "beside the unread line"
+    );
+    assert_eq!(
+        label(cx, "update-whats-new-dismiss").as_deref(),
+        Some("Dismiss")
+    );
+
+    click(cx, "update-whats-new-dismiss");
+
+    until(&shell, cx, "the dots clear", |cx| {
+        !visible(cx, "update-dot") && !visible(cx, "update-whats-new-dot")
+    });
+    settle(cx);
+    assert!(
+        !visible(cx, "update-whats-new-dismiss"),
+        "nothing left to dismiss"
+    );
+    assert!(!visible(cx, DIALOG), "the page was not opened");
+    assert!(visible(cx, "update-popover-menu"), "the panel stays open");
+    assert!(visible(cx, "update-whats-new"), "the page is still offered");
+    // Recorded for good, as opening it is.
+    assert_eq!(user.call("whatsnew.show", json!({})).unwrap()["seen"], true);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn a_dismissed_what_is_new_is_still_reached_from_settings(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = popover_with_news(&user, cx);
+    click(cx, "update-whats-new-dismiss");
+    until(&shell, cx, "the dot clears", |cx| {
+        !visible(cx, "update-dot")
+    });
+
+    // The panel's way to Settings, which closes it.
+    click(cx, "update-settings");
+    until(&shell, cx, "Settings says what is new", |cx| {
+        visible(cx, "version-whats-new-open")
+    });
+    settle(cx);
+    click(cx, "version-whats-new-open");
+
+    until(&shell, cx, "What's new opens", |cx| {
+        visible(cx, "whats-new-change-0")
+    });
+    assert_eq!(changes(cx).len(), NOTES.len());
+}
+
+#[gpui_kit::test]
+fn the_dismissed_mark_folds_away_and_fades(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = popover_with_news(&user, cx);
+    let full = width_of(cx, "update-whats-new-mark");
+    assert!(full > 0.0);
+
+    cx.update(|window, cx| window.click("update-whats-new-dismiss".to_owned(), cx));
+    // The daemon's answer, without letting the fold run to its end.
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while user.call("whatsnew.show", json!({})).unwrap()["seen"] != true {
+        assert!(Instant::now() < deadline, "never recorded");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let mut halfway = false;
+    for _ in 0..200 {
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        if !visible(cx, "update-whats-new-mark") {
+            break;
+        }
+        let now = width_of(cx, "update-whats-new-mark");
+        halfway |= now > 0.0 && now < full;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(halfway, "it folds over time, not at once");
+    settle(cx);
+    assert!(!visible(cx, "update-whats-new-mark"));
+}

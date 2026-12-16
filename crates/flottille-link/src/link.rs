@@ -157,6 +157,18 @@ pub enum MachineMessage {
     /// the link lasts, or refused. A machine of before refuses it as a kind it does not know: the
     /// sender then holds no ghost of its sessions.
     Ghost(crate::GhostAsk),
+    /// A vault entry of the sender's the user renamed (`docs/vault.md`, "Renaming an entry"):
+    /// the receiver renames the copy the sender shared with it, if it holds one, as the user would
+    /// there. Kept by the sender until it is answered. Answered `{}`, or refused.
+    VaultRenamed(VaultRenamed),
+}
+
+/// The names of a vault entry before and after the user renamed it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultRenamed {
+    pub from: String,
+    pub to: String,
 }
 
 /// A delivery one machine sends another for one of the receiver's agents: taken only for the

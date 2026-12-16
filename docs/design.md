@@ -1946,7 +1946,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   dismissed`, staying in sight: it is the conversation's record of what the user decided), each picture sent inside the bubble of its message, above its words, an
   agent's ` ```mermaid ` fence drawn as a diagram in the window's colours (redrawn when the theme
   changes), in a card headed `Diagram · mermaid · <kind>` with Diagram | Source, copy the source
-  and open larger in the picture viewer (a click on the diagram too); still streaming it is its
+  and open larger in the picture viewer (a click on the diagram too); it is drawn at its own size,
+  narrowed to the card's width but never below the scale at which its text matches the message's
+  code text, and a diagram taller than 480 px (or still wider than the card) scrolls inside the card
+  as a long code block does, never shrunk to it (#1940); still streaming it is its
   growing source with `Drawn when complete`, which cross-fades into the drawing once the fence
   closes, and a fence that cannot be drawn (or over 12 KB, 400 lines or 3 s to draw) stays its
   source with one line saying why. Only the conversation draws it, not a text of a forge. The diagram
@@ -1987,14 +1990,18 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   question moves to the next question still unanswered; a several-choice question moves on with
   Next. So "+ Add a note" is offered under the options before a choice too (a note alone is no
   answer, and stays when the choice is let go), and Previous brings a question back with its
-  choice and its note. "Something else…", Answer and `Ctrl+Enter` are as the card always had
-  them, Answer once every question has a choice or words. The asks are the root's: the dock is
+  choice and its note. "Something else…" and Answer are as the card always had them, Answer once
+  every question has a choice or words; `Ctrl+Enter` moves on: on a question that is not the last
+  one still unanswered it goes to the next unanswered question (as Next does), and once every
+  question has an answer it sends (Answer). The footer's hint says what it does now
+  (`Ctrl+Enter  Next`, `Ctrl+Enter  Answer`), its word cross-fading when it changes. The asks are the root's: the dock is
   the session's, not its page's, so what the user chose and wrote stays while a sub-agent's
   conversation is shown (the dock still shows) and when the page is left and opened again. At its
   place in the conversation, one short line, `Asked you 4 questions · answer below`, a link that
-  brings the focus to the card, whose ring lights once, and unfolds it if it is folded. A control
-  in the card's header ("Fold the question" / "Unfold the question", its chevron turning) folds
-  the card to that header, so that a long card leaves the message above it in sight: the title,
+  brings the focus to the card, whose ring lights once, and unfolds it if it is folded. A ghost icon
+  button at the right end of the card's header, after the time, always drawn (one question or
+  several, paged or not; "Fold the question" / "Unfold the question", its chevron turning), folds
+  the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
   what was chosen or written is kept; once every question has an answer the footer stays, so
   Answer is one click away. The fold is the card's own, and a new card comes unfolded. Once the agent took the answers, the dock
@@ -2040,7 +2047,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the conversation shows the chip, and a click opens the text in the large modal, read-only. The
   same holds in the project page's composer. A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
-  up, with the arrows (keys and buttons, "2 of 3") through the message's pictures; what the root does while a turn runs (`Thinking…`,
+  up (a diagram sized by its view box), with the arrows (keys and buttons, "2 of 3") through the
+  message's pictures. Its header says the scale (`38 %`); `+` and `−` (buttons and keys) step it
+  through fit, 100 %, 200 % and 400 %, `−` down to fit and disabled only there, Ctrl and the wheel
+  and a touchpad's pinch zoom around the pointer, and Fit, `0` and a double click come back to fit.
+  Larger than the window, the picture pans by a drag, the wheel and the arrow keys (which then pan
+  rather than go through the pictures); zoom and pan ease over `PANEL` (#1940); what the root does while a turn runs (`Thinking…`,
   `Writing…`, `Running <tool>…`) is said in the same bar, where the words cross-fade as they change,
   and goes with the turn. A running agent is
   drawn by its icon alone, in the tree and in the rail: no text badge, nothing in the header. In the

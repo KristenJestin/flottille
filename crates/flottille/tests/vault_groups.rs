@@ -148,3 +148,27 @@ fn an_entry_s_group_is_saved_trimmed_and_cleared_when_empty() {
     let listed = user.call("vault.list", json!({})).unwrap();
     assert!(listed["entries"][0]["group"].is_null(), "{listed}");
 }
+
+/// #1935: an agent's list says every URL of an entry and its group, each on a line of its own.
+#[test]
+fn an_agents_vault_list_shows_every_url_and_the_group() {
+    let user = User::with_fake_agent();
+    project(&user, "app");
+    user.call(
+        "vault.set",
+        json!({"name": "dev-sso", "secret": "d3v-ss0-s3cret", "group": "Dev SSO",
+            "url": ["https://id.example.com/realms/dev/", "https://id.example.com/realms/qa/"]}),
+    )
+    .unwrap();
+    let mcp = agent(&user);
+
+    let listed = mcp.call("vault", json!({"action": "list"}));
+    assert!(!listed.error, "{}", listed.text);
+    for line in [
+        "  group: Dev SSO",
+        "  url: https://id.example.com/realms/dev/",
+        "  url: https://id.example.com/realms/qa/",
+    ] {
+        assert!(listed.text.contains(line), "{line}: {}", listed.text);
+    }
+}

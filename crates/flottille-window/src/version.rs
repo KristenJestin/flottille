@@ -16,14 +16,16 @@
 //! alpha) is a line with two buttons that fades into the choice when one is taken (`changing`),
 //! the sentence of a build newer than its channel fades in the state line like any state, and
 //! the restart is asked in the one confirmation dialog (`Confirm`), which the shell draws (the
-//! top bar's panel asks it too).
+//! top bar's panel asks it too). In the top bar's panel, the What's new row's dot and its Dismiss
+//! fold away sideways and fade over `PANEL` once it is seen, Dismiss's hover and press the kit's.
 
 use gpui_design_system::color::mix;
-use gpui_design_system::motion::PANEL;
+use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    Badge, Button, Confirm, DotKind, Progress, Section, Segmented, Skeleton, Toast, Type as _,
-    awaiting, changing, hoverable, palette, presence, presence_of, space, toast,
+    Badge, Button, Confirm, DotKind, Icon, Progress, Section, Segmented, Skeleton, Toast,
+    Type as _, awaiting, changing, hoverable, palette, presence, presence_of, space, toast,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
@@ -34,6 +36,9 @@ use serde_json::{Value, json};
 use crate::actions::Command;
 use crate::shell::Shell;
 use crate::update_bar::Close;
+
+/// The What's new row's dot, its gap and Dismiss, an icon button: how wide they unfold.
+const MARK_WIDTH: f32 = 8. + 8. + 28.; // the dot, `space::SM`, the kit's icon button
 
 /// What the section says once a build is staged.
 pub const READY: &str = "Ready: applied at the next start";
@@ -297,6 +302,9 @@ pub struct VersionSection {
     announce: bool,
     /// What all machines have to do with its section, given by the Settings page that shows it.
     pub(crate) scope: crate::all_settings::ScopeSlot,
+    /// How far the panel's What's new dot and Dismiss are unfolded; none until the panel was
+    /// first drawn, where they are simply there or not.
+    news_mark: Option<Motion>,
 }
 
 /// What a download's bar says.
@@ -321,6 +329,7 @@ impl VersionSection {
             finishing: false,
             announce: false,
             scope: Default::default(),
+            news_mark: None,
         }
     }
 
@@ -408,6 +417,19 @@ impl VersionSection {
         self.shell
             .update(cx, |shell, cx| {
                 shell.open(crate::shell::Selection::WhatsNew, window, cx)
+            })
+            .ok();
+    }
+
+    /// Dismiss, from the top bar's panel: What's new is recorded as seen, as opening it does,
+    /// without opening it.
+    fn dismiss_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.shell
+            .update(cx, |shell, _| {
+                shell.perform(Command::Update {
+                    method: "whatsnew.seen",
+                    params: json!({}),
+                })
             })
             .ok();
     }
@@ -922,11 +944,13 @@ impl VersionSection {
     /// The top bar's panel (#1574): the build, the state's line, the action the state offers, and
     /// the ways on (What's new, Version settings). Each action unfolds and folds away with its
     /// state, the state's line cross-fades, the download's bar fills; a button's hover and press
-    /// are the kit's. `close` shuts the popover as the user goes somewhere from it.
+    /// are the kit's; the What's new row's dot and Dismiss fold away sideways and fade once it is
+    /// seen. `close` shuts the popover as the user goes somewhere from it.
     pub(crate) fn panel(
-        &self,
+        &mut self,
         news: Option<News>,
         close: Close,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
@@ -960,7 +984,9 @@ impl VersionSection {
         let nothing_waits =
             shown.staged.is_none() && shown.latest.is_none() && shown.downloading.is_none();
         let unread = news.as_ref().is_some_and(|news| news.unread);
+        let mark = self.news_mark(unread, window, cx);
         let (to_news, to_settings) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let to_dismiss = cx.entity().downgrade();
         // The restart's confirmation is a dialog, which the panel's backdrop would be over.
         let restart = |close: &Close, this: &WeakEntity<Self>| {
             let (close, this) = (close.clone(), this.clone());
@@ -1106,12 +1132,46 @@ impl VersionSection {
                                             }),
                                     ),
                                 )
-                                // The dot says it was not opened yet.
-                                .children(unread.then(|| {
+                                // The dot says it was not opened yet, Dismiss records it without
+                                // opening it; both leave together, sideways.
+                                .children((mark > 0.0).then(|| {
+                                    let gap = f32::from(space::SM);
                                     div()
-                                        .id("update-whats-new-dot")
+                                        .id("update-whats-new-mark")
                                         .flex_none()
-                                        .child(Badge::dot(DotKind::Ink))
+                                        .flex()
+                                        .items_center()
+                                        .gap(space::SM)
+                                        .ml(px(-gap * (1.0 - mark)))
+                                        .when(mark < 1.0, |d| {
+                                            d.w(px(MARK_WIDTH * mark))
+                                                .overflow_hidden()
+                                                .opacity(mark)
+                                        })
+                                        .child(
+                                            div()
+                                                .id("update-whats-new-dot")
+                                                .flex_none()
+                                                .child(Badge::dot(DotKind::Ink))
+                                                .test_support(),
+                                        )
+                                        .child(
+                                            Button::icon(
+                                                "update-whats-new-dismiss",
+                                                Icon::Close,
+                                                "Dismiss",
+                                            )
+                                            .disabled(!unread)
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    to_dismiss
+                                                        .update(cx, |this, cx| {
+                                                            this.dismiss_whats_new(cx)
+                                                        })
+                                                        .ok();
+                                                },
+                                            ),
+                                        )
                                         .test_support()
                                 }))
                                 .into_any_element()
@@ -1176,6 +1236,24 @@ impl VersionSection {
             )
             .test_support()
             .into_any_element()
+    }
+
+    /// How far the What's new row's dot and Dismiss are unfolded now (0 to 1), moving toward
+    /// `unread` over `PANEL`.
+    fn news_mark(&mut self, unread: bool, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let target = if unread { 1.0 } else { 0.0 };
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let mark = self.news_mark.get_or_insert(Motion::settled(target));
+        if mark.target() != target {
+            mark.animate(target, PANEL, now, reduce);
+        }
+        if mark.is_running(now) {
+            window.request_animation_frame();
+        } else {
+            mark.settle(now);
+        }
+        mark.value(now)
     }
 
     /// Settings, General, Version.

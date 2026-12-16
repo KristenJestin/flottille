@@ -101,6 +101,12 @@ fn script() -> Value {
             ]}}},
             {"say": "Asked twice."},
             {"hold": "release"}]},
+        {"when": "ask two", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"questions": [
+                {"question": FOUR[0], "options": [{"label": "Postgres"}, {"label": "SQLite"}]},
+                {"question": FOUR[1], "options": [{"label": "Redis"}, {"label": "None"}]}
+            ]}}},
+            {"say": "Asked."}]},
         {"when": "ask beside a helper", "do": [
             {"mcp": {"tool": "agent_launch",
                 "arguments": {"kind": "child", "title": "Helper", "brief": "help me look"}}},
@@ -2895,4 +2901,209 @@ fn the_line_in_the_conversation_unfolds_a_folded_question_card(cx: &mut TestAppC
     assert!(unfolded(ask, cx), "asking for the card unfolds it");
     assert_eq!(fold_label(ask, cx).as_deref(), Some("Fold the question"));
     assert!(cx.update(|window, cx| card.read(cx).has_focus(window)));
+}
+
+/// A card of two questions with options, docked and paged (`1 of 2`).
+fn two_asked<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    Entity<SessionPage>,
+    u64,
+    Entity<QuestionCard>,
+    &'a mut VisualTestContext,
+) {
+    let id = session(user, "full", "ask two");
+    let (shell, page, cx) = open_session(user, &id, cx);
+    cx.simulate_resize(size(px(1440.), px(1800.)));
+    until(&shell, cx, "the card", |cx| {
+        questions(&page, cx)
+            .first()
+            .is_some_and(|(at, _)| card_shows(&page, *at, cx))
+    });
+    settle(cx);
+    let at = questions(&page, cx)[0].0;
+    let ask = seq_of(&page, at, cx);
+    let card = card_of(&shell, &page, at, cx);
+    assert_eq!(
+        label(format!("ask-{ask}-question-step"), cx).as_deref(),
+        Some("1 of 2"),
+        "paged"
+    );
+    (shell, page, ask, card, cx)
+}
+
+/// The question the card shows, from 0.
+fn current(card: &Entity<QuestionCard>, cx: &mut VisualTestContext) -> usize {
+    card.read_with(cx, |card, _| card.current())
+}
+
+/// `Ctrl+Enter` with the focus on the card itself.
+fn ctrl_enter(card: &Entity<QuestionCard>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.focus(&card.read(cx).focus_handle(cx), cx));
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_paged_card_draws_its_fold_at_the_right_end_of_its_header_after_the_time(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, _, ask, _, cx) = two_asked(&user, cx);
+    assert_eq!(fold_label(ask, cx).as_deref(), Some("Fold the question"));
+    let fold = bounds(format!("ask-{ask}-question-fold"), cx);
+    let when = bounds(format!("ask-{ask}-question-when"), cx);
+    let count = bounds(format!("ask-{ask}-question-count"), cx);
+    let card = bounds(format!("ask-{ask}-question-text"), cx);
+    assert!(
+        count.right() <= when.left() && when.right() <= fold.left(),
+        "the count, the time, then the fold: {count:?} {when:?} {fold:?}"
+    );
+    assert!(
+        fold.right() <= card.right() && card.right() - fold.right() < px(16.),
+        "the fold ends the header: {fold:?} in {card:?}"
+    );
+    assert!(
+        card.top() <= fold.top() && fold.bottom() <= card.bottom(),
+        "the fold is inside the card: {fold:?} in {card:?}"
+    );
+    assert!(fold.size.width >= px(28.) && fold.size.height >= px(28.));
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_fold_folds_a_paged_card_and_a_second_unfolds_it_with_its_choices(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, _, ask, card, cx) = two_asked(&user, cx);
+    click(format!("ask-{ask}-question-0-option-1"), cx);
+    settle(cx);
+    let before = card.read_with(cx, |card, cx| card.answers(cx));
+
+    cx.update(|window, cx| window.click(format!("ask-{ask}-question-fold"), cx));
+    settle(cx);
+    assert!(card.read_with(cx, |card, _| card.is_folded()));
+    assert!(!has(format!("ask-{ask}-question-1-options"), cx), "folded");
+    assert!(
+        !has(format!("ask-{ask}-question-step"), cx),
+        "the steps too"
+    );
+    assert!(has(format!("ask-{ask}-question-title"), cx));
+    assert_eq!(
+        label(format!("ask-{ask}-question-count"), cx).as_deref(),
+        Some("1 of 2 answered")
+    );
+    assert_eq!(fold_label(ask, cx).as_deref(), Some("Unfold the question"));
+    at_rest(cx);
+
+    cx.update(|window, cx| window.click(format!("ask-{ask}-question-fold"), cx));
+    settle(cx);
+    assert!(!card.read_with(cx, |card, _| card.is_folded()));
+    assert!(has(format!("ask-{ask}-question-1-options"), cx), "unfolded");
+    assert_eq!(card.read_with(cx, |card, cx| card.answers(cx)), before);
+    assert_eq!(
+        chosen(format!("ask-{ask}-question-0-option-1"), cx),
+        Some(true),
+        "the choice is kept"
+    );
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_header_s_empty_space_folds_and_unfolds_the_card(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, _, ask, card, cx) = two_asked(&user, cx);
+    let title = format!("ask-{ask}-question-title");
+    // The title's line runs to the tag: its right end is the header's empty space.
+    let empty = |cx: &mut VisualTestContext| {
+        let at = bounds(title.clone(), cx);
+        gpui_kit::point(at.size.width - px(4.), at.size.height / 2.)
+    };
+    let at = empty(cx);
+    cx.update(|window, cx| window.click_at(title.clone(), at, cx));
+    settle(cx);
+    assert!(card.read_with(cx, |card, _| card.is_folded()), "folded");
+    assert!(!unfolded(ask, cx));
+    assert_eq!(fold_label(ask, cx).as_deref(), Some("Unfold the question"));
+
+    let at = empty(cx);
+    cx.update(|window, cx| window.click_at(title.clone(), at, cx));
+    settle(cx);
+    assert!(!card.read_with(cx, |card, _| card.is_folded()), "unfolded");
+    assert!(unfolded(ask, cx));
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_on_question_one_with_question_two_unanswered_shows_question_two(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, _, ask, card, cx) = two_asked(&user, cx);
+    ctrl_enter(&card, cx);
+    assert_eq!(current(&card, cx), 1, "Next");
+    assert_eq!(
+        label(format!("ask-{ask}-question-step"), cx).as_deref(),
+        Some("2 of 2")
+    );
+    assert!(
+        !card.read_with(cx, |card, cx| card.is_sent(cx)),
+        "nothing sent"
+    );
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_on_the_last_question_with_both_answered_sends(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, _, ask, card, cx) = two_asked(&user, cx);
+    click(format!("ask-{ask}-question-0-option-0"), cx);
+    settle(cx);
+    assert_eq!(current(&card, cx), 1);
+    click(format!("ask-{ask}-question-1-option-0"), cx);
+    settle(cx);
+    assert_eq!(current(&card, cx), 1);
+    ctrl_enter(&card, cx);
+    until(&shell, cx, "the answers went", |cx| {
+        card.read_with(cx, |card, cx| card.is_sent(cx))
+    });
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_on_the_last_question_with_question_one_unanswered_goes_back_to_it(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, _, ask, card, cx) = two_asked(&user, cx);
+    show(ask, 1, cx);
+    click(format!("ask-{ask}-question-1-option-1"), cx);
+    settle(cx);
+    show(ask, 1, cx);
+    assert_eq!(current(&card, cx), 1);
+    ctrl_enter(&card, cx);
+    assert_eq!(current(&card, cx), 0, "back to the question unanswered");
+    assert!(
+        !card.read_with(cx, |card, cx| card.is_sent(cx)),
+        "nothing sent"
+    );
+}
+
+#[gpui_kit::test]
+fn the_hint_reads_next_then_answer(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, _, ask, _, cx) = two_asked(&user, cx);
+    let does = format!("ask-{ask}-answer-keys-does");
+    assert_eq!(
+        label(format!("ask-{ask}-answer-keys"), cx).as_deref(),
+        Some("Ctrl+Enter")
+    );
+    assert_eq!(label(does.clone(), cx).as_deref(), Some("Next"));
+    click(format!("ask-{ask}-question-0-option-0"), cx);
+    settle(cx);
+    // Question 2 is the last one unanswered: Ctrl+Enter waits for its answer to send.
+    assert_eq!(label(does.clone(), cx).as_deref(), Some("Answer"));
+    click(format!("ask-{ask}-question-1-option-0"), cx);
+    settle(cx);
+    assert_eq!(label(does, cx).as_deref(), Some("Answer"));
+    at_rest(cx);
 }

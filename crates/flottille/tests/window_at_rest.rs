@@ -1289,6 +1289,40 @@ fn the_window_draws_no_frame_at_rest_on_the_vault(cx: &mut TestAppContext) {
     );
 }
 
+/// #1936: an entry's dialog open, its use a row and its two URLs each with its Remove.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_vault_entry_s_dialog(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": "at-rest-s3cret", "for": "connection:notes",
+            "url": ["https://sso.example.com/dev/", "https://sso.example.com/staging/"]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    until(&shell, cx, "the entry is listed", |cx| {
+        cx.update(|window, _| window.try_find("vault-sso").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("vault-sso", cx));
+    until(&shell, cx, "the dialog shows the URLs", |cx| {
+        cx.update(|window, _| window.try_find("vault-url-remove-1").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
 /// #1808: the vault's "Feature keys" unfolded, the tracker's key in it.
 #[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_the_vault_s_feature_keys(cx: &mut TestAppContext) {

@@ -717,11 +717,15 @@ fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         label_of("vault-use-connection:jira_api", cx).as_deref(),
-        Some("For: the connection jira_api")
+        Some("Jira api")
     );
     assert!(!shown("vault-widens", cx), "nothing added yet");
     click("vault-use-add", cx);
     settle(cx);
+    assert!(
+        !shown("vault-use-add-connection:jira_api", cx),
+        "a use the entry has is not offered again"
+    );
     click("vault-use-add-connection:notes", cx);
     let (partway, whole) = partway_then_whole("vault-use-item-connection:notes", cx);
     assert!(partway < whole, "the use unfolds: {partway} then {whole}");
@@ -782,14 +786,18 @@ fn the_user_unbinds_an_entry_from_its_dialog_without_typing_its_secret_again(
     let section = open_vault(&shell, cx);
     click("vault-tracker", cx);
     settle(cx);
-    assert_eq!(
-        label_of("vault-binding-remove", cx).as_deref(),
-        Some("Remove all uses")
-    );
-    click("vault-binding-remove", cx);
+    assert!(!shown("vault-uses-none", cx), "it has uses");
+    // Removing the last row unbinds it: no button removes them all.
+    click("vault-use-remove-connection:notes", cx);
+    settle(cx);
+    click("vault-use-remove-connection:jira_api", cx);
     settle(cx);
     assert!(!shown("vault-use-item-connection:notes", cx));
-    assert!(!shown("vault-binding-remove", cx), "nothing left to remove");
+    assert!(!shown("vault-use-item-connection:jira_api", cx));
+    assert_eq!(
+        label_of("vault-uses-none", cx).as_deref(),
+        Some("Not used yet")
+    );
     // The secret's field is left empty: the one the keyring holds is kept.
     click("save-vault-entry", cx);
     until(&shell, cx, "the entry is unbound", |cx| {
@@ -797,6 +805,82 @@ fn the_user_unbinds_an_entry_from_its_dialog_without_typing_its_secret_again(
     });
     let entry = listed(&user)[0].clone();
     assert_eq!(entry["uses"], json!([]), "{entry}");
+}
+
+#[gpui_kit::test]
+fn an_entry_s_use_is_a_row_with_its_name_its_line_and_a_remove_button(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    connection(&user, "agent_browser");
+    user.call(
+        "vault.set",
+        json!({"name": "shop", "secret": SECRET, "for": "connection:agent_browser"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    click("vault-shop", cx);
+    settle(cx);
+    // The name the user knows, what it does with the entry, and a Remove named by its tooltip.
+    assert_eq!(
+        label_of("vault-use-connection:agent_browser", cx).as_deref(),
+        Some("Agent browser")
+    );
+    assert_eq!(
+        label_of("vault-use-connection:agent_browser-line", cx).as_deref(),
+        Some("Signs in with it")
+    );
+    assert_eq!(
+        label_of("vault-use-remove-connection:agent_browser", cx).as_deref(),
+        Some("Remove")
+    );
+    assert!(!shown("vault-uses-none", cx), "it has a use");
+
+    // Removed: the row folds away, and the field says it is used by nothing.
+    click("vault-use-remove-connection:agent_browser", cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(
+        shown("vault-use-item-connection:agent_browser", cx),
+        "still folding away"
+    );
+    settle(cx);
+    assert!(!shown("vault-use-item-connection:agent_browser", cx));
+    assert_eq!(
+        label_of("vault-uses-none", cx).as_deref(),
+        Some("Not used yet")
+    );
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is unbound", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["uses"], json!([]));
+}
+
+#[gpui_kit::test]
+fn an_entry_with_no_use_says_not_used_yet_and_offers_add_a_use(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    connection(&user, "notes");
+    user.call("vault.set", json!({"name": "shop", "secret": SECRET}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+    click("vault-shop", cx);
+    settle(cx);
+    assert_eq!(
+        label_of("vault-uses-none", cx).as_deref(),
+        Some("Not used yet")
+    );
+    assert_eq!(label_of("vault-use-add", cx).as_deref(), Some("Add a use"));
+    // Under the rows, at the field's left.
+    let left = |id: &str, cx: &mut VisualTestContext| {
+        let id = id.to_owned();
+        cx.update(|window, _| f32::from(window.find(id).bounds().origin.x))
+    };
+    assert_eq!(left("vault-use-add", cx), left("vault-uses-none", cx));
+    assert!(!shown("vault-binding-remove", cx), "no Remove all uses");
 }
 
 #[gpui_kit::test]
@@ -821,9 +905,9 @@ fn the_dialog_adds_and_removes_a_url_each_checked(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(48));
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
-    let partway = cx.update(|window, _| window.find("vault-url-item-0").bounds().size.height);
+    let partway = cx.update(|window, _| window.find("vault-url-item-1").bounds().size.height);
     settle(cx);
-    let whole = cx.update(|window, _| window.find("vault-url-item-0").bounds().size.height);
+    let whole = cx.update(|window, _| window.find("vault-url-item-1").bounds().size.height);
     assert!(
         partway < whole,
         "the URL unfolds: {partway:?} then {whole:?}"
@@ -882,6 +966,197 @@ fn the_dialog_adds_and_removes_a_url_each_checked(cx: &mut TestAppContext) {
         !section.read_with(cx, |s, _| s.is_open())
     });
     assert_eq!(listed(&user)[0]["urls"], json!([DEV]));
+}
+
+/// An entry whose two URLs are those of a dev and a staging realm, its dialog open.
+fn two_urls<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    Entity<VaultSection>,
+    &'a mut VisualTestContext,
+) {
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET,
+            "url": ["https://sso.example.com/dev/", "https://sso.example.com/staging/"]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(user, cx);
+    let section = open_vault(&shell, cx);
+    click("vault-sso", cx);
+    settle(cx);
+    (shell, section, cx)
+}
+
+fn bounds_of(id: &str, cx: &mut VisualTestContext) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.to_owned();
+    cx.update(|window, _| window.find(id).bounds())
+}
+
+#[gpui_kit::test]
+fn the_url_inputs_have_one_width_a_gap_and_each_its_remove(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (_, _, cx) = two_urls(&user, cx);
+    let (first, second) = (bounds_of("vault-url", cx), bounds_of("vault-url-1", cx));
+    assert_eq!(first.size.width, second.size.width, "{first:?} {second:?}");
+    assert_eq!(first.origin.x, second.origin.x);
+    let gap = f32::from(second.origin.y - (first.origin.y + first.size.height));
+    assert!(gap >= 8., "the inputs touch: a gap of {gap}");
+    // Each has its Remove, the first included, named by its tooltip.
+    for key in ["0", "1"] {
+        assert_eq!(
+            label_of(&format!("vault-url-remove-{key}"), cx).as_deref(),
+            Some("Remove")
+        );
+    }
+    assert_eq!(
+        label_of("vault-url-first", cx).as_deref(),
+        Some("Shown first")
+    );
+    // New URL is at the field's left, under the inputs.
+    let add = bounds_of("vault-url-add", cx);
+    assert_eq!(add.origin.x, first.origin.x);
+    assert!(add.origin.y > second.origin.y);
+}
+
+#[gpui_kit::test]
+fn a_single_url_has_no_remove(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "url": "https://sso.example.com/dev/"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_vault(&shell, cx);
+    click("vault-sso", cx);
+    settle(cx);
+    assert!(!shown("vault-url-remove-0", cx));
+    assert!(!shown("vault-url-first", cx), "nothing to tell apart");
+    // A second unfolds: both get their Remove, and the first keeps the width of the second.
+    click("vault-url-add", cx);
+    settle(cx);
+    assert!(shown("vault-url-remove-0", cx));
+    assert!(shown("vault-url-remove-1", cx));
+    assert_eq!(
+        bounds_of("vault-url", cx).size.width,
+        bounds_of("vault-url-1", cx).size.width
+    );
+}
+
+#[gpui_kit::test]
+fn the_first_url_removed_folds_away_and_the_next_is_first(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, section, cx) = two_urls(&user, cx);
+    click("vault-url-remove-0", cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(shown("vault-url-item-0", cx), "still folding away");
+    settle(cx);
+    assert!(!shown("vault-url-item-0", cx));
+    let first = section.read_with(cx, |s, cx| {
+        s.url_field().unwrap().read(cx).value().to_string()
+    });
+    assert_eq!(first, "https://sso.example.com/staging/");
+    assert!(
+        !shown("vault-url-remove-1", cx),
+        "one left: nothing to remove"
+    );
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(
+        listed(&user)[0]["urls"],
+        json!(["https://sso.example.com/staging/"])
+    );
+}
+
+/// A frame some way into a motion.
+fn partway(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn shown_first_folds_away_with_the_first_url_removed(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (_, _, cx) = two_urls(&user, cx);
+    assert!(shown("vault-url-first", cx));
+    click("vault-url-remove-0", cx);
+    partway(cx);
+    // Still drawn in its row, which folds it away with itself (the row clips it as it closes).
+    let (line, row) = cx.update(|window, _| {
+        (
+            window
+                .try_find("vault-url-first-0")
+                .map(|found| found.bounds()),
+            window.find("vault-url-item-0").bounds(),
+        )
+    });
+    let line = line.expect("the line folds away with its row");
+    assert!(line.origin.y >= row.origin.y, "{line:?} in {row:?}");
+    settle(cx);
+    assert!(!shown("vault-url-first-0", cx));
+    assert!(
+        !shown("vault-url-first", cx),
+        "one URL left: nothing to mark"
+    );
+}
+
+#[gpui_kit::test]
+fn shown_first_moves_to_the_url_made_first(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (_, _, cx) = two_urls(&user, cx);
+    click("vault-url-make-first-1", cx);
+    partway(cx);
+    assert!(
+        shown("vault-url-first-0", cx),
+        "the line folds out of the row that was first"
+    );
+    settle(cx);
+    assert!(!shown("vault-url-first-0", cx));
+    assert_eq!(
+        label_of("vault-url-first", cx).as_deref(),
+        Some("Shown first")
+    );
+    let line = bounds_of("vault-url-first", cx);
+    let row = bounds_of("vault-url-item-1", cx);
+    assert!(
+        row.contains(&line.origin),
+        "under the URL made first: {line:?} in {row:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn make_first_moves_a_url_to_the_top(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, section, cx) = two_urls(&user, cx);
+    assert!(!shown("vault-url-make-first-0", cx), "it is first");
+    assert_eq!(
+        label_of("vault-url-make-first-1", cx).as_deref(),
+        Some("Make first")
+    );
+    click("vault-url-make-first-1", cx);
+    settle(cx);
+    assert!(
+        bounds_of("vault-url-item-1", cx).origin.y < bounds_of("vault-url-item-0", cx).origin.y
+    );
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(
+        listed(&user)[0]["urls"],
+        json!([
+            "https://sso.example.com/staging/",
+            "https://sso.example.com/dev/"
+        ])
+    );
 }
 
 /// The top of `id` in the window, once drawn.
