@@ -14,6 +14,9 @@ base64 = "0.22.1"
 # GIF and WebP, to read the size of a picture and make its thumbnail.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
+# Already built for the daemon: a routine's schedule is read in its time zone, by the daemon and
+# by the window that says its next run.
+jiff = "0.2.38"
 libc = "0.2.191"
 # Already built for the daemon and the window: the paths a message writes are read as the window
 # reads its Markdown.

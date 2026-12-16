@@ -3758,8 +3758,9 @@ for a run with no list. The texts are masked and have no control character.
 
 #### `routine.list`
 
-`{"project"?}`: `{"routines": [...]}`, by name, each with `last`, its last run, null before the
-first.
+`{"project"?}`: `{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
+the first; `zone` is the IANA name of the time zone of the daemon's machine, which a routine
+without its own runs in, null when the machine's has none.
 
 #### `routine.show`
 
