@@ -1916,6 +1916,19 @@ impl SettingsPage {
         self.finding_states.get(&id).map(SharedString::as_ref)
     }
 
+    /// Settings is scrolled: on the Memory tab, within a screen of its end, its global entries'
+    /// next page is read.
+    fn near_the_end(&mut self, cx: &mut Context<Self>) {
+        if SECTIONS[self.tab.min(SECTIONS.len() - 1)].0 != "memory" {
+            return;
+        }
+        let left = self.scroll.max_offset().y + self.scroll.offset().y;
+        if left < self.scroll.bounds().size.height {
+            self.memory
+                .update(cx, |memory, cx| memory.load_more_global(cx));
+        }
+    }
+
     /// The Memory tab.
     pub fn memory(&self) -> &Entity<crate::memory::MemorySettings> {
         &self.memory
@@ -3791,6 +3804,8 @@ impl Render for SettingsPage {
         let page = div()
             .id("settings-page")
             .track_scroll(&self.scroll)
+            // The memory's global entries read their next page as their end comes into sight.
+            .on_scroll_wheel(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
             .w_full()
             .flex_1()
             .min_h_0()

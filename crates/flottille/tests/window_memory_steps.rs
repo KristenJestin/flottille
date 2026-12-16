@@ -231,7 +231,7 @@ fn note_and_file() -> Value {
             "title": "The upload tests need the fake storage server built first",
             "notes": ["N-1"]}}}]},
         {"when": "NOTE", "do": [
-            {"mcp": {"tool": "memory", "arguments": {"action": "note",
+            {"mcp": {"tool": "memory", "keyed": true, "arguments": {"action": "note",
                 "text": "Build the fake storage server before the upload tests\nseen twice"}}},
             {"say": "noted"}]}
     ])
@@ -260,6 +260,13 @@ fn a_note_is_a_step_that_says_where_it_was_filed(cx: &mut TestAppContext) {
         .to_owned();
     let (shell, page, cx) = open_session(&user, &id, cx);
     until(&shell, cx, "the note's step", |cx| {
+        memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).is_some()
+    });
+    settle(cx);
+    let blocks = page.read_with(cx, |page, cx| {
+        format!("{:?}", page.conversation().read(cx).blocks())
+    });
+    until(&shell, cx, &format!("the note's id, in {blocks}"), |cx| {
         memory_step(&page, cx, |call| {
             matches!(call, MemoryCall::Note { note: Some(_) })
         })
@@ -285,7 +292,7 @@ fn a_note_is_a_step_that_says_where_it_was_filed(cx: &mut TestAppContext) {
 fn a_recall_says_how_many_entries_it_read_and_unfolds_to_them(cx: &mut TestAppContext) {
     let user = user(json!([
         {"when": "RECALL", "do": [
-            {"mcp": {"tool": "memory", "arguments": {"action": "recall", "words": "staging"}}},
+            {"mcp": {"tool": "memory", "keyed": true, "arguments": {"action": "recall", "words": "staging"}}},
             {"say": "recalled"}]}
     ]));
     for title in [
@@ -407,5 +414,54 @@ fn the_digest_is_one_folded_line_that_unfolds_to_what_the_agent_was_given(cx: &m
         cx,
         &format!("row-{at}-notice-text"),
         "Releases go out on Thursdays",
+    );
+}
+
+#[gpui_kit::test]
+fn a_note_s_step_fades_from_waiting_to_filed(cx: &mut TestAppContext) {
+    let user = user(json!([
+        {"when": BATCH, "times": 1, "do": [], "error": "the model is overloaded"},
+        {"when": BATCH, "do": [{"mcp": {"tool": "memory", "arguments": {"action": "write",
+            "type": "lesson", "scope": "project",
+            "title": "The upload tests need the fake storage server built first",
+            "notes": ["N-1"]}}}]},
+        {"when": "NOTE", "do": [
+            {"mcp": {"tool": "memory", "keyed": true, "arguments": {"action": "note",
+                "text": "Build the fake storage server before the upload tests"}}},
+            {"say": "noted"}]}
+    ]));
+    let id = root(&user, "NOTE");
+    eventually("the batch failed", || {
+        user.call("memory.notes", json!({})).unwrap()["projects"]["app"]["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("overloaded"))
+    });
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    until(&shell, cx, "the note's step", |cx| {
+        memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).is_some()
+    });
+    settle(cx);
+    let blocks = page.read_with(cx, |page, cx| {
+        format!("{:?}", page.conversation().read(cx).blocks())
+    });
+    until(&shell, cx, &format!("the note's id, in {blocks}"), |cx| {
+        memory_step(&page, cx, |call| {
+            matches!(call, MemoryCall::Note { note: Some(_) })
+        })
+        .is_some()
+    });
+    let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).unwrap();
+    open_steps(&shell, &page, at, cx);
+    let line = format!("step-{at}-{n}-memory");
+    shows(&shell, cx, &line, "waits for the memory writer");
+
+    user.call("memory.file_now", json!({})).unwrap();
+    until(&shell, cx, "the step says it was filed", |cx| {
+        label(cx, &line).is_some_and(|said| said.starts_with("filed as"))
+    });
+    // The words fade into the new ones: the window still draws their motion.
+    assert!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "it fades, never jumps"
     );
 }

@@ -7,11 +7,11 @@
 //! is on; the private words fade in where the former ones were when they change; a refusal unfolds
 //! under the dialog's field; the switch and the buttons fade as the kit's do.
 
-use gpui_design_system::{Button, Field, Modal, Section, Switch, palette, presence, space};
+use gpui_design_system::{Button, Card, Field, Modal, Section, Switch, presence, space};
 use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::{
     App, Context, ElementId, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, px,
+    Window, div,
 };
 use serde_json::{Value, json};
 
@@ -226,7 +226,6 @@ impl ProjectMemory {
 
 impl Render for ProjectMemory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
         // Shown while the memory is on on this machine: off there, it is off everywhere.
         let shown = self.said.as_ref().is_some_and(|said| said["on"] != false);
         let id = |part: &str| ElementId::Name(format!("project-memory-private-{part}").into());
@@ -234,14 +233,10 @@ impl Render for ProjectMemory {
             .disabled(self.said.is_none() || self.saving)
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         let words = self.private().join(", ");
-        let card = div()
+        let body = div()
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.line)
             .child(
                 Switch::new(
                     "project-memory-on",
@@ -265,7 +260,7 @@ impl Render for ProjectMemory {
             shown,
             Section::new("project-memory", "Memory")
                 .sentence("What this project's sessions remember of its work.")
-                .child(card),
+                .child(Card::new().id("project-memory-card").child(body)),
         )
     }
 }

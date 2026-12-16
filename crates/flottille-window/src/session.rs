@@ -29,11 +29,11 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
 use gpui_design_system::typography::BODY;
 use gpui_design_system::{
-    Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette, Piece,
-    PulsingLabel, Side, Skeleton, Tie, TieAt, Toast, TokenEvent, TokenField, TokenText, Type,
-    awaiting, changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon, palette,
-    path_line, presence, presence_of, section_label, selectable, space, text_region, tint, tipped,
-    tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at, turning, with_menu,
+    Badge, Button, Card, Disclosure, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette,
+    Piece, PulsingLabel, Side, Skeleton, Tie, TieAt, Toast, TokenEvent, TokenField, TokenText,
+    Type, awaiting, changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon,
+    palette, path_line, presence, presence_of, section_label, selectable, space, text_region, tint,
+    tipped, tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at, turning, with_menu,
 };
 use gpui_kit::base::input::{
     Escape, Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState,
@@ -8106,21 +8106,42 @@ impl Render for Row {
                                                 cx,
                                             ))
                                             .into_any_element(),
-                                        None => tipped_when_cut(
-                                            div()
-                                                .id(ElementId::Name(
-                                                    format!("step-{}-{at}-args", self.at).into(),
-                                                ))
-                                                .mono(11.5)
-                                                .text_color(p.faint)
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(SharedString::from(call.args.clone())),
-                                            SharedString::from(call.args.clone()),
-                                            window,
-                                            cx,
-                                        ),
+                                        None => {
+                                            let line = tipped_when_cut(
+                                                div()
+                                                    .id(ElementId::Name(
+                                                        format!("step-{}-{at}-args", self.at)
+                                                            .into(),
+                                                    ))
+                                                    .mono(11.5)
+                                                    .text_color(p.faint)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(call.args.clone())),
+                                                SharedString::from(call.args.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                            .into_any_element();
+                                            // A step of the memory fades to its new words as it
+                                            // answers: `Recalls` becomes `Recalled 6 entries`.
+                                            match call.memory.is_some() {
+                                                true => changing(
+                                                    ElementId::Name(
+                                                        format!(
+                                                            "step-{}-{at}-args-change",
+                                                            self.at
+                                                        )
+                                                        .into(),
+                                                    ),
+                                                    SharedString::from(call.args.clone()),
+                                                    move |_| line,
+                                                )
+                                                .into_any_element(),
+                                                false => line,
+                                            }
+                                        }
                                     })
                                     .child({
                                         let row = self.at;
@@ -8147,7 +8168,6 @@ impl Render for Row {
                                                 .ok();
                                             },
                                             p,
-                                            window,
                                             cx,
                                         )
                                     })
@@ -11913,24 +11933,32 @@ impl Render for SessionRail {
         let memory_line = {
             let count = noted.as_ref().map_or(0, |(count, ..)| *count);
             let said = format!("{count} noted");
+            // The count fades to its new words as the session notes more.
             let value = noted.map(|(_, session, title, shell)| {
                 let project = self.project.clone();
-                hoverable(
-                    div()
-                        .id("rail-memory")
-                        .aria_label(SharedString::from(said.clone()))
-                        .cursor_pointer()
-                        .child(SharedString::from(said.clone()))
-                        .on_click(move |_, window, cx| {
-                            shell
-                                .update(cx, |shell, cx| {
-                                    shell.open_memory_of_session(
-                                        &project, &session, &title, window, cx,
-                                    )
-                                })
-                                .ok();
-                        }),
-                    move |d, t| d.text_color(mix(p.mute, p.text, t)),
+                changing(
+                    "rail-memory-change",
+                    SharedString::from(said.clone()),
+                    move |said| {
+                        hoverable(
+                            div()
+                                .id("rail-memory")
+                                .aria_label(said.clone())
+                                .cursor_pointer()
+                                .child(said)
+                                .on_click(move |_, window, cx| {
+                                    shell
+                                        .update(cx, |shell, cx| {
+                                            shell.open_memory_of_session(
+                                                &project, &session, &title, window, cx,
+                                            )
+                                        })
+                                        .ok();
+                                }),
+                            move |d, t| d.text_color(mix(p.mute, p.text, t)),
+                        )
+                        .into_any_element()
+                    },
                 )
             });
             presence(
@@ -12306,7 +12334,6 @@ fn memory_step(
     open: bool,
     toggle: impl Fn(&mut Window, &mut App) + 'static,
     p: Palette,
-    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     match &call.memory {
@@ -12326,78 +12353,72 @@ fn memory_step(
             let entry = outcome
                 .as_ref()
                 .and_then(|outcome| outcome.entry().map(str::to_owned));
-            let line_id = id("memory");
+            let (line_id, change_id) = (id("memory"), id("memory-change"));
+            // It unfolds once known, and fades to its new words as the note moves on (waiting,
+            // then filed or updated).
             presence_of(id("memory-line"), said, move |said| {
-                let line = div()
-                    .id(line_id)
-                    .aria_label(said.clone())
-                    .mono(11.5)
-                    .text_color(p.faint)
-                    .child(said);
-                match (entry, shell) {
-                    (Some(entry), Some(shell)) => hoverable(
-                        line.cursor_pointer().on_click(move |_, window, cx| {
-                            shell
-                                .update(cx, |shell, cx| {
-                                    shell.open_memory_entry(&project, &entry, window, cx)
-                                })
-                                .ok();
-                        }),
-                        move |d, t| d.text_color(mix(p.faint, p.text, t)),
-                    )
-                    .into_any_element(),
-                    _ => line.test_support().into_any_element(),
-                }
+                changing(change_id, said, move |said| {
+                    memory_outcome_line(line_id, said, entry, project, shell, p)
+                })
+                .into_any_element()
             })
             .into_any_element()
         }
         Some(MemoryCall::Read { read: Some(read) }) => {
-            let turned = turning(id("read-chevron"), open, window, cx);
+            // The kit's fold, as an entry's revisions are: "What it read", the text under it.
             let said = SharedString::from(read.clone());
-            let toggle_line =
-                hoverable(
+            Disclosure::new(id("read-toggle"), "What it read", open)
+                .body(
                     div()
-                        .id(id("read-toggle"))
-                        .aria_label("What it read")
-                        .flex()
-                        .items_center()
-                        .gap(space::XS)
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .child(icon(Icon::Chevron).size(px(11.)).with_transformation(
-                            Transformation::rotate(radians(-FRAC_PI_2 * turned)),
-                        ))
-                        .child("What it read")
-                        .on_click(move |_, window, cx| toggle(window, cx)),
-                    move |d, t| d.text_color(mix(p.faint, p.text, t)),
-                );
-            div()
-                .flex()
-                .flex_col()
-                .child(toggle_line)
-                .child(presence(
-                    id("read-block"),
-                    open,
-                    div().pt(space::XS).child(
-                        div()
-                            .id(id("read"))
-                            .aria_label(said.clone())
-                            .px(space::MD)
-                            .py(space::SM)
-                            .rounded(px(8.))
-                            .bg(p.field)
-                            .border_1()
-                            .border_color(p.line)
-                            .mono(11.5)
-                            .text_color(p.mute)
-                            .whitespace_normal()
-                            .child(said)
-                            .test_support(),
-                    ),
-                ))
+                        .id(id("read"))
+                        .aria_label(said.clone())
+                        .px(space::MD)
+                        .py(space::SM)
+                        .rounded(px(8.))
+                        .bg(p.field)
+                        .border_1()
+                        .border_color(p.line)
+                        .mono(11.5)
+                        .text_color(p.mute)
+                        .whitespace_normal()
+                        .child(said)
+                        .test_support(),
+                )
+                .on_toggle(move |_, window, cx| toggle(window, cx))
                 .into_any_element()
         }
         _ => div().into_any_element(),
+    }
+}
+
+/// What became of a note, on its step: a link to its entry once it was filed in one.
+fn memory_outcome_line(
+    id: ElementId,
+    said: SharedString,
+    entry: Option<String>,
+    project: String,
+    shell: Option<WeakEntity<Shell>>,
+    p: Palette,
+) -> AnyElement {
+    let line = div()
+        .id(id)
+        .aria_label(said.clone())
+        .mono(11.5)
+        .text_color(p.faint)
+        .child(said);
+    match (entry, shell) {
+        (Some(entry), Some(shell)) => hoverable(
+            line.cursor_pointer().on_click(move |_, window, cx| {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.open_memory_entry(&project, &entry, window, cx)
+                    })
+                    .ok();
+            }),
+            move |d, t| d.text_color(mix(p.faint, p.text, t)),
+        )
+        .into_any_element(),
+        _ => line.test_support().into_any_element(),
     }
 }
 

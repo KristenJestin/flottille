@@ -526,29 +526,41 @@ fn a_new_entry_is_written_from_the_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn copy_to_my_rules_appends_the_entry_to_the_rules(cx: &mut TestAppContext) {
+fn copy_to_my_rules_adds_a_global_entry_to_yours_and_a_project_entry_to_its_project(
+    cx: &mut TestAppContext,
+) {
     let user = user();
     user.call("rules.set", json!({"text": "Answer in English."}))
         .unwrap();
-    let id = write(
+    let global = write(
         &user,
         "memo",
         "Commits are squashed at the merge, never by hand",
         json!({"scope": "global"}),
     );
+    let local = write(
+        &user,
+        "memo",
+        "Uploads retry with a fixed backoff",
+        json!({}),
+    );
     let (shell, cx) = memory_tab(&user, cx);
-    let row = format!("memory-entry-{id}");
-    click(&shell, cx, &row);
-    click(&shell, cx, &format!("{row}-more"));
-    click(&shell, cx, "memory-entry-copy");
-    until(&shell, cx, "the rules hold it", |_| {
-        let text = user.call("rules.show", json!({})).unwrap()["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        text.starts_with("Answer in English.")
-            && text.ends_with("Commits are squashed at the merge, never by hand")
+    for id in [&global, &local] {
+        let row = format!("memory-entry-{id}");
+        click(&shell, cx, &row);
+        click(&shell, cx, &format!("{row}-more"));
+        click(&shell, cx, "memory-entry-copy");
+    }
+    until(&shell, cx, "both are copied", |_| {
+        let yours = user.call("rules.show", json!({})).unwrap();
+        let app = user.call("rules.show", json!({"project": "app"})).unwrap();
+        yours["added"] == "Commits are squashed at the merge, never by hand"
+            && app["added"] == "Uploads retry with a fixed backoff"
     });
+    // The user's own text is theirs, untouched.
+    let yours = user.call("rules.show", json!({})).unwrap();
+    assert_eq!(yours["text"], "Answer in English.");
+    assert!(!yours["added"].as_str().unwrap().contains("Uploads"));
 }
 
 #[gpui_kit::test]
@@ -611,4 +623,219 @@ fn a_long_memory_entry_stays_inside_its_card(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(360.), px(2400.)));
     settle(cx);
     guard::assert_stays_inside(&shell, cx, format!("{row}-card"));
+}
+
+#[gpui_kit::test]
+fn what_was_copied_shows_under_the_rules_and_is_edited_there(cx: &mut TestAppContext) {
+    let user = user();
+    user.call("rules.append", json!({"text": "Answers are short."}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    click(&shell, cx, "settings");
+    shows(&shell, cx, "rules-added-label-", "Added from the memory");
+    let field = shell
+        .read_with(cx, |s, cx| {
+            let page = s.main().read(cx).settings_page()?.clone();
+            page.read(cx).rules().read(cx).added_field().cloned()
+        })
+        .expect("the added part's field");
+    until(&shell, cx, "it holds what was copied", |cx| {
+        field.read_with(cx, |f, _| f.value() == "Answers are short.")
+    });
+    cx.update(|window, cx| {
+        field.update(cx, |f, cx| {
+            f.set_value("Answers are short and in English.", window, cx)
+        })
+    });
+    click(&shell, cx, "rules-added-save-");
+    until(&shell, cx, "the edit is kept", |_| {
+        user.call("rules.show", json!({})).unwrap()["added"] == "Answers are short and in English."
+    });
+    // The default still applies above it: no rules file was written.
+    assert!(!user.path("config/flottille/rules.md").exists());
+}
+
+#[gpui_kit::test]
+fn a_list_longer_than_a_page_says_its_total_and_shows_more(cx: &mut TestAppContext) {
+    let user = user();
+    let page = flottille_window::memory::tab::PAGE;
+    for n in 0..page + 7 {
+        write(&user, "memo", &format!("Memo number {n}"), json!({}));
+    }
+    let (shell, cx) = memory_tab(&user, cx);
+    let read = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .project_page()
+                .map_or(0, |page| page.read(cx).memory().read(cx).entries().len())
+        })
+    };
+    until(&shell, cx, "the first page", |cx| read(cx) == page);
+    // Tall enough for the whole first page, and the "Show more" under it.
+    cx.simulate_resize(size(px(1280.), px(12000.)));
+    settle(cx);
+    // The count is every page's, not the rows read so far.
+    shows(&shell, cx, "memory-entries-count", &(page + 7).to_string());
+    click(&shell, cx, "memory-more");
+    until(&shell, cx, "the next page", |cx| read(cx) == page + 7);
+    until(&shell, cx, "nothing more to show", |cx| {
+        settle(cx);
+        !present(cx, "memory-more")
+    });
+}
+
+#[gpui_kit::test]
+fn the_author_filter_asks_the_daemon_for_whole_results(cx: &mut TestAppContext) {
+    let user = user();
+    let page = flottille_window::memory::tab::PAGE;
+    // More of the user's own than a page, then one recorded by Flottille, the newest.
+    for n in 0..page + 3 {
+        write(&user, "memo", &format!("Memo number {n}"), json!({}));
+    }
+    user.fake_script(json!({"turns": [{"when": "HELLO", "do": [{"say": "hi"}]}]}));
+    user.call("agent.run", json!({"project": "app", "message": "HELLO"}))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while user
+        .call("memory.list", json!({"project": "app", "by": "flottille"}))
+        .unwrap()["total"]
+        == 0
+    {
+        assert!(Instant::now() < deadline, "the session is never recorded");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (shell, cx) = memory_tab(&user, cx);
+    click(&shell, cx, "memory-author-filter");
+    click(&shell, cx, "memory-author-filter-flottille");
+    shows(&shell, cx, "memory-entries-count", "1");
+    click(&shell, cx, "memory-author-filter");
+    click(&shell, cx, "memory-author-filter-user");
+    shows(&shell, cx, "memory-entries-count", &(page + 3).to_string());
+}
+
+/// A session of `app` whose first turn ended: its id.
+fn session(user: &User) -> String {
+    user.fake_script(json!({"turns": [{"when": "HELLO", "do": [{"say": "hi"}]}]}));
+    let id = user
+        .call("agent.run", json!({"project": "app", "message": "HELLO"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] != "idle" {
+        assert!(Instant::now() < deadline, "its first turn never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    id
+}
+
+#[gpui_kit::test]
+fn a_source_opens_its_session_and_a_ticket_its_list(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let id = write(
+        &user,
+        "memo",
+        "The retry was chosen in that session",
+        json!({"sources": [{"kind": "session", "value": agent},
+            {"kind": "ticket", "value": "#208"}]}),
+    );
+    let (shell, cx) = memory_tab(&user, cx);
+    let row = format!("memory-entry-{id}");
+    click(&shell, cx, &row);
+    // The ticket: the project's list of tickets, where its detail opens when the forge has it.
+    click(&shell, cx, &format!("{row}-source-1"));
+    until(&shell, cx, "the tickets are shown", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).project_page().is_some_and(|page| {
+                page.read(cx).tab() == flottille_window::project::PageTab::Lists
+            })
+        })
+    });
+    // The session: its page.
+    // Back on the tab, the row is still unfolded.
+    click(&shell, cx, "project-tabs-memory");
+    click(&shell, cx, &format!("{row}-source-0"));
+    until(&shell, cx, "the session's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&flottille_window::shell::Selection::Session(agent.clone()))
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_link_opens_the_row_of_the_entry_it_names(cx: &mut TestAppContext) {
+    let user = user();
+    let why = json!({"why": "the storage API limits each key", "set_aside": "nothing"});
+    let old = write(
+        &user,
+        "decision",
+        "An exponential backoff for the retry",
+        json!({"fields": why}),
+    );
+    let new = write(
+        &user,
+        "decision",
+        "A fixed backoff of 20 s for the retry",
+        json!({"replaces": old, "fields": why}),
+    );
+    let (shell, cx) = memory_tab(&user, cx);
+    let row = format!("memory-entry-{new}");
+    click(&shell, cx, &row);
+    shows(&shell, cx, &format!("{row}-link-0"), "Replaces");
+    click(&shell, cx, &format!("{row}-link-0"));
+    until(&shell, cx, "the replaced entry unfolds", |cx| {
+        present(cx, &format!("memory-entry-{old}-pin"))
+    });
+}
+
+#[gpui_kit::test]
+fn an_entry_s_revisions_unfold_from_its_row(cx: &mut TestAppContext) {
+    let user = user();
+    let id = write(&user, "memo", "Releases go out on Thursdays", json!({}));
+    user.call(
+        "memory.edit",
+        json!({"id": id, "title": "Releases go out on Mondays"}),
+    )
+    .unwrap();
+    let (shell, cx) = memory_tab(&user, cx);
+    let row = format!("memory-entry-{id}");
+    click(&shell, cx, &row);
+    assert!(
+        !present(cx, &format!("{row}-revision-0")),
+        "folded at first"
+    );
+    click(&shell, cx, &format!("{row}-revisions"));
+    shows(
+        &shell,
+        cx,
+        &format!("{row}-revision-0"),
+        "Releases go out on Thursdays",
+    );
+}
+
+#[gpui_kit::test]
+fn an_entry_recorded_now_unfolds_at_the_top_of_today(cx: &mut TestAppContext) {
+    let user = user();
+    let earlier = write(&user, "memo", "Releases go out on Thursdays", json!({}));
+    let (shell, cx) = memory_tab(&user, cx);
+    shows(&shell, cx, &format!("memory-entry-{earlier}"), "Releases");
+    settle(cx);
+    let now = write(
+        &user,
+        "memo",
+        "The staging database is reset on Mondays",
+        json!({}),
+    );
+    let row = format!("memory-entry-{now}");
+    until(&shell, cx, "the new row comes", |cx| present(cx, &row));
+    // It unfolds into the list: the window draws its motion.
+    assert!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "it arrives with motion"
+    );
+    settle(cx);
+    assert!(top(cx, &row) < top(cx, &format!("memory-entry-{earlier}")));
 }

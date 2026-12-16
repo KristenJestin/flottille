@@ -567,38 +567,41 @@ fn memory_call(name: &str, input: &Value) -> Option<MemoryCall> {
 /// What a `memory` call answered, read into its step: the note's id, or what a recall read and
 /// how many entries, which its line then says (`Recalled 6 entries`).
 fn memory_answered(call: &mut Call, answer: &str) {
+    // What a read gave the agent, as the user reads it: past the framing's first lines, which
+    // say it is data, unescaped. Its count and a note's id come from the daemon's own fields
+    // (`memory_said`), never from this text.
+    if let Some(MemoryCall::Read { read }) = &mut call.memory {
+        let inner = answer
+            .split_once("come first.")
+            .map_or(answer, |(_, rest)| rest)
+            .trim()
+            .trim_end_matches("</flottille_memory>")
+            .trim()
+            .replace("&lt;", "<")
+            .replace("&amp;", "&");
+        *read = Some(inner);
+    }
+}
+
+/// What the daemon said of a `memory` call beyond its text (`memory` of `agent.tool_served`):
+/// the note it took, or how many entries a recall read, which its line then says.
+fn memory_said(call: &mut Call, said: &Value) {
     match &mut call.memory {
         Some(MemoryCall::Note { note }) => {
-            *note = answer
-                .split("noted (")
-                .nth(1)
-                .and_then(|rest| rest.split(')').next())
-                .map(str::to_owned);
+            if let Some(id) = said["note"].as_str() {
+                *note = Some(id.to_owned());
+            }
         }
-        Some(MemoryCall::Read { read }) => {
-            // The framing's first lines say it is data: what was read is after them.
-            let inner = answer
-                .split_once("come first.")
-                .map_or(answer, |(_, rest)| rest)
-                .trim()
-                .trim_end_matches("</flottille_memory>")
-                .trim()
-                .replace("&lt;", "<")
-                .replace("&amp;", "&");
-            if call.args.starts_with("Recalls") {
-                let count = inner
-                    .lines()
-                    .filter(|line| {
-                        (line.starts_with("M-") || line.starts_with("G-")) && line.contains(" · ")
-                    })
-                    .count();
+        Some(MemoryCall::Read { .. }) => {
+            if let Some(count) = said["read"].as_u64()
+                && call.args.starts_with("Recalls")
+            {
                 call.args = match count {
                     0 => "Recalled no entry".to_owned(),
                     1 => "Recalled 1 entry".to_owned(),
                     count => format!("Recalled {count} entries"),
                 };
             }
-            *read = Some(inner);
         }
         None => {}
     }
@@ -920,6 +923,8 @@ pub struct Conversation {
     /// The calls whose result was cut at the source, by their id: how many characters were left
     /// out.
     cuts: HashMap<String, u64>,
+    /// What the daemon said of each `memory` call beyond its text, by the call's key.
+    memory_said: HashMap<String, Value>,
     /// The pictures each call's result carried, by call.
     pictured: HashMap<String, Vec<String>>,
     /// The calls the daemon refused for their input, by their id.
@@ -1039,6 +1044,7 @@ impl Conversation {
             pending_approvals: VecDeque::new(),
             judged: HashMap::new(),
             cuts: HashMap::new(),
+            memory_said: HashMap::new(),
             pictured: HashMap::new(),
             input_refused: HashSet::new(),
             turn: Vec::new(),
@@ -1324,10 +1330,14 @@ impl Conversation {
                     retried: false,
                     reason: None,
                 };
-                let call = Call {
+                let mut call = Call {
                     until: (call.state != CallState::Running).then_some(event.at),
                     ..call
                 };
+                // What the daemon said of the call, when its record came first.
+                if let Some(said) = self.memory_said.get(&call.id) {
+                    memory_said(&mut call, said);
+                }
                 self.turn.push(call.id.clone());
                 let running = call.state == CallState::Running;
                 let id = call.id.clone();
@@ -1440,7 +1450,16 @@ impl Conversation {
                 let Some(key) = data["call_key"].as_str() else {
                     return Vec::new();
                 };
-                if by.is_none() && cut.is_none() && !refused && pictures.is_empty() {
+                let memory = data["memory"].clone();
+                if !memory.is_null() {
+                    self.memory_said.insert(key.to_owned(), memory.clone());
+                }
+                if by.is_none()
+                    && cut.is_none()
+                    && !refused
+                    && pictures.is_empty()
+                    && memory.is_null()
+                {
                     return Vec::new();
                 }
                 if !pictures.is_empty() {
@@ -1473,6 +1492,9 @@ impl Conversation {
                             call.pictures = pictures;
                         }
                         call.input_refused |= refused;
+                        if !memory.is_null() {
+                            memory_said(call, &memory);
+                        }
                         vec![Change::Changed(at)]
                     }
                     None => Vec::new(),
@@ -1944,8 +1966,21 @@ impl Conversation {
         let launch =
             (call.name == "agent_launch" && !data["raw_input"].is_null()).then(|| call.id.clone());
         if !data["raw_input"].is_null() {
-            call.memory = memory_call(&call.name, &data["raw_input"]).or(call.memory.take());
+            // Its kind follows its arguments; what it already learnt of itself stays.
+            let fresh = memory_call(&call.name, &data["raw_input"]);
+            let same = matches!(
+                (&fresh, &call.memory),
+                (Some(MemoryCall::Note { .. }), Some(MemoryCall::Note { .. }))
+                    | (Some(MemoryCall::Read { .. }), Some(MemoryCall::Read { .. }))
+            );
+            if !same {
+                call.memory = fresh;
+            }
             call.args = args_of(&call.name, &data["raw_input"]);
+            // What the daemon said of the call, its note or its count, outlives its arguments.
+            if let Some(said) = self.memory_said.get(&call.id) {
+                memory_said(call, said);
+            }
             call.path = path_of(&call.name, &data["raw_input"]);
             call.shows = shows_link(&call.name, &data["raw_input"]);
             call.asked |= input_known(&data["raw_input"]);
@@ -1963,6 +1998,9 @@ impl Conversation {
             }
             if call.state != CallState::Running && call.until.is_none() {
                 call.until = Some(event.at);
+            }
+            if let Some(said) = self.memory_said.get(&call.id) {
+                memory_said(call, said);
             }
             if call.state == CallState::Done && call.memory.is_some() {
                 let mut texts = Vec::new();
@@ -5125,6 +5163,67 @@ mod tests {
             .map(|card| card.allowed_by.as_deref())
             .collect();
         assert_eq!(allowed, [Some("the judge"), None]);
+    }
+
+    #[test]
+    fn a_memory_call_reads_its_note_and_its_count_from_the_daemons_fields_in_any_order() {
+        let mut c = root();
+        let noted = |seq: u64, key: &str| {
+            event(
+                seq,
+                "agent.tool_served",
+                json!({"tool": "memory", "call_key": key, "gate": "allow",
+                    "memory": {"note": "N-3"}}),
+            )
+        };
+        let note = |id: &str, seq: u64| -> [Event; 2] {
+            [
+                event(
+                    seq,
+                    "agent.tool_call",
+                    json!({"id": id, "title": "mcp__flottille__memory", "status": "in_progress",
+                        "raw_input": {"action": "note", "text": "Build the fakes first"}}),
+                ),
+                event(
+                    seq + 1,
+                    "agent.tool_call",
+                    json!({"id": id, "update": true, "status": "completed",
+                        "raw_input": {"action": "note", "text": "Build the fakes first"},
+                        "raw_output": {"result": {"content": [{"type": "text",
+                            "text": "noted (N-3): the memory writer files it"}]}}}),
+                ),
+            ]
+        };
+        // Served between the call and its end, after its end, and before the call is shown.
+        let [call, done] = note("a", 1);
+        c.apply(&call);
+        c.apply(&noted(2, "a"));
+        c.apply(&Event { seq: 3, ..done });
+        let [call, done] = note("b", 10);
+        c.apply(&call);
+        c.apply(&Event { seq: 11, ..done });
+        c.apply(&noted(12, "b"));
+        c.apply(&noted(20, "c"));
+        let [call, done] = note("c", 21);
+        c.apply(&call);
+        c.apply(&Event { seq: 22, ..done });
+        let notes: Vec<Option<MemoryCall>> = c
+            .blocks()
+            .iter()
+            .flat_map(|block| match block {
+                Block::Steps { calls } => calls.iter().map(|call| call.memory.clone()).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let filed = Some(MemoryCall::Note {
+            note: Some("N-3".into()),
+        });
+        assert_eq!(
+            notes,
+            [filed.clone(), filed.clone(), filed],
+            "{:?}",
+            c.blocks()
+        );
     }
 
     fn pictured(seq: u64, key: &str) -> Event {

@@ -331,6 +331,18 @@ impl ProjectPage {
             .update(cx, |memory, cx| memory.filter_session(session, title, cx));
     }
 
+    /// The page is scrolled: on the Memory tab, within a screen of its end, the memory's next
+    /// page is read.
+    fn near_the_end(&mut self, cx: &mut Context<Self>) {
+        if self.tab != PageTab::Memory {
+            return;
+        }
+        let left = self.scroll.max_offset().y + self.scroll.offset().y;
+        if left < self.scroll.bounds().size.height {
+            self.memory.update(cx, |memory, cx| memory.load_more(cx));
+        }
+    }
+
     /// Shows the Memory tab with the entry `entry` unfolded.
     pub fn show_memory_entry(&mut self, entry: String, cx: &mut Context<Self>) {
         self.switched = true;
@@ -907,6 +919,8 @@ impl Render for ProjectPage {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    // The memory's next page is read as its list's end comes into sight.
+                    .on_scroll_wheel(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
                     .child(column),
             )
             // The detail of a run slides in over the page, which keeps its scroll beneath it.

@@ -677,6 +677,12 @@ pub enum Command {
         project: Option<String>,
         text: Option<String>,
     },
+    /// Writes what was added to the rules from the memory, as the user edited it (`rules.set
+    /// {added}`): the user's, or a project's.
+    RulesAdded {
+        project: Option<String>,
+        added: String,
+    },
     /// Makes a project's agents get its rules alone, or the global ones too (`rules.set`).
     RulesAlone {
         project: String,
@@ -4103,6 +4109,19 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     bounds.quick,
                 ),
             };
+            Outcome::Rules {
+                shown: shown.and_then(|shown| shown).map(|shown| Shown::of(&shown)),
+                written: true,
+                project,
+            }
+        }
+        Command::RulesAdded { project, added } => {
+            let shown = ask_alone(
+                connect,
+                "rules.set",
+                json!({"project": project, "added": added}),
+                bounds.quick,
+            );
             Outcome::Rules {
                 shown: shown.and_then(|shown| shown).map(|shown| Shown::of(&shown)),
                 written: true,

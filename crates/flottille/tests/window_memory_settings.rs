@@ -435,10 +435,5 @@ fn a_global_entry_says_whether_the_hub_has_it(cx: &mut TestAppContext) {
     let hub = TestHub::new();
     set_up(&hub, &pc);
     let (shell, cx) = memory_tab(&pc.user, cx);
-    shows(
-        &shell,
-        cx,
-        &format!("memory-global-{id}-line"),
-        "In the hub",
-    );
+    shows(&shell, cx, &format!("memory-global-{id}-hub"), "In the hub");
 }

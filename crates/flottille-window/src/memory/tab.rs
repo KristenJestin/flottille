@@ -18,9 +18,9 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::{
-    Button, Disclosure, EmptyLine, Field, Group, Grouped, Icon, Item, LabelledLine, Menu,
-    Placement, SearchField, Section, Segmented, Select, SelectOption, Skeleton, Toast, awaiting,
-    enter, palette, presence, presence_of, space, toast,
+    Block, Button, Card, Disclosure, EmptyLine, Field, Group, Grouped, Icon, Item, LabelledLine,
+    Menu, Placement, SearchField, Section, Segmented, Select, SelectOption, Skeleton, Toast,
+    awaiting, enter, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -41,8 +41,8 @@ use crate::shell::Selection;
 pub enum Then {
     /// `memory.settings` of the project: whether its tab shows.
     Settings { asked: u64 },
-    /// `memory.list`, the read `asked`.
-    Listed { asked: u64 },
+    /// `memory.list`, the read `asked`: its first page, or the next one after `more`.
+    Listed { asked: u64, more: bool },
     /// `memory.types`.
     Types,
     /// `memory.show` of `id`: its revisions.
@@ -53,11 +53,12 @@ pub enum Then {
     Saved { editing: Option<String> },
     /// `memory.move` of `id`.
     Moved { id: String },
-    /// `rules.show`, to append `text` to the user's rules.
-    Rules { text: String },
-    /// `rules.set` of the rules with the entry appended.
-    Copied,
+    /// `rules.append` of an entry: to `project`'s rules, or to the user's for a global entry.
+    Copied { project: Option<String> },
 }
+
+/// The entries a page of the list holds.
+pub const PAGE: usize = 50;
 
 /// The scopes of the filter, in their order; Both is the default.
 const SCOPES: [(&str, &str); 3] = [
@@ -133,6 +134,10 @@ pub struct MemoryTab {
     author: usize,
     /// The session the rail opened the tab on: its id and its title.
     session: Option<(String, String)>,
+    /// The next page's cursor, while one remains, and how many every page holds together.
+    cursor: Option<String>,
+    total: Option<u64>,
+    loading_more: bool,
     typed: Option<Typed>,
     /// The entry asked to be removed.
     removing: Option<String>,
@@ -172,6 +177,9 @@ impl MemoryTab {
             kind: None,
             author: 0,
             session: None,
+            cursor: None,
+            total: None,
+            loading_more: false,
             typed: None,
             removing: None,
             pinning: HashMap::new(),
@@ -276,8 +284,47 @@ impl MemoryTab {
     /// Asks the daemon for the entries the filters keep.
     pub fn read(&mut self, cx: &mut App) {
         self.asked += 1;
+        self.loading_more = false;
+        let params = self.list_params(cx);
+        let asked = self.asked;
+        self.ask(
+            "memory.list",
+            params,
+            Then::Listed { asked, more: false },
+            cx,
+        );
+    }
+
+    /// Reads the next page, after those shown: the "Show more" at the list's end, and the page's
+    /// scroll reaching it. One page at a time.
+    pub fn load_more(&mut self, cx: &mut App) {
+        let Some(cursor) = self.cursor.clone() else {
+            return;
+        };
+        if self.loading_more {
+            return;
+        }
+        self.loading_more = true;
+        let mut params = self.list_params(cx);
+        params["cursor"] = json!(cursor);
+        let asked = self.asked;
+        self.ask(
+            "memory.list",
+            params,
+            Then::Listed { asked, more: true },
+            cx,
+        );
+    }
+
+    /// Whether a page after those shown remains.
+    pub fn has_more(&self) -> bool {
+        self.cursor.is_some()
+    }
+
+    /// What the filters ask the daemon: the same for each page.
+    fn list_params(&self, cx: &App) -> Value {
         let mut params = json!({"project": self.project, "scope": SCOPES[self.scope].0,
-            "state": "all", "limit": 200});
+            "state": "all", "limit": PAGE});
         let texts = [
             ("words", self.words(cx)),
             ("since", self.typed_text(|t| &t.since, cx)),
@@ -296,8 +343,10 @@ impl MemoryTab {
         if let Some((session, _)) = &self.session {
             params["session"] = json!(session);
         }
-        let asked = self.asked;
-        self.ask("memory.list", params, Then::Listed { asked }, cx);
+        if self.author > 0 {
+            params["by"] = json!(AUTHORS[self.author].0);
+        }
+        params
     }
 
     /// Shows the entries filed from what the session `session` noted: the rail's line opens the
@@ -358,9 +407,29 @@ impl MemoryTab {
                     }
                 }
             }
-            Then::Listed { asked } => {
+            Then::Listed { asked, more } => {
+                if more {
+                    self.loading_more = false;
+                }
                 if asked == self.asked {
-                    let read = answer.map(|answer| entries_of(&answer));
+                    if let Ok(answer) = &answer {
+                        self.cursor = answer["cursor"].as_str().map(str::to_owned);
+                        if let Some(total) = answer["total"].as_u64() {
+                            self.total = Some(total);
+                        }
+                    }
+                    let read = answer.map(|answer| {
+                        let mut entries = match (more, &self.read) {
+                            (true, Some(Ok(before))) => before.clone(),
+                            _ => Vec::new(),
+                        };
+                        for entry in entries_of(&answer) {
+                            if !entries.iter().any(|known| known.id == entry.id) {
+                                entries.push(entry);
+                            }
+                        }
+                        entries
+                    });
                     if let Ok(entries) = &read {
                         self.pinning.retain(|id, pinned| {
                             entries.iter().any(|e| e.id == *id && e.pinned != *pinned)
@@ -431,38 +500,35 @@ impl MemoryTab {
                 }
                 Err(why) => self.mover.update(cx, |mover, cx| mover.refused(why, cx)),
             },
-            Then::Rules { text } => match answer {
-                Ok(shown) => {
-                    let rules = shown["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .trim_end()
-                        .to_owned();
-                    let appended = match rules.is_empty() {
-                        true => text,
-                        false => format!("{rules}\n\n{text}"),
-                    };
-                    self.ask("rules.set", json!({"text": appended}), Then::Copied, cx);
-                }
-                Err(why) => toast(Toast::failure("Not copied to your rules").detail(why), cx),
-            },
-            Then::Copied => match answer {
+            Then::Copied { project } => match answer {
                 Ok(_) => {
                     let shell = self.shell.clone();
+                    let (said, where_) = match &project {
+                        Some(_) => (
+                            "Copied to this project's rules",
+                            "Edit it there: the project's Settings, Instructions, Rules.",
+                        ),
+                        None => (
+                            "Copied to your rules",
+                            "Edit it there: Settings, Agents, Rules for every project.",
+                        ),
+                    };
                     toast(
-                        Toast::success("Copied to your rules")
-                            .detail("Edit it there: Settings, Agents, Rules for every project.")
+                        Toast::success(said)
+                            .detail(where_)
                             .action("Open", move |window, cx| {
+                                let selection = match &project {
+                                    Some(project) => Selection::ProjectSettings(project.clone()),
+                                    None => Selection::Settings,
+                                };
                                 shell
-                                    .update(cx, |shell, cx| {
-                                        shell.open(Selection::Settings, window, cx)
-                                    })
+                                    .update(cx, |shell, cx| shell.open(selection, window, cx))
                                     .ok();
                             }),
                         cx,
                     );
                 }
-                Err(why) => toast(Toast::failure("Not copied to your rules").detail(why), cx),
+                Err(why) => toast(Toast::failure("Not copied to the rules").detail(why), cx),
             },
         }
         let _ = window;
@@ -519,12 +585,20 @@ impl MemoryTab {
         cx.notify();
     }
 
+    /// Copies the entry to the rules, in their part added from the memory: a project entry to that
+    /// project's, a global one to the user's (`rules.append`, which the daemon does at once).
     fn copy_to_rules(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.entry(id) else {
             return;
         };
+        let project = entry.project.clone().filter(|_| !entry.global());
         let text = entry.as_rule();
-        self.ask("rules.show", json!({}), Then::Rules { text }, cx);
+        self.ask(
+            "rules.append",
+            json!({"project": project, "text": text}),
+            Then::Copied { project },
+            cx,
+        );
     }
 
     fn edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -670,14 +744,9 @@ impl MemoryTab {
 // What it draws.
 
 impl MemoryTab {
-    /// The entries the author's filter keeps.
+    /// The entries read, every page so far: the daemon kept those the filters keep.
     fn shown(&self) -> Vec<Entry> {
-        let author = AUTHORS[self.author].0;
-        self.entries()
-            .iter()
-            .filter(|entry| author == "anyone" || entry.by == author)
-            .cloned()
-            .collect()
+        self.entries().to_vec()
     }
 
     fn filters(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -730,6 +799,7 @@ impl MemoryTab {
             move |at, _, cx| {
                 this.update(cx, |tab, cx| {
                     tab.author = at;
+                    tab.read(cx);
                     cx.notify();
                 })
                 .ok();
@@ -1127,7 +1197,6 @@ impl MemoryTab {
     }
 
     fn row(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
         let id = format!("memory-entry-{}", entry.id);
         let open = self.open.contains(&entry.id);
         let mut tags = vec![entry.kind.clone()];
@@ -1155,20 +1224,17 @@ impl MemoryTab {
             row = row.tag(tag);
         }
         let detail = self.detail(entry, window, cx);
+        // The kit's card: the row, then the entry whole as a block that unfolds with its line.
+        // Named for the tests and the guard of the texts that leave their card.
         div()
             .id(ElementId::Name(format!("{id}-card").into()))
-            .flex()
-            .flex_col()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.card)
-            .child(row)
-            .child(presence(
-                ElementId::Name(format!("{id}-detail").into()),
-                open,
-                detail,
-            ))
+            .child(
+                Card::new().child(row).block(
+                    Block::new()
+                        .present(ElementId::Name(format!("{id}-detail").into()), open)
+                        .child(detail),
+                ),
+            )
             .test_support()
             .into_any_element()
     }
@@ -1302,7 +1368,8 @@ impl Render for MemoryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure(cx);
         self.make_typed(window, cx);
-        let count = self.shown().len();
+        // Every page's count, as the daemon says it, not the rows read so far.
+        let count = self.total.unwrap_or(self.shown().len() as u64);
         let header = Section::new("memory-entries", "Memory")
             .count(count.to_string())
             .sentence(
@@ -1322,10 +1389,16 @@ impl Render for MemoryTab {
         };
         let list = self.list(window, cx);
         let none = self.none_said(cx).map(SharedString::from);
+        let more = div().flex().justify_center().child(
+            Button::quiet("memory-more", "Show more")
+                .disabled(self.loading_more)
+                .on_click(cx.listener(|tab, _, _, cx| tab.load_more(cx))),
+        );
         let content = div()
             .flex()
             .flex_col()
             .child(list)
+            .child(presence("memory-more-block", self.has_more(), more).space(space::MD))
             .child(
                 presence_of("memory-none-block", none, |said| {
                     EmptyLine::new("memory-none", Icon::Text, said).into_any_element()

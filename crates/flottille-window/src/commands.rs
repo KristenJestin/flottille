@@ -188,6 +188,7 @@ pub(crate) fn problem_line(
     presence_of(format!("{id}-block"), problem, move |problem| {
         div()
             .id(id)
+            .aria_label(problem.clone())
             .text_size(px(12.5))
             .text_color(p.fail)
             .child(problem)

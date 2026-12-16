@@ -497,9 +497,10 @@ impl Render for EntryForm {
                 presence("memory-form-sources-block", new && !self.global, sources)
                     .space(space::MD),
             )
-            .child(super::refusal_line(
+            .child(crate::commands::problem_line(
                 "memory-form-problem",
                 self.problem.clone(),
+                space::MD,
                 cx,
             ));
         let ready = self.ready(cx);
@@ -656,9 +657,10 @@ impl Render for MoveForm {
                         space::MD,
                         Field::new("memory-move-field", "To", select),
                     ))
-                    .child(super::refusal_line(
+                    .child(crate::commands::problem_line(
                         "memory-move-problem",
                         self.problem.clone(),
+                        space::MD,
                         cx,
                     )),
             )

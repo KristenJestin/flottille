@@ -17,8 +17,8 @@ use gpui_design_system::{
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
     TestSupportExt as _, Transformation, Window, div, px, radians,
 };
 use serde_json::Value;
@@ -72,6 +72,8 @@ pub struct Shown {
     /// Why the judge cannot follow the stored guidance (`judge.show`): every judgement fails,
     /// and asks, until it is fixed.
     pub error: Option<String>,
+    /// What was added from the memory (**Copy to my rules**), after the text that applies.
+    pub added: String,
 }
 
 impl Shown {
@@ -94,6 +96,7 @@ impl Shown {
             repeats: value["repeats"].as_bool().unwrap_or(false),
             cut: value["cut"].as_str().map(str::to_owned),
             error: value["error"].as_str().map(str::to_owned),
+            added: value["added"].as_str().unwrap_or_default().to_owned(),
         }
     }
 }
@@ -116,6 +119,8 @@ pub struct RulesEditor {
     check: Option<(String, String, String)>,
     /// Made when first drawn, since a text field needs a window.
     field: Option<Entity<TextareaState>>,
+    /// What was added from the memory, editable under the text: made with the field.
+    added_field: Option<Entity<TextareaState>>,
     shown: Option<Shown>,
     /// A save or a reset waits for the daemon.
     waiting: bool,
@@ -140,6 +145,7 @@ impl RulesEditor {
             heading: None,
             check: None,
             field: None,
+            added_field: None,
             shown: None,
             waiting: false,
             resetting: false,
@@ -266,6 +272,40 @@ impl RulesEditor {
         self.field.as_ref()
     }
 
+    /// The field of what was added from the memory, once drawn.
+    pub fn added_field(&self) -> Option<&Entity<TextareaState>> {
+        self.added_field.as_ref()
+    }
+
+    fn added_typed(&self, cx: &gpui_kit::App) -> Option<String> {
+        self.added_field
+            .as_ref()
+            .map(|field| field.read(cx).value().to_string())
+    }
+
+    /// What was added differs from what the daemon last said.
+    fn added_edited(&self, cx: &gpui_kit::App) -> bool {
+        match (&self.shown, self.added_typed(cx)) {
+            (Some(shown), Some(typed)) => shown.added != typed,
+            _ => false,
+        }
+    }
+
+    /// Saves what was added, as edited: an empty text removes it.
+    pub fn save_added(&mut self, cx: &mut Context<Self>) {
+        let Some(added) = self.added_typed(cx) else {
+            return;
+        };
+        if self.waiting || !self.added_edited(cx) {
+            return;
+        }
+        self.waiting = true;
+        self.problem = None;
+        let project = self.project.clone();
+        perform_later(&self.shell, Command::RulesAdded { project, added }, cx);
+        cx.notify();
+    }
+
     /// The text in the editor.
     pub fn typed(&self, cx: &gpui_kit::App) -> Option<String> {
         self.field
@@ -379,6 +419,26 @@ impl RulesEditor {
             field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
         }
         self.field = Some(field.clone());
+        if !self.is_guidance() {
+            let added = cx.new(|cx| {
+                let mut field = TextareaState::new(window, cx)
+                    .auto_grow(2, 12)
+                    .placeholder("what you copied from the memory");
+                follow_theme(&mut field, cx);
+                field
+            });
+            self._subscriptions
+                .push(cx.subscribe(&added, |this, _, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.problem = None;
+                        cx.notify();
+                    }
+                }));
+            if let Some(shown) = &self.shown {
+                added.update(cx, |field, cx| field.set_value(&shown.added, window, cx));
+            }
+            self.added_field = Some(added);
+        }
         field
     }
 
@@ -436,6 +496,10 @@ impl RulesEditor {
                 let keep = !written && self.is_edited(cx);
                 if !keep && let Some(field) = self.field.clone() {
                     field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
+                }
+                let keep_added = !written && self.added_edited(cx);
+                if !keep_added && let Some(field) = self.added_field.clone() {
+                    field.update(cx, |field, cx| field.set_value(&shown.added, window, cx));
                 }
                 self.shown = Some(shown);
             }
@@ -848,8 +912,75 @@ impl Render for RulesEditor {
                         )
                         .space(space::MD),
                     )
-                    .child(spaced(space::MD + space::XS, footer)),
+                    .child(spaced(space::MD + space::XS, footer))
+                    .child(self.added_block(&id, cx)),
             )
+            .into_any_element()
+    }
+}
+
+impl RulesEditor {
+    /// What was added from the memory, under the text: shown while there is some, editable in
+    /// place as the text is, its Save unfolding once it differs from what is saved. It unfolds
+    /// when an entry is first copied and folds away when it is emptied and saved.
+    fn added_block(&self, id: &dyn Fn(&str) -> ElementId, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let Some(field) = self.added_field.clone() else {
+            return div().into_any_element();
+        };
+        let has = self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| !shown.added.trim().is_empty());
+        let label = SharedString::from("Added from the memory");
+        let block = div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(id("added-label"))
+                    .aria_label(label.clone())
+                    .text_size(px(13.))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .child(label)
+                    .test_support(),
+            )
+            .child(spaced(
+                space::XS,
+                div()
+                    .text_size(px(12.5))
+                    .text_color(p.mute)
+                    .child("Copied from the memory, after the rules above, whatever they are."),
+            ))
+            .child(spaced(
+                space::SM,
+                div()
+                    .id(id("added-text"))
+                    .px(space::MD)
+                    .py(space::SM)
+                    .rounded(px(10.))
+                    .bg(p.field)
+                    .border_1()
+                    .border_color(p.line2)
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .child(field)
+                    .test_support(),
+            ))
+            .child(
+                div().flex().justify_end().child(
+                    presence(
+                        id("added-save-block"),
+                        self.added_edited(cx),
+                        Button::secondary(id("added-save"), "Save")
+                            .disabled(self.waiting)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_added(cx))),
+                    )
+                    .space(space::SM),
+                ),
+            );
+        presence(id("added-block"), has || self.added_edited(cx), block)
+            .space(space::LG)
             .into_any_element()
     }
 }

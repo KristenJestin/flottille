@@ -341,31 +341,6 @@ pub fn entries_of(answer: &Value) -> Vec<Entry> {
         .collect()
 }
 
-/// Why the daemon refused, under a dialog's fields: it unfolds with its space above it and folds
-/// away when the form changes.
-pub fn refusal_line(
-    id: &'static str,
-    problem: Option<gpui_kit::SharedString>,
-    cx: &gpui_kit::App,
-) -> impl gpui_kit::IntoElement {
-    use gpui_kit::{
-        InteractiveElement as _, IntoElement as _, ParentElement as _,
-        StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    };
-    let p = gpui_design_system::palette(cx);
-    gpui_design_system::presence_of(format!("{id}-block"), problem, move |problem| {
-        gpui_kit::div()
-            .id(id)
-            .aria_label(problem.clone())
-            .text_size(gpui_kit::px(12.5))
-            .text_color(p.fail)
-            .child(problem)
-            .test_support()
-            .into_any_element()
-    })
-    .space(gpui_design_system::space::MD)
-}
-
 /// A count of things, in words: `1 note`, `3 notes`.
 pub fn counted(count: usize, one: &str, many: &str) -> String {
     match count {

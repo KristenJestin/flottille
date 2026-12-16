@@ -14,9 +14,9 @@
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Chosen, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, ModelChoice,
-    RadioChoices, Section, Switch, Toast, Type as _, changing, enter, palette, presence, space,
-    toast,
+    Button, Card, Chosen, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal,
+    ModelChoice, RadioChoices, Section, Skeleton, Switch, Toast, Type as _, awaiting, changing,
+    enter, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
@@ -60,8 +60,8 @@ pub enum Then {
     Notes { asked: u64 },
     /// `memory.types`.
     Types { asked: u64 },
-    /// `memory.list` of the global entries.
-    Global { asked: u64 },
+    /// `memory.list` of the global entries: the first page, or the next after `more`.
+    Global { asked: u64, more: bool },
     /// `memory.set` of `what` (`on`, `writer`, `keep`, `digest`).
     Set { what: &'static str },
     /// `memory.file_now`.
@@ -108,6 +108,10 @@ pub struct MemorySettings {
     type_rows: Listing<Kind>,
     menus: HashMap<String, Entity<Menu>>,
     global_asked: u64,
+    /// The global entries' next page, while one remains, and how many there are in all.
+    global_cursor: Option<String>,
+    global_total: Option<u64>,
+    global_loading: bool,
     global: Option<Vec<Entry>>,
     global_rows: Listing<Entry>,
     keep_open: bool,
@@ -172,6 +176,9 @@ impl MemorySettings {
             type_rows: Listing::default(),
             menus: HashMap::new(),
             global_asked: 0,
+            global_cursor: None,
+            global_total: None,
+            global_loading: false,
             global: None,
             global_rows: Listing::default(),
             keep_open: false,
@@ -251,11 +258,30 @@ impl MemorySettings {
 
     fn read_global(&mut self, cx: &mut App) {
         self.global_asked += 1;
+        self.global_loading = false;
         let asked = self.global_asked;
         self.ask(
             "memory.list",
-            json!({"scope": "global", "limit": 200}),
-            Then::Global { asked },
+            json!({"scope": "global", "limit": super::tab::PAGE}),
+            Then::Global { asked, more: false },
+            cx,
+        );
+    }
+
+    /// Reads the global entries' next page: "Show more", and Settings' scroll reaching it.
+    pub fn load_more_global(&mut self, cx: &mut App) {
+        let Some(cursor) = self.global_cursor.clone() else {
+            return;
+        };
+        if self.global_loading {
+            return;
+        }
+        self.global_loading = true;
+        let asked = self.global_asked;
+        self.ask(
+            "memory.list",
+            json!({"scope": "global", "limit": super::tab::PAGE, "cursor": cursor}),
+            Then::Global { asked, more: true },
             cx,
         );
     }
@@ -308,11 +334,27 @@ impl MemorySettings {
                     cx.notify();
                 }
             }
-            Then::Global { asked } => {
+            Then::Global { asked, more } => {
+                if more {
+                    self.global_loading = false;
+                }
                 if asked == self.global_asked
                     && let Ok(answer) = answer
                 {
-                    self.global = Some(entries_of(&answer));
+                    self.global_cursor = answer["cursor"].as_str().map(str::to_owned);
+                    if let Some(total) = answer["total"].as_u64() {
+                        self.global_total = Some(total);
+                    }
+                    let mut entries = match (more, self.global.take()) {
+                        (true, Some(before)) => before,
+                        _ => Vec::new(),
+                    };
+                    for entry in entries_of(&answer) {
+                        if !entries.iter().any(|known| known.id == entry.id) {
+                            entries.push(entry);
+                        }
+                    }
+                    self.global = Some(entries);
                     cx.notify();
                 }
             }
@@ -776,9 +818,10 @@ impl MemorySettings {
                 "What an agent, and a session, may note: 20 by default.",
                 gpui_kit::base::input::Input::new(&fields.notes),
             ))
-            .child(super::refusal_line(
+            .child(crate::commands::problem_line(
                 "memory-keep-problem",
                 self.keep_problem.clone(),
+                space::MD,
                 cx,
             ));
         modal.child(body).action(
@@ -939,9 +982,10 @@ impl MemorySettings {
                 .hint("One or two sentences: what it is for, and when an entry is of it."),
             ))
             .child(presence("memory-type-own-block", !built_in, own).space(space::MD))
-            .child(super::refusal_line(
+            .child(crate::commands::problem_line(
                 "memory-type-problem",
                 self.type_problem.clone(),
+                space::MD,
                 cx,
             ));
         modal.child(body).action(
@@ -963,22 +1007,29 @@ impl MemorySettings {
 
 impl MemorySettings {
     fn switch(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
-        div()
+        Card::new()
             .id("memory-switch")
-            .p(space::LG)
-            .rounded(px(12.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.line)
             .child(
-                Switch::new("memory-on", self.on(), "Keep the memory of the work")
-                    .hint(SWITCH_HINT)
-                    .disabled(self.switching.is_some() || self.settings.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
+                div().p(space::LG).child(
+                    Switch::new("memory-on", self.on(), "Keep the memory of the work")
+                        .hint(SWITCH_HINT)
+                        .disabled(self.switching.is_some() || self.settings.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
+                ),
             )
-            .test_support()
             .into_any_element()
+    }
+
+    /// A card of the tab, the kit's: `body` in it, a skeleton of `height` in its place while the
+    /// daemon has not said the memory's settings (rule 11).
+    fn framed(&self, id: &'static str, height: f32, body: impl IntoElement) -> AnyElement {
+        awaiting(
+            named(format!("{id}-wait")),
+            self.settings.is_none(),
+            Skeleton::new(named(format!("{id}-skeleton"))).h(px(height)),
+            Card::new().id(id).child(body),
+        )
+        .into_any_element()
     }
 
     /// One labelled value of a card, the words fading in where the former ones were.
@@ -1013,18 +1064,14 @@ impl MemorySettings {
             .into_any_element()
     }
 
-    fn card(id: &'static str, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let p = palette(cx);
+    /// What a card of the tab holds, with the card's padding.
+    fn card(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
         div()
-            .id(id)
+            .id(named(format!("{id}-body")))
             .px(space::LG)
             .py(space::MD)
             .flex()
             .flex_col()
-            .rounded(px(12.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.line)
     }
 
     fn given(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1045,9 +1092,13 @@ impl MemorySettings {
                     .on_click(cx.listener(|this, _, window, cx| this.open_given(window, cx))),
             )
             .child(
-                Self::card("memory-given-card", cx)
-                    .child(Self::value_line("memory-given-size", "At most", said, cx))
-                    .test_support(),
+                self.framed(
+                    "memory-given-card",
+                    44.,
+                    Self::card("memory-given-card")
+                        .child(Self::value_line("memory-given-size", "At most", said, cx))
+                        .test_support(),
+                ),
             )
             .into_any_element()
     }
@@ -1085,32 +1136,36 @@ impl MemorySettings {
                     .on_click(cx.listener(|this, _, window, cx| this.open_keep(window, cx))),
             )
             .child(
-                Self::card("memory-keep-card", cx)
-                    .child(Self::value_line(
-                        "memory-keep-recorded",
-                        "Recorded entries",
-                        days("recorded_days", "365 days"),
-                        cx,
-                    ))
-                    .child(Self::value_line(
-                        "memory-keep-written",
-                        "Written entries",
-                        days("written_days", "Until removed"),
-                        cx,
-                    ))
-                    .child(Self::value_line(
-                        "memory-keep-entries",
-                        "Entries per project",
-                        number("entries", 20_000),
-                        cx,
-                    ))
-                    .child(Self::value_line(
-                        "memory-keep-notes",
-                        "Notes per session",
-                        number("notes", 20),
-                        cx,
-                    ))
-                    .test_support(),
+                self.framed(
+                    "memory-keep-card",
+                    140.,
+                    Self::card("memory-keep-card")
+                        .child(Self::value_line(
+                            "memory-keep-recorded",
+                            "Recorded entries",
+                            days("recorded_days", "365 days"),
+                            cx,
+                        ))
+                        .child(Self::value_line(
+                            "memory-keep-written",
+                            "Written entries",
+                            days("written_days", "Until removed"),
+                            cx,
+                        ))
+                        .child(Self::value_line(
+                            "memory-keep-entries",
+                            "Entries per project",
+                            number("entries", 20_000),
+                            cx,
+                        ))
+                        .child(Self::value_line(
+                            "memory-keep-notes",
+                            "Notes per session",
+                            number("notes", 20),
+                            cx,
+                        ))
+                        .test_support(),
+                ),
             )
             .into_any_element()
     }
@@ -1172,33 +1227,44 @@ impl MemorySettings {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child({
-                        let said =
-                            SharedString::from(counted(count, "note waiting", "notes waiting"));
-                        div()
-                            .id("memory-notes-waiting")
-                            .aria_label(said.clone())
-                            .text_size(px(13.))
-                            .child(said)
-                            .test_support()
-                    })
-                    .children(why.map(|why| {
-                        let said = SharedString::from(why);
-                        div()
-                            .id("memory-notes-why")
-                            .aria_label(said.clone())
-                            .text_size(px(12.5))
-                            .text_color(p.mute)
-                            .child(said)
-                            .test_support()
-                    })),
+                    // The count fades to its new words; the reason unfolds and folds away.
+                    .child(changing(
+                        "memory-notes-waiting-change",
+                        SharedString::from(counted(count, "note waiting", "notes waiting")),
+                        |said| {
+                            div()
+                                .id("memory-notes-waiting")
+                                .aria_label(said.clone())
+                                .text_size(px(13.))
+                                .child(said)
+                                .test_support()
+                                .into_any_element()
+                        },
+                    ))
+                    .child(
+                        presence_of(
+                            "memory-notes-why-block",
+                            why.map(SharedString::from),
+                            move |said| {
+                                div()
+                                    .id("memory-notes-why")
+                                    .aria_label(said.clone())
+                                    .text_size(px(12.5))
+                                    .text_color(p.mute)
+                                    .child(said)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        )
+                        .space(space::XS),
+                    ),
             )
             .child(
                 Button::secondary("memory-file-now", "File now")
                     .disabled(self.filing)
                     .on_click(cx.listener(|this, _, _, cx| this.file_now(cx))),
             );
-        let card = Self::card("memory-writer-card", cx)
+        let card = Self::card("memory-writer-card")
             .child(model)
             .child(
                 presence(
@@ -1218,6 +1284,7 @@ impl MemorySettings {
             )
             .child(presence("memory-notes-line", count > 0, waiting).space(space::MD))
             .test_support();
+        let card = self.framed("memory-writer-card", 96., card);
         Section::new("memory-writer", "The memory writer")
             .sentence(
                 "An agent Flottille runs in the background to file what the agents noted: it \
@@ -1369,9 +1436,27 @@ impl MemorySettings {
             if !entry.marks().is_empty() {
                 parts.push(entry.marks().join(", "));
             }
-            // Whether the hub has it, or it waits on this machine (`docs/memory.md`).
-            parts.extend(entry.hub_said());
             let line = parts.join(" · ");
+            // Whether the hub has it, or it waits on this machine (`docs/memory.md`): its own
+            // line, which fades to its new words as the hub takes the entry.
+            let hub_id = format!("memory-global-{}-hub", entry.id);
+            let hub = presence_of(
+                named(format!("{hub_id}-block")),
+                entry.hub_said().map(SharedString::from),
+                move |said| {
+                    changing(named(format!("{hub_id}-change")), said, move |said| {
+                        div()
+                            .id(named(hub_id))
+                            .aria_label(said.clone())
+                            .text_size(px(12.))
+                            .text_color(p.faint)
+                            .child(said)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .into_any_element()
+                },
+            );
             list = list.item(
                 ElementId::Name(format!("memory-global-item-{}", row.key).into()),
                 row.placement,
@@ -1384,22 +1469,41 @@ impl MemorySettings {
                         .size(px(14.))
                         .text_color(p.faint),
                 )
-                .line(SharedString::from(line)),
+                .line(SharedString::from(line))
+                .below(hub),
             );
         }
-        let count = self.global.as_ref().map_or(0, Vec::len);
+        let shown = self.global.as_ref().map_or(0, Vec::len);
+        let count = self.global_total.unwrap_or(shown as u64);
         let empty = self.global.as_ref().is_some_and(Vec::is_empty);
+        let more = div().flex().justify_center().child(
+            Button::quiet("memory-global-more", "Show more")
+                .disabled(self.global_loading)
+                .on_click(cx.listener(|this, _, _, cx| this.load_more_global(cx))),
+        );
         Section::new("memory-global", "Global entries")
             .count(count.to_string())
             .sentence(
                 "What is about you and holds in any project: read in every project, and kept in \
                  your hub when you have one, so that it follows you to each machine.",
             )
-            .child(
+            // A skeleton until the daemon first listed them (rule 11).
+            .child(awaiting(
+                "memory-global-wait",
+                self.global.is_none(),
+                Skeleton::new("memory-global-skeleton").h(px(104.)),
                 div()
                     .flex()
                     .flex_col()
-                    .child(presence("memory-global-list-block", count > 0, list))
+                    .child(presence("memory-global-list-block", shown > 0, list))
+                    .child(
+                        presence(
+                            "memory-global-more-block",
+                            self.global_cursor.is_some(),
+                            more,
+                        )
+                        .space(space::MD),
+                    )
                     .child(presence(
                         "memory-global-none-block",
                         empty,
@@ -1410,7 +1514,7 @@ impl MemorySettings {
                              learns of how you work; you can move an entry of a project here.",
                         ),
                     )),
-            )
+            ))
             .into_any_element()
     }
 }
