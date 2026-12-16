@@ -504,20 +504,16 @@ fn the_vault_form_shows_the_binding_and_its_host(cx: &mut TestAppContext) {
     // What the entry will be bound to, and where its secret goes, said in the form itself.
     assert_eq!(
         label("vault-use-connection:browser", cx).as_deref(),
-        Some("For: the connection browser")
+        Some("Browser")
     );
     assert_eq!(
         label("vault-goes-to", cx).as_deref(),
         Some("Goes to: shop.example.com")
     );
-    assert_eq!(
-        label("vault-binding-remove", cx).as_deref(),
-        Some("Remove all uses")
-    );
 
     // The user may remove the binding: it folds away, moving, and the entry is saved bound to
     // no use.
-    cx.update(|window, cx| window.click("vault-binding-remove", cx));
+    cx.update(|window, cx| window.click("vault-use-remove-connection:browser", cx));
     assert!(
         cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
         "the binding leaves without moving"

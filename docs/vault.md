@@ -57,9 +57,11 @@ The same account often signs in on several addresses (a dev and a staging realm 
 page): an entry holds them all, and everywhere its URL is used, **any of its URLs counts, and
 nothing else** (a browser's login fills it on a page whose origin is one of them, a header goes
 to a connection on the host of one of them, `web` signs a call on the origin of one of them). The
-entry's dialog lists them under the URL's field: **New URL** (its row unfolds), **Remove** on
-each (it folds away), each checked as one is; a URL added widens where the secret can be sent,
-and the dialog says it in one line. They are kept one a line in the store's column, so an entry
+entry's dialog lists them in the URL's field, inputs of one width one under the other: **New
+URL** under them at the field's left (its row unfolds and takes the focus); once there are two
+or more, each has its **Remove** (×, it folds away), the first included, the first is marked
+**Shown first**, and the others have **Make first** (the row slides to the top). Each is checked
+as one is; a URL added widens where the secret can be sent, and the dialog says it in one line. They are kept one a line in the store's column, so an entry
 saved with one URL reads as before; `vault.list` gives `urls`, and `url` its first. An entry
 shared to another machine carries them all.
 
@@ -101,8 +103,12 @@ project's Settings, Tracker ("Feature keys", below).
   bound to others is refused, naming those it has. Settings, Vault shows the uses of each entry on
   its row (`For the connection jira_api alone`).
 - **The user changes them at any time**, without typing the secret again: the entry's dialog
-  (Settings, Vault, and a project's Vault tab) lists its uses under **Uses**, each with
-  **Remove** (its row folds away), a select **Add a use** (each connection; the row unfolds) and **Remove all uses** (the entry is unbound again). Save sends
+  (Settings, Vault, and a project's Vault tab) lists its uses under **Uses**, each a row of the
+  list (its kind's icon, its name in words, `Agent browser` for `agent_browser`, a line saying
+  what it does with the entry, `Signs in with it`, `Sends it as a bearer token to
+  api.example.test`, and its **Remove**, ×: the row folds away), then **Add a use**, a menu of the
+  connections it does not have yet (the row unfolds). Removing the last unbinds the entry, and
+  the field says `Not used yet`. Save sends
   them as a list (`vault.set {name, for: [..]}`, `[]` unbinds), which replaces them; the keyring
   item is not touched. A use added widens who reads the secret: the dialog says it in one line.
   `vault.list` gives each entry's `uses`, and `for` its
