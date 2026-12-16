@@ -43,7 +43,11 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("provider list", Window(&["provider.list"])),
     (
         "provider new-session",
-        Window(&["provider.set_new_session", "provider.set_new_session_mode"]),
+        Window(&[
+            "provider.set_new_session",
+            "provider.set_new_session_mode",
+            "provider.set_new_session_title_rule",
+        ]),
     ),
     ("provider enable", Window(&["provider.enable"])),
     ("provider disable", Window(&["provider.disable"])),
@@ -127,7 +131,10 @@ pub const COMMANDS: &[(&str, Place)] = &[
         "project set-commit-checks",
         Window(&["project.set_commit_checks"]),
     ),
-    ("project edit", Window(&["project.set_settings"])),
+    (
+        "project edit",
+        Window(&["project.set_settings", "project.set_conventions"]),
+    ),
     ("project remove", Window(&["project.remove"])),
     // ── Skills ───────────────────────────────────────────────────────────────────────────────
     ("skill list", Window(&["skill.list"])),

@@ -1107,7 +1107,11 @@ const TASKS_WHOLE: &str = "The project's tasks: named lines (tests, lint, server
     Flottille stops or restarts, it stops every run; at its next start you are told of each of \
     yours, with how to start it again, and a task with restart_after_stop is started again for \
     you, with its values (setting it is held for the user): {\"action\": \"edit\", \"name\": \
-    \"api:dev\", \"restart_after_stop\": true}.";
+    \"api:dev\", \"restart_after_stop\": true}. A served task's run with a ready url is down \
+    once two probes in a row fail, nothing answering or the address answering 500 and above \
+    (HTTP 502), and ready again once it answers below; to say it from its output, down takes a \
+    line: {\"action\": \"edit\", \"name\": \"web:dev\", \"down\": {\"line\": \"Failed to \
+    compile\"}}.";
 /// The whole description of `setup`, its guide (`docs/tools.md`, "Guides read on demand").
 const SETUP_WHOLE: &str = "The steps that prepare each new workspace, in order, by number. list reads \
     them; add (at a number, the last by default), edit, remove and move (to) change them, \
@@ -1386,6 +1390,21 @@ fn guide_of(definition: &Definition) -> Option<String> {
     let mut text = format!("{whole}\n\nArguments:");
     lines(&(definition.schema)(), "", &mut text);
     Some(text)
+}
+
+/// `agent_launch`'s guide with the user's title rule in force for the agent's project, which the
+/// title it gives follows (#1889): never in the listed description, which is near its limit.
+fn with_title_rule(daemon: &Daemon, grant: &Grant, family: Option<&str>, guide: String) -> String {
+    if family != Some("agent_launch") {
+        return guide;
+    }
+    let rule = crate::projects::load_project(daemon, &grant.place.project)
+        .ok()
+        .and_then(|project| crate::titles::rule_in_force(daemon, &project));
+    match rule {
+        Some(rule) => format!("{guide}\n\n{}", crate::titles::launch_guidance(&rule)),
+        None => guide,
+    }
 }
 
 /// A schema without the sentence of any argument, nested ones included: what a family read on
@@ -2658,7 +2677,9 @@ impl ServerHandler for Handler {
             .find_map(|provider| provider.tool_of(&request.name))
             .unwrap_or(&request.name);
         let family = on_demand(name).filter(|family| grant.tools.contains(family));
-        let guide = family.and_then(|family| guide_of(definition(family)?));
+        let guide = family
+            .and_then(|family| guide_of(definition(family)?))
+            .map(|guide| with_title_rule(&self.daemon, &grant, family, guide));
         if let (Some(family), Some(guide)) = (family, &guide)
             && args["action"] == "guide"
         {

@@ -1,5 +1,5 @@
 //! The settings of all machines (`docs/remote.md`, "Settings for all machines"): those a machine
-//! often overrides (new sessions' provider, model and effort, the judge's, compactor's and review's
+//! often overrides (new sessions' provider, model and effort and their title rule, the judge's, compactor's and review's
 //! models, Sessions, the workspaces folder when it is a `~/…` template, the check for updates and
 //! the `https://` connections), then the guidance and the rest of "Shared, personal" (the rules
 //! for every project, the judge's, the compaction's and Review's guidance, long tool results,
@@ -60,8 +60,9 @@ const EXTENSION_SETTINGS: [&str; 6] = [
 
 /// The names of these values: each is also in `flottille_link::SHARED_NAMES`, which the hub keeps
 /// to.
-pub const NAMES: [&str; 33] = [
+pub const NAMES: [&str; 34] = [
     provider::NEW_SESSION,
+    provider::TITLE_RULE,
     provider::JUDGE,
     compaction::SHARED,
     "review.spec_model",
@@ -147,6 +148,12 @@ fn check(name: &str, value: &str) -> Result<(), String> {
             extensions::shared_value(extension, key, value).map(drop)
         }
         provider::NEW_SESSION => provider::shared_new_session(value).map(drop),
+        // Free text as the rules are: masked before it is sealed, so one holding a secret is
+        // refused, on sending and on receipt.
+        provider::TITLE_RULE => {
+            holds_a_secret(name, value)?;
+            provider::check_title_rule(value).map(drop)
+        }
         provider::JUDGE => provider::shared_judge(value).map(drop),
         compaction::SHARED => compaction::shared_compactor(value).map(drop),
         inactive::SHARED_DAYS => inactive::shared_days(value).map(drop),
@@ -192,6 +199,8 @@ pub fn text(paths: &flottille_core::paths::Paths, name: &str) -> Option<String> 
 fn defaults() -> Map<String, Value> {
     let mut defaults = Map::new();
     defaults.insert(rules::SHARED.into(), json!(rules::DEFAULT));
+    // No rule: Flottille's title guidance alone.
+    defaults.insert(provider::TITLE_RULE.into(), json!(""));
     defaults.insert(judge::SHARED.into(), json!(judge::DEFAULT));
     defaults.insert(
         compaction::SHARED_GUIDANCE.into(),
@@ -260,6 +269,7 @@ fn own(
     for name in all.keys() {
         let holds = match name.as_str() {
             provider::NEW_SESSION => providers.new_session.is_some(),
+            provider::TITLE_RULE => providers.new_session_title_rule.is_some(),
             provider::JUDGE => {
                 providers.judge_set && !providers.judge.as_ref().is_some_and(|judge| judge.picked)
             }
@@ -563,6 +573,7 @@ fn keep_here(daemon: &Arc<Daemon>, name: &str, value: &str) -> Result<(), Failur
     }
     let refused = |why: String| Failure::refused(format!("{name}: {why}"));
     let written = match name {
+        provider::TITLE_RULE => return providers::keep_title_rule(&daemon.paths, value),
         rules::SHARED => rules::call(daemon, "rules.set", json!({"text": value})),
         judge::SHARED => judge::call(daemon, "judge.set", json!({"text": value})),
         compaction::SHARED_GUIDANCE => {
@@ -620,6 +631,7 @@ fn use_all(daemon: &Arc<Daemon>, name: &str) -> Result<(), Failure> {
     }
     match name {
         provider::NEW_SESSION => providers::forget_new_session(paths),
+        provider::TITLE_RULE => providers::forget_title_rule(paths),
         provider::JUDGE => providers::forget_judge(paths),
         compaction::SHARED => compaction::forget_compactor(paths),
         inactive::SHARED_DAYS | inactive::SHARED_RESUME | inactive::SHARED_REMIND => {
@@ -685,6 +697,7 @@ pub fn applied(daemon: &Arc<Daemon>, names: &[String]) {
     for name in names {
         let event = match name.as_str() {
             provider::NEW_SESSION => "provider.new_session_changed",
+            provider::TITLE_RULE => "provider.new_session_title_rule_changed",
             compaction::SHARED => "compaction",
             inactive::SHARED_DAYS | inactive::SHARED_RESUME | inactive::SHARED_REMIND => {
                 "sessions.changed"
@@ -745,6 +758,13 @@ fn say(daemon: &Arc<Daemon>, event: &str) -> Result<(), Failure> {
         "provider.new_session_changed" => {
             let settings = Settings::load(&daemon.paths).map_err(invalid)?;
             emit(event, json!({"new_session": settings.new_session}))
+        }
+        "provider.new_session_title_rule_changed" => {
+            let settings = Settings::load(&daemon.paths).map_err(invalid)?;
+            emit(
+                event,
+                json!({"title_rule": settings.new_session_title_rule}),
+            )
         }
         "compaction" => compaction::announce(daemon),
         "sessions.changed" => {
