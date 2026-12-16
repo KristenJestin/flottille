@@ -51,6 +51,8 @@ mod window_models;
 mod window_new_session_page;
 #[path = "../window_pilot_leads.rs"]
 mod window_pilot_leads;
+#[path = "../window_pinned_session.rs"]
+mod window_pinned_session;
 #[path = "../window_questions.rs"]
 mod window_questions;
 #[path = "../window_rail_runs.rs"]
