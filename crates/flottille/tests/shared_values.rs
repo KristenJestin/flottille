@@ -83,9 +83,10 @@ fn set_extension(machine: &Machine, name: &str, key: &str, value: &str) {
     );
 }
 
-/// The guidance texts: each refuses a secret, on sending and on receipt.
-const TEXTS: [&str; 8] = [
+/// The guidance texts and the title rule: each refuses a secret, on sending and on receipt.
+const TEXTS: [&str; 9] = [
     "rules",
+    "new_session_title_rule",
     "judge.guidance",
     "compaction.guidance",
     "review.guidance",
@@ -97,6 +98,20 @@ const TEXTS: [&str; 8] = [
 
 fn cases() -> Vec<Case> {
     vec![
+        Case {
+            name: "new_session_title_rule",
+            all: "Start with the ticket's key, then what is done",
+            own: "Name the screen first",
+            read: |m| text_of(&call(m, "provider.list", json!({}))["new_session_title_rule"]),
+            put: |m, text| {
+                call(
+                    m,
+                    "provider.set_new_session_title_rule",
+                    json!({"title_rule": text}),
+                );
+            },
+            sourced: false,
+        },
         Case {
             name: "rules",
             all: "Small commits, tests first.",
@@ -1078,4 +1093,45 @@ fn rules_emptied_through_a_hub_of_before_leave_this_machine_s_own() {
     let rules = call(&pc, "rules.show", json!({}));
     assert_ne!(rules["text"], "Rules of pc.", "{rules}");
     assert_ne!(rules["source"], "global", "{rules}");
+}
+
+/// #1889: the title rule is the user's for every machine, as the rules are. One shared from a
+/// machine is in the instructions of a root started on another, and a rule on several lines is
+/// refused for all.
+#[test]
+fn a_title_rule_shared_from_one_machine_reaches_a_root_started_on_another() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::new(), User::with_fake_agent());
+    let folder = server.user.path("work/app");
+    server.user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    server.user.git(&folder, &["add", "."]);
+    server
+        .user
+        .git(&folder, &["commit", "--quiet", "-m", "start"]);
+    call(
+        &server,
+        "project.add",
+        json!({"folder": folder, "name": "app"}),
+    );
+    let rule = "Start with the ticket's key, then what is done";
+
+    share(&pc, "pc", "new_session_title_rule", rule);
+    eventually("the server follows the title rule", || {
+        call(&server, "provider.list", json!({}))["new_session_title_rule"] == rule
+    });
+    let started = call(
+        &server,
+        "agent.start",
+        json!({"project": "app", "message": "hello"}),
+    );
+
+    let id = started["agent"]["id"].as_str().unwrap();
+    let shown = call(&server, "agent.show", json!({"agent": id}));
+    let instructions = shown["agent"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains(&format!("The user's rule for titles, within those limits (one line, 60 characters at most): {rule}.")),
+        "{instructions}"
+    );
+    let error = refused(&pc, "new_session_title_rule", "Ticket first\nthen the rest");
+    assert!(error.contains("a title rule is one line"), "{error}");
 }

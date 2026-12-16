@@ -993,6 +993,13 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
     if let Some(format) = &file.branch_format {
         check_branch_format(format).map_err(|why| format!("branch_format: {why}"))?;
     }
+    // Written by hand, it keeps the limits `project.set_conventions` checks.
+    let title_rule = match &file.title_rule {
+        Some(rule) => {
+            crate::provider::check_title_rule(rule).map_err(|why| format!("title_rule: {why}"))?
+        }
+        None => None,
+    };
     let own_root = match &file.workspaces_root {
         Some(own) => Some(place::typed(own, name, places.home, "workspaces_root")?),
         None => None,
@@ -1216,10 +1223,7 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
         folder: file.folder,
         branch_prefix,
         branch_format: file.branch_format,
-        title_rule: file
-            .title_rule
-            .filter(|rule| !rule.trim().is_empty())
-            .map(|rule| rule.trim().to_owned()),
+        title_rule,
         workspaces_root,
         workspaces_root_own: file.workspaces_root,
         default_repositories: file.default_repositories,
@@ -2165,6 +2169,28 @@ mod tests {
             let refused = refusal(&format!("branch_format = '{format}'\n{MINIMAL}"));
             assert!(refused.contains(why), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_title_rule_written_by_hand_keeps_the_limits() {
+        let project = parse(&format!("title_rule = \" Say the screen \"\n{MINIMAL}")).unwrap();
+        assert_eq!(project.title_rule.as_deref(), Some("Say the screen"));
+        assert_eq!(
+            parse(&format!("title_rule = \"\"\n{MINIMAL}"))
+                .unwrap()
+                .title_rule,
+            None
+        );
+        let lines = refusal(&format!("title_rule = \"Ticket\\nthen\"\n{MINIMAL}"));
+        assert!(
+            lines.contains("title_rule: a title rule is one line"),
+            "{lines}"
+        );
+        let long = refusal(&format!("title_rule = \"{}\"\n{MINIMAL}", "x".repeat(501)));
+        assert!(
+            long.contains("title_rule: a title rule is at most 500 characters"),
+            "{long}"
+        );
     }
 
     #[test]

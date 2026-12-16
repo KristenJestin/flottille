@@ -829,9 +829,11 @@ the largest limit, or `"off"`), `tool_results.unchanged`, `tool_results.outline`
 `specs.language`, `specs.mode`,
 `autosubscriptions.created_pull`, `autosubscriptions.branch_pull`, `autosubscriptions.ticket` and
 `review.passes`, each the JSON text of what `extension.set` takes for it (`"\"fr-FR\""`,
-`"[\"merged\"]"`). A guidance is free text: one that holds a secret (a vault entry's value, a
-token, what masking would change) is `refused` ("holds a secret: keep secrets in the vault and
-name the entry instead"), and a machine that receives one drops it.
+`"[\"merged\"]"`); `new_session_title_rule` (#1889), the title rule of sessions as
+`provider.set_new_session_title_rule` takes it, one line of at most 500 characters. A guidance,
+and the title rule, is free text: one that holds a secret (a vault entry's value, a token, what
+masking would change) is `refused` ("holds a secret: keep secrets in the vault and name the entry
+instead"), and a machine that receives one drops it.
 
 - `settings.shared` answers `{"all", "own", "ignored", "defaults"}`: all machines' values by name
   (`null` without a hub), the names among them this machine holds itself (a connection it
@@ -3291,7 +3293,7 @@ there is none. `new_session` is what the user chose for new sessions to start on
 the provider's to propose, or `null` when none is chosen. `new_session_mode` is the mode a session
 the user starts is in (`provider.set_new_session_mode`): `"ask"`, `"auto"` or `"full"`, `"auto"`
 when the user chose none. `new_session_title_rule` is how the user wants sessions titled
-(`provider.set_new_session_title_rule`), `null` when they said nothing. `not-found` when the project
+(`provider.set_new_session_title_rule`, else all machines' value), `null` when neither says one. `not-found` when the project
 does not exist; `invalid-config` when `providers.toml` cannot be read (the sentence names the key
 at fault).
 

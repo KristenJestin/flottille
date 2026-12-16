@@ -108,7 +108,7 @@ pub const DEFAULT_SAID: &str = "Flottille's default: nothing is shared yet.";
 /// The values each section of All machines chooses.
 fn names_of(section: &str) -> &'static [&'static str] {
     match section {
-        "all-new-sessions" => &["new_session"],
+        "all-new-sessions" => &["new_session", "new_session_title_rule"],
         "all-models" => &[
             "judge",
             "compactor",
@@ -171,6 +171,7 @@ fn model_label(name: &str) -> &'static str {
 fn names_on_a_machine(part: &str) -> &'static [&'static str] {
     match part {
         "new-sessions" => &["new_session"],
+        "title-rule" => &["new_session_title_rule"],
         "judge" => &["judge"],
         "sessions" => &[
             "sessions.end_inactive_days",
@@ -497,13 +498,15 @@ struct Fields {
     folder: Entity<InputState>,
     limit: Entity<InputState>,
     language: Entity<InputState>,
+    title_rule: Entity<InputState>,
     texts: BTreeMap<&'static str, Entity<TextareaState>>,
 }
 
 impl Fields {
     /// The fields of one line, and the value each holds.
-    fn lines(&self) -> [(&Entity<InputState>, &'static str); 5] {
+    fn lines(&self) -> [(&Entity<InputState>, &'static str); 6] {
         [
+            (&self.title_rule, "new_session_title_rule"),
             (&self.days, "sessions.end_inactive_days"),
             (&self.remind, "sessions.remind_unanswered_minutes"),
             (&self.folder, "workspaces_folder"),
@@ -593,6 +596,10 @@ impl AllSettings {
 
     pub fn language_field(&self) -> Option<&Entity<InputState>> {
         self.fields.as_ref().map(|fields| &fields.language)
+    }
+
+    pub fn title_rule_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|fields| &fields.title_rule)
     }
 
     /// The values of the block `part` of a machine's page that the machine holds itself.
@@ -690,6 +697,10 @@ impl AllSettings {
                     .fields
                     .as_ref()
                     .map(|fields| fields.remind.read(cx).value().trim().to_owned()),
+                "new_session_title_rule" => self
+                    .fields
+                    .as_ref()
+                    .map(|fields| fields.title_rule.read(cx).value().trim().to_owned()),
                 "workspaces_folder" => self
                     .fields
                     .as_ref()
@@ -833,6 +844,7 @@ impl AllSettings {
         let folder = line_field("~/work/<project>-ws", window, cx);
         let limit = line_field("8000, or off", window, cx);
         let language = line_field("en, fr-FR", window, cx);
+        let title_rule = line_field("Start with the ticket's key, then what is done", window, cx);
         let texts: BTreeMap<&'static str, Entity<TextareaState>> = TEXTS
             .iter()
             .map(|name| {
@@ -850,6 +862,7 @@ impl AllSettings {
             folder,
             limit,
             language,
+            title_rule,
             texts,
         };
         for (field, name) in fields.lines() {
@@ -1120,13 +1133,29 @@ impl AllSettings {
                 .border_color(p.line)
         };
         let (title, sentence, body): (&str, &str, AnyElement) = match section {
-            "all-new-sessions" => (
-                "New sessions",
-                "What a session starts on, on every machine that chose nothing.",
-                card()
-                    .child(self.model("new_session", models, cx))
-                    .into_any_element(),
-            ),
+            "all-new-sessions" => {
+                let fields = self.fields(window, cx);
+                (
+                    "New sessions",
+                    "What a session starts on, and how it is titled, on every machine that \
+                     chose nothing.",
+                    card()
+                        .child(self.model("new_session", models, cx))
+                        .child(
+                            Field::new(
+                                "all-title-rule",
+                                "Title rule",
+                                boxed("all-title-rule-box", Input::new(&fields.title_rule), cx),
+                            )
+                            .optional()
+                            .hint(
+                                "One line, in your words; a project's own rule wins. Empty: \
+                                 each machine's own.",
+                            ),
+                        )
+                        .into_any_element(),
+                )
+            }
             "all-models" => {
                 let without_efforts: Vec<ModelEntry> = models
                     .iter()

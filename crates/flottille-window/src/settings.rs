@@ -3614,7 +3614,10 @@ impl Render for SettingsPage {
             self.scope("rules", cx),
             self.scope("guidance", cx),
             self.scope("version", cx),
+            self.scope("title-rule", cx),
         );
+        self.title_rule
+            .update(cx, |view, cx| view.scope.set(scopes.4, cx));
         self.workspaces
             .update(cx, |view, cx| view.scope.set(scopes.0, cx));
         self.rules
@@ -3821,6 +3824,7 @@ impl Render for SettingsPage {
 fn part_of(block: &str) -> &'static str {
     match block {
         "new-sessions" => "new-sessions",
+        "title-rule" => "title-rule",
         "judge" => "judge",
         "sessions" => "sessions",
         "workspaces" => "workspaces",

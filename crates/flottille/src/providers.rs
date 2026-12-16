@@ -1698,6 +1698,18 @@ pub(crate) fn forget_new_session(paths: &Paths) -> Result<(), Failure> {
     set_new_session(paths, None).map(drop)
 }
 
+/// Drops this machine's own title rule: all machines' applies again.
+pub(crate) fn forget_title_rule(paths: &Paths) -> Result<(), Failure> {
+    set_new_session_title_rule(paths, None).map(drop)
+}
+
+/// Writes `rule` as this machine's own title rule, checked: what a hub that does not keep it
+/// for all machines leaves to this machine.
+pub(crate) fn keep_title_rule(paths: &Paths, rule: &str) -> Result<(), Failure> {
+    let rule = crate::titles::checked_rule(rule)?;
+    set_new_session_title_rule(paths, rule.as_deref()).map(drop)
+}
+
 /// Drops this machine's own judge, or its choice of none: all machines' applies again.
 pub(crate) fn forget_judge(paths: &Paths) -> Result<(), Failure> {
     edit_judge(paths, |_, document| document.remove("judge").is_some()).map(drop)

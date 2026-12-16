@@ -56,23 +56,10 @@ pub fn checked(title: &str) -> Result<String, String> {
     Ok(title.to_owned())
 }
 
-/// What a title rule holds at most, in characters: it rides in every root's instructions.
-pub const RULE_LONGEST: usize = 500;
-
-/// A title rule the user wrote, trimmed, none when empty, or why it is refused.
+/// A title rule the user wrote, trimmed, none when empty, or why it is refused
+/// (`flottille_core::provider::check_title_rule`).
 pub fn checked_rule(rule: &str) -> Result<Option<String>, Failure> {
-    let rule = rule.trim();
-    if rule.contains(['\n', '\r']) {
-        return Err(Failure::refused(
-            "a title rule is one line: write it without a line break".to_owned(),
-        ));
-    }
-    if rule.chars().count() > RULE_LONGEST {
-        return Err(Failure::refused(format!(
-            "a title rule is at most {RULE_LONGEST} characters"
-        )));
-    }
-    Ok(Some(rule.to_owned()).filter(|rule| !rule.is_empty()))
+    flottille_core::provider::check_title_rule(rule).map_err(Failure::refused)
 }
 
 /// The title rule in force for the sessions of `project`: its own, else the user's for every

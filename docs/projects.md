@@ -54,7 +54,8 @@ sessions only, and none follows the global one. An agent reads it beside its tit
 `agent_launch`'s guide; the limits of a title stay (`docs/tools.md`, "The session's title"). The
 project's Settings, Instructions tab, "Session titles", edits it in its dialog
 (`project.set_conventions`, `title_rule`), and so does `flottille project edit --title-rule`; an
-agent never writes it. It travels with a launch to another machine, as the rules do.
+agent never writes it. It travels with a launch to another machine, as the rules do. Written by
+hand on several lines or past 500 characters, the file is refused, saying `title_rule: …`.
 
 **The branch format** is a regular expression a branch must match, off by default
 (`branch_format = '^(feat|fix|chore)/[A-Z]+-[0-9]+-[a-z0-9-]+$'`; it is not anchored unless it

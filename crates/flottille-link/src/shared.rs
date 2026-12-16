@@ -87,6 +87,7 @@ pub const SHARED_NAMES: &[&str] = &[
     "autosubscriptions.ticket",
     "review.passes",
     "sessions.remind_unanswered_minutes",
+    "new_session_title_rule",
 ];
 
 /// The names a hub of before #1525 keeps, the first of [`SHARED_NAMES`] (About you and the

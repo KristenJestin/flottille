@@ -135,6 +135,27 @@ pub const NO_JUDGE: &str = "none";
 /// The names of the values of all machines these settings read (`all_machines`).
 pub const NEW_SESSION: &str = "new_session";
 pub const JUDGE: &str = "judge";
+/// The user's title rule for every project, a value of all machines as the rules are.
+pub const TITLE_RULE: &str = "new_session_title_rule";
+
+/// What a title rule holds at most, in characters: it rides in every root's instructions.
+pub const TITLE_RULE_LONGEST: usize = 500;
+
+/// A title rule (`new_session_title_rule`, a project's `title_rule`), trimmed, none when empty,
+/// or why it is refused: one line of at most [`TITLE_RULE_LONGEST`] characters, wherever it is
+/// written, by hand included.
+pub fn check_title_rule(rule: &str) -> Result<Option<String>, String> {
+    let rule = rule.trim();
+    if rule.contains(['\n', '\r']) {
+        return Err("a title rule is one line: write it without a line break".to_owned());
+    }
+    if rule.chars().count() > TITLE_RULE_LONGEST {
+        return Err(format!(
+            "a title rule is at most {TITLE_RULE_LONGEST} characters"
+        ));
+    }
+    Ok(Some(rule.to_owned()).filter(|rule| !rule.is_empty()))
+}
 
 /// All machines' new session, as its value says it: `{"provider", "model", "effort"}` in JSON.
 pub fn shared_new_session(value: &str) -> Result<NewSession, String> {
@@ -250,6 +271,11 @@ impl Settings {
     /// `all` machines' values, where this machine chose nothing: a judge Flottille picked is no
     /// choice of the user's. A value that cannot be read is none.
     fn follow(&mut self, all: &BTreeMap<String, String>) {
+        if self.new_session_title_rule.is_none() {
+            self.new_session_title_rule = all
+                .get(TITLE_RULE)
+                .and_then(|value| check_title_rule(value).ok().flatten());
+        }
         if self.new_session.is_none() {
             self.new_session = all
                 .get(NEW_SESSION)
@@ -308,8 +334,8 @@ impl Settings {
             let rule = rule
                 .as_str()
                 .ok_or_else(|| refuse("new_session_title_rule: it is text".into()))?;
-            settings.new_session_title_rule =
-                Some(rule.trim().to_owned()).filter(|rule| !rule.is_empty());
+            settings.new_session_title_rule = check_title_rule(rule)
+                .map_err(|why| refuse(format!("new_session_title_rule: {why}")))?;
         }
         if let Some(new_session) = new_session {
             let chosen: NewSession =
@@ -599,6 +625,15 @@ mod tests {
         assert_eq!(empty.new_session_title_rule, None);
         let error = Settings::parse("new_session_title_rule = 1\n").unwrap_err();
         assert!(error.contains("new_session_title_rule"), "{error}");
+        // Written by hand past the limits: refused with the key's name, as the method refuses it.
+        let lines = Settings::parse("new_session_title_rule = \"Ticket\\nthen\"\n").unwrap_err();
+        assert!(
+            lines.starts_with("providers.toml: new_session_title_rule: a title rule is one line"),
+            "{lines}"
+        );
+        let long = format!("new_session_title_rule = \"{}\"\n", "x".repeat(501));
+        let long = Settings::parse(&long).unwrap_err();
+        assert!(long.contains("at most 500 characters"), "{long}");
     }
 
     #[test]

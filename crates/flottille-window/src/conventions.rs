@@ -189,6 +189,9 @@ pub struct Convention {
     problem: Option<SharedString>,
     /// Its dialog is open.
     editing: bool,
+    /// What all machines have to do with the global title rule's section, given by the Settings
+    /// page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -203,6 +206,7 @@ impl Convention {
             waiting: false,
             problem: None,
             editing: false,
+            scope: Default::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -461,16 +465,17 @@ impl Render for Convention {
                     .child(field)
                     .into_any_element()
             }
-            Kind::GlobalTitleRule => {
-                Section::new(format!("{}-section", kind.id()), "Session titles")
-                    .sentence(
-                        "How sessions are titled, for every project unless it has its own rule. An \
-                     agent reads it when it titles its session or launches one; your own title \
-                     always wins.",
-                    )
-                    .child(field)
-                    .into_any_element()
-            }
+            Kind::GlobalTitleRule => crate::all_settings::scoped(
+                Section::new(format!("{}-section", kind.id()), "Session titles"),
+                self.scope.get(),
+                cx,
+            )
+            .sentence(
+                "How sessions are titled, for every project unless it has its own rule. An agent \
+                 reads it when it titles its session or launches one; your own title always wins.",
+            )
+            .child(field)
+            .into_any_element(),
             Kind::PullRequestTemplate => Section::new(
                 format!("{}-section-{project}", kind.id()),
                 "Pull request template",

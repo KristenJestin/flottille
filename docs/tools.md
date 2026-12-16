@@ -2560,9 +2560,12 @@ turn it runs anyway, and costs no quota.
 - **The title rule.** The user may say how titles are made, in their words, on one line of at
   most 500 characters ("Start with the ticket's key, then what is done, in French"): once for
   every project (Settings › Agents, "Session titles"; `new_session_title_rule` of
-  `providers.toml`, `flottille provider new-session --title-rule`), and per project (its
-  Settings, Instructions; `title_rule` of its file, `flottille project edit --title-rule`), which
-  replaces the global one for that project's sessions only. The rule in force is frozen in a
+  `providers.toml`, `flottille provider new-session --title-rule`), a value of all machines as
+  the rules are (`docs/remote.md`, "The guidance and the rest": shared from All machines, New
+  sessions, under each machine's own), and per project (its Settings, Instructions; `title_rule`
+  of its file, `flottille project edit --title-rule`), which replaces the global one for that
+  project's sessions only. Either written by hand on several lines or past 500 characters is
+  refused with its key's name, as the methods refuse it. The rule in force is frozen in a
   new root's instructions, beside the guidance above (`The user's rule for titles, within those
   limits (one line, 60 characters at most): …`), and given at the end of `agent_launch`'s guide
   for the `title` a launch names (led, handed or a child); never in a listed tool description.
