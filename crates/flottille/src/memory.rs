@@ -1037,6 +1037,8 @@ struct List {
     pull: Option<String>,
     file: Option<String>,
     session: Option<String>,
+    /// Who wrote it: `flottille`, `writer` or `user`.
+    by: Option<String>,
     state: Option<String>,
     limit: Option<usize>,
     cursor: Option<String>,
@@ -1189,19 +1191,42 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
                 branch: None,
                 file: asked.file,
                 session: asked.session,
+                by: asked.by,
                 all_states,
                 limit: asked.limit.unwrap_or_default(),
                 cursor: asked.cursor,
             };
-            let (entries, cursor) = daemon.read(|store| store.memory_entries(&filter)).map_err(
-                |error| match error {
-                    flottille_core::Error::Refused(why) => Failure::new("invalid-params", why),
-                    error => Failure::from(error),
-                },
-            )?;
+            if let Some(by) = &filter.by
+                && !matches!(by.as_str(), "flottille" | "writer" | "user")
+            {
+                return Err(Failure::new(
+                    "invalid-params",
+                    format!("by is flottille, writer or user, not {by}"),
+                ));
+            }
+            let refused = |error: flottille_core::Error| match error {
+                flottille_core::Error::Refused(why) => Failure::new("invalid-params", why),
+                error => Failure::from(error),
+            };
+            // Every page's count, said with the first: what the list's count says.
+            let total = match &filter.cursor {
+                None => Some(
+                    daemon
+                        .read(|store| store.memory_entries_count(&filter))
+                        .map_err(refused)?,
+                ),
+                Some(_) => None,
+            };
+            let (entries, cursor) = daemon
+                .read(|store| store.memory_entries(&filter))
+                .map_err(refused)?;
             let mut entries: Vec<Value> = entries.iter().map(|entry| entry.to_json()).collect();
             hub_said(daemon, &mut entries);
-            Ok(json!({"entries": entries, "cursor": cursor}))
+            let mut listed = json!({"entries": entries, "cursor": cursor});
+            if let Some(total) = total {
+                listed["total"] = json!(total);
+            }
+            Ok(listed)
         }
         "memory.show" => {
             let asked: Show = serde_json::from_value(asked)?;
