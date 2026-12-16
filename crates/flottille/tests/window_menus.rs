@@ -273,13 +273,20 @@ fn a_right_click_on_the_agents_panel_s_row_opens_its_menu_at_the_pointer(cx: &mu
     settle(cx);
     let list = cx.update(|window, _| window.find("rail-agent-menu-menu").bounds());
     let pointer = origin + at;
+    // A list too wide for the room right of the pointer opens to its left, its right edge there.
+    let width = cx.update(|window, _| window.viewport_size().width);
+    let edge = match pointer.x + list.size.width > width {
+        true => list.right(),
+        false => list.left(),
+    };
     assert!(
-        (list.left() - pointer.x).abs() <= px(1.) && (list.top() - pointer.y).abs() <= px(1.),
+        (edge - pointer.x).abs() <= px(1.) && (list.top() - pointer.y).abs() <= px(1.),
         "{list:?} hangs from the pointer {pointer:?}"
     );
     for entry in [
         "rail-agent-reload-tools",
         "rail-agent-compact",
+        "rail-agent-pin",
         "rail-agent-end",
     ] {
         assert!(present(cx, entry), "{entry} in the menu");
