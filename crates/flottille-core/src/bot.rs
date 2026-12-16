@@ -1,0 +1,140 @@
+//! A bot (`docs/bots.md`): someone the user talks to, its own object and not a session. Its
+//! settings are a row of `bots`; its agent process runs as every agent's does, on a record of its
+//! own in `agents` that shares its id and is in no project's tree.
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::GateMode;
+
+/// The side of the square a bot's picture is kept at, in pixels.
+pub const PICTURE_SIDE: u32 = 128;
+
+/// The longest name a bot takes, in characters.
+pub const NAME_MAX: usize = 40;
+
+/// A bot as the store keeps it and the protocol shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bot {
+    /// Opaque, given by the daemon; also the id of its agent's record.
+    pub id: String,
+    pub name: String,
+    /// What the user wrote of what it may do alone: empty when it is made.
+    pub role: String,
+    pub look: Look,
+    /// Ask, Auto or Full: what the gate does with its calls.
+    pub mode: GateMode,
+    /// The models of what it launches.
+    pub models: Models,
+    /// The project whose main checkout it works in.
+    pub home: String,
+    /// The machine it runs on, by its name; `None` for this one.
+    pub machine: Option<String>,
+    /// The bot the window opens at start: one at most.
+    pub default: bool,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+/// A bot's avatar: a colour, an icon of the kit, or the user's picture, kept apart (a 128 px
+/// square PNG) and never sent to an agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    /// `#rrggbb`.
+    Colour(String),
+    /// An icon of the kit, by its name.
+    Icon(String),
+    /// Its picture, read with `bot.show`.
+    Picture(bool),
+}
+
+impl Look {
+    /// What is wrong with the look, when something is.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            Look::Colour(colour) => {
+                let hex = colour.strip_prefix('#').unwrap_or_default();
+                (hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()))
+                    .then(|| format!("a colour is #rrggbb, not {colour}"))
+            }
+            Look::Icon(name) => (name.trim().is_empty() || name.len() > 64)
+                .then(|| "an icon is named by the kit's name for it".to_owned()),
+            Look::Picture(_) => None,
+        }
+    }
+}
+
+/// The default models of what a bot launches; `None` is the provider's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Models {
+    pub sessions: Option<String>,
+    pub helpers: Option<String>,
+}
+
+/// What a bot is doing, as its row and its page say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotState {
+    /// A turn runs.
+    Working,
+    /// Nothing to answer: its process is kept or released.
+    AtRest,
+    /// Its process failed or its machine is off: it comes back by itself.
+    Offline,
+}
+
+impl BotState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BotState::Working => "working",
+            BotState::AtRest => "at_rest",
+            BotState::Offline => "offline",
+        }
+    }
+}
+
+/// What is wrong with a bot's name, when something is.
+pub fn name_refusal(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some("a bot has a name".to_owned());
+    }
+    if name.chars().count() > NAME_MAX {
+        return Some(format!("a bot's name is {NAME_MAX} characters at most"));
+    }
+    name.contains(['\n', '\r'])
+        .then(|| "a bot's name is one line".to_owned())
+}
+
+impl Bot {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).expect("a bot is always JSON")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_is_a_colour_an_icon_or_a_picture() {
+        assert_eq!(
+            serde_json::to_value(Look::Colour("#3b82f6".into())).unwrap(),
+            serde_json::json!({"colour": "#3b82f6"})
+        );
+        assert_eq!(
+            serde_json::from_value::<Look>(serde_json::json!({"icon": "sparkles"})).unwrap(),
+            Look::Icon("sparkles".into())
+        );
+        assert!(Look::Colour("blue".into()).refusal().is_some());
+        assert!(Look::Colour("#3b82f6".into()).refusal().is_none());
+    }
+
+    #[test]
+    fn a_name_is_one_short_line() {
+        assert!(name_refusal("  ").is_some());
+        assert!(name_refusal("a\nb").is_some());
+        assert!(name_refusal(&"x".repeat(NAME_MAX + 1)).is_some());
+        assert!(name_refusal("Ada").is_none());
+    }
+}
