@@ -386,11 +386,16 @@ fn the_digest_is_one_folded_line_that_unfolds_to_what_the_agent_was_given(cx: &m
         };
     until(&shell, cx, "the digest's line", |cx| digest(cx).is_some());
     let at = digest(cx).unwrap();
-    shows(
-        &shell,
-        cx,
-        &format!("row-{at}-notice-summary"),
-        "Memory: 1 line",
+    let summary = format!("row-{at}-notice-summary");
+    until(&shell, cx, "the digest's summary", |cx| {
+        present(cx, &summary)
+    });
+    assert_eq!(
+        label(cx, &summary).as_deref(),
+        Some("Memory: 1 line"),
+        "the block: {:?}",
+        page.read_with(cx, |page, cx| page.conversation().read(cx).blocks()[at]
+            .clone())
     );
     assert!(
         !present(cx, &format!("row-{at}-notice-text")),

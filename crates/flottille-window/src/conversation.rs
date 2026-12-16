@@ -651,6 +651,8 @@ pub fn in_sight(block: &Block) -> bool {
                     | COMPACTED_KIND
                     | COMPACTION_FAILED_KIND
                     | TIME_LOGGING_KIND
+                    // The digest a root was given stays beside its first message.
+                    | MEMORY_KIND
             )
         }
         _ => false,
