@@ -26,6 +26,8 @@ use pull_request::PullRequest;
 
 mod pull_request;
 
+pub(super) use pull_request::filters_off_after;
+
 /// The passes a review may run, in their order; the verifier comes after them.
 const PASSES: &[&str] = &["spec", "bugs", "standards", "security"];
 

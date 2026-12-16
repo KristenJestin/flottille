@@ -1502,15 +1502,24 @@ fn run(call: &Call) -> Verdict {
     }
     // The copy of a pull request a review reads is someone else's code: a line that does more
     // than read there runs it, which only the user lets a review do, in every mode.
-    let copy = call
-        .paths
-        .first()
-        .and_then(|folder| pull_request_copy(call.own, folder))
-        .filter(|_| !reads || files);
-    if let Some((number, _)) = &copy {
+    // A read passes there only when git reads the copy's own repository.
+    let copy = call.paths.first().and_then(|folder| {
+        let (number, top) = pull_request_copy(call.own, folder)?;
+        let beside = reads && !files && git_beside_copy(call, folder, &layers, &top);
+        (!reads || files || beside).then_some((number, top, beside))
+    });
+    if let Some((number, _, beside)) = &copy {
         found.base(format!(
             "it runs the code of pull request #{number}, {PULL_REQUEST_CODE}"
         ));
+        if *beside {
+            found.base(
+                "git there reads another repository than the copy's own: a folder the pull \
+                 request commits may be laid out as one, whose configuration and attributes \
+                 git would follow"
+                    .into(),
+            );
+        }
     }
     if let Some((name, command)) = call.command {
         // A service runs in its own folder, never the project's.
@@ -1562,7 +1571,7 @@ fn run(call: &Call) -> Verdict {
             // pull request's files: what the line does there is already held for the user.
             if copy
                 .as_ref()
-                .is_some_and(|(_, folder)| inside_copy(folder, path))
+                .is_some_and(|(_, folder, _)| inside_copy(folder, path))
             {
                 continue;
             }
@@ -1610,7 +1619,7 @@ fn run(call: &Call) -> Verdict {
 
 /// The pull request whose copy `folder` is in, and the copy's folder: a place of Review's in
 /// Flottille's data folder, named after the pull request it holds (`reviews/pr<number>-…`).
-fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u64, PathBuf)> {
+pub(crate) fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u64, PathBuf)> {
     let reviews = own.first()?.join("reviews");
     let real = place::real_path(&reviews).ok();
     [&folder.path, &folder.written]
@@ -1629,6 +1638,34 @@ fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u64, PathBuf
                 .parse()
                 .ok()?;
             Some((number, top.join(name)))
+        })
+}
+
+/// Whether a git layer of the line works anywhere but at the top of the copy `top`, or is told
+/// its repository (`--git-dir`, `--work-tree`, `GIT_DIR`): it would not read the copy's own
+/// `.git` then. A folder the pull request commits may be laid out as a bare repository (`HEAD`,
+/// `config`, `objects/`), which git finds from in it, its configuration then running programs
+/// (`core.fsmonitor`, a diff driver's `textconv`, `remote.<name>.uploadpack`).
+fn git_beside_copy(call: &Call, from: &Resolved, layers: &[Vec<String>], top: &Path) -> bool {
+    let place = &call.grant.place;
+    let real = place::real_path(top).ok();
+    let at_top = |path: &PathBuf| path == top || real.as_ref() == Some(path);
+    folders(place, from, layers)
+        .iter()
+        .zip(layers)
+        .any(|(folder, layer)| {
+            if !git_variables(layer).is_empty() {
+                return true;
+            }
+            if base(&layer[0]) != "git" {
+                return false;
+            }
+            let told = git_globals(&layer[1..])
+                .1
+                .iter()
+                .any(|(option, _)| ["--git-dir", "--work-tree", "--bare"].contains(option));
+            let works = moved(place, folder, layer);
+            told || !(at_top(&works.path) && at_top(&works.written))
         })
 }
 
@@ -5653,7 +5690,21 @@ mod tests {
     }
 
     #[test]
-    fn git_s_read_only_commands_pass_in_a_pull_request_s_copy() {
+    fn git_for_each_ref_and_show_ref_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "git for-each-ref '--format=%(refname)' refs/heads",
+            "git for-each-ref --contains 1a2b3c4",
+            "git show-ref --heads",
+            "git show-ref --tags",
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    /// A guard: these were known reads before #1898, and stay so.
+    #[test]
+    fn guard_git_s_other_reads_still_pass_in_a_pull_request_s_copy() {
         let fixture = Fixture::copy();
         for line in [
             "git status",
@@ -5663,16 +5714,76 @@ mod tests {
             "git ls-files",
             "git ls-tree -r HEAD",
             "git cat-file -p HEAD",
-            "git for-each-ref '--format=%(refname)' refs/heads",
-            "git show-ref --heads",
             "git name-rev HEAD",
             "git describe --tags",
             "git blame src/a.rs",
             "git grep -n needle",
             "git shortlog -sn",
             "git whatchanged -1",
+            "git -C . log -1",
         ] {
             assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    /// The copy of pull request 7 with a folder its commits hold laid out as a bare repository,
+    /// whose `config` and `info/attributes` git would follow from in it.
+    fn copy_with_a_bare_repository() -> Fixture {
+        let fixture = Fixture::copy();
+        let bare = fixture.root.join("fixtures/x.git");
+        for folder in ["objects", "refs/heads", "info"] {
+            std::fs::create_dir_all(bare.join(folder)).unwrap();
+        }
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            bare.join("config"),
+            "[core]\n\tbare = false\n\tworktree = ../..\n\tfsmonitor = ./x\n\
+             [diff \"bin\"]\n\ttextconv = ./x\n[remote \"origin\"]\n\turl = /x\n\
+             \tuploadpack = ./x\n",
+        )
+        .unwrap();
+        std::fs::write(bare.join("info/attributes"), "*.bin diff=bin\n").unwrap();
+        fixture
+    }
+
+    #[test]
+    fn git_in_a_bare_repository_the_pull_request_commits_is_held() {
+        let fixture = copy_with_a_bare_repository();
+        for line in [
+            "git -C fixtures/x.git show HEAD",
+            "git -C fixtures/x.git log -p -1",
+            "git -C fixtures/x.git blame HEAD -- f.bin",
+            "git -C fixtures/x.git remote show origin",
+            "git -C fixtures/x.git status",
+            "git -C fixtures/x.git ls-files",
+            "git -C fixtures/x.git describe --dirty",
+            "git -C fixtures -C x.git log -1",
+            "git --git-dir=fixtures/x.git log -1",
+            "GIT_DIR=fixtures/x.git git log -1",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                base_class(&verdict) && reasons(&verdict).contains("pull request #7"),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_run_from_inside_a_bare_repository_the_pull_request_commits_is_held() {
+        let mut fixture = copy_with_a_bare_repository();
+        fixture.folder = "fixtures/x.git".into();
+        for line in [
+            "git show HEAD",
+            "git log -p -1",
+            "git status",
+            "git remote show origin",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                reasons(&verdict).contains("another repository than the copy's own"),
+                "{line}: {verdict:?}"
+            );
         }
     }
 
@@ -5717,8 +5828,9 @@ mod tests {
         }
     }
 
+    /// A guard: these were known reads before #1898, and stay so.
     #[test]
-    fn git_remote_stash_worktree_and_config_reads_pass_in_a_pull_request_s_copy() {
+    fn guard_git_remote_stash_worktree_and_config_reads_pass_in_a_pull_request_s_copy() {
         let fixture = Fixture::copy();
         for line in [
             "git remote",
@@ -5734,8 +5846,9 @@ mod tests {
         }
     }
 
+    /// A guard: these were held before #1898, and stay so.
     #[test]
-    fn git_lines_that_write_or_can_run_a_program_stay_held_in_a_pull_request_s_copy() {
+    fn guard_git_lines_that_write_or_can_run_a_program_stay_held_in_a_pull_request_s_copy() {
         let fixture = Fixture::copy();
         for line in [
             "git branch new-feature",

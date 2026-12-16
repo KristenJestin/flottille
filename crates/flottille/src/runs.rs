@@ -695,10 +695,11 @@ pub async fn run(
         true => own_environment(place, &repository),
         false => environment(daemon, place, &repository),
     };
-    let env = match env {
+    let mut env = match env {
         Ok(env) => env,
         Err(why) => return Outcome::Failed(why),
     };
+    copy_filters_off(&daemon.paths.data, &folder, &mut env).await;
     // Only a push the gate read, and that the user or the judge let through, goes out. The
     // remote's program that receives it is git's own, over a `remote.<name>.receivepack` a run
     // may have written: git takes the first it reads, the repository's, so only the line's own
@@ -1448,6 +1449,22 @@ fn receiving(words: &[String]) -> Vec<String> {
     let mut words = words.to_vec();
     words.insert(at, "--receive-pack=git-receive-pack".into());
     words
+}
+
+/// In the copy of a pull request a review reads (`gate::pull_request_copy`), git runs none of the
+/// user's filters on the pull request's files, in every mode, as the daemon's own git there: a
+/// `git status` would run them (Large File Storage's with the pull request's `.lfsconfig`).
+async fn copy_filters_off(data: &Path, folder: &Resolved, env: &mut BTreeMap<OsString, OsString>) {
+    let Some((_, copy)) = gate::pull_request_copy(&[data.to_path_buf()], folder) else {
+        return;
+    };
+    let inherited = env
+        .get(&OsString::from("GIT_CONFIG_COUNT"))
+        .and_then(|count| count.to_str()?.parse().ok())
+        .unwrap_or(0);
+    for (name, value) in crate::extensions::filters_off(&copy, inherited).await {
+        env.insert(name.into(), value.into());
+    }
 }
 
 /// One more git setting through the environment, after those it already has: it wins over the
@@ -4055,6 +4072,86 @@ pub async fn stop_all(daemon: &Daemon) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// git, as a test runs it: none of the machine's configuration.
+    fn test_git(folder: &Path) -> std::process::Command {
+        let mut git = std::process::Command::new("git");
+        git.current_dir(folder)
+            .env("HOME", folder)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        git
+    }
+
+    #[tokio::test]
+    async fn a_run_in_a_pull_request_s_copy_runs_none_of_the_user_s_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let copy = data.join("reviews/pr7-x");
+        std::fs::create_dir_all(&copy).unwrap();
+        let cleaned = dir.path().join("cleaned");
+        let git = |args: &[&str]| {
+            assert!(
+                test_git(&copy).args(args).status().unwrap().success(),
+                "{args:?}"
+            );
+        };
+        git(&["init", "-q"]);
+        let clean = format!("touch {} && cat", cleaned.display());
+        git(&["config", "filter.mark.clean", &clean]);
+        std::fs::write(copy.join(".gitattributes"), "*.txt filter=mark\n").unwrap();
+        std::fs::write(copy.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.com",
+            "commit",
+            "-qm",
+            "a",
+        ]);
+        std::fs::remove_file(&cleaned).unwrap();
+        // Touched since: git status reads it again, through its clean filter.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(copy.join("a.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+
+        let mut env = BTreeMap::new();
+        configure(&mut env, "core.hooksPath", "/dev/null");
+        let folder = Resolved::real_inside(".".into(), copy.clone());
+        copy_filters_off(&data, &folder, &mut env).await;
+        assert_eq!(env[&OsString::from("GIT_CONFIG_KEY_0")], "core.hooksPath");
+        assert_eq!(env[&OsString::from("GIT_LFS_SKIP_SMUDGE")], "1");
+        assert!(
+            test_git(&copy)
+                .envs(&env)
+                .arg("status")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(!cleaned.exists(), "the user's clean filter ran");
+
+        // Without them, the same status runs it: the test reaches the filter.
+        assert!(test_git(&copy).arg("status").status().unwrap().success());
+        assert!(cleaned.exists());
+    }
+
+    #[tokio::test]
+    async fn a_run_outside_a_pull_request_s_copy_keeps_its_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = BTreeMap::new();
+        configure(&mut env, "core.hooksPath", "/dev/null");
+        let before = env.clone();
+        let folder = Resolved::real_inside(".".into(), dir.path().to_path_buf());
+        copy_filters_off(&dir.path().join("data"), &folder, &mut env).await;
+        assert_eq!(env, before);
+    }
 
     #[test]
     fn a_secret_split_by_an_escape_is_masked_once_filtered() {

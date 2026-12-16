@@ -35,6 +35,16 @@ use crate::providers::{self, Provider};
 pub use automatic::pull_sentence;
 pub use command::run;
 
+/// The settings that keep git from running the user's filters on the files of a pull request's
+/// copy `folder`, numbered after the `inherited` settings of the environment they go into
+/// (`review`'s `filters_off`).
+pub(crate) async fn filters_off(
+    folder: &std::path::Path,
+    inherited: usize,
+) -> Vec<(String, String)> {
+    review::filters_off_after(folder, inherited).await
+}
+
 /// Whether a review is starting or running (`review::in_progress`).
 pub(crate) fn a_review_goes_on(daemon: &Daemon) -> bool {
     review::in_progress(daemon)

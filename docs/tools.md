@@ -1988,23 +1988,32 @@ whose folder is in the copy of a pull request and that does more than read: base
 `it runs the code of pull request #7, in the copy its review reads: only the user lets a review
 run it, in every mode, Full included`, as `worklog_delete` is held whatever the mode. A line the
 rules know to only read (`git diff`, `git log`, `git show`, `cat`) passes as it does elsewhere:
-the review reads the pull request with them. Git's reads are known beyond these (#1898): `status`,
-`rev-parse`, `rev-list`, `merge-base`, `ls-files`, `ls-tree`, `cat-file`, `for-each-ref`,
-`show-ref`, `name-rev`, `describe`, `blame`, `grep`, `shortlog`, `whatchanged`, and in their
-listing forms alone `branch` and `tag` (`-a`, `-r`, `-l`/`--list`, `--contains`, `--merged`,
-`--no-merged`, `--points-at`, `--sort`, `-v`, `-n`, a pattern only in list mode: a word that
-would name a branch or a tag to make, or any other option, is held), `remote` (bare, `-v`, `show`,
-`get-url`), `stash list`, `worktree list` and `config --get`/`--list`; an option that runs a
-program (`--ext-diff`, `--textconv`, `git grep -O`) is held there as anywhere. A piped read (`git diff | head`) or one with a
-configuration of its own (`git -c … diff`) is not known to only read: it is held for the user, by
-design. The hold covers the review's copy only: a pilot that clones the pull request elsewhere is
-stopped by its instructions, not by the gate. The copy itself is checked out with none of the
-user's filters (Large File Storage included, whose `.lfsconfig` the pull request would choose):
-its files are written as its commits hold them, and no git the daemon runs in the copy runs a
-filter of the user's either (the files are listed commit to commit, the status is read with the
-filters off). The agents of the review see the copy as their place's one repository, `.`, at its
-top: the files it changes are said from there, and naming a repository of the project's reaches
-nothing of the user's checkout.
+the review reads the pull request with them. In the copy, git's lines pass on these terms only
+(#1898): git works at the copy's top, through its own `.git`. A line run from a folder inside the
+copy, or moved by `-C`, `--git-dir`, `--work-tree` or `GIT_DIR`, is held: a folder the pull request
+commits may be laid out as a bare repository (`HEAD`, `config`, `objects/`), which git would then
+read, its `core.fsmonitor`, its diff drivers' `textconv` and its `remote.<name>.uploadpack` running
+programs. At the top, git's known reads beyond these are `status`, `rev-parse`, `rev-list`,
+`merge-base`, `ls-files`, `ls-tree`, `cat-file`, `for-each-ref`, `show-ref`, `name-rev`,
+`describe`, `blame`, `grep`, `shortlog`, `whatchanged`; `branch` and `tag` in their listing forms
+alone (`-a`, `-r`, `-l`/`--list`, `--contains`, `--merged`, `--no-merged`, `--points-at`, `--sort`,
+`-v`, `-n`; a word that is no option is a pattern in list mode only, and names a branch or a tag
+to make anywhere else, which is held, as any other option); `remote` (bare, `-v`, `show`,
+`get-url`), `stash list`, `worktree list` and `config --get`/`--list`. An option that runs a
+program (`--ext-diff`, `--textconv`, `git grep -O`) is held there as anywhere. The copy's `.git`
+is the user's repository, so its configuration is the user's: `diff`, `log`, `show` and `blame`
+convert a file with the user's own drivers, which the pull request's `.gitattributes` may choose,
+as they do anywhere. A run in the copy is given the settings that turn the user's filters off, as
+the daemon's own git there: a `git status` runs no clean filter on the pull request's files. A piped
+read (`git diff | head`) or one with a configuration of its own (`git -c … diff`) is not known to
+only read: it is held for the user, by design. The hold covers the review's copy only: a pilot that
+clones the pull request elsewhere is stopped by its instructions, not by the gate. The copy itself
+is checked out with none of the user's filters (Large File Storage included, whose `.lfsconfig` the
+pull request would choose): its files are written as its commits hold them, and no git the daemon
+runs in the copy runs a filter of the user's either (the files are listed commit to commit, the
+status is read with the filters off). The agents of the review see the copy as their place's one
+repository, `.`, at its top: the files it changes are said from there, and naming a repository of
+the project's reaches nothing of the user's checkout.
 
 ## The tree's tools
 
