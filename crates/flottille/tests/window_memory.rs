@@ -839,3 +839,43 @@ fn an_entry_recorded_now_unfolds_at_the_top_of_today(cx: &mut TestAppContext) {
     settle(cx);
     assert!(top(cx, &row) < top(cx, &format!("memory-entry-{earlier}")));
 }
+
+#[gpui_kit::test]
+fn a_next_page_that_fails_keeps_the_entries_shown(cx: &mut TestAppContext) {
+    let user = user();
+    let page = flottille_window::memory::tab::PAGE;
+    for n in 0..page + 2 {
+        write(&user, "memo", &format!("Memo number {n}"), json!({}));
+    }
+    let (shell, cx) = memory_tab(&user, cx);
+    let tab = shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .project_page()
+            .unwrap()
+            .read(cx)
+            .memory()
+            .clone()
+    });
+    until(&shell, cx, "the first page", |cx| {
+        tab.read_with(cx, |tab, _| tab.entries().len()) == page
+    });
+    // The daemon fails the next page, as a link lost on the way would.
+    tab.update_in(cx, |tab, window, cx| {
+        let asked = tab.read_number();
+        tab.answered(
+            flottille_window::memory::tab::Then::Listed { asked, more: true },
+            Err("the daemon stopped".into()),
+            window,
+            cx,
+        )
+    });
+    settle(cx);
+    assert_eq!(tab.read_with(cx, |tab, _| tab.entries().len()), page);
+    assert!(
+        tab.read_with(cx, |tab, _| tab.has_more()),
+        "Show more stays to try again"
+    );
+    let first = tab.read_with(cx, |tab, _| tab.entries()[0].id.clone());
+    assert!(present(cx, &format!("memory-entry-{first}")));
+}

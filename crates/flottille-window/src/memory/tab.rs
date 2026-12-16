@@ -316,6 +316,11 @@ impl MemoryTab {
         );
     }
 
+    /// The number of the read the list stands at: a test answers in its name.
+    pub fn read_number(&self) -> u64 {
+        self.asked
+    }
+
     /// Whether a page after those shown remains.
     pub fn has_more(&self) -> bool {
         self.cursor.is_some()
@@ -412,6 +417,16 @@ impl MemoryTab {
                     self.loading_more = false;
                 }
                 if asked == self.asked {
+                    // A next page that failed leaves the list as it is: the failure is said, and
+                    // "Show more" stays to try again.
+                    if more && let Err(why) = &answer {
+                        toast(
+                            Toast::failure("The next entries were not read").detail(why.clone()),
+                            cx,
+                        );
+                        cx.notify();
+                        return;
+                    }
                     if let Ok(answer) = &answer {
                         self.cursor = answer["cursor"].as_str().map(str::to_owned);
                         if let Some(total) = answer["total"].as_u64() {
