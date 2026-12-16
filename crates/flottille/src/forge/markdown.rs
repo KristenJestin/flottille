@@ -34,16 +34,21 @@ pub(crate) fn for_bitbucket(text: &str) -> String {
             out.push_str(line);
             continue;
         }
-        let opened = opening(content);
+        let opened = opening(content).filter(|_| span.is_none());
         let item = item(content);
-        if paragraph && span.is_none() && (opened.is_some() || item) {
+        // Only an item that may interrupt a paragraph starts a list after one; any other is the
+        // paragraph's own text.
+        let interrupts = span.is_none() && item == Some(true);
+        if paragraph && (opened.is_some() || interrupts) {
             out.push_str(ending);
         }
         if let Some(opened) = opened {
             fence = Some(opened);
-            (paragraph, in_list, span) = (false, false, None);
+            // A fence indented under an item is the item's: the list goes on after it.
+            in_list &= content.starts_with(' ');
+            (paragraph, span) = (false, None);
         } else {
-            in_list |= item;
+            in_list |= item.is_some() && (!paragraph || interrupts);
             paragraph = !in_list;
             span = spans(content, span);
         }
@@ -62,23 +67,25 @@ fn block_start(line: &str) -> Option<&str> {
     (line.len() - rest.len() <= 3 && !rest.starts_with('\t')).then_some(rest)
 }
 
-/// A list item's first line: `-`, `*` or `+`, or one to nine digits and `.` or `)`, then a space.
-fn item(line: &str) -> bool {
-    let Some(rest) = block_start(line) else {
-        return false;
-    };
-    let after = match rest.chars().next() {
-        Some('-' | '*' | '+') => &rest[1..],
+/// A list item's first line (`-`, `*` or `+`, or one to nine digits and `.` or `)`, then a space),
+/// with whether it may interrupt a paragraph (CommonMark): an item with text, numbered `1` when
+/// it is numbered. `Released in\n2024. Then` stays one paragraph, `Title\n- ` a heading.
+fn item(line: &str) -> Option<bool> {
+    let rest = block_start(line)?;
+    let (after, first) = match rest.chars().next() {
+        Some('-' | '*' | '+') => (&rest[1..], true),
         Some(c) if c.is_ascii_digit() => {
             let digits = rest.chars().take_while(char::is_ascii_digit).count();
             match rest[digits..].chars().next() {
-                Some('.' | ')') if digits <= 9 => &rest[digits + 1..],
-                _ => return false,
+                Some('.' | ')') if digits <= 9 => (&rest[digits + 1..], &rest[..digits] == "1"),
+                _ => return None,
             }
         }
-        _ => return false,
+        _ => return None,
     };
-    after.starts_with([' ', '\t'])
+    after
+        .starts_with([' ', '\t'])
+        .then(|| first && !after.trim().is_empty())
 }
 
 /// The fence a line opens a fenced block with: three or more backticks or tildes (backticks
@@ -181,6 +188,43 @@ mod tests {
         let text = "- a\n  - nested\n- b\ncontinued\n- c\n\n# Title\nNot -a list, **bold** \
                     nor 2024 nor ---\n***\n";
         assert_eq!(for_bitbucket(text), text);
+    }
+
+    #[test]
+    fn a_number_other_than_one_does_not_interrupt_a_paragraph() {
+        let text = "Released in\n2024. Then it broke";
+        assert_eq!(for_bitbucket(text), text);
+        assert_eq!(for_bitbucket("Steps:\n1. build"), "Steps:\n\n1. build");
+    }
+
+    #[test]
+    fn an_empty_item_does_not_interrupt_a_paragraph() {
+        for text in ["Title\n- ", "Title\n- \nMore"] {
+            assert_eq!(for_bitbucket(text), text);
+        }
+    }
+
+    #[test]
+    fn a_fence_inside_a_list_item_keeps_the_list() {
+        let text = "- Run:\n  ```\n  x\n  ```\n  then\n- Next";
+        assert_eq!(for_bitbucket(text), text);
+    }
+
+    #[test]
+    fn a_tilde_fence_after_a_paragraph_gets_its_blank_line() {
+        assert_eq!(
+            for_bitbucket("Run:\n~~~\nx\n~~~\n"),
+            "Run:\n\n~~~\nx\n~~~\n"
+        );
+    }
+
+    #[test]
+    fn an_indented_fence_after_a_paragraph_gets_its_blank_line() {
+        for indent in [" ", "  ", "   "] {
+            let text = format!("Run:\n{indent}```\nx\n{indent}```\n");
+            let blank = format!("Run:\n\n{indent}```\nx\n{indent}```\n");
+            assert_eq!(for_bitbucket(&text), blank);
+        }
     }
 
     #[test]
