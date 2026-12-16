@@ -3,7 +3,7 @@
 Research for #1895, milestone `v0.7 - Bot`. **No code in it.** It is the design to agree on before
 any code: what the maintainer decided, what Flottille already has that a bot is made of, what is
 new, and a first slice cut into small tickets. What is not one of the maintainer's decisions is a
-**proposal**, numbered **P1** to **P18** in "Proposals" so that an answer can name it, and marked
+**proposal**, numbered **P1** to **P17** in "Proposals" so that an answer can name it, and marked
 **(P<n>)** where the text says it. Nothing here is decided by this note.
 
 The products cited are public ones, from the references research done for this note (public
@@ -20,14 +20,17 @@ documentation read on 2026-12-16, nothing installed or tested).
 - **Tasks come to it naturally**: from what the user asks, or from a routine. For each, it launches
   one or several sessions, follows them itself, and works out by itself whether things progress,
   where they stand and when they are done. A task is its own tracking, which also lets the user see
-  where things stand; the user never manages one. A task belongs to exactly one bot, and never
-  stays stuck unseen: one that does not move for a few days wakes its bot until it moves or the bot
-  drops it with a reason.
+  where things stand; the user never manages one. A task belongs to exactly one bot, and is
+  ephemeral: blocked a few days at most, never months. One that does not move wakes its bot until it
+  moves or the bot drops it with a reason; what is meant to wait long is no task.
 - **It is woken by the user's messages and by the sessions it launched** (when one ends its work,
   asks a question or fails). Those sessions are real root sessions, the user's own, with the same
-  page as any other, and they do not close when the bot stops. Other sessions of its scope never
+  page as any other, and they never close with the bot. Other sessions of its scope never
   wake it; it reads them and acts on them when it wants. Sessions know nothing of any bot. No timed
   wake, no triage.
+- **It is always on**: there is no stop; it can only be removed. When its machine is off or its
+  process fails, it comes back by itself, `offline` meanwhile. To make it stop working, the user
+  tells it.
 - **Its scope is a free list of projects, or all, and the scope is its leave.** The gate's requests
   stay the user's.
 - **What it may do alone is written in its role**, as text, which starts empty. Flottille gives the
@@ -95,18 +98,33 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     They belong to a bot and are shown on its page; the user has nothing to manage. No global
     view, and no tasks for the user's own sessions. In the maintainer's words: "tasks come to it
     naturally; for each one it launches one or several sessions, and it works out by itself whether
-    things progress, where they stand, and when they are done."
+    things progress, where they stand, and when they are done." A task is born from what the user
+    asks, or from a routine; the task's card in the conversation shows its sessions and updates in
+    place.
+34. **No "stop" for a bot.** A bot is always on, and can only be removed. When its machine is off or
+    its process fails, it comes back by itself, and its state says `offline`. To make it stop
+    working, the user tells it.
+35. **Sessions are attached to their task**, and the bot moves its state freely: to do, in
+    progress, waiting for you, done, dropped.
+36. **No task stays stuck, and none gets lost.** After N days without movement (3 by default, set
+    per bot), Flottille wakes the bot, which must act: carry on with a concrete next step, or drop
+    the task with a one-line reason. If the task still does not move, Flottille wakes the bot at
+    each period, and the task shows `stuck for N days` in the bot's list: the user sees it at a
+    glance, without its being put to them as a decision. Only the bot drops a task, always with its
+    reason. Dropped tasks stay in the history and can be reopened.
+37. **A task is ephemeral**: it may be blocked a few days, never months. The bot handles it, and its
+    default role tells it so. What is meant to wait a long time, for whatever reason, is no task:
+    the bot drops it and keeps it elsewhere (its notebook, the memory, or a routine that comes back
+    to it).
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
-(it would miss some); a wake every N minutes; a bot without tools; and, from earlier versions of
+(it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of
 this note, every root session of the scope reporting to the bot, a cheap triage of those reports,
 role presets ("solo", "team") and a generalist or specialist choice at creation, a rail of
 permanent sections on the bot's page, typed notebook entries, and variants B, C and D of the
 prototype.
 
-**Still open**: whether splitting bots by project is a good idea. The references point to a
-generalist and specialists by role, each with its memory, rather than one bot per project ("Scope");
-nothing at creation pushes either way.
+**Nothing is left open.** The proposals below are details of how it is built.
 
 ## What exists and is reused
 
@@ -168,11 +186,27 @@ stored small by Flottille and never sent to an agent (P4). It is the bot's avata
 messages and the rows of the sessions it launched.
 
 **Pinning** (decision 3) is an option of any session ("Stays open: never closed for inactivity",
-`agent.pin`, P5). A bot is not a session and needs none: nothing closes it but the user.
+`agent.pin`, P5). A bot is not a session and needs none.
+
+**Always on** (decision 34). A bot has no stop and no start: it exists until the user removes it
+(its settings' "Remove bot…", with the one confirmation). Its process comes and goes as an idle
+session's does, which the user never sees. When its machine is off, or its process fails past what
+a restart fixes, its state says `offline`, and it comes back by itself when its machine is up or
+its process starts again, resuming its conversation as a session resumes after a death
+(`docs/design.md` §5.5); what woke it meanwhile waits for it. **To make it stop working, the user
+tells it** ("stop everything", "leave the export"): it is its conversation, not a button. Removing a
+bot ends its helpers; its routines and the sessions it launched stay, the user's.
 
 ## Tasks
 
-**The bot's own tracking, and the user's way to see where things stand** (decision 33).
+**The bot's own tracking, and the user's way to see where things stand** (decisions 33, 35 to
+37).
+
+**A task is ephemeral** (decision 37): it is work under way, which may be blocked a few days, never
+months. The bot handles it to its end. What is meant to wait a long time, for whatever reason (an
+idea for later, a release in three months, a ticket parked by the team), is **no task**: the bot
+drops it with its reason and keeps it elsewhere, in its notebook, in the memory (`memory note`), or
+in a routine that comes back to it. Its default role says so ("What it may do alone").
 
 - **A task is born from what the user asks**: the bot splits a request into one or several tasks
   ("fix the login, then add the export" is two), or from a routine's run that leaves work to do.
@@ -180,10 +214,10 @@ messages and the rows of the sessions it launched.
 - **For each task it launches one or several sessions**, and follows them itself: they wake it at
   the end of their work, on a question, on a failure ("What wakes it"), and it reads them when it
   wants.
-- **Its sessions are attached to it**: the bot attaches a session when it launches it for the
+- **Its sessions are attached to it** (decision 35): the bot attaches a session when it launches it for the
   task, and may attach more later (a session it launched for another reason, one of its scope it
   works with).
-- **Its state is the bot's judgement**, not a copy of its sessions' states. The bot moves it freely
+- **Its state is the bot's judgement** (decision 35), not a copy of its sessions' states. The bot moves it freely
   between **to do**, **in progress**, **waiting for you** (the bot asked the user something this
   task needs), **done** and **dropped**. A session that reported is not a task done: the bot checks the work, opens or merges the pull
   request as its role says, and only then says done. **"Done" carries the link of what proves it**
@@ -213,11 +247,10 @@ state, no frame. A task done or dropped leaves the list (its card stays in the c
 waiting for the user says so in its line, its question being an ask card below; one stuck says for
 how long (P8).
 
-**A task never stays stuck for months, and never gets lost** (P18). In the maintainer's words, a
-task is either really in progress, or blocked for a few days at most:
+**A task never stays stuck, and never gets lost** (decision 36):
 
 - **Flottille watches every open task.** A task that has not moved for N days (no state change and
-  no activity in its sessions; 3 by default, set per bot) wakes its bot, once, with `"Add the
+  no activity in its sessions; 3 by default, set per bot) wakes its bot with `"Add the
   export" has not moved for 3 days: carry it on with a concrete next step, or drop it with its
   reason`. The bot must act: carry it on (a message to a session, a new session, its own `ask` if it
   needs the user, its own choice), or drop it with a one-line reason.
@@ -231,7 +264,7 @@ task is either really in progress, or blocked for a few days at most:
 - This is no wake at a fixed interval (decision 12): the sweep that already runs reads each open
   task's last movement, and a bot is woken only for a task that has not moved.
 
-**Done and dropped tasks leave the list** and stay in the task history (the ⋯ menu, "Tasks"), each
+**Done and dropped tasks leave the list** (decision 36) and stay in the task history (the ⋯ menu, "Tasks"), each
 with its proof or its reason; the bot may reopen one (`reopen`), which puts it back in the list.
 
 This list is what "what it has in progress" (decision 26) becomes: the sessions it launched and
@@ -263,8 +296,8 @@ project, the user's to talk to, in the sidebar; its questions go to its pilot; i
 its end. What changes:
 
 - **Its pilot is a bot**: `led_by` names the bot, not an agent of the tree.
-- **It does not end with its pilot**: "The pilot ends" (`docs/tools.md`) does not apply; a bot that
-  stops leaves its sessions as they are.
+- **It does not end with its pilot**: "The pilot ends" (`docs/tools.md`) does not apply; a bot never
+  stops, and a bot removed leaves its sessions as they are.
 - **It wakes the bot at the end of its work, not at each turn end**: on `report`, on its end, on a
   failure, and on an `ask`. A turn that ends with neither a report nor a question wakes nobody; if
   the session then sits idle for 10 minutes, Flottille reminds it once to end with `report` or
@@ -325,8 +358,10 @@ team's review and to ask before merging, use the same means:
 has no `approval_answer` for them and none is added; it presents them, the user answers them from
 the card or the notification without opening the session (decision 10).
 
-**What Flottille tells every bot** (its fixed instructions, before the user's role, P13): split the
-user's request into tasks and keep them; report in the conversation only what finishes or needs the
+**What Flottille tells every bot** (its default role's fixed part, before the user's role, P13):
+what a task is (work under way, to its end, blocked a few days at most; what is meant to wait long
+is no task, but a note, a memory or a routine, decision 37); split the user's request into tasks and
+keep them; act when a task has not moved (carry it on or drop it with its reason); report in the conversation only what finishes or needs the
 user; call a task done only with its proof; launch a session for anything long (code, a ticket, a
 review), to keep its own context; do small things itself (read a file, run a check, fix a line); use
 a helper for a short read. How it works is Flottille's; what it may do alone is the user's role.
@@ -409,7 +444,7 @@ does, through the gate; they are listed in its settings.
 Variant A, in the application's real design (decisions 1, 28, 32):
 
 - **A "Bots" section heads the sidebar**, above the projects: one row per bot, its avatar and name,
-  a count of its questions waiting, its state (in a turn, at rest, its machine off). "New bot" opens
+  a count of its questions waiting, its state (in a turn, at rest, `offline`). "New bot" opens
   the creation dialog: a name, a look, and the role, an empty field with its placeholder; the rest
   has defaults (its scope all projects, its mode the one of new sessions, its home project the first
   of its scope), changed in its settings. The section folds as the others do.
@@ -420,7 +455,9 @@ Variant A, in the application's real design (decisions 1, 28, 32):
   none; the conversation holds its messages, its task cards and its ask cards; the composer at the
   bottom.
 - **Its settings** (the header's ⋯ menu): its role, its scope, its mode, its models (sessions,
-  helpers), its home project, its look, its routines; and a read-only "Notebook".
+  helpers), its home project, its look, its routines, the days before a task counts as not moving;
+  a read-only "Notebook" and the task history; and "Remove bot…". There is no Stop and no Start
+  (decision 34).
 - **Motion**: a task's line unfolds and fades in, its state and its sessions' states cross-fade, a
   task done folds away; a task card updates in place, each changed line cross-fading; the list
   appears and leaves with its first and last task; switching bots cross-fades; as
@@ -465,7 +502,8 @@ A bot runs on one machine, chosen in its settings (this one by default). It laun
 machine with `machine`, reads, writes to and closes a session there as here, and a session it
 launched there wakes it through the link. Every client of the user shows every bot, its
 conversation and its tasks, as a session of another machine is shown; when the bot's machine is
-off, the bot is off, and what wakes it waits there. No rule of its own.
+off, the bot shows `offline`, what wakes it waits there, and it comes back by itself with its
+machine. No rule of its own.
 
 ## Proposals
 
@@ -478,7 +516,7 @@ off, the bot is off, and what wakes it waits there. No rule of its own.
 | P5 | Pinning a session: `agent.pin`, "Stays open: never closed for inactivity" | "What a bot is" |
 | P6 | "Done" is refused without its proof's link | "Tasks" |
 | P7 | `bot_task {add, update}`: a title, a state, its sessions, pull request, ticket, proof | "Tasks" |
-| P8 | A task done or dropped leaves the light list for the history; its card stays in the conversation | "Tasks" |
+| P8 | A task done or dropped keeps its card in the conversation, its last state shown | "Tasks" |
 | P9 | `led` with a bot as its pilot: no end with the pilot, a wake on report, end, failure and question only, a reminder then a wake when it goes idle without reporting, no detach | "What wakes it" |
 | P10 | `session_read` shows other agents' messages, framed as theirs | "What wakes it" |
 | P11 | Outside its scope, a bot's call is refused before anything is asked | "Scope" |
@@ -488,7 +526,6 @@ off, the bot is off, and what wakes it waits there. No rule of its own.
 | P15 | The notebook: one text of at most 8,000 characters, `notebook {read, write}`, read-only in the ⋯ menu | "The notebook" |
 | P16 | Each bot's memory entries are its own, ranged by project; its note cap per day; its digest rebuilt at each compaction | "Memory" |
 | P17 | Compaction at rest, memory first, a checkpoint with fixed sections, the user's messages word for word, the whole history searchable | "Compaction, invisible" |
-| P18 | A task that has not moved for N days (3, per bot) wakes its bot, which carries it on or drops it with a reason; then a wake each period and `stuck for N days` in its line; Flottille never drops one | "Tasks" |
 
 ## The first slice
 
@@ -498,8 +535,9 @@ Small tickets, in this order, each usable on its own, each with its tests on the
    method, the pin on the row, the phone and command line places.
 2. **A bot to talk to** (P1, P2, P4): the `bots` table, "New bot" (a name, a look, an empty role),
    its agent process with a root's tools in its home project, the sidebar's "Bots" section, its
-   page as its conversation with its header, its settings, the default bot at start. Usable alone:
-   a bot that reads and acts in its home project.
+   page as its conversation with its header, its settings, the default bot at start; always on,
+   `offline` and back by itself, "Remove bot…", no Stop. Usable alone: a bot that reads and acts in
+   its home project.
 3. **Its scope** (P3, P11, P12): the scope in its settings; `sessions`; `session_read`,
    `session_send` and `agent_stop` across the scope with no leave of its own; launches and closes
    judged; refused outside.
@@ -508,11 +546,11 @@ Small tickets, in this order, each usable on its own, each with its tests on the
    the header; two bots on one session.
 5. **Its questions**: the bot's `ask` as the real ask card in its conversation, gathered by the
    bell, notified on the phone.
-6. **Tasks** (P6, P7, P8): `bot_task`, sessions attached, the five states, the task card posted when
+6. **Tasks** (decisions 35, 37; P6, P7, P8): `bot_task`, sessions attached, the five states, the task card posted when
    it starts work and updated in place with its sessions' states, the light list at the top with its
    sessions folded, "done" with its proof, "dropped" with its reason, the history and `reopen`;
-   Flottille's fixed instructions to split requests into tasks (P13).
-7. **Tasks that do not move** (P18): the watch in the sweep, the wake after N days, the wake at each
+   the default role saying what a task is and that what waits long is no task (P13).
+7. **Tasks that do not move** (decision 36): the watch in the sweep, the wake after N days, the wake at each
    period after it, `stuck for N days` in the list, the setting per bot.
 8. **Helpers** (P14): `helper`, read only on a small model, its report as the bot's next prompt, a
    quiet line while it runs.
