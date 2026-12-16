@@ -33,6 +33,7 @@ import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
+import org.flottille.core.FileLink
 import org.flottille.core.Run
 import org.flottille.core.Tunnel
 
@@ -41,7 +42,7 @@ import org.flottille.core.Tunnel
  * [open] reads it in the app or hands it to the user's browser, through a tunnel when it is the
  * machine's own; [close] ends a tunnel the phone holds. [busy] lists what is being opened, so that
  * a second tap waits; a `viewer` has no tunnel to open (the machine refuses it), so its page
- * draws none.
+ * draws none. [file] opens the file a path of a message names, through the copy its machine sends.
  */
 class Opening(
     val readOnly: Boolean,
@@ -49,6 +50,7 @@ class Opening(
     val isLocal: (String) -> Boolean,
     val open: (slot: String, run: String?, url: String, inBrowser: Boolean) -> Unit,
     val close: (tunnel: String) -> Unit,
+    val file: (FileLink) -> Unit = {},
 )
 
 /**

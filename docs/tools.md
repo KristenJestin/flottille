@@ -1319,14 +1319,27 @@ project does not see it); a second ask for a name while one is open joins it whe
 same project or every project's, and is refused otherwise (`ask under another name`). The schema
 has no field for a secret, and an argument it does not know is refused.
 
-**`vault {action: "propose", name, why, url?, username?, description?, project?, for?}`** proposes
-an edit of an entry the agent's project sees (`docs/vault.md`, "Proposing an edit of an entry"):
-each field given its new value, an empty text clearing it, `url` read as `ask` reads it, `project`
-`this` or `every`, `for` for an entry bound to no use yet. Never its secret. It is held for the
-user in every mode, Full included, and answered at once; the user sees the card of an asked entry
-with each field as before → after and **Dismiss**, **Edit** and **Accept**, Accept being the
-user's own Save with its checks; the outcome comes later as a `vault` delivery. A proposal that
-changes nothing, or a second one for an entry while one waits, is refused.
+**`vault {action: "propose", name, why, rename?, url?, add_url?, remove_url?, username?,
+description?, project?, for?, group?}`** proposes an edit of an entry the agent's project sees
+(`docs/vault.md`, "Proposing an edit of an entry"): each field given its new value, an empty text
+clearing it, `rename` its new name (checked as a new entry's), `url` its only address, `add_url`
+one more and `remove_url` one less, each new address read as `ask` reads it, `project` `this` or
+`every`, `for` one use more, `group` its group. Never its secret. It is held for the user in every
+mode, Full included, and answered at once; the user sees the card of an asked entry with each field
+as before → after and **Dismiss**, **Edit** and **Accept**, Accept being the user's own Save with
+its checks; the outcome comes later as a `vault` delivery. A proposal that changes nothing, or a
+second one for an entry while one waits, is refused. `{"action": "propose", "name": "sso", "why":
+"the dev realm's login", "rename": "dev-sso", "group": "Dev SSO", "add_url":
+"https://id.example.com/realms/qa/"}`.
+
+**`vault {action: "propose_remove", name, why}`** proposes to remove an entry; **`vault {action:
+"propose_merge", keep, remove, why}`** to fold `remove` into `keep` (`docs/vault.md`, "Merging two
+entries"). Each is held for the user the same way, one request an entry (a merge holds both), its
+card with **Dismiss** and **Accept** alone: a removal's says what uses the entry, and its Accept is
+refused while a connection names it; a merge's says what `keep` becomes and whether the two secrets
+are the same, which the daemon compares and tells the user alone, never the agent. `{"action":
+"propose_remove", "name": "old-login", "why": "its site is gone"}`, `{"action": "propose_merge",
+"keep": "sso", "remove": "sso-staging", "why": "one account, two realms"}`.
 
 ## Connections
 
@@ -2872,6 +2885,46 @@ agent writes Markdown, and the daemon checks it.
   back the Markdown it was written with.
 - A picture block the agent's CLI sends over ACP stays out, dropped as before: the agent shows a
   picture by writing its path.
+
+### A path in the message
+
+A path of a file the agent writes in its message (an HTML prototype, a report, a picture) is a
+link that opens the file, whatever machine the session runs on and whatever device shows it
+(#1932). It adds no tool: the agent writes the path, and the daemon checks it.
+
+- **What is a path**: a `file://` address of this machine (`file:///…`, `file://localhost/…`,
+  its `%xx` decoded) or an absolute path (`/…`, `~/…`), with an optional `:line` (`:12`, `:12:3`),
+  in a line of text or as a whole code span. A path in a block of code, a link or a picture, an
+  address of another host, a relative path: none is read. Nothing is guessed and nothing is
+  fetched.
+- **When the message ends**, the daemon reads its paths with the parser the window's Markdown
+  view uses (`flottille_core::written_paths`), on the blocking thread that checks its pictures,
+  before the turn's end; at most 50 paths of a message are checked, the rest stay text. A path is
+  said only when it leads, once links and `..` are followed, inside the session's place: its own
+  folder, the project's folder or any workspace of the project. There it must be a folder, or a
+  file that passes the checks of `show_link` on a file (a regular file opened without following
+  a link, no execute bit, no extension a desktop runs). A file of secrets (`.env`, `.env.*`) and
+  anything through a `.git` folder are never offered, as written and where they lead, and
+  `agent.file` refuses them again. A path that leads nowhere or out of the
+  place says nothing and stays text: no event, no refusal. Each one is said in an
+  `agent.path_shown` event (`docs/events.md`), the file's place and never its bytes; a file written
+  several ways (`/w/a.html`, `file:///w/a.html`) is one event with every source.
+- **Every client finds them again** in the message with the same reading, and makes a link of each
+  source the daemon said, nothing else: the window and the phone alike. The text of a message is
+  masked before it is recorded, so a secret in a path was masked before it was read.
+- **A click opens it** with the system's default handler, as a link opens: a file of this machine
+  after the checks Open makes, a folder in the file manager. A file of another machine opens
+  through the copy that machine sends with `agent.file`, named by the event (`docs/remote.md`, "A
+  file an agent showed"), the very way a picture of it opens; an HTML file opens as it is, its
+  sibling files (its CSS, its pictures) not fetched. A folder of another machine opens in that
+  machine's folder picker (the one adding a project uses, `project.folders`), listed there. The line a path names is not given to the handler, which takes none.
+- **In the window**, the link is drawn in the accent, a code span keeping its code font; its ink
+  fades to the text's on hover (`HOVER`), it dims on press (`PRESS`), and while the copy of a file
+  of another machine is fetched it fades to half its ink and back once the copy opens (`PANEL`).
+  Only a piece of a reply that writes a path the daemon said is given the plugin of paths, and
+  copying a link gives back what the agent wrote.
+- **On the phone**, the link is in the message too; a tap writes the copy into the app's cache
+  and hands it, read only, to the phone's handler for its type.
 
 ## An outside service's incident
 

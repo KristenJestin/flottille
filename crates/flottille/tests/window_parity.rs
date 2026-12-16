@@ -147,6 +147,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("vault list", Window(&["vault.list"])),
     ("vault set", Window(&["vault.set"])),
     ("vault edit", Window(&["vault.set"])),
+    // The card of an agent's proposed merge, whose Accept merges (#1935).
+    ("vault merge", Window(&["vault.ask_accept"])),
     ("vault remove", Window(&["vault.remove"])),
     ("vault share", Window(&["vault.share"])),
     (

@@ -79,6 +79,23 @@ fn user() -> User {
                 {"action": "propose", "name": "example-dev-login", "why": FIX,
                  "url": ACCOUNT_PAGE}}},
             {"say": "Proposed the fix."},
+            {"hold": "release"}]},
+        {"when": "file the login", "do": [
+            {"mcp": {"tool": "vault", "arguments":
+                {"action": "propose", "name": "example-dev-login", "why": FIX,
+                 "rename": "dev-realm-login", "group": "Dev SSO"}}},
+            {"say": "Proposed the name."},
+            {"hold": "release"}]},
+        {"when": "drop the login", "do": [
+            {"mcp": {"tool": "vault", "arguments":
+                {"action": "propose_remove", "name": "example-dev-login", "why": FIX}}},
+            {"say": "Proposed the removal."},
+            {"hold": "release"}]},
+        {"when": "fold the logins", "do": [
+            {"mcp": {"tool": "vault", "arguments":
+                {"action": "propose_merge", "keep": "example-dev-login",
+                 "remove": "example-staging-login", "why": FIX}}},
+            {"say": "Proposed the merge."},
             {"hold": "release"}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
@@ -504,20 +521,16 @@ fn the_vault_form_shows_the_binding_and_its_host(cx: &mut TestAppContext) {
     // What the entry will be bound to, and where its secret goes, said in the form itself.
     assert_eq!(
         label("vault-use-connection:browser", cx).as_deref(),
-        Some("For: the connection browser")
+        Some("Browser")
     );
     assert_eq!(
         label("vault-goes-to", cx).as_deref(),
         Some("Goes to: shop.example.com")
     );
-    assert_eq!(
-        label("vault-binding-remove", cx).as_deref(),
-        Some("Remove all uses")
-    );
 
     // The user may remove the binding: it folds away, moving, and the entry is saved bound to
     // no use.
-    cx.update(|window, cx| window.click("vault-binding-remove", cx));
+    cx.update(|window, cx| window.click("vault-use-remove-connection:browser", cx));
     assert!(
         cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
         "the binding leaves without moving"
@@ -610,6 +623,69 @@ fn the_goes_to_line_folds_with_the_url(cx: &mut TestAppContext) {
         label("vault-goes-to", cx).as_deref(),
         Some("Goes to: evil.example")
     );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// Where `id` is drawn, when it is.
+fn bounds(id: &str, cx: &mut VisualTestContext) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let id = id.to_owned();
+    cx.update(|window, _| window.try_find(id).map(|found| found.bounds()))
+}
+
+#[gpui_kit::test]
+fn the_goes_to_line_folds_out_of_the_url_that_stops_being_first(cx: &mut TestAppContext) {
+    let user = user();
+    let id = session(&user, "sign in to the bank");
+    let (shell, cx) = window(&user, cx);
+    let (_, at) = waiting_card(&user, &shell, &id, cx);
+    cx.update(|window, cx| window.click(format!("vault-ask-{at}-add"), cx));
+    settle(cx);
+    let vault = vault_form(&shell, cx);
+    assert_eq!(
+        label("vault-goes-to", cx).as_deref(),
+        Some("Goes to: evil.example"),
+        "under the URL asked"
+    );
+
+    // A second URL, another one, made first: the line folds out of the row of the URL asked.
+    cx.update(|window, cx| window.click("vault-url-add", cx));
+    settle(cx);
+    let other = vault.read_with(cx, |v, _| v.more_url_fields()[0].clone());
+    cx.update(|window, cx| {
+        other.update(cx, |f, cx| {
+            f.set_value("https://other.example/", window, cx)
+        })
+    });
+    settle(cx);
+    assert!(!has("vault-goes-to-1", cx), "said only under the first");
+    cx.update(|window, cx| window.click("vault-url-make-first-1", cx));
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let line = bounds("vault-goes-to-0", cx).expect("still drawn partway");
+    let row = bounds("vault-url-item-0", cx).expect("the row of the URL asked");
+    assert!(
+        row.contains(&line.origin),
+        "inside its row: {line:?} in {row:?}"
+    );
+    settle(cx);
+    assert!(!has("vault-goes-to-0", cx), "folded away");
+    assert!(
+        !has("vault-goes-to", cx),
+        "the first URL is not the one asked: no host to say"
+    );
+
+    // The URL asked made first again: the line comes back, under it alone.
+    cx.update(|window, cx| window.click("vault-url-make-first-0", cx));
+    settle(cx);
+    assert_eq!(
+        label("vault-goes-to", cx).as_deref(),
+        Some("Goes to: evil.example")
+    );
+    let line = bounds("vault-goes-to", cx).unwrap();
+    let row = bounds("vault-url-item-0", cx).unwrap();
+    assert!(row.contains(&line.origin), "{line:?} in {row:?}");
+    assert!(!has("vault-goes-to-1", cx));
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
 
@@ -990,6 +1066,11 @@ fn a_vault_ask_marks_the_session_as_waiting_in_the_sidebar(cx: &mut TestAppConte
 /// A session of `app` whose agent proposes to move the entry `example-dev-login`, saved with the
 /// realm's root, to its account page; its turn holds until the test releases it.
 fn proposing(user: &User) -> String {
+    proposing_with(user, "fix the login")
+}
+
+/// As [`proposing`], the agent told `message`.
+fn proposing_with(user: &User, message: &str) -> String {
     let folder = user.path("work/app");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -1004,10 +1085,7 @@ fn proposing(user: &User) -> String {
     )
     .unwrap();
     let answer = user
-        .call(
-            "agent.run",
-            json!({"project": "app", "message": "fix the login"}),
-        )
+        .call("agent.run", json!({"project": "app", "message": message}))
         .unwrap();
     let id = answer["agent"]["id"].as_str().unwrap().to_owned();
     eventually("the proposal", || {
@@ -1231,4 +1309,157 @@ fn an_agents_ask_proposing_a_group_prefills_it_in_the_form(cx: &mut TestAppConte
         .cloned()
         .unwrap();
     assert_eq!(set["group"], "Preview accounts", "{set}");
+}
+
+/// The entries of the vault, by name.
+fn entry_names(user: &User) -> Vec<String> {
+    user.call("vault.list", json!({})).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// #1935: a proposed name and group are said before → after; Edit opens the form with them, and
+/// its Save renames the entry.
+#[gpui_kit::test]
+fn a_proposed_name_and_group_show_on_the_card_and_edit_renames(cx: &mut TestAppContext) {
+    let user = user();
+    let id = proposing_with(&user, "file the login");
+    let (shell, cx) = window(&user, cx);
+    let number = proposal_card(&user, &shell, &id, cx);
+
+    assert_eq!(
+        label(format!("vault-ask-{number}-change-name"), cx).as_deref(),
+        Some("Name: example-dev-login → dev-realm-login")
+    );
+    assert_eq!(
+        label(format!("vault-ask-{number}-change-group"), cx).as_deref(),
+        Some("Group: (empty) → Dev SSO")
+    );
+
+    cx.update(|window, cx| window.click(format!("vault-ask-{number}-edit"), cx));
+    settle(cx);
+    let vault = the_vault(&shell, cx);
+    assert_eq!(
+        vault.read_with(cx, |v, _| v.form_title()).as_deref(),
+        Some("Edit example-dev-login")
+    );
+    // The name is a field of the form: the proposal's is in it, the existing groups offered.
+    assert_eq!(
+        value(&vault, VaultSection::name_field, cx),
+        "dev-realm-login"
+    );
+    assert_eq!(value(&vault, VaultSection::group_field, cx), "Dev SSO");
+    assert_eq!(value(&vault, VaultSection::secret_field, cx), "");
+
+    cx.update(|window, cx| window.click("save-vault-entry", cx));
+    until(&shell, cx, "the proposal is answered", |cx| {
+        if let Some(why) = vault.read_with(cx, |v, _| v.form_error().map(str::to_owned)) {
+            panic!("the form refused: {why}");
+        }
+        user.call("vault.asks", json!({})).unwrap()["asks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    assert_eq!(entry_names(&user), ["dev-realm-login"]);
+    assert_eq!(
+        user.call("vault.list", json!({})).unwrap()["entries"][0]["group"],
+        "Dev SSO"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1935: a proposed removal says the entry and what uses it, with Dismiss and Accept alone;
+/// Accept removes it.
+#[gpui_kit::test]
+fn the_card_of_a_proposed_removal_says_what_uses_the_entry(cx: &mut TestAppContext) {
+    let user = user();
+    let id = proposing_with(&user, "drop the login");
+    let (shell, cx) = window(&user, cx);
+    let number = proposal_card(&user, &shell, &id, cx);
+
+    assert_eq!(
+        label(format!("vault-ask-{number}-title"), cx).as_deref(),
+        Some("Proposes to remove a vault entry")
+    );
+    assert_eq!(
+        label(format!("vault-ask-{number}-urls"), cx),
+        Some(format!("URL: {REALM_ROOT}"))
+    );
+    assert_eq!(
+        label(format!("vault-ask-{number}-username"), cx).as_deref(),
+        Some("Username: tester@example.invalid")
+    );
+    assert_eq!(
+        label(format!("vault-ask-{number}-used-by"), cx).as_deref(),
+        Some("Used by: Nothing")
+    );
+    // Nothing to edit in a removal.
+    assert!(!has(format!("vault-ask-{number}-edit"), cx));
+    assert!(has(format!("vault-ask-{number}-dismiss"), cx));
+    assert_eq!(
+        line_of(&session_page(&shell, cx), cx).as_deref(),
+        Some("proposed to remove the vault entry example-dev-login · waiting for you")
+    );
+
+    cx.update(|window, cx| window.click(format!("vault-ask-{number}-accept"), cx));
+    until(&shell, cx, "the entry is removed", |_| {
+        entry_names(&user).is_empty()
+    });
+    until(&shell, cx, "the card leaves", |cx| {
+        settle(cx);
+        !has(format!("vault-ask-{number}-accept"), cx)
+    });
+    assert_eq!(
+        line_of(&session_page(&shell, cx), cx).as_deref(),
+        Some("proposed to remove the vault entry example-dev-login · accepted")
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1935: a proposed merge says what the entry kept becomes and whether the two secrets are the
+/// same, as the daemon compared them; Accept leaves one entry.
+#[gpui_kit::test]
+fn the_card_of_a_proposed_merge_says_whether_the_secrets_are_the_same(cx: &mut TestAppContext) {
+    let user = user();
+    user.call(
+        "vault.set",
+        json!({"name": "example-staging-login", "secret": SECRET, "group": "Dev SSO",
+            "url": "https://id.example.invalid/realms/staging/"}),
+    )
+    .unwrap();
+    let id = proposing_with(&user, "fold the logins");
+    let (shell, cx) = window(&user, cx);
+    let number = proposal_card(&user, &shell, &id, cx);
+
+    assert_eq!(
+        label(format!("vault-ask-{number}-title"), cx).as_deref(),
+        Some("Proposes to merge two vault entries")
+    );
+    assert_eq!(
+        label(format!("vault-ask-{number}-name"), cx).as_deref(),
+        Some("Keep: example-dev-login")
+    );
+    assert_eq!(
+        label(format!("vault-ask-{number}-remove"), cx).as_deref(),
+        Some("Remove: example-staging-login")
+    );
+    assert_eq!(
+        label(format!("vault-ask-{number}-change-group"), cx).as_deref(),
+        Some("Group: (empty) → Dev SSO")
+    );
+    assert_eq!(
+        label(format!("vault-ask-{number}-secret"), cx).as_deref(),
+        Some("Secret: Same secret")
+    );
+    assert!(!has(format!("vault-ask-{number}-edit"), cx));
+
+    cx.update(|window, cx| window.click(format!("vault-ask-{number}-accept"), cx));
+    until(&shell, cx, "the merge is done", |_| {
+        entry_names(&user) == ["example-dev-login"]
+    });
+    std::fs::write(user.path("fake/release"), "").unwrap();
 }

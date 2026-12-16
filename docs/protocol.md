@@ -239,6 +239,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `vault.list` | read |
 | `vault.set` | drive |
 | `vault.remove` | drive |
+| `vault.merge` | drive |
 | `vault.share` | drive |
 | `vault.from_file` | drive |
 | `vault.asks` | read |
@@ -1069,7 +1070,8 @@ What changed since the version the user last ran (`docs/releases.md`, "What's ne
   `since`, the changes are counted from that version instead, read now from the releases whatever
   `check` says and not kept (`unavailable` when they cannot be read, `invalid-params` when `since`
   is no version).
-- `whatsnew.seen` records that the page was opened, for good: the window's mark goes.
+- `whatsnew.seen` records that the page was opened, or dismissed without opening it, for good:
+  the window's mark goes.
 - `whatsnew.fetch` reads the notes the daemon lacks now, whatever `check` says, and answers as
   `whatsnew.show`; the rest comes in `whatsnew.changed`.
 
@@ -1703,6 +1705,9 @@ for an entry.
   which shows its own prompt, and the secret is written again once; left out, the locked keyring
   is answered at once, never waited for. An empty `description`, `url`, `username` or `project`
   is left out.
+  With `rename`, a new name for the entry `name` (`docs/vault.md`, "Renaming an entry"), its
+  keyring item moves under it inside the daemon and each connection that names it follows, all of
+  it or nothing; `refused` for a name taken or one an entry cannot have.
 - `vault.remove {name, confirmed?}` deletes the secret from the keyring, then the entry, and
   answers `{"removed": <entry>}`; `refused`, naming the feature and what stops working, for an
   entry bound to a feature that names it, unless `confirmed`; `not-found` when there is none; `unavailable` when the keyring refuses
@@ -1764,15 +1769,23 @@ The requests agents made for an entry (`docs/vault.md`, "Asking the user for an 
   daemon read `url`, `joined` the agents whose ask joined it. The
   entry is set with `vault.set`, which answers the open requests for its name. An agent's
   proposed edit of an entry that exists (`docs/vault.md`, "Proposing an edit of an entry") is one
-  of them, its `edit` each field changed (`url`, `username`, `description`, `project`, `for`) to
-  `{"before", "after"}`, and the other fields the entry as the proposal leaves it; `edit` is
-  `null` for a new entry.
+  of them, its `edit` each field changed (`name`, `url`, `username`, `description`, `project`,
+  `for`, `group`) to `{"before", "after"}`, `hosts` the host of each address it adds, and the
+  other fields the entry as the proposal leaves it; `edit` is `null` for a new entry. A proposed
+  removal says `"proposal": "remove"` and `used_by`, what uses the entry now (`the connection
+  notes`); a proposed merge `"proposal": "merge"`, `remove` the entry folded into `name`, its
+  `edit` what `name` becomes, and `same_secret`, whether the two secrets are the same as the
+  daemon reads them now (`null` when the keyring cannot tell), never either secret.
 - `vault.ask_dismiss {ask}` closes it, answers `{"dismissed": <request>}`, and hands each agent
   `the user dismissed the request …`; `not-found` when no such request is open.
 - `vault.ask_accept {ask}` applies a proposed edit as `vault.set` would save the entry with it,
   its secret kept and every check of that Save made (a refusal leaves the request open), answers
   the entry as `vault.set` does, and hands the agent `the user accepted your proposed edit …`;
-  refused for a request of a new entry.
+  refused for a request of a new entry. A proposed removal is `vault.remove` of the entry, refused
+  while a connection names it, answering `{"removed": <entry>}`; a proposed merge is `vault.merge`.
+- `vault.merge {keep, remove}` folds `remove` into `keep` (`docs/vault.md`, "Merging two
+  entries") and answers `{"kept": <entry>, "removed": <name>, "same_secret": <bool>}`; all of it
+  or nothing.
 
 ### The remote methods
 
@@ -2803,13 +2816,15 @@ same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 #### `agent.file`
 
 `{"agent", "shown", "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
-(`web` `show_link`, or a picture written in its message), named by `shown`, the number of the
-`agent.link_shown` or `agent.picture_shown` event that showed it,
+(`web` `show_link`, or a picture written in its message), or of a file of its place whose path it
+wrote in its message, named by `shown`, the number of the `agent.link_shown`,
+`agent.picture_shown` or `agent.path_shown` event that showed it,
 never by a path (`docs/remote.md`, "A file an agent showed"): `{"mime", "size", "offset", "data"}`,
 `data` at most 512 KiB (`length`, 512 KiB by default and at most, so that a chunk in base64 fits a
 link's frame) of the file from `offset` (0 by
 default), in base64; nothing past its end. `not-found` when `shown` is no file the agent showed;
-`refused` when the file is no picture or video (by its extension), is larger than 2 GiB, or is no
+`refused` when the file is no picture or video (by its extension; any document for a path written
+in a message, whose `mime` is then `application/octet-stream` unless it is one), is larger than 2 GiB, or is no
 longer the file shown (a link, a folder made a link, another file at its path, a file with
 several hard links, a program). The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`

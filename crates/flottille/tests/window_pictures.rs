@@ -575,12 +575,13 @@ fn the_zoom_steps_and_says_its_level(cx: &mut TestAppContext) {
     let at = say_with_pictures(&user, &lead, &shell, cx, &[png(2000, 1400)]);
     open_picture(at, 0, cx);
     let own = points(2000., 1400., cx);
-    // The header's words: empty while it is at fit.
     let said = |cx: &mut VisualTestContext| {
         label_of("picture-zoom-level", cx).filter(|words| !words.is_empty())
     };
+    let fitted = size_of("picture-large-0", cx);
+    let fit_said = format!("{} %", (fitted.0 / own.0 * 100.).round());
 
-    assert_eq!(said(cx), None, "fit says nothing");
+    assert_eq!(said(cx), Some(fit_said.clone()), "fit says its scale");
     assert_eq!(
         label_of("picture-zoom-in", cx).as_deref(),
         Some("Zoom in (+)")
@@ -625,7 +626,7 @@ fn the_zoom_steps_and_says_its_level(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("0");
     settle(cx);
-    assert_eq!(said(cx), None, "0 is back to fit");
+    assert_eq!(said(cx), Some(fit_said.clone()), "0 is back to fit");
     let fit = size_of("picture-large-0", cx);
     assert!(
         fit.0 < own.0,
@@ -641,7 +642,7 @@ fn the_zoom_steps_and_says_its_level(cx: &mut TestAppContext) {
     );
     cx.update(|window, cx| window.double_click("picture-large-0", cx));
     settle(cx);
-    assert_eq!(said(cx), None, "and back to fit");
+    assert_eq!(said(cx), Some(fit_said), "and back to fit");
 }
 
 #[gpui_kit::test]
@@ -715,6 +716,210 @@ fn a_zoomed_picture_is_panned_by_dragging(cx: &mut TestAppContext) {
         scrolled.y < dragged.y,
         "the wheel scrolls it: {dragged:?} then {scrolled:?}"
     );
+}
+
+/// Whether a click on `id` leaves the picture as it is: the button is disabled.
+fn inert(id: &'static str, cx: &mut VisualTestContext) -> bool {
+    let before = (
+        size_of("picture-large-0", cx),
+        label_of("picture-zoom-level", cx),
+    );
+    cx.update(|window, cx| window.click(id, cx));
+    settle(cx);
+    let after = (
+        size_of("picture-large-0", cx),
+        label_of("picture-zoom-level", cx),
+    );
+    before == after
+}
+
+fn origin_of(id: &'static str, cx: &mut VisualTestContext) -> gpui_kit::Point<gpui_kit::Pixels> {
+    cx.update(|window, _| window.find(id).bounds().origin)
+}
+
+fn close_enough(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 1. && (a.1 - b.1).abs() < 1.
+}
+
+/// A session showing a large picture (2000 × 1400 pixels) opened in the viewer: its size there.
+fn large_opened<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (&'a mut VisualTestContext, (f32, f32)) {
+    project(user, "atlas");
+    let lead = start(user, "atlas", "hello");
+    let (shell, _reply, cx) = open_session(user, &lead, cx);
+    let at = say_with_pictures(user, &lead, &shell, cx, &[png(2000, 1400)]);
+    open_picture(at, 0, cx);
+    let fitted = size_of("picture-large-0", cx);
+    (cx, fitted)
+}
+
+#[gpui_kit::test]
+fn a_large_picture_opens_fitted_and_minus_is_disabled_only_there(cx: &mut TestAppContext) {
+    let user = user();
+    let (cx, fitted) = large_opened(&user, cx);
+    let own = points(2000., 1400., cx);
+    assert!(fitted.0 < own.0, "fitted, smaller than its own size");
+    assert!(
+        close_enough(size_of("picture-stage", cx), fitted),
+        "the whole picture shows"
+    );
+    assert!(inert("picture-zoom-out", cx), "nothing below fitted");
+    assert!(inert("picture-fit", cx), "it is fitted");
+    assert_eq!(
+        label_of("picture-fit", cx).as_deref(),
+        Some("Fit"),
+        "Fit has its words"
+    );
+
+    cx.update(|window, cx| window.click("picture-zoom-in", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("picture-zoom-out", cx));
+    settle(cx);
+    assert_eq!(size_of("picture-large-0", cx), fitted, "+ then − is fitted");
+    assert!(inert("picture-zoom-out", cx), "− is disabled at fit");
+}
+
+#[gpui_kit::test]
+fn ctrl_and_the_wheel_zoom_around_the_pointer(cx: &mut TestAppContext) {
+    let user = user();
+    let (cx, fitted) = large_opened(&user, cx);
+    let wheel = |up: bool, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut VisualTestContext| {
+        let dy = if up { 10. } else { -10. };
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: at,
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(dy))),
+            modifiers: gpui_kit::Modifiers::control(),
+            ..Default::default()
+        });
+        settle(cx);
+    };
+    let centre = cx.update(|window, _| window.find("picture-stage").bounds().center());
+    wheel(true, centre, cx);
+    assert_eq!(
+        label_of("picture-zoom-level", cx).as_deref(),
+        Some("100 %"),
+        "Ctrl and the wheel zoom in"
+    );
+
+    // Larger than the dialog on both sides after the next step: what is under the pointer can
+    // stay under it.
+    let stage = cx.update(|window, _| window.find("picture-stage").bounds());
+    let pointer = stage.origin + gpui_kit::point(stage.size.width / 4., stage.size.height / 4.);
+    let under = |cx: &mut VisualTestContext| {
+        let picture = cx.update(|window, _| window.find("picture-large-0").bounds());
+        (
+            f32::from(pointer.x - picture.origin.x) / f32::from(picture.size.width),
+            f32::from(pointer.y - picture.origin.y) / f32::from(picture.size.height),
+        )
+    };
+    let before = under(cx);
+    wheel(true, pointer, cx);
+    assert_eq!(label_of("picture-zoom-level", cx).as_deref(), Some("200 %"));
+    let after = under(cx);
+    assert!(
+        (after.0 - before.0).abs() < 0.005 && (after.1 - before.1).abs() < 0.005,
+        "what was under the pointer stays under it: {before:?} then {after:?}"
+    );
+
+    wheel(false, pointer, cx);
+    wheel(false, pointer, cx);
+    assert_eq!(
+        size_of("picture-large-0", cx),
+        fitted,
+        "and back out to fit"
+    );
+    let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(asked, 0, "at rest once it zoomed");
+}
+
+#[gpui_kit::test]
+fn a_pinch_zooms_the_picture_and_never_below_fitted(cx: &mut TestAppContext) {
+    let user = user();
+    let (cx, fitted) = large_opened(&user, cx);
+    let centre = cx.update(|window, _| window.find("picture-stage").bounds().center());
+
+    cx.simulate_event(gpui_kit::PinchEvent {
+        position: centre,
+        delta: 0.5,
+        ..Default::default()
+    });
+    settle(cx);
+    let pinched = size_of("picture-large-0", cx);
+    assert!(
+        (pinched.0 / fitted.0 - 1.5).abs() < 0.01,
+        "a pinch out of a half zooms by a half: {fitted:?} then {pinched:?}"
+    );
+    let own = points(2000., 1400., cx);
+    assert_eq!(
+        label_of("picture-zoom-level", cx),
+        Some(format!("{} %", (pinched.0 / own.0 * 100.).round())),
+        "the scale is said"
+    );
+
+    cx.simulate_event(gpui_kit::PinchEvent {
+        position: centre,
+        delta: -0.9,
+        ..Default::default()
+    });
+    settle(cx);
+    assert_eq!(
+        size_of("picture-large-0", cx),
+        fitted,
+        "no smaller than fitted"
+    );
+    assert!(inert("picture-zoom-out", cx), "− is disabled at fit");
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_pan_a_zoomed_picture_smoothly(cx: &mut TestAppContext) {
+    let user = user();
+    let (cx, _fitted) = large_opened(&user, cx);
+    cx.simulate_keystrokes("+");
+    cx.simulate_keystrokes("+");
+    settle(cx);
+    let before = origin_of("picture-large-0", cx);
+
+    cx.simulate_keystrokes("down");
+    cx.executor().advance_clock(Duration::from_millis(60));
+    let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let during = origin_of("picture-large-0", cx);
+    assert!(asked > 0, "frames are asked while it pans");
+    settle(cx);
+    let after = origin_of("picture-large-0", cx);
+    assert!(
+        after.y < during.y && during.y < before.y,
+        "the picture eases up: {before:?}, {during:?}, {after:?}"
+    );
+    assert_eq!(after.x, before.x);
+
+    cx.simulate_keystrokes("right");
+    settle(cx);
+    let right = origin_of("picture-large-0", cx);
+    assert!(right.x < after.x, "→ pans it too: {after:?} then {right:?}");
+    let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(asked, 0, "at rest once it glided");
+}
+
+#[gpui_kit::test]
+fn fit_brings_back_the_whole_picture(cx: &mut TestAppContext) {
+    let user = user();
+    let (cx, fitted) = large_opened(&user, cx);
+    cx.simulate_keystrokes("+");
+    cx.simulate_keystrokes("+");
+    settle(cx);
+    let stage = cx.update(|window, _| window.find("picture-stage").bounds());
+    let from = stage.center();
+    cx.update(|window, cx| window.drag(from, from - gpui_kit::point(px(100.), px(80.)), cx));
+    settle(cx);
+
+    cx.update(|window, cx| window.click("picture-fit", cx));
+    settle(cx);
+    assert_eq!(size_of("picture-large-0", cx), fitted);
+    assert!(close_enough(size_of("picture-stage", cx), fitted));
+    assert!(inert("picture-fit", cx), "Fit is disabled at fit");
 }
 
 /// Pastes the clipboard in the reply's field, focused as a user would.

@@ -84,6 +84,19 @@ pub(crate) async fn writing(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
+/// As [`writing`], of each of `names`, taken in one order so that two writes of the same two
+/// names never wait for each other.
+async fn writing_all(names: &[&str]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    let mut names = names.to_vec();
+    names.sort_unstable();
+    names.dedup();
+    let mut guards = Vec::new();
+    for name in names {
+        guards.push(writing(name).await);
+    }
+    guards
+}
+
 /// Where the secrets are.
 pub enum Keyring {
     /// The Secret Service of the session (`oo7`).
@@ -235,6 +248,9 @@ impl Keyring {
     pub(crate) async fn delete_item(&self, item: Item<'_>) -> Result<(), String> {
         match self {
             Keyring::Memory { kept, file } => {
+                if refuses(file, "fail_deletes") {
+                    return Err("the keyring refused to delete it".to_owned());
+                }
                 Self::memory(kept, file)?.remove(item.kept());
                 Ok(())
             }
@@ -267,8 +283,18 @@ impl Keyring {
                 let Some(item) = items.first() else {
                     return Ok(false);
                 };
-                item.set_attributes(&to.attributes()).await.map_err(said)?;
+                // The label first: the item is found by its attributes, so until they change it is
+                // still the old entry's, and a refused attributes' write puts the label back.
                 item.set_label(&to.label()).await.map_err(said)?;
+                if let Err(error) = item.set_attributes(&to.attributes()).await {
+                    if let Err(back) = item.set_label(&from.label()).await {
+                        eprintln!(
+                            "flottille daemon: a keyring item keeps the label {}: {back}",
+                            to.label()
+                        );
+                    }
+                    return Err(said(error));
+                }
                 Ok(true)
             }
         }
@@ -286,7 +312,12 @@ pub fn memory_chosen(paths: &Paths) -> bool {
 /// For a test of a keyring that fails to store: `fail_stores = 2` in the memory keyring's file
 /// refuses the next two stores, counting down in the file.
 fn refuses_a_store(file: &Path) -> bool {
-    let Some(left) = setting(file, "fail_stores")
+    refuses(file, "fail_stores")
+}
+
+/// The same for the count `key` of the memory keyring's file (`fail_deletes` for its deletes).
+fn refuses(file: &Path, key: &str) -> bool {
+    let Some(left) = setting(file, key)
         .and_then(|left| left.parse::<i64>().ok())
         .filter(|left| *left > 0)
     else {
@@ -295,7 +326,7 @@ fn refuses_a_store(file: &Path) -> bool {
     if let Ok(text) = std::fs::read_to_string(file)
         && let Ok(mut document) = text.parse::<toml_edit::DocumentMut>()
     {
-        document["fail_stores"] = toml_edit::value(left - 1);
+        document[key] = toml_edit::value(left - 1);
         let _ = std::fs::write(file, document.to_string());
     }
     true
@@ -396,6 +427,9 @@ struct Set {
     bound: Option<Uses>,
     /// The user's group it is listed under; left out or empty, none.
     group: Option<String>,
+    /// Its new name (#1935): its secret moves under it inside the daemon, and every feature that
+    /// names it follows. Left out, empty or its name, it keeps its name.
+    rename: Option<String>,
     /// The user is in front of the save (the window's): a locked keyring is asked to unlock,
     /// with its own prompt, and the secret written again once. Left out, a locked keyring is
     /// answered `LOCKED` at once: no write that no one watches waits for a human.
@@ -458,6 +492,14 @@ struct FromFile {
 /// What a client that does not sign is answered for `vault.share`.
 pub const NOT_SIGNED: &str = "sharing a vault entry is signed by the user's device: ask it with `flottille vault share`, or from the window's Settings, Vault";
 
+/// `vault.merge`: `remove` folded into `keep` (#1935).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Merge {
+    keep: String,
+    remove: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Remove {
@@ -514,7 +556,15 @@ pub async fn call(
         }
         "vault.asks" => {
             let open = daemon.read(asks)?.open;
-            Ok(json!({"asks": open.iter().map(Ask::to_json).collect::<Vec<_>>()}))
+            let mut listed = Vec::new();
+            for ask in &open {
+                listed.push(ask_said(&daemon, ask).await);
+            }
+            Ok(json!({"asks": listed}))
+        }
+        "vault.merge" => {
+            let Merge { keep, remove } = serde_json::from_value(params)?;
+            merge(&daemon, &keep, &remove, None).await
         }
         "vault.ask_dismiss" => {
             let AskDismiss { ask } = serde_json::from_value(params)?;
@@ -525,6 +575,16 @@ pub async fn call(
         "vault.ask_accept" => {
             let AskDismiss { ask } = serde_json::from_value(params)?;
             let request = open_ask(&daemon, ask)?;
+            match (request.proposal.as_deref(), &request.merging) {
+                (Some("remove"), _) => {
+                    let removed = remove(&daemon, &request.name, None, Some(&request)).await?;
+                    return Ok(json!({"removed": removed.to_json()}));
+                }
+                (Some("merge"), Some(other)) => {
+                    return merge(&daemon, &request.name, other, Some(ask)).await;
+                }
+                _ => {}
+            }
             let Some(edit) = request.edit.as_ref().and_then(Value::as_object) else {
                 return Err(Failure::refused(format!(
                     "the request #{ask} asks for a new entry: it is answered by saving that \
@@ -545,57 +605,18 @@ pub async fn call(
                     "for": entry.bound, "group": entry.group});
             }
             for (field, change) in edit {
-                params[field.as_str()] = change["after"].clone();
+                // The name changed is a rename of the entry, which keeps its own until then.
+                let field = match field.as_str() {
+                    "name" => "rename",
+                    field => field,
+                };
+                params[field] = change["after"].clone();
             }
             set(&daemon, params, Some(ask)).await
         }
         "vault.remove" => {
             let Remove { name, confirmed } = serde_json::from_value(params)?;
-            let _writing = writing(&name).await;
-            let entries = daemon.read(|store| store.vault_entries())?;
-            let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
-                return Err(Failure::new(
-                    "not-found",
-                    format!("the vault has no entry {name}"),
-                ));
-            };
-            for bound in entry.bound.iter().filter(|_| !confirmed) {
-                let said = use_said(bound).unwrap_or_else(|| bound.clone());
-                let stops = use_stops(bound).unwrap_or_else(|| "that it stops working".into());
-                match named_by(&daemon, bound, &name) {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        return Err(Failure::refused(format!(
-                            "the vault entry {name} is bound to {said}, which names it: removing \
-                             it means {stops}; have it name another entry first, or confirm the \
-                             removal"
-                        )));
-                    }
-                    // An unreadable file cannot say the entry is not named: the guard holds.
-                    Err(why) => {
-                        return Err(Failure::refused(format!(
-                            "the vault entry {name} is bound to {said}, and whether it names it \
-                             cannot be told ({why}): removing it may mean {stops}; mend the file, \
-                             or confirm the removal"
-                        )));
-                    }
-                }
-            }
-            // The secret first: a keyring that refuses (locked) leaves the entry whole, to be
-            // removed again once it is unlocked.
-            daemon.vault.delete(&name).await.map_err(unavailable)?;
-            // An accepted connection's write checks the entries it names are there, then writes:
-            // the entry goes before or after, never between (`requests::write`).
-            let removed = crate::extensions::between_writes(|| {
-                daemon.write(|store| store.remove_vault_entry(&name))
-            })?;
-            let Some(removed) = removed else {
-                return Err(Failure::new(
-                    "not-found",
-                    format!("the vault has no entry {name}"),
-                ));
-            };
-            retool(&daemon);
+            let removed = remove(&daemon, &name, Some(confirmed), None).await?;
             Ok(json!({"removed": removed.to_json()}))
         }
         method => Err(Failure::new(
@@ -603,6 +624,206 @@ pub async fn call(
             format!("unknown method `{method}`"),
         )),
     }
+}
+
+/// Removes the entry `name` and its secret: the user's own removal (`confirmed` said whether they
+/// confirmed what stops working), or the Accept of an agent's proposal to remove it
+/// (`accepting`), refused while a feature names it, which is answered as accepted.
+async fn remove(
+    daemon: &std::sync::Arc<Daemon>,
+    name: &str,
+    confirmed: Option<bool>,
+    accepting: Option<&Ask>,
+) -> Result<Entry, Failure> {
+    let _writing = writing(name).await;
+    let entries = daemon.read(|store| store.vault_entries())?;
+    let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
+        return Err(Failure::new(
+            "not-found",
+            format!("the vault has no entry {name}"),
+        ));
+    };
+    if let Some(request) = accepting {
+        // Read again under the lock: a save in between answered it.
+        open_ask(daemon, request.number)?;
+        let naming = crate::extensions::naming(daemon, name).map_err(|why| {
+            Failure::refused(format!(
+                "whether a connection names the vault entry {name} cannot be told ({why}): it \
+                 is not removed"
+            ))
+        })?;
+        if !naming.is_empty() {
+            return Err(Failure::refused(format!(
+                "the vault entry {name} is used by {}: have it name another entry first, then \
+                 accept again",
+                said_together(&naming)
+            )));
+        }
+    }
+    for bound in entry.bound.iter().filter(|_| confirmed == Some(false)) {
+        let said = use_said(bound).unwrap_or_else(|| bound.clone());
+        let stops = use_stops(bound).unwrap_or_else(|| "that it stops working".into());
+        match named_by(daemon, bound, name) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(Failure::refused(format!(
+                    "the vault entry {name} is bound to {said}, which names it: removing it \
+                     means {stops}; have it name another entry first, or confirm the removal"
+                )));
+            }
+            // An unreadable file cannot say the entry is not named: the guard holds.
+            Err(why) => {
+                return Err(Failure::refused(format!(
+                    "the vault entry {name} is bound to {said}, and whether it names it cannot \
+                     be told ({why}): removing it may mean {stops}; mend the file, or confirm \
+                     the removal"
+                )));
+            }
+        }
+    }
+    // The secret first: a keyring that refuses (locked) leaves the entry whole, to be removed
+    // again once it is unlocked.
+    daemon.vault.delete(name).await.map_err(unavailable)?;
+    // An accepted connection's write checks the entries it names are there, then writes: the
+    // entry goes before or after, never between (`requests::write`).
+    let removed =
+        crate::extensions::between_writes(|| daemon.write(|store| store.remove_vault_entry(name)))?;
+    let Some(removed) = removed else {
+        return Err(Failure::new(
+            "not-found",
+            format!("the vault has no entry {name}"),
+        ));
+    };
+    retool(daemon);
+    if let Some(request) = accepting {
+        answered(daemon, request, Answer::Accepted(&removed));
+    }
+    Ok(removed)
+}
+
+/// Sentences named together, the last after `and`.
+fn said_together(said: &[String]) -> String {
+    match said.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// `vault.merge`: the entry `remove` folded into `keep`, the user's own or the Accept of an
+/// agent's proposal (`accepting`): `keep` gains its URLs and its uses, and, when it has none, its
+/// group and its description; each feature that names `remove` names `keep`; then `remove` and its
+/// secret go. `keep`'s secret is kept; whether the two were the same is said, never either. All
+/// of it or nothing.
+async fn merge(
+    daemon: &std::sync::Arc<Daemon>,
+    keep: &str,
+    remove: &str,
+    accepting: Option<u64>,
+) -> Result<Value, Failure> {
+    if keep == remove {
+        return Err(Failure::refused(format!(
+            "an entry is merged into another: {keep} is both"
+        )));
+    }
+    let _writing = writing_all(&[keep, remove]).await;
+    if let Some(number) = accepting {
+        open_ask(daemon, number).map_err(|_| {
+            Failure::refused(format!(
+                "the request #{number} was answered meanwhile: nothing is changed"
+            ))
+        })?;
+    }
+    let entries = daemon.read(|store| store.vault_entries())?;
+    let found = |name: &str| {
+        entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .cloned()
+            .ok_or_else(|| Failure::new("not-found", format!("the vault has no entry {name}")))
+    };
+    let (kept, gone) = (found(keep)?, found(remove)?);
+    let mut merged = kept.clone();
+    for url in &gone.urls {
+        if !merged.urls.contains(url) {
+            merged.urls.push(url.clone());
+        }
+    }
+    for bound in &gone.bound {
+        if !merged.bound.contains(bound) {
+            merged.bound.push(bound.clone());
+        }
+    }
+    if merged.group.is_none() {
+        merged.group = gone.group.clone();
+    }
+    if merged.description.is_none() {
+        merged.description = gone.description.clone();
+    }
+    merged.project = checked(
+        daemon,
+        keep,
+        merged.project.clone(),
+        &merged.bound,
+        &merged.urls,
+    )?;
+    merged.updated_at = now_ms();
+    let read = |name: &'static str, entry: &str| {
+        let entry = entry.to_owned();
+        async move {
+            daemon
+                .vault
+                .read(&entry)
+                .await
+                .map_err(unavailable)?
+                .map(zeroize::Zeroizing::new)
+                .ok_or_else(|| {
+                    Failure::refused(format!(
+                        "the keyring holds no secret for the vault entry {entry} ({name}): set it \
+                         again"
+                    ))
+                })
+        }
+    };
+    let kept_secret = read("kept", keep).await?;
+    let gone_secret = read("removed", remove).await?;
+    let same = kept_secret == gone_secret;
+    daemon.write(|store| store.replace_vault_entry(remove, &merged))?;
+    let undo_store = || {
+        let undone = daemon.write(|store| {
+            store.put_vault_entry(&kept)?;
+            store.put_vault_entry(&gone)
+        });
+        if let Err(error) = undone {
+            eprintln!(
+                "flottille daemon: the merge of {remove} into {keep} is half undone: {error}"
+            );
+        }
+    };
+    if let Err(why) = daemon.vault.delete(remove).await {
+        undo_store();
+        return Err(unavailable(why));
+    }
+    if let Err(failure) = crate::extensions::entry_renamed(daemon, remove, keep).await {
+        if let Err(why) = daemon.vault.store(remove, &gone_secret).await {
+            eprintln!("flottille daemon: the secret of {remove} could not be put back: {why}");
+        }
+        undo_store();
+        return Err(failure);
+    }
+    retool(daemon);
+    let open = daemon
+        .read(asks)
+        .map(|state| state.open)
+        .unwrap_or_default();
+    for request in open.iter().filter(|r| r.name == keep) {
+        let answer = match accepting == Some(request.number) {
+            true => Answer::Accepted(&merged),
+            false => Answer::Set(&merged),
+        };
+        answered(daemon, request, answer);
+    }
+    Ok(json!({"kept": merged.to_json(), "removed": remove, "same_secret": same}))
 }
 
 /// Save of an entry: the user's form, `flottille vault set` and `edit`, or the Accept of the
@@ -616,12 +837,19 @@ async fn set(
         return Err(Failure::new("invalid-params", "the secret is a text"));
     }
     let asked: Set = serde_json::from_value(params)?;
-    if !valid_name(&asked.name) {
-        return Err(Failure::refused(format!(
-            "an entry's name is letters, digits, . _ and -, starting with a letter or a digit, \
-             64 at most: {} is not",
-            asked.name
-        )));
+    let renaming = asked
+        .rename
+        .as_deref()
+        .map(str::trim)
+        .filter(|new| !new.is_empty() && *new != asked.name)
+        .map(str::to_owned);
+    for name in std::iter::once(&asked.name).chain(&renaming) {
+        if !valid_name(name) {
+            return Err(Failure::refused(format!(
+                "an entry's name is letters, digits, . _ and -, starting with a letter or a \
+                 digit, 64 at most: {name} is not"
+            )));
+        }
     }
     if let Some(secret) = &asked.secret
         && secret.chars().count() < VAULT_SHORTEST
@@ -637,7 +865,12 @@ async fn set(
     };
     // Trimmed first: an empty project is every project's, which no project has to load.
     let project = given(asked.project);
-    let _writing = writing(&asked.name).await;
+    let _writing = writing_all(
+        &std::iter::once(asked.name.as_str())
+            .chain(renaming.as_deref())
+            .collect::<Vec<_>>(),
+    )
+    .await;
     // Accept read the entry before this lock: a save in between answered the proposal, and what
     // Accept read is not the entry any more. It writes nothing over that save.
     if let Some(number) = accepting {
@@ -648,10 +881,20 @@ async fn set(
             ))
         })?;
     }
-    let existing = daemon
-        .read(|store| store.vault_entries())?
-        .into_iter()
-        .find(|entry| entry.name == asked.name);
+    let entries = daemon.read(|store| store.vault_entries())?;
+    let existing = entries
+        .iter()
+        .find(|entry| entry.name == asked.name)
+        .cloned();
+    if let Some(new) = &renaming {
+        let Some(existing) = &existing else {
+            return Err(Failure::new(
+                "not-found",
+                format!("the vault has no entry {} to rename", asked.name),
+            ));
+        };
+        rename_checked(existing, new, &entries)?;
+    }
     if asked.secret.is_none() && existing.is_none() {
         return Err(Failure::refused(format!(
             "a new entry needs its secret: the vault has no entry {}",
@@ -667,6 +910,7 @@ async fn set(
         .as_ref()
         .filter(|_| asked.secret.is_none())
         .and_then(|entry| entry.shared_from.clone());
+    let before = existing.clone();
     let had = existing.map(|entry| entry.bound).unwrap_or_default();
     let bound = match asked.bound {
         None => had,
@@ -705,7 +949,7 @@ async fn set(
         )));
     }
     let entry = Entry {
-        name: asked.name,
+        name: renaming.clone().unwrap_or_else(|| asked.name.clone()),
         description: given(asked.description),
         urls,
         username,
@@ -727,7 +971,22 @@ async fn set(
             stored => stored,
         }
         .map_err(unavailable)?;
-    } else if entry.username.is_some() && entry.username != username_was {
+    } else if let Some(new) = &renaming {
+        // The item moves under its new name: on the system's keyring its label and attributes
+        // are rewritten, its secret never read.
+        let moved = daemon
+            .vault
+            .move_item(Item::Entry(&asked.name), Item::Entry(new))
+            .await
+            .map_err(unavailable)?;
+        if !moved {
+            return Err(Failure::refused(format!(
+                "the keyring holds no secret for the vault entry {}: set it again",
+                asked.name
+            )));
+        }
+    }
+    if asked.secret.is_none() && entry.username.is_some() && entry.username != username_was {
         // The daemon reads the secret itself, to mask the new login: it goes nowhere else, and a
         // keyring that cannot be read (locked) leaves the edit as it is: the login is masked when
         // a tool uses the entry (`given`). A cleared username leaves no login form to mask.
@@ -737,11 +996,19 @@ async fn set(
             Err(why) => eprintln!("flottille daemon: vault entry {}: {why}", entry.name),
         }
     }
-    daemon.write(|store| store.put_vault_entry(&entry))?;
+    match (&renaming, &before) {
+        (Some(_), Some(before)) => renamed(daemon, before, &entry, asked.secret.is_some()).await?,
+        _ => {
+            daemon.write(|store| store.put_vault_entry(&entry))?;
+        }
+    }
     retool(daemon);
     // However it was set, from the form its request opened or another way, what asked is told:
     // the agents whose project sees it.
-    for request in open.iter().filter(|r| entry.name == r.name) {
+    for request in open
+        .iter()
+        .filter(|r| entry.name == r.name || r.name == asked.name)
+    {
         let answer = match accepting == Some(request.number) {
             true => Answer::Accepted(&entry),
             false => Answer::Set(&entry),
@@ -749,6 +1016,101 @@ async fn set(
         answered(daemon, request, answer);
     }
     Ok(entry.to_json())
+}
+
+/// Refuses the new name `new` of the entry `entry`, among `entries`: a name taken, or the name of
+/// an entry whose name is its use's (a file's, a connection's sign-in).
+fn rename_checked(entry: &Entry, new: &str, entries: &[Entry]) -> Result<(), Failure> {
+    if !valid_name(new) {
+        return Err(Failure::refused(format!(
+            "an entry's name is letters, digits, . _ and -, starting with a letter or a digit, \
+             64 at most: {new} is not"
+        )));
+    }
+    if entries.iter().any(|other| other.name == new) {
+        return Err(Failure::refused(format!(
+            "the vault already has an entry {new}: choose another name"
+        )));
+    }
+    if entry.file_use().is_some() || entry.name.ends_with(".oauth") || new.ends_with(".oauth") {
+        return Err(Failure::refused(format!(
+            "the name of the vault entry {} is its use's: it keeps it",
+            entry.name
+        )));
+    }
+    Ok(())
+}
+
+/// The entry `before` written as `after`, under its new name, its keyring item already there
+/// (moved, or `stored` anew): the store in one write, then each feature that names it; a failure
+/// puts the item, the store and the features back as they were, the old entry whole. The other
+/// machines its copies went to are told.
+async fn renamed(
+    daemon: &std::sync::Arc<Daemon>,
+    before: &Entry,
+    after: &Entry,
+    stored: bool,
+) -> Result<(), Failure> {
+    let (old, new) = (before.name.as_str(), after.name.as_str());
+    let item_back = || async {
+        let back = match stored {
+            true => daemon.vault.delete(new).await,
+            false => daemon
+                .vault
+                .move_item(Item::Entry(new), Item::Entry(old))
+                .await
+                .map(|_| ()),
+        };
+        if let Err(why) = back {
+            eprintln!("flottille daemon: the secret of {old} stays under {new}: {why}");
+        }
+    };
+    if let Err(error) = daemon.write(|store| store.replace_vault_entry(old, after)) {
+        item_back().await;
+        return Err(error.into());
+    }
+    if let Err(failure) = crate::extensions::entry_renamed(daemon, old, new).await {
+        if let Err(error) = daemon.write(|store| store.replace_vault_entry(new, before)) {
+            eprintln!("flottille daemon: the vault entry {old} stays named {new}: {error}");
+        }
+        item_back().await;
+        return Err(failure);
+    }
+    // A new secret was stored under the new name: the old item is no entry's any more.
+    if stored && let Err(why) = daemon.vault.delete(old).await {
+        eprintln!("flottille daemon: the old secret of {new} stays as {old}: {why}");
+    }
+    // A copy is another machine's entry: that machine tells the others.
+    if before.shared_from.is_none() {
+        crate::link::vault_renamed(daemon, old, new);
+    }
+    Ok(())
+}
+
+/// The copy of the entry `from` the user's machine `machine` shared with this one, if this one
+/// holds it, renamed `to` as that machine renamed its own (`docs/remote.md`, "Vault entries"):
+/// through the user's own rename here, every feature of this machine that names it following.
+pub async fn copy_renamed(
+    daemon: &std::sync::Arc<Daemon>,
+    from: &str,
+    to: &str,
+    machine: &str,
+) -> Result<(), String> {
+    let copy = daemon
+        .read(|store| store.vault_entries())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|entry| entry.name == from && entry.shared_from.as_deref() == Some(machine));
+    let Some(copy) = copy else {
+        return Ok(());
+    };
+    let params = json!({"name": copy.name, "rename": to, "description": copy.description,
+        "url": copy.urls, "username": copy.username, "project": copy.project,
+        "for": copy.bound, "group": copy.group});
+    set(daemon, params, None)
+        .await
+        .map(|_| ())
+        .map_err(|failure| failure.message)
 }
 
 /// The vault entry made from the file `path` of the project `project`, which its setup copies
@@ -1354,8 +1716,14 @@ struct Ask {
     /// An agent's proposed edit of an entry that exists, instead of a new one: each field changed
     /// to its `before` and `after` (`docs/vault.md`, "Proposing an edit of an entry").
     edit: Option<Value>,
-    /// The group the agent proposed for the new entry.
+    /// The group the agent proposed for the new entry, or an entry's own for a proposal.
     group: Option<String>,
+    /// An agent's proposal that is no edit (#1935): `remove` the entry, or `merge` the entry
+    /// `merging` into it.
+    proposal: Option<String>,
+    merging: Option<String>,
+    /// The host each new address sends the secret to, as the daemon reads it.
+    hosts: Vec<String>,
 }
 
 impl Ask {
@@ -1365,8 +1733,58 @@ impl Ask {
             "url": self.urls.first(), "urls": self.urls, "host": self.host, "username": self.username, "for": self.bound,
             "every": self.every, "connection": self.connection,
             "takes_username": self.takes_username, "edit": self.edit, "group": self.group,
+            "proposal": self.proposal, "remove": self.merging, "hosts": self.hosts,
             "joined": self.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()})
     }
+
+    /// Whether it holds the entry `name`: its own, or the one a merge folds into it. One request
+    /// a name.
+    fn holds(&self, name: &str) -> bool {
+        self.name == name || self.merging.as_deref() == Some(name)
+    }
+}
+
+/// A request as the user's clients read it (`vault.asks`): of a proposed removal, what uses the
+/// entry now; of a proposed merge, whether the two secrets are the same, which the daemon reads
+/// and compares itself, and says to the user alone (`null` when the keyring cannot tell now).
+async fn ask_said(daemon: &Daemon, ask: &Ask) -> Value {
+    let mut said = ask.to_json();
+    match (ask.proposal.as_deref(), &ask.merging) {
+        (Some("remove"), _) => {
+            let mut used: Vec<String> =
+                crate::extensions::naming(daemon, &ask.name).unwrap_or_default();
+            let bound = daemon
+                .read(|store| store.vault_entries())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|entry| entry.name == ask.name)
+                .map(|entry| entry.bound)
+                .unwrap_or_default();
+            for bound in bound {
+                let bound = use_said(&bound).unwrap_or(bound);
+                if !used.contains(&bound) {
+                    used.push(bound);
+                }
+            }
+            said["used_by"] = json!(used);
+        }
+        (Some("merge"), Some(other)) => {
+            let read = |name: &str| {
+                let name = name.to_owned();
+                async move {
+                    let read = tokio::time::timeout(SECRET_WAIT, daemon.vault.read(&name)).await;
+                    read.ok()?.ok()?.map(zeroize::Zeroizing::new)
+                }
+            };
+            let same = match (read(&ask.name).await, read(other).await) {
+                (Some(kept), Some(gone)) => Some(kept == gone),
+                _ => None,
+            };
+            said["same_secret"] = json!(same);
+        }
+        _ => {}
+    }
+    said
 }
 
 /// The requests still open, as their events say.
@@ -1454,6 +1872,14 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
                 joined: Vec::new(),
                 edit: data.get("edit").filter(|edit| edit.is_object()).cloned(),
                 group: given(data, "group"),
+                proposal: given(data, "proposal"),
+                merging: given(data, "remove"),
+                hosts: data["hosts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|host| host.as_str().map(str::to_owned))
+                    .collect(),
             }),
             "vault.ask_joined" => {
                 if let Some(ask) = state.open.iter_mut().find(|a| data["ask"] == a.number) {
@@ -1514,25 +1940,33 @@ fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, answer: Answer) {
         return;
     }
     let name = &request.name;
-    let body = match (outcome, request.edit.is_some()) {
-        ("set", false) => {
-            format!(
-                "the user set the vault entry `{name}`: give its name to the tool that needs it"
-            )
-        }
-        (_, false) => format!("the user dismissed the request for the vault entry `{name}`"),
-        ("accepted", true) => format!(
-            "the user accepted your proposed edit of the vault entry `{name}`: vault list says \
-             what it holds now"
+    let other = request.merging.as_deref().unwrap_or_default();
+    let body = match (outcome, request.proposal.as_deref()) {
+        ("accepted", Some("remove")) => format!(
+            "the user accepted your proposed removal of the vault entry `{name}`: it is gone, \
+             its secret with it"
         ),
-        ("set", true) => format!(
-            "the user saved the vault entry `{name}` from its form after your proposed edit, \
-             changed or not: vault list says what it holds now"
+        ("accepted", Some("merge")) => format!(
+            "the user accepted your proposed merge of the vault entry `{other}` into `{name}`: \
+             `{other}` is gone, vault list says what `{name}` holds now"
         ),
-        (_, true) => format!(
-            "the user dismissed your proposed edit of the vault entry `{name}`: nothing of it \
-             changed"
+        ("set", Some(_)) => format!(
+            "the user saved the vault entry `{name}` meanwhile, which closes your proposal: \
+             vault list says what it holds now"
         ),
+        (_, Some("remove")) => format!(
+            "the user dismissed your proposed removal of the vault entry `{name}`: it stays"
+        ),
+        (_, Some(_)) => format!(
+            "the user dismissed your proposed merge of the vault entry `{other}` into `{name}`: \
+             both stay as they were"
+        ),
+        _ => answered_edit(name, outcome, request.edit.is_some()),
+    };
+    // A rename accepted: the agent is told the name the entry has now.
+    let body = match set.filter(|entry| entry.name != request.name) {
+        Some(entry) => format!("{body}; it is named `{}` now", entry.name),
+        None => body,
     };
     let asked = std::iter::once((&request.agent, &request.project)).chain(
         request
@@ -1570,6 +2004,31 @@ fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, answer: Answer) {
             &body,
             BETWEEN_TURNS,
         );
+    }
+}
+
+/// What an agent is told of its ask for a new entry, or of its proposed edit (`edit`), once the
+/// user answered it with `outcome`.
+fn answered_edit(name: &str, outcome: &str, edit: bool) -> String {
+    match (outcome, edit) {
+        ("set", false) => {
+            format!(
+                "the user set the vault entry `{name}`: give its name to the tool that needs it"
+            )
+        }
+        (_, false) => format!("the user dismissed the request for the vault entry `{name}`"),
+        ("accepted", true) => format!(
+            "the user accepted your proposed edit of the vault entry `{name}`: vault list says \
+             what it holds now"
+        ),
+        ("set", true) => format!(
+            "the user saved the vault entry `{name}` from its form after your proposed edit, \
+             changed or not: vault list says what it holds now"
+        ),
+        (_, true) => format!(
+            "the user dismissed your proposed edit of the vault entry `{name}`: nothing of it \
+             changed"
+        ),
     }
 }
 
@@ -1695,8 +2154,17 @@ struct Asked {
     connection: Option<String>,
     /// propose: what the entry is for, as agents read it.
     description: Option<String>,
-    /// list: only the entries of this group; ask: the group the new entry is listed under.
+    /// list: only the entries of this group; ask: the group the new entry is listed under;
+    /// propose: the entry's group, empty for none.
     group: Option<String>,
+    /// propose: one address more, or one of its addresses less.
+    add_url: Option<String>,
+    remove_url: Option<String>,
+    /// propose: the entry's new name.
+    rename: Option<String>,
+    /// propose_merge: the entry kept, and the one folded into it.
+    keep: Option<String>,
+    remove: Option<String>,
 }
 
 /// `vault`: what the agent's project sees of the vault, metadata only. No action gives a secret.
@@ -1708,14 +2176,29 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     match asked.action.as_str() {
         "ask" => return ask(daemon, grant, asked),
         "propose" => return propose(daemon, grant, asked),
+        "propose_remove" => return propose_remove(daemon, grant, asked),
+        "propose_merge" => return propose_merge(daemon, grant, asked),
         "list" => {}
         _ => {
             return Outcome::Refused(
-                "refused: vault lists the entries, asks the user to add one, or proposes an edit \
-                 of one; a secret is never shown: give an entry's name to the tool that needs it"
+                "refused: vault lists the entries, asks the user to add one, or proposes an edit, \
+                 a removal or a merge of entries; a secret is never shown: give an entry's name \
+                 to the tool that needs it"
                     .into(),
             );
         }
+    }
+    if asked.rename.is_some()
+        || asked.add_url.is_some()
+        || asked.remove_url.is_some()
+        || asked.keep.is_some()
+        || asked.remove.is_some()
+    {
+        return Outcome::Refused(
+            "refused: list takes group alone; rename, add_url and remove_url are propose's, keep \
+             and remove propose_merge's"
+                .into(),
+        );
     }
     let mut entries = match daemon.read(|store| store.vault_entries()) {
         Ok(entries) => entries,
@@ -1778,6 +2261,18 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     if asked.description.is_some() {
         return Outcome::Refused(
             "refused: ask takes no description: what the entry is for is the user's to write"
+                .into(),
+        );
+    }
+    if asked.rename.is_some()
+        || asked.add_url.is_some()
+        || asked.remove_url.is_some()
+        || asked.keep.is_some()
+        || asked.remove.is_some()
+    {
+        return Outcome::Refused(
+            "refused: ask is for a new entry: rename, add_url and remove_url propose an edit of \
+             one that exists, keep and remove a merge"
                 .into(),
         );
     }
@@ -1989,7 +2484,117 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
 }
 
 /// The fields of an entry a proposal may change, in the order the card says them.
-const PROPOSED: [&str; 5] = ["url", "username", "description", "project", "for"];
+const PROPOSED: [&str; 7] = [
+    "name",
+    "url",
+    "username",
+    "description",
+    "project",
+    "for",
+    "group",
+];
+
+/// The entry `name` the agent's project sees, for a proposal of `what`; another project's is no
+/// entry for it.
+fn proposed_entry(entries: &[Entry], name: &str, project: &str) -> Result<Entry, Outcome> {
+    entries
+        .iter()
+        .find(|entry| entry.name == name && entry.seen_by(project))
+        .cloned()
+        .ok_or_else(|| {
+            Outcome::Refused(format!(
+                "refused: the vault has no entry {name}: vault list says the entries; to add \
+                 one, ask for it"
+            ))
+        })
+}
+
+/// Each field of `PROPOSED` that differs from `before` in `after`, as `before` → `after`.
+fn changes(before: &Entry, after: &Entry) -> serde_json::Map<String, Value> {
+    let fields = |of: &Entry| {
+        [
+            json!(of.name),
+            // One address on each side reads as before: a text.
+            match (before.urls.len().max(after.urls.len()), of.urls.first()) {
+                (0 | 1, first) => json!(first),
+                _ => json!(of.urls),
+            },
+            json!(of.username),
+            json!(of.description),
+            json!(of.project),
+            // One use at most on each side reads as before: a text.
+            match (before.bound.len().max(after.bound.len()), of.bound.first()) {
+                (0 | 1, first) => json!(first),
+                _ => json!(of.bound),
+            },
+            json!(of.group),
+        ]
+    };
+    let mut edit = serde_json::Map::new();
+    for ((field, was), now) in PROPOSED.iter().zip(fields(before)).zip(fields(after)) {
+        if was != now {
+            edit.insert((*field).to_owned(), json!({"before": was, "after": now}));
+        }
+    }
+    edit
+}
+
+/// The host each address of `after` that `before` lacks sends the secret to, as an ask reads it:
+/// never one in clear.
+fn new_hosts(before: &Entry, after: &Entry) -> Result<Vec<String>, Outcome> {
+    let mut hosts = Vec::new();
+    for url in after.urls.iter().filter(|url| !before.urls.contains(url)) {
+        match (in_clear(url), crate::extensions::site_of(url)) {
+            (Some(host), _) => {
+                return Err(Outcome::Refused(format!(
+                    "refused: {url} is plain http to {host}, another machine: a secret would \
+                     travel in clear; propose its https address"
+                )));
+            }
+            (None, None) => {
+                return Err(Outcome::Refused(format!(
+                    "refused: {}",
+                    no_web_address(url)
+                )));
+            }
+            (None, Some(found)) => {
+                if !hosts.contains(&found) {
+                    hosts.push(found);
+                }
+            }
+        }
+    }
+    Ok(hosts)
+}
+
+/// Writes the proposal `data` of the agent of `grant` on the entries `names`, held for the user;
+/// refused while a request holds one of them. Answered at once with `held`.
+fn proposed(daemon: &Daemon, grant: &Grant, names: &[&str], data: Value, held: String) -> Outcome {
+    let written = daemon.write(|store| {
+        // One request a name: a second proposal would hide what the first one said.
+        if asks(store)?
+            .open
+            .iter()
+            .any(|open| names.iter().any(|name| open.holds(name)))
+        {
+            return Ok((false, None));
+        }
+        let event = store.append_agent_event(&grant.agent, "vault.asked", data, false)?;
+        Ok((true, Some(event)))
+    });
+    match written {
+        Err(error) => Outcome::Failed(error.to_string()),
+        Ok(false) => Outcome::Refused(format!(
+            "refused: a proposal for the vault entry {} already waits for the user: a delivery \
+             says how they answer it; propose again after",
+            names.join(" or ")
+        )),
+        Ok(true) => Outcome::Done(format!(
+            "{held} Nothing waits: continue with what does not need it; a delivery says how they \
+             answered. A proposal never touches the secret."
+        )),
+    }
+}
 
 /// `vault {action: "propose"}`: an edit of an entry the agent's project sees, its metadata only,
 /// held for the user in every mode, Full included, and answered at once. The card says each field
@@ -2005,10 +2610,11 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             "refused: propose needs name, the entry's, and why, what is wrong with it".into(),
         );
     };
-    if asked.connection.is_some() || asked.group.is_some() {
+    if asked.connection.is_some() || asked.keep.is_some() || asked.remove.is_some() {
         return Outcome::Refused(
-            "refused: propose changes url, username, description, project and for; connection \
-             and group are for asking a new entry"
+            "refused: propose changes rename, url, add_url, remove_url, username, description, \
+             project, for and group; connection is for asking a new entry, keep and remove for \
+             propose_merge"
                 .into(),
         );
     }
@@ -2020,30 +2626,53 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         Ok(entries) => entries,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
-    // Another project's entry is not described to this one: it is no entry for it.
-    let Some(entry) = entries
-        .into_iter()
-        .find(|entry| entry.name == name && entry.seen_by(&project.name))
-    else {
-        return Outcome::Refused(format!(
-            "refused: the vault has no entry {name}: vault list says the entries; to add one, \
-             ask for it"
-        ));
+    let entry = match proposed_entry(&entries, &name, &project.name) {
+        Ok(entry) => entry,
+        Err(refused) => return refused,
     };
     let masked = |text: String| crate::mcp::masked(&text, &grant.place);
     // A text given is the field's new value, an empty one clears it.
     let text =
         |given: Option<String>| trimmed(given).map(|t| Some(masked(t)).filter(|t| !t.is_empty()));
     let mut after = entry.clone();
+    if let Some(new) = trimmed(asked.rename) {
+        // A name is checked as a new entry's: the user's Save checks it again at Accept.
+        if let Err(failure) = rename_checked(&entry, &new, &entries) {
+            return Outcome::Refused(format!("refused: {}", failure.message));
+        }
+        if asks_holding(daemon, &new) {
+            return Outcome::Refused(format!(
+                "refused: the name {new} is asked for already: propose another"
+            ));
+        }
+        after.name = new;
+    }
     // One text is the URL now, a list all of them: an empty one clears them.
     if let Some(url) = asked.url {
         after.urls = url.listed().into_iter().map(masked).collect();
+    }
+    if let Some(url) = trimmed(asked.add_url).filter(|url| !url.is_empty()) {
+        let url = masked(url);
+        if !after.urls.contains(&url) {
+            after.urls.push(url);
+        }
+    }
+    if let Some(url) = trimmed(asked.remove_url) {
+        let Some(at) = after.urls.iter().position(|kept| *kept == url) else {
+            return Outcome::Refused(format!(
+                "refused: the vault entry {name} has no URL {url}: vault list says its URLs"
+            ));
+        };
+        after.urls.remove(at);
     }
     if let Some(username) = text(asked.username) {
         after.username = username;
     }
     if let Some(description) = text(asked.description) {
         after.description = description;
+    }
+    if let Some(group) = text(asked.group) {
+        after.group = group;
     }
     match trimmed(asked.project).as_deref() {
         None => {}
@@ -2083,87 +2712,203 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             return Outcome::Refused(format!("refused: for is connection:<name>, not {bound}"));
         }
     }
-    let fields = |of: &Entry| {
-        [
-            // One address on each side reads as before: a text.
-            match (entry.urls.len().max(after.urls.len()), of.urls.first()) {
-                (0 | 1, first) => json!(first),
-                _ => json!(of.urls),
-            },
-            json!(of.username),
-            json!(of.description),
-            json!(of.project),
-            // One use at most on each side reads as before: a text.
-            match (entry.bound.len().max(after.bound.len()), of.bound.first()) {
-                (0 | 1, first) => json!(first),
-                _ => json!(of.bound),
-            },
-        ]
-    };
-    let mut edit = serde_json::Map::new();
-    for ((field, before), now) in PROPOSED.iter().zip(fields(&entry)).zip(fields(&after)) {
-        if before != now {
-            edit.insert((*field).to_owned(), json!({"before": before, "after": now}));
-        }
-    }
+    let edit = changes(&entry, &after);
     if edit.is_empty() {
         return Outcome::Refused(format!(
             "refused: the proposal changes nothing of the vault entry {name}: give the fields to \
-             change (url, username, description, project, for)"
+             change (rename, url, add_url, remove_url, username, description, project, for, \
+             group)"
         ));
     }
-    // A new address is read as an ask reads it: the card says the host the secret would go to,
+    // A new address is read as an ask reads it: the card says each host the secret would go to,
     // and never one in clear. The user's Save checks it again at Accept.
-    // Each new one; the card says the host of the first.
-    let mut host = None;
-    let new = after.urls.iter().filter(|url| !entry.urls.contains(url));
-    for url in new.filter(|_| edit.contains_key("url")) {
-        match (in_clear(url), crate::extensions::site_of(url)) {
-            (Some(host), _) => {
-                return Outcome::Refused(format!(
-                    "refused: {url} is plain http to {host}, another machine: a secret would \
-                     travel in clear; propose its https address"
-                ));
-            }
-            (None, None) => {
-                return Outcome::Refused(format!("refused: {}", no_web_address(url)));
-            }
-            (None, Some(found)) => {
-                host.get_or_insert(found);
-            }
-        }
-    }
+    let hosts = match new_hosts(&entry, &after) {
+        Ok(hosts) => hosts,
+        Err(refused) => return refused,
+    };
     let why = masked(why);
-    let written = daemon.write(|store| {
-        // One request a name: a second proposal would hide what the first one said.
-        if asks(store)?.open.iter().any(|open| open.name == name) {
-            return Ok((false, None));
-        }
-        let event = store.append_agent_event(
-            &grant.agent,
-            "vault.asked",
-            json!({"agent": grant.agent, "project": project.name, "name": name, "why": why,
-                "description": after.description, "url": after.urls.first(),
-                "urls": after.urls, "host": host,
-                "username": after.username, "for": after.bound.first(),
-                "every": after.project.is_none(),
-                "connection": null, "takes_username": false, "edit": edit}),
-            false,
-        )?;
-        Ok((true, Some(event)))
-    });
-    match written {
-        Err(error) => Outcome::Failed(error.to_string()),
-        Ok(false) => Outcome::Refused(format!(
-            "refused: a proposal for the vault entry {name} already waits for the user: a \
-             delivery says how they answer it; propose again after"
-        )),
-        Ok(true) => Outcome::Done(format!(
-            "Your proposed edit of the vault entry {name} is held for the user, who accepts, edits \
-             or dismisses it; nothing changes before. Nothing waits: continue with what does not \
-             need it; a delivery says how they answered. A proposal never touches the secret."
-        )),
+    let data = json!({"agent": grant.agent, "project": project.name, "name": name, "why": why,
+        "description": after.description, "url": after.urls.first(),
+        "urls": after.urls, "host": hosts.first(), "hosts": hosts,
+        "username": after.username, "for": after.bound.first(),
+        "every": after.project.is_none(), "group": after.group,
+        "connection": null, "takes_username": false, "edit": edit});
+    proposed(
+        daemon,
+        grant,
+        &[&name],
+        data,
+        format!(
+            "Your proposed edit of the vault entry {name} is held for the user, who accepts, \
+             edits or dismisses it; nothing changes before."
+        ),
+    )
+}
+
+/// Whether a request open holds the name `name`.
+fn asks_holding(daemon: &Daemon, name: &str) -> bool {
+    daemon
+        .read(asks)
+        .is_ok_and(|state| state.open.iter().any(|open| open.holds(name)))
+}
+
+/// `vault {action: "propose_remove"}`: the removal of an entry the agent's project sees, held for
+/// the user as a proposed edit is. The card says the entry and what uses it; Accept removes it,
+/// its secret with it, refused while a feature names it.
+fn propose_remove(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
+    let trimmed = |text: Option<String>| {
+        text.map(|text| text.trim().to_owned())
+            .filter(|t| !t.is_empty())
+    };
+    let (Some(name), Some(why)) = (trimmed(asked.name.clone()), trimmed(asked.why.clone())) else {
+        return Outcome::Refused(
+            "refused: propose_remove needs name, the entry's, and why, for the user".into(),
+        );
+    };
+    let Asked {
+        url: None,
+        username: None,
+        bound: None,
+        project: None,
+        connection: None,
+        description: None,
+        group: None,
+        add_url: None,
+        remove_url: None,
+        rename: None,
+        keep: None,
+        remove: None,
+        ..
+    } = asked
+    else {
+        return Outcome::Refused("refused: propose_remove takes name and why alone".into());
+    };
+    let project = match crate::projects::load_project(daemon, &grant.place.project) {
+        Ok(project) => project,
+        Err(failure) => return Outcome::Failed(failure.message),
+    };
+    let entries = match daemon.read(|store| store.vault_entries()) {
+        Ok(entries) => entries,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    let entry = match proposed_entry(&entries, &name, &project.name) {
+        Ok(entry) => entry,
+        Err(refused) => return refused,
+    };
+    let why = crate::mcp::masked(&why, &grant.place);
+    let data = json!({"agent": grant.agent, "project": project.name, "name": name, "why": why,
+        "description": entry.description, "url": entry.urls.first(), "urls": entry.urls,
+        "username": entry.username, "for": entry.bound.first(),
+        "every": entry.project.is_none(), "group": entry.group, "connection": null,
+        "takes_username": false, "proposal": "remove"});
+    proposed(
+        daemon,
+        grant,
+        &[&name],
+        data,
+        format!(
+            "Your proposed removal of the vault entry {name} is held for the user, who accepts \
+             or dismisses it; nothing changes before."
+        ),
+    )
+}
+
+/// `vault {action: "propose_merge"}`: the entry `remove` folded into `keep`, both seen by the
+/// agent's project, held for the user as a proposed edit is. The card says what `keep` becomes
+/// and whether the two secrets are the same, which only the user is told.
+fn propose_merge(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
+    let trimmed = |text: Option<String>| {
+        text.map(|text| text.trim().to_owned())
+            .filter(|t| !t.is_empty())
+    };
+    let (Some(keep), Some(remove), Some(why)) = (
+        trimmed(asked.keep.clone()),
+        trimmed(asked.remove.clone()),
+        trimmed(asked.why.clone()),
+    ) else {
+        return Outcome::Refused(
+            "refused: propose_merge needs keep, the entry kept, remove, the one folded into it, \
+             and why, for the user"
+                .into(),
+        );
+    };
+    let Asked {
+        name: None,
+        url: None,
+        username: None,
+        bound: None,
+        project: None,
+        connection: None,
+        description: None,
+        group: None,
+        add_url: None,
+        remove_url: None,
+        rename: None,
+        ..
+    } = asked
+    else {
+        return Outcome::Refused("refused: propose_merge takes keep, remove and why alone".into());
+    };
+    if keep == remove {
+        return Outcome::Refused(format!(
+            "refused: an entry is merged into another: {keep} is both"
+        ));
     }
+    let project = match crate::projects::load_project(daemon, &grant.place.project) {
+        Ok(project) => project,
+        Err(failure) => return Outcome::Failed(failure.message),
+    };
+    let entries = match daemon.read(|store| store.vault_entries()) {
+        Ok(entries) => entries,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    let (kept, gone) = match (
+        proposed_entry(&entries, &keep, &project.name),
+        proposed_entry(&entries, &remove, &project.name),
+    ) {
+        (Ok(kept), Ok(gone)) => (kept, gone),
+        (Err(refused), _) | (_, Err(refused)) => return refused,
+    };
+    // What `keep` becomes, as `vault.merge` makes it.
+    let mut after = kept.clone();
+    for url in &gone.urls {
+        if !after.urls.contains(url) {
+            after.urls.push(url.clone());
+        }
+    }
+    for bound in &gone.bound {
+        if !after.bound.contains(bound) {
+            after.bound.push(bound.clone());
+        }
+    }
+    if after.group.is_none() {
+        after.group = gone.group.clone();
+    }
+    if after.description.is_none() {
+        after.description = gone.description.clone();
+    }
+    let edit = changes(&kept, &after);
+    let hosts = match new_hosts(&kept, &after) {
+        Ok(hosts) => hosts,
+        Err(refused) => return refused,
+    };
+    let why = crate::mcp::masked(&why, &grant.place);
+    let data = json!({"agent": grant.agent, "project": project.name, "name": keep, "why": why,
+        "description": after.description, "url": after.urls.first(), "urls": after.urls,
+        "host": hosts.first(), "hosts": hosts, "username": after.username,
+        "for": after.bound.first(), "every": after.project.is_none(), "group": after.group,
+        "connection": null, "takes_username": false, "edit": edit, "proposal": "merge",
+        "remove": remove});
+    proposed(
+        daemon,
+        grant,
+        &[&keep, &remove],
+        data,
+        format!(
+            "Your proposed merge of the vault entry {remove} into {keep} is held for the user, \
+             who accepts or dismisses it; nothing changes before."
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -2306,7 +3051,8 @@ mod tests {
         };
         std::fs::create_dir_all(&paths.config).unwrap();
         std::fs::write(paths.config.join(CHOICE), "backend = \"memory\"\n").unwrap();
-        let store = flottille_core::store::Store::open_in_memory().unwrap();
+        let mut store = flottille_core::store::Store::open_in_memory().unwrap();
+        crate::extensions::migrate(&mut store).unwrap();
         let projects = crate::projects::Projects::open(&paths).unwrap();
         std::sync::Arc::new(Daemon::new(&paths, store, projects, 0, None))
     }
@@ -3007,5 +3753,329 @@ mod tests {
                 .map(String::as_str),
             Some(SHARED)
         );
+    }
+
+    /// #1935: a rename moves the keyring item under the new name, read and written by the daemon
+    /// alone; the old name holds nothing after.
+    #[tokio::test]
+    async fn a_rename_moves_the_keyring_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value", "group": "Dev SSO"}),
+        )
+        .await);
+        let renamed = ok(call(
+            daemon.clone(),
+            "vault.set",
+            // A Save is whole: what it keeps is said again.
+            json!({"name": "sso", "rename": "dev-sso", "group": "Dev SSO"}),
+        )
+        .await);
+        assert!(
+            !renamed.to_string().contains("ss0-s3cret-value"),
+            "{renamed}"
+        );
+        let entries = listed(&daemon).await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "dev-sso");
+        assert_eq!(entries[0].group.as_deref(), Some("Dev SSO"));
+        assert_eq!(
+            daemon.vault.read("dev-sso").await.unwrap().as_deref(),
+            Some("ss0-s3cret-value")
+        );
+        assert_eq!(daemon.vault.read("sso").await.unwrap(), None);
+    }
+
+    /// #1935: a rename the keyring refuses leaves the old entry whole.
+    #[tokio::test]
+    async fn a_rename_the_keyring_refuses_leaves_the_old_entry_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value"}),
+        )
+        .await);
+        std::fs::write(
+            dir.path().join("config/keyring.toml"),
+            "backend = \"memory\"\nlocked = true\n",
+        )
+        .unwrap();
+        let refused = call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "rename": "dev-sso"}),
+        )
+        .await;
+        assert!(refused.is_err());
+        std::fs::write(
+            dir.path().join("config/keyring.toml"),
+            "backend = \"memory\"\n",
+        )
+        .unwrap();
+        let entries = listed(&daemon).await;
+        assert_eq!(entries[0].name, "sso");
+        assert_eq!(
+            daemon.vault.read("sso").await.unwrap().as_deref(),
+            Some("ss0-s3cret-value")
+        );
+        assert_eq!(daemon.vault.read("dev-sso").await.unwrap(), None);
+    }
+
+    /// #1935: a merge keeps `keep`'s secret, deletes `remove`'s item, and says whether the two
+    /// were the same, never either secret.
+    #[tokio::test]
+    async fn a_merge_keeps_keep_s_secret_and_deletes_the_other_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        for (name, secret, url) in [
+            ("sso", "ss0-s3cret-value", "https://dev.example.com"),
+            ("sso-2", "an0ther-s3cret", "https://staging.example.com"),
+        ] {
+            ok(call(
+                daemon.clone(),
+                "vault.set",
+                json!({"name": name, "secret": secret, "url": url}),
+            )
+            .await);
+        }
+        let merged = ok(call(
+            daemon.clone(),
+            "vault.merge",
+            json!({"keep": "sso", "remove": "sso-2"}),
+        )
+        .await);
+        assert_eq!(merged["same_secret"], false, "{merged}");
+        assert!(!merged.to_string().contains("s3cret"), "{merged}");
+        let entries = listed(&daemon).await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].urls,
+            ["https://dev.example.com", "https://staging.example.com"]
+        );
+        assert_eq!(
+            daemon.vault.read("sso").await.unwrap().as_deref(),
+            Some("ss0-s3cret-value")
+        );
+        assert_eq!(daemon.vault.read("sso-2").await.unwrap(), None);
+    }
+
+    /// #1935: an accepted proposal to remove an entry deletes its keyring item.
+    #[tokio::test]
+    async fn accepting_a_removal_deletes_the_keyring_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value"}),
+        )
+        .await);
+        let proposed = daemon
+            .write(|store| {
+                store.create_agent(
+                    &crate::daemon::tests::an_agent("a1"),
+                    ("agent.created", json!({})),
+                )?;
+                let event = store.append_agent_event(
+                    "a1",
+                    "vault.asked",
+                    json!({"agent": "a1", "project": "app", "name": "sso",
+                        "why": "unused", "every": true, "proposal": "remove"}),
+                    false,
+                )?;
+                Ok((event.seq, event))
+            })
+            .unwrap();
+        ok(call(daemon.clone(), "vault.ask_accept", json!({"ask": proposed})).await);
+        assert!(listed(&daemon).await.is_empty());
+        assert_eq!(daemon.vault.read("sso").await.unwrap(), None);
+    }
+
+    /// The connection `notes`, off, whose requests carry the entry `entry`.
+    async fn notes_naming(daemon: &std::sync::Arc<Daemon>, entry: &str) {
+        ok(crate::extensions::call(
+            daemon.clone(),
+            "connection.add",
+            json!({"name": "notes", "about": "The user's notes.", "enabled": false,
+                "url": "https://notes.example.invalid/mcp",
+                "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                    "entry": entry}]}),
+        )
+        .await);
+    }
+
+    fn keyring_says(dir: &Path, extra: &str) {
+        std::fs::write(
+            dir.join("config/keyring.toml"),
+            format!("backend = \"memory\"\n{extra}"),
+        )
+        .unwrap();
+    }
+
+    /// The entries by name and uses, the secret of each name asked, and the entries `notes` names.
+    async fn state_of(
+        daemon: &std::sync::Arc<Daemon>,
+        names: &[&str],
+    ) -> (Vec<(String, Vec<String>)>, Vec<Option<String>>, Vec<String>) {
+        let entries = listed(daemon)
+            .await
+            .into_iter()
+            .map(|entry| (entry.name, entry.bound))
+            .collect();
+        let mut secrets = Vec::new();
+        for name in names {
+            secrets.push(daemon.vault.read(name).await.unwrap());
+        }
+        let naming = names
+            .iter()
+            .filter(|name| {
+                crate::extensions::naming(daemon, name)
+                    .unwrap()
+                    .contains(&"the connection notes".to_owned())
+            })
+            .map(|name| (*name).to_owned())
+            .collect();
+        (entries, secrets, naming)
+    }
+
+    /// #1935: a rename the keyring refuses changes no connection either.
+    #[tokio::test]
+    async fn a_rename_the_keyring_refuses_leaves_the_connections_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value"}),
+        )
+        .await);
+        notes_naming(&daemon, "sso").await;
+        let before = state_of(&daemon, &["sso", "dev-sso"]).await;
+        keyring_says(dir.path(), "locked = true\n");
+        let refused = call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "rename": "dev-sso"}),
+        )
+        .await;
+        assert!(refused.is_err());
+        keyring_says(dir.path(), "");
+        assert_eq!(state_of(&daemon, &["sso", "dev-sso"]).await, before);
+    }
+
+    /// #1935: a rename whose connection edit is refused, after the keyring item moved and the
+    /// store wrote the new name, puts the item and the row back: the old entry is whole.
+    #[tokio::test]
+    async fn a_rename_a_connection_refuses_leaves_the_old_entry_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value"}),
+        )
+        .await);
+        notes_naming(&daemon, "sso").await;
+        let before = state_of(&daemon, &["sso", "dev-sso"]).await;
+        assert_eq!(before.1[0].as_deref(), Some("ss0-s3cret-value"));
+        assert_eq!(before.2, ["sso"]);
+        // Bound to another connection alone, the renamed entry is refused by notes' edit.
+        let refused = call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "rename": "dev-sso", "for": ["connection:other"]}),
+        )
+        .await;
+        let refused = refused
+            .expect_err("the connection's edit should refuse it")
+            .message;
+        assert!(refused.contains("serves no other use"), "{refused}");
+        assert_eq!(state_of(&daemon, &["sso", "dev-sso"]).await, before);
+    }
+
+    /// #1935: a merge whose delete of the other item the keyring refuses changes nothing.
+    #[tokio::test]
+    async fn a_merge_the_keyring_refuses_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        for (name, secret) in [("sso", "ss0-s3cret-value"), ("sso-2", "an0ther-s3cret")] {
+            ok(call(
+                daemon.clone(),
+                "vault.set",
+                json!({"name": name, "secret": secret, "url": format!("https://{name}.example.com")}),
+            )
+            .await);
+        }
+        notes_naming(&daemon, "sso-2").await;
+        let listed_before = listed(&daemon).await;
+        let before = state_of(&daemon, &["sso", "sso-2"]).await;
+        keyring_says(dir.path(), "fail_deletes = 1\n");
+        let refused = call(
+            daemon.clone(),
+            "vault.merge",
+            json!({"keep": "sso", "remove": "sso-2"}),
+        )
+        .await;
+        let refused = refused.expect_err("the delete is refused").message;
+        assert!(refused.contains("refused to delete"), "{refused}");
+        let mut after = listed(&daemon).await;
+        for entry in after.iter_mut() {
+            entry.updated_at = listed_before
+                .iter()
+                .find(|was| was.name == entry.name)
+                .unwrap()
+                .updated_at;
+        }
+        assert_eq!(after, listed_before);
+        assert_eq!(state_of(&daemon, &["sso", "sso-2"]).await, before);
+    }
+
+    /// #1935: a merge whose connection edit is refused, after the store and the keyring changed,
+    /// puts both entries and both secrets back.
+    #[tokio::test]
+    async fn a_merge_a_connection_refuses_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value", "for": ["connection:other"]}),
+        )
+        .await);
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso-2", "secret": "an0ther-s3cret"}),
+        )
+        .await);
+        notes_naming(&daemon, "sso-2").await;
+        let listed_before = listed(&daemon).await;
+        let before = state_of(&daemon, &["sso", "sso-2"]).await;
+        assert_eq!(before.2, ["sso-2"]);
+        let refused = call(
+            daemon.clone(),
+            "vault.merge",
+            json!({"keep": "sso", "remove": "sso-2"}),
+        )
+        .await;
+        let refused = refused
+            .expect_err("notes' edit should refuse sso, bound to another")
+            .message;
+        assert!(refused.contains("serves no other use"), "{refused}");
+        let mut after = listed(&daemon).await;
+        for entry in after.iter_mut() {
+            entry.updated_at = listed_before
+                .iter()
+                .find(|was| was.name == entry.name)
+                .unwrap()
+                .updated_at;
+        }
+        assert_eq!(after, listed_before);
+        assert_eq!(state_of(&daemon, &["sso", "sso-2"]).await, before);
     }
 }

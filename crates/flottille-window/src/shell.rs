@@ -2599,6 +2599,29 @@ impl Shell {
         self.read_folders(cx);
     }
 
+    /// A folder of another machine a message wrote (`crate::inline_paths`): that machine's folder
+    /// picker (the form that adds a project, at its folder step) opens on it, listed by
+    /// `project.folders` as any folder of that machine is.
+    pub fn browse_folder_of(
+        &mut self,
+        machine: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.left.update(cx, |drawer, cx| drawer.close(cx));
+        self.add_project.update(cx, |form, cx| {
+            form.open(false, Some(machine.clone()), window, cx)
+        });
+        self.perform_on(
+            Some(&machine),
+            Command::ProjectFolders {
+                machine: Some(machine.clone()),
+                path: Some(path),
+            },
+        );
+    }
+
     /// The folders the machine shown offers to add a project from, while the form is open on
     /// another machine: this one's are picked with the system's dialog.
     fn read_folders(&mut self, cx: &mut Context<Self>) {
@@ -4546,15 +4569,16 @@ impl Shell {
                     page.update(cx, |page, cx| page.picture_read(name, image, cx));
                 }
             }
-            Outcome::VaultAccepted { ask, name, refused } => {
+            Outcome::VaultAccepted { ask, done, refused } => {
                 let toast = match refused {
                     // Refused (the Save's checks): Accept may be pressed again, or Edit.
                     Some(why) => {
                         self.dismissing.remove(&(self.pages_machine(), ask));
-                        gpui_design_system::Toast::failure("The edit was not accepted").detail(why)
+                        gpui_design_system::Toast::failure("The proposal was not accepted")
+                            .detail(why)
                     }
                     // Taken, the card folds away.
-                    None => gpui_design_system::Toast::success(format!("Entry {name} saved")),
+                    None => gpui_design_system::Toast::success(done),
                 };
                 cx.notify();
                 gpui_design_system::toast(toast, cx);
@@ -7777,16 +7801,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let machine = self.pages_machine();
-        self.edit_proposed_vault_entry_on(machine, entry, why, host, window, cx);
+        self.edit_proposed_vault_entry_on(machine, entry, why, host, None, window, cx);
     }
 
     /// The same for a proposal of `machine` (`None`: this one): the form of that machine's vault.
+    /// `rename`, the new name it proposes, if it renames the entry.
+    #[allow(clippy::too_many_arguments)]
     pub fn edit_proposed_vault_entry_on(
         &mut self,
         machine: Option<String>,
         entry: crate::vault::VaultEntry,
         why: String,
         host: Option<String>,
+        rename: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -7794,23 +7821,23 @@ impl Shell {
             return;
         };
         vault.update(cx, |vault, cx| {
-            vault.edit_proposed(&entry, why, host, window, cx)
+            vault.edit_proposed(&entry, why, host, rename, window, cx)
         });
     }
 
-    /// Accept of the card of the proposed edit `ask` of `machine` (`None`: this one) of the entry
-    /// `name`: sent once to that machine, its buttons disabled until it answers.
+    /// Accept of the card of the proposal `ask` of `machine` (`None`: this one), `done` the toast
+    /// once it is taken: sent once to that machine, its buttons disabled until it answers.
     pub fn accept_vault_ask_on(
         &mut self,
         machine: Option<String>,
         ask: u64,
-        name: String,
+        done: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.ensure_pages(machine.as_deref(), window, cx);
         if self.dismissing.insert((machine.clone(), ask)) {
-            self.perform_on(machine.as_deref(), Command::VaultAccept { ask, name });
+            self.perform_on(machine.as_deref(), Command::VaultAccept { ask, done });
             cx.notify();
         }
     }

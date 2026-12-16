@@ -15,6 +15,10 @@
 //! (`docs/vault.md`, "Proposing an edit of an entry"): each field changed on a line of its own,
 //! before → after, then Dismiss, Edit (the entry's own form, prefilled with the proposal) and
 //! Accept (the daemon applies it as the user's Save would, the secret kept).
+//!
+//! A proposal to remove an entry, or to merge one into another, is the same card again, with only
+//! Dismiss and Accept: the entry and what uses it, or what the entry kept becomes and whether the
+//! two secrets are the same (the daemon's word, said to the user alone).
 
 use gpui_design_system::{Button, Palette, Type as _, presence, space};
 use gpui_kit::{
@@ -22,13 +26,18 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, div, px,
 };
 
-use crate::conversation::{VaultAsk, VaultChange};
+use crate::conversation::{VaultAsk, VaultChange, VaultProposal};
 use crate::session::RequestKey;
 use crate::shell::Shell;
 use crate::vault::{EVERY_PROJECT, VaultEntry};
 
 /// The entry the form opens with: what the request prefilled, the user's to change.
 fn prefilled(ask: &VaultAsk) -> VaultEntry {
+    // A group the proposal clears is an empty one: the form keeps the entry's own otherwise.
+    let group = match ask.edit.iter().find(|change| change.field == "group") {
+        Some(change) => Some(change.after.clone().unwrap_or_default()),
+        None => ask.group.clone(),
+    };
     VaultEntry {
         name: ask.name.clone(),
         description: ask.description.clone(),
@@ -40,8 +49,16 @@ fn prefilled(ask: &VaultAsk) -> VaultEntry {
         // The form is told by `connection`, which `add_asked` hands it.
         every_project_only: false,
         shared_from: None,
-        group: ask.group.clone(),
+        group,
     }
+}
+
+/// The new name a proposed edit gives the entry, if it renames it.
+fn renamed(ask: &VaultAsk) -> Option<String> {
+    ask.edit
+        .iter()
+        .find(|change| change.field == "name")
+        .and_then(|change| change.after.clone())
 }
 
 /// The conversation's record of a request: one quiet line, with no button, that fades in. While
@@ -123,6 +140,8 @@ fn project_said(ask: &VaultAsk) -> String {
 /// A field changed, as its line says it: its label and before → after, an empty side said so.
 fn change_said(change: &VaultChange) -> (&'static str, String) {
     let label = match change.field.as_str() {
+        "name" => "Name",
+        "group" => "Group",
         "url" => "URL",
         "username" => "Username",
         "description" => "What it is for",
@@ -143,10 +162,53 @@ fn change_said(change: &VaultChange) -> (&'static str, String) {
     )
 }
 
+/// What the card of a proposed merge says of the two secrets, compared by the daemon.
+pub fn secrets_said(keep: &str, same: Option<bool>) -> String {
+    match same {
+        Some(true) => "Same secret".to_owned(),
+        Some(false) => format!("The secrets differ: {keep}'s is kept"),
+        None => {
+            "Whether the secrets are the same cannot be told now: the keyring is locked".to_owned()
+        }
+    }
+}
+
 /// The lines the compact card shows: the entry, where its secret goes, the project, the reason.
-/// A proposed edit shows each field changed, before → after, instead of the project.
+/// A proposed edit shows each field changed, before → after, instead of the project; a proposed
+/// removal, the entry and what uses it; a proposed merge, what the entry kept becomes and whether
+/// the two secrets are the same.
 pub fn lines(key: &RequestKey, ask: &VaultAsk, p: Palette) -> Vec<AnyElement> {
-    let mut lines = vec![labelled(key, "name", "Entry", &ask.name, false, p)];
+    let mut lines = match &ask.proposal {
+        Some(VaultProposal::Merge { remove, .. }) => vec![
+            labelled(key, "name", "Keep", &ask.name, false, p),
+            labelled(key, "remove", "Remove", remove, false, p),
+        ],
+        _ => vec![labelled(key, "name", "Entry", &ask.name, false, p)],
+    };
+    if let Some(VaultProposal::Remove { used_by }) = &ask.proposal {
+        if let Some(group) = ask.group.as_deref() {
+            lines.push(labelled(key, "group", "Group", group, false, p));
+        }
+        let urls: Vec<&String> = ask.url.iter().chain(&ask.more_urls).collect();
+        if !urls.is_empty() {
+            let urls = urls
+                .iter()
+                .map(|url| url.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(labelled(key, "urls", "URL", &urls, true, p));
+        }
+        if let Some(username) = ask.username.as_deref() {
+            lines.push(labelled(key, "username", "Username", username, false, p));
+        }
+        let used = match used_by.is_empty() {
+            true => "Nothing".to_owned(),
+            false => used_by.join(", "),
+        };
+        lines.push(labelled(key, "used-by", "Used by", &used, false, p));
+        lines.push(labelled(key, "why", "Why", &ask.why, false, p));
+        return lines;
+    }
     for change in &ask.edit {
         let (label, said) = change_said(change);
         // An address or a sentence is too long to stand beside its label.
@@ -154,8 +216,21 @@ pub fn lines(key: &RequestKey, ask: &VaultAsk, p: Palette) -> Vec<AnyElement> {
         let name = format!("change-{}", change.field);
         lines.push(labelled(key, &name, label, &said, stacked, p));
     }
-    if let Some(host) = ask.host.as_deref() {
-        lines.push(labelled(key, "host", "Goes to", host, false, p));
+    // Each host a new address sends the secret to; a request of before names the first alone.
+    let hosts = match ask.hosts.is_empty() {
+        true => ask.host.iter().cloned().collect(),
+        false => ask.hosts.clone(),
+    };
+    for (at, host) in hosts.iter().enumerate() {
+        let name = match at {
+            0 => "host".to_owned(),
+            at => format!("host-{at}"),
+        };
+        lines.push(labelled(key, &name, "Goes to", host, false, p));
+    }
+    if let Some(VaultProposal::Merge { same_secret, .. }) = &ask.proposal {
+        let said = secrets_said(&ask.name, *same_secret);
+        lines.push(labelled(key, "secret", "Secret", &said, false, p));
     }
     if ask.proposes() {
         lines.push(labelled(key, "why", "Why", &ask.why, false, p));
@@ -210,6 +285,7 @@ pub fn buttons(
 ) -> Vec<Button> {
     let number = ask.seq;
     let entry = prefilled(ask);
+    let rename = renamed(ask);
     let (why, host, connection) = (ask.why.clone(), ask.host.clone(), ask.connection.clone());
     let answering = shell
         .upgrade()
@@ -227,6 +303,31 @@ pub fn buttons(
                     .ok();
             }
         });
+    // What the toast says once Accept is taken.
+    let done = match (&ask.proposal, &rename) {
+        (Some(VaultProposal::Remove { .. }), _) => format!("Entry {} removed", ask.name),
+        (Some(VaultProposal::Merge { remove, .. }), _) => {
+            format!("Entry {remove} merged into {}", ask.name)
+        }
+        (None, Some(new)) => format!("Entry {new} saved"),
+        (None, None) => format!("Entry {} saved", ask.name),
+    };
+    let accept = |shell: WeakEntity<Shell>, machine: Option<String>| {
+        Button::primary(part(key, "accept"), "Accept")
+            .disabled(answering)
+            .on_click(move |_, window, cx| {
+                let (machine, done) = (machine.clone(), done.clone());
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.accept_vault_ask_on(machine, number, done, window, cx)
+                    })
+                    .ok();
+            })
+    };
+    // A removal or a merge has nothing to edit: it is accepted or dismissed.
+    if ask.proposal.is_some() {
+        return vec![dismiss, accept(shell, machine)];
+    }
     if ask.proposes() {
         let edit = Button::secondary(part(key, "edit"), "Edit")
             .disabled(answering)
@@ -234,27 +335,17 @@ pub fn buttons(
                 let (shell, machine) = (shell.clone(), machine.clone());
                 move |_, window, cx| {
                     let (entry, why, host) = (entry.clone(), why.clone(), host.clone());
-                    let machine = machine.clone();
+                    let (machine, rename) = (machine.clone(), rename.clone());
                     shell
                         .update(cx, |shell, cx| {
-                            shell
-                                .edit_proposed_vault_entry_on(machine, entry, why, host, window, cx)
+                            shell.edit_proposed_vault_entry_on(
+                                machine, entry, why, host, rename, window, cx,
+                            )
                         })
                         .ok();
                 }
             });
-        let name = ask.name.clone();
-        let accept = Button::primary(part(key, "accept"), "Accept")
-            .disabled(answering)
-            .on_click(move |_, window, cx| {
-                let (machine, name) = (machine.clone(), name.clone());
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.accept_vault_ask_on(machine, number, name, window, cx)
-                    })
-                    .ok();
-            });
-        return vec![dismiss, edit, accept];
+        return vec![dismiss, edit, accept(shell, machine)];
     }
     let add = Button::primary(part(key, "add"), "New entry").on_click(move |_, window, cx| {
         let (entry, why, host) = (entry.clone(), why.clone(), host.clone());

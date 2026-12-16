@@ -2900,6 +2900,85 @@ pub fn names(daemon: &Daemon, name: &str, entry: &str) -> std::result::Result<bo
         .any(|declaration| declaration.name == name && declaration.entries().any(|e| e == entry)))
 }
 
+/// The connections whose declaration names the vault entry `entry` (#1935): what stops working
+/// when it goes; why it cannot be told when the declarations cannot be read.
+pub fn naming(daemon: &Daemon, entry: &str) -> std::result::Result<Vec<String>, String> {
+    Ok(declarations(&daemon.paths)?
+        .into_iter()
+        .filter(|declaration| declaration.entries().any(|e| e == entry))
+        .map(|declaration| declaration.name)
+        .collect())
+}
+
+/// Makes each connection declared on this machine that names the vault entry `from` name `to`
+/// instead (#1935), through the user's own edit of it; one refused undoes those rewritten
+/// before it. The connections rewritten.
+pub async fn entry_renamed(
+    daemon: &Arc<Daemon>,
+    from: &str,
+    to: &str,
+) -> std::result::Result<Vec<String>, Failure> {
+    let own = own_declarations(&daemon.paths).map_err(|why| Failure::new("invalid-config", why))?;
+    let mut done: Vec<String> = Vec::new();
+    for declaration in own
+        .into_iter()
+        .filter(|declaration| declaration.entries().any(|e| e == from))
+    {
+        let name = declaration.name.clone();
+        if let Err(failure) = renamed_in(daemon, declaration, from, to).await {
+            for name in &done {
+                let undone = match declaration_of_own(daemon, name.as_str()) {
+                    Ok(declaration) => renamed_in(daemon, declaration, to, from).await,
+                    Err(failure) => Err(failure),
+                };
+                if let Err(failure) = undone {
+                    eprintln!(
+                        "flottille daemon: the connection {name} still names {to}: {}",
+                        failure.message
+                    );
+                }
+            }
+            return Err(failure);
+        }
+        done.push(name);
+    }
+    Ok(done)
+}
+
+fn declaration_of_own(daemon: &Daemon, name: &str) -> std::result::Result<Declaration, Failure> {
+    own_declarations(&daemon.paths)
+        .map_err(|why| Failure::new("invalid-config", why))?
+        .into_iter()
+        .find(|declaration| declaration.name == name)
+        .ok_or_else(|| Failure::new("not-found", format!("no connection {name}")))
+}
+
+/// `declaration` edited so that each of its secrets named `from` is named `to`.
+async fn renamed_in(
+    daemon: &Arc<Daemon>,
+    mut declaration: Declaration,
+    from: &str,
+    to: &str,
+) -> std::result::Result<Value, Failure> {
+    let named = declaration.env.values_mut().chain(
+        declaration
+            .secrets
+            .iter_mut()
+            .map(|secret| &mut secret.entry),
+    );
+    for entry in named.filter(|entry| *entry == from) {
+        *entry = to.to_owned();
+    }
+    let json = declaration.json();
+    // Boxed: an edit may start the server, whose sign-in may write the vault, which renames.
+    Box::pin(edit(
+        daemon,
+        json!({"name": declaration.name, "env": json.get("env"),
+            "headers": json.get("headers"), "secrets": json.get("secrets")}),
+    ))
+    .await
+}
+
 /// Whether the server of the connection `name` is given the vault entry `entry` when it starts
 /// (its declaration names it, or it holds the tokens of its OAuth sign-in): that server serves
 /// every project's agents, so it cannot check whose agent the secret is for.

@@ -15,6 +15,9 @@ base64 = "0.22.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
 libc = "0.2.191"
+# Already built for the daemon and the window: the paths a message writes are read as the window
+# reads its Markdown.
+markdown = "1.0.0"
 # Already built for the window (GPUI): the project's branch format is a regular expression.
 regex = "1.13.1"
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint", "hooks"] }

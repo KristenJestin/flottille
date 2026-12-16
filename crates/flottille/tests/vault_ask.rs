@@ -260,12 +260,17 @@ fn the_ask_for_an_entry_has_no_field_for_a_secret() {
         fields,
         [
             "action",
+            "add_url",
             "connection",
             "description",
             "for",
             "group",
+            "keep",
             "name",
             "project",
+            "remove",
+            "remove_url",
+            "rename",
             "url",
             "username",
             "why"

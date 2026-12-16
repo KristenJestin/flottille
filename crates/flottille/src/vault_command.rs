@@ -66,6 +66,24 @@ pub enum VaultAction {
         /// The group it is listed under; none when empty
         #[arg(long)]
         group: Option<String>,
+        /// Its new name: its secret moves under it, and every connection that names it follows
+        #[arg(long, value_name = "NAME")]
+        rename: Option<String>,
+        /// One URL more, kept with those it has
+        #[arg(long, value_name = "URL")]
+        add_url: Option<String>,
+        /// One of its URLs less
+        #[arg(long, value_name = "URL")]
+        remove_url: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fold the entry `remove` into `keep`: keep gains its URLs and uses (and its group and
+    /// description when it has none), every connection naming it names keep, then it goes with
+    /// its secret. Keep's secret is kept; whether the two were the same is said
+    Merge {
+        keep: String,
+        remove: String,
         #[arg(long)]
         json: bool,
     },
@@ -149,6 +167,9 @@ pub fn run(paths: &Paths, action: VaultAction) -> Result<ExitCode> {
             username,
             project,
             group,
+            rename,
+            add_url,
+            remove_url,
             json,
         } => {
             // What a flag leaves out is what the entry says now: the call rewrites the metadata
@@ -163,20 +184,55 @@ pub fn run(paths: &Paths, action: VaultAction) -> Result<ExitCode> {
             let kept = |key: &str, given: Option<String>| {
                 given.or_else(|| entry[key].as_str().map(str::to_owned))
             };
+            // Every URL it has, unless the flag gives the one it is to have; then the one added
+            // and the one removed.
+            let mut urls: Vec<String> = match url {
+                Some(url) => vec![url],
+                None => match &entry["urls"] {
+                    Value::Array(urls) => urls
+                        .iter()
+                        .filter_map(|url| url.as_str().map(str::to_owned))
+                        .collect(),
+                    _ => entry["url"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect(),
+                },
+            };
+            if let Some(url) = add_url.filter(|url| !urls.contains(url)) {
+                urls.push(url);
+            }
+            if let Some(url) = remove_url {
+                let Some(at) = urls.iter().position(|kept| *kept == url) else {
+                    return Err(format!("the vault entry {name} has no URL {url}").into());
+                };
+                urls.remove(at);
+            }
             let edited = ask(
                 "vault.set",
                 json!({"name": name, "description": kept("description", description),
-                    // Every URL it has, unless the flag gives the one it is to have.
-                    "url": url.map(Value::from).unwrap_or_else(|| match &entry["urls"] {
-                        Value::Array(_) => entry["urls"].clone(),
-                        _ => entry["url"].clone(),
-                    }),
+                    "url": urls,
                     "username": kept("username", username),
                     "project": kept("project", project),
-                    "group": kept("group", group)}),
+                    "group": kept("group", group), "rename": rename}),
             )?;
-            let text = format!("Changed {name}; its secret is kept as it was.");
+            let text = match &rename {
+                Some(new) if *new != name => {
+                    format!("Renamed {name} to {new}; its secret is kept as it was.")
+                }
+                _ => format!("Changed {name}; its secret is kept as it was."),
+            };
             (edited, json, text)
+        }
+        VaultAction::Merge { keep, remove, json } => {
+            let merged = ask("vault.merge", json!({"keep": keep, "remove": remove}))?;
+            let secrets = match merged["same_secret"].as_bool() {
+                Some(true) => "Same secret".to_owned(),
+                _ => format!("The secrets differ: {keep}'s is kept"),
+            };
+            let text = format!("Merged {remove} into {keep}. {secrets}.");
+            (merged, json, text)
         }
         VaultAction::Remove {
             name,
@@ -332,15 +388,25 @@ fn list_text(listed: &Value) -> String {
             "\n  {}",
             entry["name"].as_str().unwrap_or_default()
         ));
-        for (key, label) in [
-            ("description", ""),
-            ("url", "url "),
-            ("username", "username "),
-            ("project", "project "),
-            ("group", "group "),
-            ("for", "for "),
+        // Every URL and every use, not only the first.
+        let all = |key: &str| -> Vec<String> {
+            entry[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        };
+        let one = |key: &str| entry[key].as_str().map(str::to_owned).into_iter().collect();
+        for (label, values) in [
+            ("", one("description")),
+            ("url ", all("urls")),
+            ("username ", one("username")),
+            ("project ", one("project")),
+            ("group ", one("group")),
+            ("for ", all("uses")),
         ] {
-            if let Some(value) = entry[key].as_str() {
+            for value in values {
                 text.push_str(&format!("  {label}{value}"));
             }
         }

@@ -239,6 +239,38 @@ pub fn open_shown(target: &str, cx: &mut App) {
         .ok();
 }
 
+/// Opens a folder of this machine an agent wrote in its message, in the file manager, once it is
+/// still a folder (`crate::inline_paths`).
+pub fn open_folder(target: &str, cx: &mut App) {
+    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
+        return;
+    };
+    let is_folder = std::fs::symlink_metadata(target).is_ok_and(|meta| meta.is_dir());
+    if !is_folder {
+        failed(&format!("{target} is no longer a folder"), cx);
+        return;
+    }
+    shell
+        .update(cx, |shell, _| {
+            shell.open_local(std::path::Path::new(target))
+        })
+        .ok();
+}
+
+/// Opens a folder of another machine a message wrote in that machine's folder picker
+/// (`Shell::browse_folder_of`).
+pub fn browse_folder(machine: &str, target: &str, window: &mut gpui_kit::Window, cx: &mut App) {
+    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
+        return;
+    };
+    let (machine, target) = (machine.to_owned(), target.to_owned());
+    shell
+        .update(cx, |shell, cx| {
+            shell.browse_folder_of(machine, target, window, cx)
+        })
+        .ok();
+}
+
 /// Closes a tunnel the window holds.
 pub fn close(tunnel: &str, cx: &mut App) {
     let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {

@@ -163,14 +163,32 @@ pub struct VaultAsk {
     /// An agent's proposed edit of an entry that exists, instead of a new one: each field
     /// changed, in the order the card says them. Empty for a new entry.
     pub edit: Vec<VaultChange>,
+    /// An agent's proposal to remove the entry or merge another into it, instead of an edit.
+    pub proposal: Option<VaultProposal>,
+    /// The host each new address sends the secret to, as the daemon reads them.
+    pub hosts: Vec<String>,
     /// How it ended, once answered.
     pub outcome: Option<VaultOutcome>,
+}
+
+/// What an agent proposes of an entry that exists beside an edit of it (`docs/vault.md`,
+/// "Proposing an edit of an entry").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VaultProposal {
+    /// To remove it; what uses it now, as the daemon says it (`the connection notes`).
+    Remove { used_by: Vec<String> },
+    /// To fold the entry `remove` into it; whether the two secrets are the same, the daemon's
+    /// word, `None` when it cannot tell now.
+    Merge {
+        remove: String,
+        same_secret: Option<bool>,
+    },
 }
 
 /// A field of a vault entry an agent proposes to change, as the daemon says it (`vault.asks`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaultChange {
-    /// `url`, `username`, `description`, `project` or `for`.
+    /// `name`, `url`, `username`, `description`, `project`, `for` or `group`.
     pub field: String,
     /// Left out: empty (a project's: every project).
     pub before: Option<String>,
@@ -204,9 +222,9 @@ impl VaultAsk {
         self.outcome.is_none()
     }
 
-    /// An agent's proposed edit of an entry, not a request for a new one.
+    /// An agent's proposal on an entry that exists, not a request for a new one.
     pub fn proposes(&self) -> bool {
-        !self.edit.is_empty()
+        !self.edit.is_empty() || self.proposal.is_some()
     }
 
     /// A request as the daemon lists it (`vault.asks`, or the `vault.asked` event): never a secret.
@@ -248,28 +266,47 @@ impl VaultAsk {
             connection: option("connection"),
             group: option("group"),
             why: text("why"),
-            edit: ["url", "username", "description", "project", "for"]
-                .into_iter()
-                .filter_map(|field| {
-                    let change = data["edit"].get(field)?;
-                    // A list of uses is said as a sentence: none is empty.
-                    let side = |side: &str| match change[side].as_array() {
-                        Some(uses) => Some(flottille_core::vault::uses_said(
-                            &uses
-                                .iter()
-                                .filter_map(|bound| bound.as_str().map(str::to_owned))
-                                .collect::<Vec<_>>(),
-                        ))
-                        .filter(|said| !said.is_empty()),
-                        None => change[side].as_str().map(str::to_owned),
-                    };
-                    Some(VaultChange {
-                        field: field.to_owned(),
-                        before: side("before"),
-                        after: side("after"),
-                    })
+            edit: [
+                "name",
+                "url",
+                "username",
+                "description",
+                "project",
+                "for",
+                "group",
+            ]
+            .into_iter()
+            .filter_map(|field| {
+                let change = data["edit"].get(field)?;
+                // A list of uses is said as a sentence: none is empty.
+                let side = |side: &str| match change[side].as_array() {
+                    Some(uses) => Some(flottille_core::vault::uses_said(
+                        &uses
+                            .iter()
+                            .filter_map(|bound| bound.as_str().map(str::to_owned))
+                            .collect::<Vec<_>>(),
+                    ))
+                    .filter(|said| !said.is_empty()),
+                    None => change[side].as_str().map(str::to_owned),
+                };
+                Some(VaultChange {
+                    field: field.to_owned(),
+                    before: side("before"),
+                    after: side("after"),
                 })
-                .collect(),
+            })
+            .collect(),
+            proposal: match data["proposal"].as_str() {
+                Some("remove") => Some(VaultProposal::Remove {
+                    used_by: texts(&data["used_by"]).unwrap_or_default(),
+                }),
+                Some("merge") => Some(VaultProposal::Merge {
+                    remove: text("remove"),
+                    same_secret: data["same_secret"].as_bool(),
+                }),
+                _ => None,
+            },
+            hosts: texts(&data["hosts"]).unwrap_or_default(),
             outcome: None,
         }
     }
@@ -283,9 +320,16 @@ impl VaultAsk {
             Some(VaultOutcome::Accepted) => "accepted",
             Some(VaultOutcome::Dismissed) => "dismissed",
         };
-        match self.proposes() {
-            true => format!("proposed an edit of the vault entry {} · {end}", self.name),
-            false => format!("asked for the vault entry {} · {end}", self.name),
+        match (&self.proposal, self.proposes()) {
+            (Some(VaultProposal::Remove { .. }), _) => {
+                format!("proposed to remove the vault entry {} · {end}", self.name)
+            }
+            (Some(VaultProposal::Merge { remove, .. }), _) => format!(
+                "proposed to merge the vault entry {remove} into {} · {end}",
+                self.name
+            ),
+            (None, true) => format!("proposed an edit of the vault entry {} · {end}", self.name),
+            (None, false) => format!("asked for the vault entry {} · {end}", self.name),
         }
     }
 }
@@ -375,6 +419,51 @@ impl ShownPicture {
             alt: text("alt").unwrap_or_default(),
             shown,
         })
+    }
+}
+
+/// A path of a file or a folder an agent wrote in its message, as the daemon said it
+/// (`agent.path_shown`): what the click opens, named to the machine that serves it as a link
+/// shown is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownPath {
+    /// `whence` is its path in the place, `target` where it really is.
+    pub link: ShownLink,
+    pub folder: bool,
+    /// The line it points at, when it says one.
+    pub line: Option<u32>,
+}
+
+impl ShownPath {
+    /// The path an event says, by each way the message wrote it.
+    pub fn of(event: &Event) -> Vec<(String, ShownPath)> {
+        let data = &event.data;
+        let text = |field: &str| data[field].as_str().map(str::to_owned);
+        let (Some(target), Some(whence), Some(agent)) =
+            (text("target"), text("shown"), text("agent"))
+        else {
+            return Vec::new();
+        };
+        let path = ShownPath {
+            link: ShownLink {
+                title: None,
+                whence,
+                target,
+                agent,
+                seq: event.seq,
+            },
+            folder: data["kind"] == "folder",
+            line: data["line"]
+                .as_u64()
+                .and_then(|line| u32::try_from(line).ok()),
+        };
+        data["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|src| src.as_str())
+            .map(|src| (src.to_owned(), path.clone()))
+            .collect()
     }
 }
 
@@ -977,6 +1066,9 @@ pub struct Conversation {
     /// The pictures written in its messages, by their source as written, as the daemon said them
     /// last (`agent.picture_shown`).
     pictures: HashMap<String, ShownPicture>,
+    /// The paths of files written in its messages, by their source as written, as the daemon said
+    /// them (`agent.path_shown`).
+    paths: HashMap<String, ShownPath>,
 }
 
 /// The rows an event may name, by what it names them with: each holds what a walk through the
@@ -1084,6 +1176,7 @@ impl Conversation {
             found: Found::default(),
             walked: Walked::default(),
             pictures: HashMap::new(),
+            paths: HashMap::new(),
         }
     }
 
@@ -1101,6 +1194,11 @@ impl Conversation {
     /// The pictures written in its messages that the daemon said, by their source.
     pub fn pictures(&self) -> &HashMap<String, ShownPicture> {
         &self.pictures
+    }
+
+    /// The paths of files written in its messages that the daemon said, by their source.
+    pub fn paths(&self) -> &HashMap<String, ShownPath> {
+        &self.paths
     }
 
     /// When the block at this index came, in milliseconds since the epoch.
@@ -1540,6 +1638,21 @@ impl Conversation {
                         changes.push(Change::Changed(at));
                     }
                     self.pictures.insert(picture.src.clone(), picture);
+                }
+                changes
+            }
+            "agent.path_shown" => {
+                let mut changes = Vec::new();
+                for (src, path) in ShownPath::of(event) {
+                    // Its message is the last reply that writes it: drawn again, with it a link.
+                    let at = self.blocks.iter().rposition(|block| {
+                        self.walked.step();
+                        matches!(block, Block::Text { text } if text.contains(&src))
+                    });
+                    if let Some(at) = at.filter(|at| !changes.contains(&Change::Changed(*at))) {
+                        changes.push(Change::Changed(at));
+                    }
+                    self.paths.insert(src, path);
                 }
                 changes
             }

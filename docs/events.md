@@ -203,7 +203,7 @@ progressed, ended or failed, the check was switched, or a restart was asked once
 ### `whatsnew.changed`
 
 What is new since the version last run changed: the notes were read (or could not be), or the
-user opened the page (`docs/releases.md`, "What's new"). Its fields are what `whatsnew.show`
+user opened the page or dismissed it (`docs/releases.md`, "What's new"). Its fields are what `whatsnew.show`
 answers (`docs/protocol.md`, "The what's new methods").
 
 ### `appearance.changed`
@@ -1182,6 +1182,23 @@ the event but where it is.
 | `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`, when it is shown; `dev` and `ino` are read from the file opened for the checks. |
 | `size`, `width`, `height` | Its size in bytes and in pixels, when it is shown. |
 | `refused` | Why it is not shown (outside the place, a program, too large, no picture, an address); no `target` then. |
+
+#### `agent.path_shown`
+
+A path of a file or a folder the agent wrote in its message (`docs/tools.md`, "A path in the
+message"), checked once the message ended and said before the turn's end, one event per file or
+folder of the session's place. A path that is not one says nothing. Every client makes its
+sources links; a file is read with `agent.file`, and nothing of it is in the event but where it is.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `src` | The first source that leads to it, as the message wrote it (`file:///w/out/report.html`, `~/app/src/main.rs:12`). |
+| `sources` | Every source of the message that leads to it, `src` first. |
+| `kind` | `file` or `folder`. |
+| `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`; `dev` and `ino` are read from the file opened for the checks. |
+| `size` | A file's size in bytes. |
+| `line` | The line `src` names (`:12`), or `null`. |
 
 #### `agent.tools_changed`
 
