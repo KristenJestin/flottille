@@ -747,6 +747,33 @@ fn request_of_a_followed(name: &str, data: &Value, followed: &HashSet<String>) -
                 .is_some_and(|joined| joined.iter().any(of)))
 }
 
+/// What a launch's link follows of the runs of its tree there (#1907).
+struct Followed {
+    rows: Vec<CommandRow>,
+    /// When a run's event said the list changed, until it is read again.
+    stale: Option<Instant>,
+    /// When the running ones' last lines, and the output watched, are next read.
+    next: Instant,
+    /// The run whose output was last read.
+    output: Option<String>,
+}
+
+impl Followed {
+    fn new(rows: Vec<CommandRow>) -> Followed {
+        Followed {
+            rows,
+            stale: None,
+            next: Instant::now() + COMMANDS_EVERY,
+            output: None,
+        }
+    }
+
+    /// Whether something of it is read each second: a run that goes on, or an output open.
+    fn going(&self, watched: &Mutex<Option<String>>) -> bool {
+        self.rows.iter().any(CommandRow::running) || watched.lock().unwrap().is_some()
+    }
+}
+
 /// Where the ghost of a session of another machine is read (`docs/remote.md`, "Machines are
 /// one"): this machine's own daemon, which keeps it, and that machine's name.
 #[derive(Clone)]
@@ -1196,23 +1223,26 @@ impl Link {
         let mut browsers = false;
         // A launch of the tree on another machine: the runs of its tree there are the page's
         // too, read as its own page reads them (#1907).
-        let mut rows = match self.requests_only {
-            true => self.read_commands(conn)?,
-            false => Vec::new(),
+        let mut runs = match self.requests_only {
+            true => Some(Followed::new(self.read_commands(conn)?)),
+            false => None,
         };
-        let mut commands: Option<Instant> = None;
-        let mut next_commands = Instant::now() + COMMANDS_EVERY;
-        let mut read_output: Option<String> = None;
         loop {
             if self.stopped() {
                 return Ok(());
             }
-            let since = match (stale, commands) {
+            let since = match (stale, runs.as_ref().and_then(|runs| runs.stale)) {
                 (Some(tree), Some(runs)) => Some(tree.min(runs)),
                 (tree, runs) => tree.or(runs),
             };
-            let wait = quiet_wait(since).unwrap_or(COMMANDS_EVERY);
-            let Some(event) = conn.next_event(Some(wait))? else {
+            let mut wait = quiet_wait(since).unwrap_or(COMMANDS_EVERY);
+            // While a run goes on there or its output is open, its next read is never put off
+            // by a machine that keeps talking (#1907), as the page's own link does.
+            if let Some(runs) = runs.as_ref().filter(|runs| runs.going(&self.watched)) {
+                wait = wait.min(runs.next.saturating_duration_since(Instant::now()));
+            }
+            let event = conn.next_event(Some(wait))?;
+            if event.is_none() {
                 if stale.take().is_some() {
                     tree = self.read_tree(conn)?;
                 }
@@ -1222,26 +1252,13 @@ impl Link {
                 if std::mem::take(&mut browsers) {
                     self.read_browsers(conn)?;
                 }
-                if self.requests_only {
-                    let due =
-                        rows.iter().any(CommandRow::running) && Instant::now() >= next_commands;
-                    let listed = commands.take().is_some();
-                    if listed {
-                        rows = self.read_commands(conn)?;
-                    } else if due {
-                        self.read_going(conn, &mut rows)?;
-                    }
-                    if listed || due {
-                        next_commands = Instant::now() + COMMANDS_EVERY;
-                    }
-                    let watched = self.watched.lock().unwrap().clone();
-                    if watched != read_output || ((listed || due) && watched.is_some()) {
-                        if let Some(run) = &watched {
-                            self.read_output(conn, run)?;
-                        }
-                        read_output = watched;
-                    }
-                }
+            }
+            // Read on every turn, not only when the events pause: every event of that machine
+            // comes on this connection, those of other trees too.
+            if let Some(runs) = &mut runs {
+                self.read_runs(conn, runs, event.is_none())?;
+            }
+            let Some(event) = event else {
                 continue;
             };
             resume.last = Some(event.seq);
@@ -1257,8 +1274,8 @@ impl Link {
                         "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
                     ));
             requests |= approval;
-            if self.requests_only && name.starts_with("run.") {
-                commands.get_or_insert_with(Instant::now);
+            if let Some(runs) = runs.as_mut().filter(|_| name.starts_with("run.")) {
+                runs.stale.get_or_insert_with(Instant::now);
             }
             let browser = self.requests_only && self.browser_of_its_tree(name, &event.data);
             browsers |= browser;
@@ -1272,6 +1289,33 @@ impl Link {
                 return Ok(());
             }
         }
+    }
+
+    /// The runs of a launch's tree, followed ([`Followed`]): listed again once a run's event has
+    /// been followed by a pause (`quiet`) or a second went by, the running ones' last lines read
+    /// each second, and the output watched read when it changes or moved.
+    fn read_runs(&self, conn: &mut Conn, runs: &mut Followed, quiet: bool) -> Result<(), String> {
+        let now = Instant::now();
+        let due = now >= runs.next;
+        let listed = runs.stale.is_some() && (quiet || due);
+        let going = due && runs.rows.iter().any(CommandRow::running);
+        if listed {
+            runs.stale = None;
+            runs.rows = self.read_commands(conn)?;
+        } else if going {
+            self.read_going(conn, &mut runs.rows)?;
+        }
+        if listed || due {
+            runs.next = now + COMMANDS_EVERY;
+        }
+        let watched = self.watched.lock().unwrap().clone();
+        if watched != runs.output || ((listed || going) && watched.is_some()) {
+            if let Some(run) = &watched {
+                self.read_output(conn, run)?;
+            }
+            runs.output = watched;
+        }
+        Ok(())
     }
 
     /// The ghost this machine keeps of the session, sent as the session's own machine would

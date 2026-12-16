@@ -47,13 +47,22 @@ fn runner() -> User {
 }
 
 /// The project `app` of `machine`, its one repository at `work/app` holding a server that says
-/// it is ready at once and runs until stopped, the task `web`.
+/// it is ready at once and runs until stopped, the task `web`, and a program that writes a line
+/// five times a second, the task `ticker`.
 fn register(machine: &Machine) {
     let repo = machine.user.path("work/app");
     machine.user.git_init(&repo);
-    let script = repo.join("web.sh");
-    std::fs::write(&script, "#!/bin/sh\necho 'web ready'\nexec sleep 300\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (name, text) in [
+        ("web.sh", "#!/bin/sh\necho 'web ready'\nexec sleep 300\n"),
+        (
+            "ticker.sh",
+            "#!/bin/sh\ni=0\nwhile true; do i=$((i+1)); echo \"tick $i\"; sleep 0.2; done\n",
+        ),
+    ] {
+        let script = repo.join(name);
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     machine.user.git(&repo, &["add", "."]);
     machine
         .user
@@ -61,7 +70,8 @@ fn register(machine: &Machine) {
     let text = format!(
         "folder = \"{}\"\nworkspaces_root = \"{}\"\nbranch_prefix = \"\"\n\
          [[repositories]]\npath = \".\"\nbase = [\"main\"]\n\
-         [tasks.web]\nline = \"./web.sh\"\nserve = true\nready = {{ line = \"web ready\" }}\n",
+         [tasks.web]\nline = \"./web.sh\"\nserve = true\nready = {{ line = \"web ready\" }}\n\
+         [tasks.ticker]\nline = \"./ticker.sh\"\n",
         repo.display(),
         machine.user.path("work/app-work").display()
     );
@@ -80,7 +90,13 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 /// A hub, `pc` its first member and `server` a runner paired with it, both with the project
 /// `app`, the server's judge allowing; the two linked, `server` offering.
 fn pc_and_server() -> (TestHub, Machine, Machine) {
-    let server = runner().with_judge(json!([
+    let server = runner();
+    // Asked to keep talking, the led session says a line twenty times a second for 15 s.
+    let talk: Vec<Value> = (0..300)
+        .flat_map(|at| [json!({"say": format!("line {at}. ")}), json!({"wait": 50})])
+        .collect();
+    server.fake_script(json!({"turns": [{"when": "keep talking", "do": talk}]}));
+    let server = server.with_judge(json!([
         {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
     ]));
     let (hub, pc, server) = pc_and_server_on(Machine::of(runner()), server);
@@ -125,31 +141,42 @@ fn runs(machine: &Machine) -> Vec<Value> {
 
 /// The session the pilot leads on `server`, which runs the task `web` there: the run's id.
 fn led_serving(server: &Machine, pilot: &Mcp) -> String {
+    led_running(server, pilot, "web").1
+}
+
+/// The session the pilot leads on `server`, which runs `task` there: its id and the run's.
+fn led_running(server: &Machine, pilot: &Mcp, task: &str) -> (String, String) {
     let opened = server.user.received_requests("session/new").len();
     let answer = pilot.call(
         "agent_launch",
         json!({"kind": "led", "machine": "server", "title": DOCS, "brief": "Write the docs."}),
     );
     assert!(!answer.error, "{}", answer.text);
+    let at = answer
+        .text
+        .find("(agent ")
+        .unwrap_or_else(|| panic!("no agent in {}", answer.text));
+    let led = answer.text[at + 7..at + 19].to_owned();
     eventually("the led session opens on server", || {
         server.user.received_requests("session/new").len() > opened
     });
     let (url, authorization) = server_of(&server.user, opened);
-    let led = Mcp::initialize(&url, &authorization);
-    let ran = led.call("run", json!({"task": "web"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+    let ran = mcp.call("run", json!({"task": task}));
     assert!(!ran.error, "{}", ran.text);
-    eventually("web runs on server", || {
+    eventually(&format!("{task} runs on server"), || {
         runs(server)
             .iter()
-            .any(|run| run["name"] == "web" && run["state"] == "running")
+            .any(|run| run["name"] == task && run["state"] == "running")
     });
-    runs(server)
+    let run = runs(server)
         .into_iter()
-        .find(|run| run["name"] == "web")
+        .find(|run| run["name"] == task)
         .unwrap()["run"]
         .as_str()
         .unwrap()
-        .to_owned()
+        .to_owned();
+    (led, run)
 }
 
 fn window<'a>(
@@ -382,4 +409,70 @@ fn a_machine_that_is_off_keeps_its_last_known_runs_said_offline(cx: &mut TestApp
     );
     let said = label(cx, &who).unwrap();
     assert!(said.starts_with(&format!("task web · {DOCS} · ")), "{said}");
+}
+
+/// The last line of `run` as the pilot's rail holds it.
+fn last_line(page: &Entity<SessionPage>, run: &str, cx: &mut VisualTestContext) -> String {
+    page.read_with(cx, |page, cx| {
+        page.commands(cx)
+            .read(cx)
+            .rows()
+            .iter()
+            .find(|row| row.run == run)
+            .map(|row| row.last_line.clone())
+            .unwrap_or_default()
+    })
+}
+
+#[gpui_kit::test]
+fn a_run_on_another_machine_keeps_moving_while_its_session_talks(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, mcp) = pilot(&pc);
+    let (led, ticker) = led_running(&server, &mcp, "ticker");
+    let (shell, cx) = window(&pc, cx);
+    let page = open(&shell, &pilot, cx);
+    until(&shell, cx, "the pilot's rail lists the ticker", |cx| {
+        listed_running(&page, cx) == [ticker.clone()]
+    });
+    let talking = || {
+        server
+            .user
+            .call("agent.show", json!({"agent": led}))
+            .unwrap()["agent"]["state"]
+            == "working"
+    };
+    eventually("the led session is between turns", || !talking());
+    server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": led, "message": "keep talking"}),
+        )
+        .unwrap();
+    eventually("the led session talks", talking);
+    cx.update(|window, cx| window.click(format!("command-item-{ticker}"), cx));
+    let drawer = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, cx| page.command_panel().read(cx).text())
+    };
+
+    // While it talks, the row's last line and the open drawer move on, one read a second.
+    let mut lines = std::collections::HashSet::new();
+    let mut outputs = std::collections::HashSet::new();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        until(&shell, cx, "a frame", |_| true);
+        lines.insert(last_line(&page, &ticker, cx));
+        outputs.insert(drawer(cx));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(talking(), "it talked all along");
+    assert!(
+        lines.len() >= 3,
+        "the row's last line stood still: {lines:?}"
+    );
+    assert!(
+        outputs.len() >= 3,
+        "the drawer stood still: {} outputs",
+        outputs.len()
+    );
 }
