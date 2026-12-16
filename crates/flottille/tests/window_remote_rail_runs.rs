@@ -377,7 +377,7 @@ fn a_machine_that_is_off_keeps_its_last_known_runs_said_offline(cx: &mut TestApp
     });
     assert_eq!(
         listed_running(&page, cx),
-        [web.clone()],
+        std::slice::from_ref(&web),
         "the last known runs stay listed"
     );
     let said = label(cx, &who).unwrap();
