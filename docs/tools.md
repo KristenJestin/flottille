@@ -2885,6 +2885,46 @@ agent writes Markdown, and the daemon checks it.
 - A picture block the agent's CLI sends over ACP stays out, dropped as before: the agent shows a
   picture by writing its path.
 
+### A path in the message
+
+A path of a file the agent writes in its message (an HTML prototype, a report, a picture) is a
+link that opens the file, whatever machine the session runs on and whatever device shows it
+(#1932). It adds no tool: the agent writes the path, and the daemon checks it.
+
+- **What is a path**: a `file://` address of this machine (`file:///…`, `file://localhost/…`,
+  its `%xx` decoded) or an absolute path (`/…`, `~/…`), with an optional `:line` (`:12`, `:12:3`),
+  in a line of text or as a whole code span. A path in a block of code, a link or a picture, an
+  address of another host, a relative path: none is read. Nothing is guessed and nothing is
+  fetched.
+- **When the message ends**, the daemon reads its paths with the parser the window's Markdown
+  view uses (`flottille_core::written_paths`), on the blocking thread that checks its pictures,
+  before the turn's end; at most 50 paths of a message are checked, the rest stay text. A path is
+  said only when it leads, once links and `..` are followed, inside the session's place: its own
+  folder, the project's folder or any workspace of the project. There it must be a folder, or a
+  file that passes the checks of `show_link` on a file (a regular file opened without following
+  a link, no execute bit, no extension a desktop runs). A file of secrets (`.env`, `.env.*`) and
+  anything through a `.git` folder are never offered, as written and where they lead, and
+  `agent.file` refuses them again. A path that leads nowhere or out of the
+  place says nothing and stays text: no event, no refusal. Each one is said in an
+  `agent.path_shown` event (`docs/events.md`), the file's place and never its bytes; a file written
+  several ways (`/w/a.html`, `file:///w/a.html`) is one event with every source.
+- **Every client finds them again** in the message with the same reading, and makes a link of each
+  source the daemon said, nothing else: the window and the phone alike. The text of a message is
+  masked before it is recorded, so a secret in a path was masked before it was read.
+- **A click opens it** with the system's default handler, as a link opens: a file of this machine
+  after the checks Open makes, a folder in the file manager. A file of another machine opens
+  through the copy that machine sends with `agent.file`, named by the event (`docs/remote.md`, "A
+  file an agent showed"), the very way a picture of it opens; an HTML file opens as it is, its
+  sibling files (its CSS, its pictures) not fetched. A folder of another machine opens in that
+  machine's folder picker (the one adding a project uses, `project.folders`), listed there. The line a path names is not given to the handler, which takes none.
+- **In the window**, the link is drawn in the accent, a code span keeping its code font; its ink
+  fades to the text's on hover (`HOVER`), it dims on press (`PRESS`), and while the copy of a file
+  of another machine is fetched it fades to half its ink and back once the copy opens (`PANEL`).
+  Only a piece of a reply that writes a path the daemon said is given the plugin of paths, and
+  copying a link gives back what the agent wrote.
+- **On the phone**, the link is in the message too; a tap writes the copy into the app's cache
+  and hands it, read only, to the phone's handler for its type.
+
 ## An outside service's incident
 
 When a call that reaches an outside service fails as that service failing (its time limit, a 5xx,
