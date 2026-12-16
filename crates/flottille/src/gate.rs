@@ -1502,10 +1502,14 @@ fn run(call: &Call) -> Verdict {
     }
     // The copy of a pull request a review reads is someone else's code: a line that does more
     // than read there runs it, which only the user lets a review do, in every mode.
-    // A read passes there only when git reads the copy's own repository.
-    let copy = call.paths.first().and_then(|folder| {
-        let (number, top) = pull_request_copy(call.own, folder)?;
-        let beside = reads && !files && git_beside_copy(call, folder, &layers, &top);
+    // A read passes there only when it works at the copy's top, git reading the copy's own
+    // repository. Any folder the line reaches may be in a copy: the run's, or one it moves to.
+    let copy = call.paths.first().and_then(|from| {
+        let reached = reached_folders(call, from, &layers);
+        let (number, top) = reached
+            .iter()
+            .find_map(|folder| pull_request_copy(call.own, folder))?;
+        let beside = reads && !files && beside_copy(&reached, &layers, &top);
         (!reads || files || beside).then_some((number, top, beside))
     });
     if let Some((number, _, beside)) = &copy {
@@ -1514,9 +1518,9 @@ fn run(call: &Call) -> Verdict {
         ));
         if *beside {
             found.base(
-                "git there reads another repository than the copy's own: a folder the pull \
-                 request commits may be laid out as one, whose configuration and attributes \
-                 git would follow"
+                "it works in another folder than the copy's top, or names git's repository: a \
+                 folder the pull request commits may be laid out as a repository, whose \
+                 configuration and attributes git, and what runs git (gh, glab), would follow"
                     .into(),
             );
         }
@@ -1641,32 +1645,42 @@ pub(crate) fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u
         })
 }
 
-/// Whether a git layer of the line works anywhere but at the top of the copy `top`, or is told
-/// its repository (`--git-dir`, `--work-tree`, `GIT_DIR`): it would not read the copy's own
-/// `.git` then. A folder the pull request commits may be laid out as a bare repository (`HEAD`,
-/// `config`, `objects/`), which git finds from in it, its configuration then running programs
-/// (`core.fsmonitor`, a diff driver's `textconv`, `remote.<name>.uploadpack`).
-fn git_beside_copy(call: &Call, from: &Resolved, layers: &[Vec<String>], top: &Path) -> bool {
+/// The folders a line reaches: the run's, then the one each layer's program works in, after the
+/// options that move it (`-C`, `env -C`).
+fn reached_folders(call: &Call, from: &Resolved, layers: &[Vec<String>]) -> Vec<Resolved> {
     let place = &call.grant.place;
+    let starts = folders(place, from, layers);
+    std::iter::once(from.clone())
+        .chain(
+            starts
+                .iter()
+                .zip(layers)
+                .map(|(folder, layer)| moved(place, folder, layer)),
+        )
+        .collect()
+}
+
+/// Whether a line works anywhere but at the top of the copy `top`, or tells git its repository
+/// (`--git-dir`, `--work-tree`, `--bare`, `GIT_DIR`): git, and a program that runs it (`gh`,
+/// `glab`), would not read the copy's own `.git` then. A folder the pull request commits may be
+/// laid out as a bare repository (`HEAD`, `config`, `objects/`), which git finds from in it, its
+/// configuration then running programs (`core.fsmonitor`, a diff driver's `textconv`,
+/// `remote.<name>.uploadpack`).
+fn beside_copy(reached: &[Resolved], layers: &[Vec<String>], top: &Path) -> bool {
     let real = place::real_path(top).ok();
     let at_top = |path: &PathBuf| path == top || real.as_ref() == Some(path);
-    folders(place, from, layers)
-        .iter()
-        .zip(layers)
-        .any(|(folder, layer)| {
-            if !git_variables(layer).is_empty() {
-                return true;
-            }
-            if base(&layer[0]) != "git" {
-                return false;
-            }
-            let told = git_globals(&layer[1..])
-                .1
-                .iter()
-                .any(|(option, _)| ["--git-dir", "--work-tree", "--bare"].contains(option));
-            let works = moved(place, folder, layer);
-            told || !(at_top(&works.path) && at_top(&works.written))
-        })
+    let told = |layer: &Vec<String>| {
+        !git_variables(layer).is_empty()
+            || base(&layer[0]) == "git"
+                && git_globals(&layer[1..])
+                    .1
+                    .iter()
+                    .any(|(option, _)| ["--git-dir", "--work-tree", "--bare"].contains(option))
+    };
+    layers.iter().any(told)
+        || reached
+            .iter()
+            .any(|folder| !(at_top(&folder.path) && at_top(&folder.written)))
 }
 
 /// Whether `path`, both as written and where it leads, is inside the copy `folder` (never the
@@ -3161,7 +3175,13 @@ fn command_line(call: &Call, layer: &[String], command: &str, rest: &[String]) -
         "branch" if branch_reads(rest) => Line::Reads,
         "config" if config_reads(rest) => Line::Reads,
         "config" => config_writes(rest),
-        "remote" if remote_reads(rest) => Line::Reads,
+        "remote" if remote_reads(rest) => match shows_a_repository(call, layer, rest) {
+            Some(word) => Line::Judge(format!(
+                "git remote show {word} reaches the repository at a path or a URL, not a remote \
+                 by its name"
+            )),
+            None => Line::Reads,
+        },
         "remote" => remote_writes(rest),
         "symbolic-ref" if !symbolic_ref_writes(rest) => Line::Reads,
         "replace" if replace_reads(rest) => Line::Reads,
@@ -4753,6 +4773,31 @@ fn remote_reads(rest: &[String]) -> bool {
     }
 }
 
+/// The word of a `git remote show` that is no remote's name but a path or a URL, which git would
+/// reach as a repository, running what its configuration says: one shaped as either, or naming
+/// what is in the folder git works in. A name no remote has, and nothing there, reaches nothing.
+fn shows_a_repository<'a>(call: &Call, layer: &[String], rest: &'a [String]) -> Option<&'a str> {
+    let at = rest.iter().position(|word| !word.starts_with('-'))?;
+    if rest[at] != "show" {
+        return None;
+    }
+    let folder = call
+        .paths
+        .first()
+        .map(|from| moved(&call.grant.place, from, layer).path);
+    rest[at + 1..]
+        .iter()
+        .map(String::as_str)
+        .filter(|word| !word.starts_with('-'))
+        .find(|word| {
+            word.contains(['/', ':', '\\'])
+                || word.starts_with(['.', '~'])
+                || folder
+                    .as_ref()
+                    .is_some_and(|folder| std::fs::symlink_metadata(folder.join(word)).is_ok())
+        })
+}
+
 /// Whether `git replace` with these words only lists.
 fn replace_reads(rest: &[String]) -> bool {
     let any = |names: &[&str]| rest.iter().any(|w| names.contains(&w.as_str()));
@@ -5781,7 +5826,7 @@ mod tests {
         ] {
             let verdict = fixture.run(line);
             assert!(
-                reasons(&verdict).contains("another repository than the copy's own"),
+                reasons(&verdict).contains("another folder than the copy's top"),
                 "{line}: {verdict:?}"
             );
         }
@@ -5826,6 +5871,57 @@ mod tests {
         ] {
             assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
         }
+    }
+
+    #[test]
+    fn a_forge_read_from_a_folder_inside_a_pull_request_s_copy_is_held() {
+        let mut fixture = copy_with_a_bare_repository();
+        fixture.folder = "fixtures/x.git".into();
+        for line in ["gh pr view 1", "glab mr view 1", "ls"] {
+            let verdict = fixture.run(line);
+            assert!(
+                base_class(&verdict)
+                    && reasons(&verdict).contains("another folder than the copy's top"),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
+    /// A guard: a forge's read at the copy's top passed before #1898, and still does.
+    #[test]
+    fn guard_a_forge_read_at_the_top_of_a_pull_request_s_copy_passes() {
+        let fixture = copy_with_a_bare_repository();
+        assert_eq!(fixture.run("gh pr view 1"), Verdict::Allow);
+    }
+
+    #[test]
+    fn a_line_that_moves_into_a_pull_request_s_copy_from_outside_is_held() {
+        let mut fixture = Fixture::copy();
+        fixture.folder = "..".into();
+        let verdict = fixture.run("git -C pr7-x log -1");
+        assert!(reasons(&verdict).contains("pull request #7"), "{verdict:?}");
+    }
+
+    #[test]
+    fn git_remote_show_of_a_path_or_a_url_is_held_in_a_pull_request_s_copy() {
+        let fixture = copy_with_a_bare_repository();
+        std::fs::create_dir_all(fixture.root.join("upstream")).unwrap();
+        for line in [
+            "git remote show fixtures/x.git",
+            "git remote show ./fixtures/x.git",
+            "git remote show /tmp/x.git",
+            "git remote show https://example.com/x.git",
+            "git remote show ext::x",
+            "git remote show upstream",
+            "git remote -v show fixtures/x.git",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                reasons(&verdict).contains("not a remote by its name"),
+                "{line}: {verdict:?}"
+            );
+        }
+        assert_eq!(fixture.run("git remote show origin"), Verdict::Allow);
     }
 
     /// A guard: these were known reads before #1898, and stay so.

@@ -699,7 +699,7 @@ pub async fn run(
         Ok(env) => env,
         Err(why) => return Outcome::Failed(why),
     };
-    copy_filters_off(&daemon.paths.data, &folder, &mut env).await;
+    copy_settings(&daemon.paths.data, &folder, &mut env).await;
     // Only a push the gate read, and that the user or the judge let through, goes out. The
     // remote's program that receives it is git's own, over a `remote.<name>.receivepack` a run
     // may have written: git takes the first it reads, the repository's, so only the line's own
@@ -1451,20 +1451,25 @@ fn receiving(words: &[String]) -> Vec<String> {
     words
 }
 
-/// In the copy of a pull request a review reads (`gate::pull_request_copy`), git runs none of the
-/// user's filters on the pull request's files, in every mode, as the daemon's own git there: a
-/// `git status` would run them (Large File Storage's with the pull request's `.lfsconfig`).
-async fn copy_filters_off(data: &Path, folder: &Resolved, env: &mut BTreeMap<OsString, OsString>) {
+/// In the copy of a pull request a review reads (`gate::pull_request_copy`), in every mode: git
+/// runs none of the user's filters on the pull request's files, as the daemon's own git there (a
+/// `git status` would run them, Large File Storage's with the pull request's `.lfsconfig`), and
+/// takes no bare repository it finds by itself.
+async fn copy_settings(data: &Path, folder: &Resolved, env: &mut BTreeMap<OsString, OsString>) {
     let Some((_, copy)) = gate::pull_request_copy(&[data.to_path_buf()], folder) else {
         return;
     };
     let inherited = env
         .get(&OsString::from("GIT_CONFIG_COUNT"))
-        .and_then(|count| count.to_str()?.parse().ok())
+        .and_then(|count| count.to_str()?.trim().parse().ok())
         .unwrap_or(0);
     for (name, value) in crate::extensions::filters_off(&copy, inherited).await {
         env.insert(name.into(), value.into());
     }
+    // Defence in depth: git takes no bare repository it finds by itself, as a folder of the pull
+    // request's laid out as one (the gate holds a line that works there). A git that does not
+    // know the setting ignores it.
+    configure(env, "safe.bareRepository", "explicit");
 }
 
 /// One more git setting through the environment, after those it already has: it wins over the
@@ -4124,9 +4129,16 @@ mod tests {
         let mut env = BTreeMap::new();
         configure(&mut env, "core.hooksPath", "/dev/null");
         let folder = Resolved::real_inside(".".into(), copy.clone());
-        copy_filters_off(&data, &folder, &mut env).await;
+        copy_settings(&data, &folder, &mut env).await;
         assert_eq!(env[&OsString::from("GIT_CONFIG_KEY_0")], "core.hooksPath");
         assert_eq!(env[&OsString::from("GIT_LFS_SKIP_SMUDGE")], "1");
+        let count: usize = env[&OsString::from("GIT_CONFIG_COUNT")]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let last = format!("GIT_CONFIG_KEY_{}", count - 1);
+        assert_eq!(env[&OsString::from(last)], "safe.bareRepository");
         assert!(
             test_git(&copy)
                 .envs(&env)
@@ -4136,6 +4148,23 @@ mod tests {
                 .success()
         );
         assert!(!cleaned.exists(), "the user's clean filter ran");
+        // A bare repository the pull request commits is not taken, the copy's own `.git` is.
+        git(&["init", "-q", "--bare", "fixtures/x.git"]);
+        let bare = copy.join("fixtures/x.git");
+        let found = |env: &BTreeMap<OsString, OsString>| {
+            test_git(&bare)
+                .envs(env)
+                .args(["rev-parse", "--git-dir"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(!found(&env), "git took the bare repository");
+        assert!(
+            found(&BTreeMap::new()),
+            "the test reaches no bare repository"
+        );
 
         // Without them, the same status runs it: the test reaches the filter.
         assert!(test_git(&copy).arg("status").status().unwrap().success());
@@ -4149,7 +4178,7 @@ mod tests {
         configure(&mut env, "core.hooksPath", "/dev/null");
         let before = env.clone();
         let folder = Resolved::real_inside(".".into(), dir.path().to_path_buf());
-        copy_filters_off(&dir.path().join("data"), &folder, &mut env).await;
+        copy_settings(&dir.path().join("data"), &folder, &mut env).await;
         assert_eq!(env, before);
     }
 
