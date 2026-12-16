@@ -199,6 +199,8 @@ pub fn text(paths: &flottille_core::paths::Paths, name: &str) -> Option<String> 
 fn defaults() -> Map<String, Value> {
     let mut defaults = Map::new();
     defaults.insert(rules::SHARED.into(), json!(rules::DEFAULT));
+    // No rule: Flottille's title guidance alone.
+    defaults.insert(provider::TITLE_RULE.into(), json!(""));
     defaults.insert(judge::SHARED.into(), json!(judge::DEFAULT));
     defaults.insert(
         compaction::SHARED_GUIDANCE.into(),
