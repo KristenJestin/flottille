@@ -199,6 +199,8 @@ fn all_machines_shares_a_connection_with_every_machine(cx: &mut TestAppContext) 
         )
         .unwrap();
     let (shell, cx) = window(&pc, cx);
+    // Tall enough for Connections' Save, under New sessions and its title rule.
+    cx.simulate_resize(size(px(1280.), px(3000.)));
     shell.update(cx, |s, _| s.sign_with(signing(&pc)));
     all_machines(&shell, cx);
     until(&shell, cx, "the connection is offered", |cx| {
