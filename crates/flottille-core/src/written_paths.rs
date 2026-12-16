@@ -87,10 +87,7 @@ const CLOSES: &[char] = &[
 
 /// The paths of a line of text, `at` the start of `source` in the message.
 fn in_line(source: &str, at: usize, found: &mut Vec<Written>) {
-    let mut start = 0;
-    for word in source.split(|c: char| c.is_whitespace()) {
-        let offset = start;
-        start += word.len() + 1;
+    for (offset, word) in words(source) {
         let opened = word.trim_start_matches(OPENS);
         let mut token = opened.trim_end_matches(CLOSES);
         // A `:12` at its end is the line, and stays with it once the punctuation is cut.
@@ -114,6 +111,26 @@ fn in_line(source: &str, at: usize, found: &mut Vec<Written>) {
             line,
         });
     }
+}
+
+/// The words of `source` and where each starts, in bytes: a space of several bytes (a
+/// non-breaking one, `U+00A0`, as French writes before a colon) ends a word as any other does.
+fn words(source: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut start = None;
+    source
+        .char_indices()
+        .chain(std::iter::once((source.len(), ' ')))
+        .filter_map(move |(at, c)| match (c.is_whitespace(), start) {
+            (true, Some(from)) => {
+                start = None;
+                Some((from, &source[from..at]))
+            }
+            (false, None) => {
+                start = Some(at);
+                None
+            }
+            _ => None,
+        })
 }
 
 /// The path `token` names and its line, when it is one: a `file://` address of this machine, an
@@ -254,6 +271,30 @@ mod tests {
                 ("/w/a.html".into(), None, false),
                 ("/w/b.html".into(), None, false),
                 ("~/c.md".into(), None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_non_breaking_space_before_a_path_keeps_its_place() {
+        // French puts one before a colon: the path after it is where it is written.
+        assert_eq!(
+            paths("Le fichier\u{a0}: /w/out/a.html et /w/out/b.html"),
+            [
+                ("/w/out/a.html".into(), None, false),
+                ("/w/out/b.html".into(), None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_narrow_and_a_wide_space_before_a_path_keep_its_place() {
+        assert_eq!(
+            paths("Voir\u{202f}/w/a.html\u{3000}puis `/w/b.html` et /w/c.md"),
+            [
+                ("/w/a.html".into(), None, false),
+                ("/w/b.html".into(), None, true),
+                ("/w/c.md".into(), None, false),
             ]
         );
     }
