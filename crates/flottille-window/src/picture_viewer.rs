@@ -3,10 +3,12 @@
 //! message holds several pictures the arrows (the keys and two buttons) go through them, and the
 //! header says which; the dialog then resizes to the next one while the pictures cross-fade.
 //!
-//! The zoom goes by steps: fit (where it opens), 100 %, 200 % and 400 % (the ones above fit). The
-//! buttons of the header, the keys `+`, `-` and `0`, Ctrl and the wheel, and a double click on the
-//! picture move through them; the scale eases over `PANEL`. A picture larger than the dialog is
-//! dragged to pan, or scrolled with the wheel, and the dialog never grows past the window.
+//! It opens fitted, and the header says its scale. The buttons of the header and the keys `+` and
+//! `-` step the zoom through fit, 100 %, 200 % and 400 % (the ones above fit); Ctrl and the wheel
+//! step it too and a pinch zooms freely, both around the pointer; Fit, the key `0` and a double
+//! click come back to fit, never below it. The scale eases over `PANEL`. A picture larger than the
+//! dialog is dragged to pan, scrolled with the wheel, or moved with the arrow keys, which glide over
+//! `PANEL`; the dialog never grows past the window. A diagram, an SVG, is sized by its view box.
 //!
 //! One viewer is held by each place that draws thumbnails (the session's page for the bubbles, a
 //! composer's strip for what is attached) and drawn once, at the end of it: the modal takes no room
@@ -29,8 +31,10 @@ use gpui_kit::{
 const AROUND_HEIGHT: f32 = 72. + 16. + 24.;
 /// The same in width: the body's padding on each side.
 const AROUND_WIDTH: f32 = 48.;
-/// The zoom steps above fit, in percent of the picture's own size.
-const STEPS: [u32; 3] = [100, 200, 400];
+/// The zoom steps above fit, as parts of the picture's own size; the last is the most.
+const STEPS: [f32; 3] = [1., 2., 4.];
+/// How far an arrow key pans a zoomed picture, in points.
+const PAN_STEP: f32 = 96.;
 /// The width the zoom's words are given in the header, so that saying them moves nothing.
 const ZOOM_WORDS: f32 = 52.;
 
@@ -52,17 +56,21 @@ pub struct PictureViewer {
     /// How many times it was opened: the pictures of an earlier opening do not fade out in the
     /// place of this one's.
     opening: usize,
-    /// The step the picture is at, in percent of its own size; `None` is fit.
-    zoom: Option<u32>,
+    /// The scale the picture is zoomed to, as a part of its own size; `None` is fit.
+    zoom: Option<f32>,
+    /// Where the zoom is kept still, from the middle of the body (the pointer's place), and the
+    /// part of the picture that was there when it began, on each axis.
+    anchor: ((f32, f32), (f32, f32)),
     /// The scale the picture is drawn at, as a part of its own size: it eases to the step's.
     scale: Motion,
     /// From the body's size when another picture was gone to, to the new one's.
     resize: Motion,
     resize_from: (f32, f32),
     drawn: Option<Drawn>,
-    /// What the header said last, which it keeps while it fades out.
-    said: SharedString,
     scroll: ScrollHandle,
+    /// An arrow key's pan, from where the picture was to where it goes, while it glides.
+    glide: Motion,
+    glide_way: Option<(Point<Pixels>, Point<Pixels>)>,
     /// Where the pointer went down and where the picture was, while it is dragged.
     pan: Option<(Point<Pixels>, Point<Pixels>)>,
 }
@@ -75,12 +83,14 @@ impl PictureViewer {
             open: false,
             opening: 0,
             zoom: None,
+            anchor: ((0., 0.), (0.5, 0.5)),
             scale: Motion::settled(1.0),
             resize: Motion::settled(1.0),
             resize_from: (0., 0.),
             drawn: None,
-            said: SharedString::default(),
             scroll: ScrollHandle::new(),
+            glide: Motion::settled(1.0),
+            glide_way: None,
             pan: None,
         }
     }
@@ -129,43 +139,123 @@ impl PictureViewer {
         }
     }
 
-    /// The steps the picture can be at, fit first: 100 % is the fit of a picture that fits at its
-    /// own size, so it is not offered twice.
-    fn levels(&self, window: &Window) -> Vec<Option<u32>> {
-        if self.pictures.is_empty() {
-            return vec![None];
+    /// The scale the picture is zoomed to, or fit's.
+    fn target(&self, window: &Window) -> f32 {
+        match self.zoom {
+            Some(scale) => scale,
+            None if self.pictures.is_empty() => 1.,
+            None => self.fit_of(self.at, window),
         }
-        let fit = self.fit_of(self.at, window);
-        let above = STEPS.iter().filter(|p| **p as f32 / 100. > fit + 1e-3);
-        std::iter::once(None)
-            .chain(above.map(|p| Some(*p)))
-            .collect()
     }
 
-    /// One step up (`1`) or down (`-1`) the zoom.
-    fn zoom_by(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
-        let levels = self.levels(window);
-        let now = levels.iter().position(|l| *l == self.zoom).unwrap_or(0);
-        let to = now
-            .saturating_add_signed(by)
-            .min(levels.len().saturating_sub(1));
-        if to != now {
-            self.zoom = levels[to];
+    /// Whether it can be zoomed in further.
+    fn can_zoom_in(&self, window: &Window) -> bool {
+        self.target(window) < STEPS[STEPS.len() - 1] - 1e-3
+    }
+
+    /// One step up (`1`) or down (`-1`) the zoom, keeping `anchor` (from the middle of the body)
+    /// still: up to the next step, down to the one before, or to fit when none is left above it.
+    fn zoom_by(&mut self, by: isize, anchor: (f32, f32), window: &Window, cx: &mut Context<Self>) {
+        if self.pictures.is_empty() {
+            return;
+        }
+        let fit = self.fit_of(self.at, window);
+        let now = self.target(window);
+        let to = if by > 0 {
+            match STEPS.iter().find(|step| **step > now + 1e-3) {
+                Some(step) => Some(*step),
+                None => return,
+            }
+        } else {
+            if self.zoom.is_none() {
+                return;
+            }
+            STEPS
+                .iter()
+                .rev()
+                .find(|step| **step < now - 1e-3 && **step > fit + 1e-3)
+                .copied()
+        };
+        self.zoom_to(to, anchor, cx);
+    }
+
+    /// A pinch of `delta` (a half is a half larger), kept between fit and the most.
+    fn pinch(&mut self, delta: f32, anchor: (f32, f32), window: &Window, cx: &mut Context<Self>) {
+        if self.pictures.is_empty() {
+            return;
+        }
+        let fit = self.fit_of(self.at, window);
+        let to = (self.target(window) * (1. + delta)).min(STEPS[STEPS.len() - 1]);
+        self.zoom_to((to > fit + 1e-3).then_some(to), anchor, cx);
+    }
+
+    fn zoom_to(&mut self, to: Option<f32>, anchor: (f32, f32), cx: &mut Context<Self>) {
+        if to != self.zoom {
+            self.zoom = to;
+            // What is under the anchor now, taken once: the body grows around its middle while
+            // the picture fits it, which moves the picture under a pointer kept still.
+            let offset = self.scroll.offset();
+            let under = |offset: Pixels, content: f32, stage: f32, a: f32| {
+                let left = if content > stage {
+                    f32::from(offset)
+                } else {
+                    (stage - content) / 2.
+                };
+                ((stage / 2. + a - left) / content).clamp(0., 1.)
+            };
+            let part = self.drawn.map_or((0.5, 0.5), |d| {
+                (
+                    under(offset.x, d.content.0, d.stage.0, anchor.0),
+                    under(offset.y, d.content.1, d.stage.1, anchor.1),
+                )
+            });
+            self.anchor = (anchor, part);
+            self.glide_way = None;
             cx.notify();
         }
     }
 
     /// Fit, or 200 % when it is at fit: a double click.
     fn toggle_zoom(&mut self, cx: &mut Context<Self>) {
-        self.zoom = if self.zoom.is_none() { Some(200) } else { None };
-        cx.notify();
+        let to = if self.zoom.is_none() { Some(2.) } else { None };
+        self.zoom_to(to, (0., 0.), cx);
     }
 
     fn reset_zoom(&mut self, cx: &mut Context<Self>) {
-        if self.zoom.is_some() {
-            self.zoom = None;
-            cx.notify();
-        }
+        self.zoom_to(None, (0., 0.), cx);
+    }
+
+    /// The pointer at `position`, from the middle of the body.
+    fn off_middle(&self, position: Point<Pixels>) -> (f32, f32) {
+        let middle = self.scroll.bounds().center();
+        (
+            f32::from(position.x - middle.x),
+            f32::from(position.y - middle.y),
+        )
+    }
+
+    /// Whether the picture is larger than the body, so that it can be panned.
+    fn overflows(&self) -> bool {
+        self.drawn
+            .is_some_and(|d| d.content.0 > d.stage.0 + 0.5 || d.content.1 > d.stage.1 + 0.5)
+    }
+
+    /// An arrow key's pan by `by` points, gliding over `PANEL`, within the picture.
+    fn pan_by(&mut self, by: (f32, f32), now: Instant, reduce: bool, cx: &mut Context<Self>) {
+        let Some(drawn) = self.drawn else {
+            return;
+        };
+        let from = self.scroll.offset();
+        let within = |offset: Pixels, by: f32, content: f32, stage: f32| {
+            px((f32::from(offset) - by).clamp(-(content - stage).max(0.), 0.))
+        };
+        let to = point(
+            within(from.x, by.0, drawn.content.0, drawn.stage.0),
+            within(from.y, by.1, drawn.content.1, drawn.stage.1),
+        );
+        self.glide_way = Some((from, to));
+        self.glide.play(0., 1., Duration::ZERO, PANEL, now, reduce);
+        cx.notify();
     }
 
     /// What the window leaves a picture of the dialog's body.
@@ -180,6 +270,14 @@ impl PictureViewer {
     /// A picture's own size in points: its pixels are fewer points on a screen that scales. Its
     /// size cannot always be read: it then fills the room, kept in proportion by `Contain`.
     fn own(picture: &gpui_kit::Image, window: &Window) -> (f32, f32) {
+        // A diagram is an SVG drawn larger than its size for sharpness: its view box is its size.
+        if picture.format == gpui_kit::ImageFormat::Svg
+            && let Some(size) = std::str::from_utf8(&picture.bytes)
+                .ok()
+                .and_then(crate::diagram::size)
+        {
+            return size;
+        }
         let mime = picture.format.mime_type();
         match flottille_core::images::dimensions(mime, &picture.bytes) {
             Some((w, h)) if w > 0 && h > 0 => {
@@ -216,10 +314,7 @@ impl PictureViewer {
     ) -> ((f32, f32), (f32, f32)) {
         let (room_w, room_h) = Self::room(window);
         let own = Self::own(&self.pictures[self.at], window);
-        let target = match self.zoom {
-            None => self.fit_of(self.at, window),
-            Some(percent) => percent as f32 / 100.,
-        };
+        let target = self.target(window);
         let picture = (self.opening, self.at);
         let before = self.drawn;
         if before.map(|d| d.picture) != Some(picture) {
@@ -227,6 +322,7 @@ impl PictureViewer {
             self.scale = Motion::settled(target);
             self.scroll.set_offset(point(px(0.), px(0.)));
             self.pan = None;
+            self.glide_way = None;
             match before {
                 Some(d) if d.picture.0 == self.opening => {
                     self.resize_from = d.stage;
@@ -245,38 +341,29 @@ impl PictureViewer {
             self.resize_from.0 + (wanted.0 - self.resize_from.0) * t,
             self.resize_from.1 + (wanted.1 - self.resize_from.1) * t,
         );
-        // A zoom keeps what is at the middle of the dialog at its middle.
+        if let Some((from, to)) = self.glide_way {
+            self.scroll
+                .set_offset(from + (to - from) * self.glide.value(now));
+            if !self.glide.is_running(now) {
+                self.glide_way = None;
+            }
+        }
+        // A zoom keeps what is under its anchor (the pointer, or the middle) under it: the body
+        // stays centred in the window as it grows.
         if let Some(d) = before
             && d.picture == picture
             && (d.scale - scale).abs() > 1e-6
         {
-            let offset = self.scroll.offset();
-            let keep = |offset: Pixels, was: f32, was_stage: f32, is: f32, is_stage: f32| {
+            let ((anchor_x, anchor_y), (part_x, part_y)) = self.anchor;
+            let keep = |is: f32, is_stage: f32, a: f32, part: f32| {
                 if is <= is_stage {
                     return 0.;
                 }
-                let at = if was > was_stage {
-                    (-f32::from(offset) + was_stage / 2.) / was
-                } else {
-                    0.5
-                };
-                (is_stage / 2. - at * is).clamp(-(is - is_stage), 0.)
+                (is_stage / 2. + a - part * is).clamp(-(is - is_stage), 0.)
             };
             self.scroll.set_offset(point(
-                px(keep(
-                    offset.x,
-                    own.0 * d.scale,
-                    d.stage.0,
-                    content.0,
-                    stage.0,
-                )),
-                px(keep(
-                    offset.y,
-                    own.1 * d.scale,
-                    d.stage.1,
-                    content.1,
-                    stage.1,
-                )),
+                px(keep(content.0, stage.0, anchor_x, part_x)),
+                px(keep(content.1, stage.1, anchor_y, part_y)),
             ));
         }
         self.drawn = Some(Drawn {
@@ -285,11 +372,12 @@ impl PictureViewer {
             stage,
             content,
         });
-        if self.scale.is_running(now) || self.resize.is_running(now) {
+        if self.scale.is_running(now) || self.resize.is_running(now) || self.glide.is_running(now) {
             window.request_animation_frame();
         } else {
             self.scale.settle(now);
             self.resize.settle(now);
+            self.glide.settle(now);
         }
         (stage, content)
     }
@@ -299,6 +387,7 @@ impl PictureViewer {
         let (Some((from, offset)), Some(drawn)) = (self.pan, self.drawn) else {
             return;
         };
+        self.glide_way = None;
         let moved = |offset: Pixels, from: Pixels, to: Pixels, content: f32, stage: f32| {
             px((f32::from(offset + to - from)).clamp(-(content - stage).max(0.), 0.))
         };
@@ -333,25 +422,13 @@ impl Render for PictureViewer {
             modal = modal.sentence(format!("{} of {count}", self.at + 1));
         }
 
-        // The header says the zoom when it is not fit: its place is kept, so that nothing moves,
-        // and it fades in and out.
-        let levels = self.levels(window);
-        let level = levels.iter().position(|l| *l == self.zoom).unwrap_or(0);
-        if let Some(percent) = self.zoom {
-            self.said = format!("{percent} %").into();
-        }
-        let zoomed = fade(
-            ElementId::Name("picture-zoom-shown".into()),
-            self.zoom.is_some(),
-            PANEL,
-            window,
-            cx,
-        );
+        // The header says the scale the picture goes to, fitted too.
+        let said: SharedString = format!("{} %", (self.target(window) * 100.).round()).into();
         let zoom = |by: isize| {
             let viewer = viewer.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
                 viewer
-                    .update(cx, |viewer, cx| viewer.zoom_by(by, window, cx))
+                    .update(cx, |viewer, cx| viewer.zoom_by(by, (0., 0.), window, cx))
                     .ok();
             }
         };
@@ -359,17 +436,13 @@ impl Render for PictureViewer {
         modal = modal
             .action(
                 Button::icon("picture-zoom-out", Icon::Minus, "Zoom out (\u{2212})")
-                    .disabled(level == 0)
+                    .disabled(self.zoom.is_none())
                     .on_click(zoom(-1)),
             )
             .action(
                 div()
                     .id("picture-zoom-level")
-                    .aria_label(if self.zoom.is_some() {
-                        self.said.clone()
-                    } else {
-                        SharedString::default()
-                    })
+                    .aria_label(said.clone())
                     .flex_none()
                     .w(px(ZOOM_WORDS))
                     .h(px(32.))
@@ -378,14 +451,24 @@ impl Render for PictureViewer {
                     .justify_center()
                     .text_size(px(13.))
                     .text_color(palette.mute)
-                    .opacity(zoomed)
-                    .child(self.said.clone())
+                    .child(said)
                     .test_support(),
             )
             .action(
                 Button::icon("picture-zoom-in", Icon::Plus, "Zoom in (+)")
-                    .disabled(level + 1 == levels.len())
+                    .disabled(!self.can_zoom_in(window))
                     .on_click(zoom(1)),
+            )
+            .action(
+                Button::quiet("picture-fit", "Fit")
+                    .tooltip("Fit the window (0)")
+                    .disabled(self.zoom.is_none())
+                    .on_click({
+                        let viewer = viewer.clone();
+                        move |_, _, cx| {
+                            viewer.update(cx, |viewer, cx| viewer.reset_zoom(cx)).ok();
+                        }
+                    }),
             );
         if count > 1 {
             let step = |by: isize| {
@@ -424,7 +507,28 @@ impl Render for PictureViewer {
                 } else {
                     typed
                 };
+                let now = cx.background_executor().now();
+                let reduce = cx.reduce_motion();
+                // Zoomed into a picture larger than the body, the arrows pan it; otherwise ← and →
+                // go through the pictures.
+                let pans = viewer
+                    .read_with(cx, |viewer, _| viewer.zoom.is_some() && viewer.overflows())
+                    .unwrap_or(false);
+                let pan = match keystroke.key.as_str() {
+                    "left" => Some((-PAN_STEP, 0.)),
+                    "right" => Some((PAN_STEP, 0.)),
+                    "up" => Some((0., -PAN_STEP)),
+                    "down" => Some((0., PAN_STEP)),
+                    _ => None,
+                };
                 match (keystroke.key.as_str(), typed) {
+                    _ if pans && pan.is_some() => {
+                        cx.stop_propagation();
+                        let by = pan.unwrap_or_default();
+                        viewer
+                            .update(cx, |viewer, cx| viewer.pan_by(by, now, reduce, cx))
+                            .ok();
+                    }
                     ("left", _) | ("right", _) => {
                         let by = if keystroke.key == "left" { -1 } else { 1 };
                         cx.stop_propagation();
@@ -433,13 +537,13 @@ impl Render for PictureViewer {
                     (_, "+" | "=") | ("+" | "=" | "add", _) => {
                         cx.stop_propagation();
                         viewer
-                            .update(cx, |viewer, cx| viewer.zoom_by(1, window, cx))
+                            .update(cx, |viewer, cx| viewer.zoom_by(1, (0., 0.), window, cx))
                             .ok();
                     }
                     (_, "-") | ("-" | "minus" | "subtract", _) => {
                         cx.stop_propagation();
                         viewer
-                            .update(cx, |viewer, cx| viewer.zoom_by(-1, window, cx))
+                            .update(cx, |viewer, cx| viewer.zoom_by(-1, (0., 0.), window, cx))
                             .ok();
                     }
                     (_, "0") | ("0", _) => {
@@ -561,24 +665,21 @@ impl Render for PictureViewer {
                         })
                         .on_scroll_wheel({
                             let viewer = on(&viewer);
-                            move |event: &gpui_kit::ScrollWheelEvent, window, cx| {
-                                if !event.modifiers.control {
-                                    return;
-                                }
+                            move |_: &gpui_kit::ScrollWheelEvent, _, cx| {
+                                // The wheel scrolls it: an arrow's glide gives way. Ctrl
+                                // and the wheel zoom, caught before this (`zoom_wheel`).
+                                viewer.update(cx, |viewer, _| viewer.glide_way = None).ok();
+                            }
+                        })
+                        .on_pinch({
+                            let viewer = on(&viewer);
+                            move |event: &gpui_kit::PinchEvent, window, cx| {
                                 cx.stop_propagation();
-                                let up = match event.delta {
-                                    ScrollDelta::Pixels(delta) => delta.y,
-                                    ScrollDelta::Lines(delta) => px(delta.y),
-                                };
-                                let by = if up > px(0.) {
-                                    1
-                                } else if up < px(0.) {
-                                    -1
-                                } else {
-                                    return;
-                                };
                                 viewer
-                                    .update(cx, |viewer, cx| viewer.zoom_by(by, window, cx))
+                                    .update(cx, |viewer, cx| {
+                                        let anchor = viewer.off_middle(event.position);
+                                        viewer.pinch(event.delta, anchor, window, cx)
+                                    })
                                     .ok();
                             }
                         })
@@ -597,9 +698,51 @@ impl Render for PictureViewer {
                     .w(px(stage_w))
                     .h(px(stage_h))
                     .children(layers)
+                    .child(zoom_wheel(viewer.clone()))
                     .test_support(),
             );
         }
         modal
     }
+}
+
+/// Ctrl and the wheel over the picture zoom it around the pointer. Caught on the way down, before
+/// the picture's own scrolling would move it by the same wheel and shift what the zoom keeps still.
+fn zoom_wheel(viewer: gpui_kit::WeakEntity<PictureViewer>) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let viewer = viewer.clone();
+            window.on_mouse_event(
+                move |event: &gpui_kit::ScrollWheelEvent, phase, window, cx| {
+                    if phase != gpui_kit::DispatchPhase::Capture
+                        || !event.modifiers.control
+                        || !bounds.contains(&event.position)
+                    {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let up = match event.delta {
+                        ScrollDelta::Pixels(delta) => delta.y,
+                        ScrollDelta::Lines(delta) => px(delta.y),
+                    };
+                    let by = if up > px(0.) {
+                        1
+                    } else if up < px(0.) {
+                        -1
+                    } else {
+                        return;
+                    };
+                    viewer
+                        .update(cx, |viewer, cx| {
+                            let anchor = viewer.off_middle(event.position);
+                            viewer.zoom_by(by, anchor, window, cx)
+                        })
+                        .ok();
+                },
+            );
+        },
+    )
+    .absolute()
+    .inset_0()
 }
