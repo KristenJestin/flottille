@@ -15,7 +15,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::device::Device;
-use flottille_window::drawn_blocks::{ARRIVING, Diagrams};
+use flottille_window::drawn_blocks::{ARRIVING, Diagrams, READABLE, TALLEST};
 use flottille_window::model::elsewhere_id;
 use flottille_window::session::{COPIED, MarkdownText, SessionPage};
 use flottille_window::tree::session_id;
@@ -554,4 +554,210 @@ fn a_deeply_nested_diagram_stays_its_source_and_the_window_lives_on(cx: &mut Tes
     until(&shell, cx, "the next diagram is drawn", |cx| {
         present(cx, next("drawing"))
     });
+}
+
+/// A top-to-bottom flowchart of twenty steps (#1940): taller than a card, and than the window.
+fn tall_source() -> String {
+    let mut source = String::from("flowchart TB\n");
+    for n in 1..20 {
+        source.push_str(&format!(
+            "  S{n}[Step {n}] --> S{}[Step {}]\n",
+            n + 1,
+            n + 1
+        ));
+    }
+    source
+}
+
+fn tall_reply() -> String {
+    format!(
+        "The steps:\n\n```mermaid\n{}```\n\nThat is all.",
+        tall_source()
+    )
+}
+
+fn bounds_of(
+    cx: &mut VisualTestContext,
+    id: impl Into<ElementId>,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.into();
+    cx.update(|window, _| window.find(id).bounds())
+}
+
+fn size_of(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> (f32, f32) {
+    let bounds = bounds_of(cx, id);
+    (f32::from(bounds.size.width), f32::from(bounds.size.height))
+}
+
+/// Whether a click on `id` leaves the viewer's picture as it is: the button is disabled.
+fn inert(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) -> bool {
+    let before = (size_of(cx, "picture-large-0"), said_scale(cx));
+    click(cx, id.to_owned());
+    settle(shell, cx);
+    before == (size_of(cx, "picture-large-0"), said_scale(cx))
+}
+
+fn close_enough(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 1. && (a.1 - b.1).abs() < 1.
+}
+
+/// The tall diagram's reply, drawn: its size in points as it was drawn.
+fn tall_drawn(
+    cx: &mut TestAppContext,
+) -> (
+    User,
+    Entity<Shell>,
+    &mut VisualTestContext,
+    String,
+    (f32, f32),
+) {
+    let reply = tall_reply();
+    let (user, shell, cx) = answered(&reply, cx);
+    until(&shell, cx, "the diagram is drawn", |cx| {
+        present(cx, block(&reply, "drawing"))
+    });
+    settle(&shell, cx);
+    let natural = cx
+        .update(|_, cx| Diagrams::size_of(tall_source().trim_end(), cx))
+        .expect("the diagram is drawn");
+    (user, shell, cx, reply, natural)
+}
+
+#[gpui_kit::test]
+fn a_tall_diagram_keeps_a_readable_scale_and_scrolls_in_its_card(cx: &mut TestAppContext) {
+    let (_user, shell, cx, reply, natural) = tall_drawn(cx);
+    let id = |part: &str| block(&reply, part);
+
+    let picture = size_of(cx, id("picture"));
+    assert!(
+        picture.0 / natural.0 >= READABLE - 1e-3,
+        "never smaller than its text matching the code text: {picture:?} of {natural:?}"
+    );
+    assert!(
+        (picture.0 / picture.1 - natural.0 / natural.1).abs() < 0.01,
+        "in proportion: {picture:?} of {natural:?}"
+    );
+    let view = size_of(cx, id("view"));
+    assert!(
+        picture.1 > view.1 && view.1 <= TALLEST + 0.5,
+        "the card is no taller than its most, and the diagram is not shrunk to it: {view:?}, {picture:?}"
+    );
+
+    let before = bounds_of(cx, id("picture")).origin;
+    let at = bounds_of(cx, id("view")).center();
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: at,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.))),
+        ..Default::default()
+    });
+    settle(&shell, cx);
+    let after = bounds_of(cx, id("picture")).origin;
+    assert!(
+        after.y < before.y,
+        "the wheel scrolls it in its card: {before:?} then {after:?}"
+    );
+    assert_eq!(
+        bounds_of(cx, id("view")).center(),
+        at,
+        "the card did not move: the diagram scrolled in it"
+    );
+}
+
+#[gpui_kit::test]
+fn a_narrow_diagram_keeps_its_natural_size(cx: &mut TestAppContext) {
+    let (_user, shell, cx) = answered(REPLY, cx);
+    until(&shell, cx, "the diagram is drawn", |cx| {
+        present(cx, block(REPLY, "drawing"))
+    });
+    settle(&shell, cx);
+    let natural = cx
+        .update(|_, cx| Diagrams::size_of(SOURCE, cx))
+        .expect("the diagram is drawn");
+    let picture = size_of(cx, block(REPLY, "picture"));
+    assert!(close_enough(picture, natural), "{picture:?} is {natural:?}");
+}
+
+/// The viewer's scale, as its header says it.
+fn said_scale(cx: &mut VisualTestContext) -> String {
+    label(cx, "picture-zoom-level").unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn a_tall_diagram_opens_whole_in_the_viewer_and_zooms_back_to_it(cx: &mut TestAppContext) {
+    let (_user, shell, cx, reply, natural) = tall_drawn(cx);
+    click(cx, block(&reply, "open"));
+    settle(&shell, cx);
+
+    let fitted = size_of(cx, "picture-large-0");
+    let stage = size_of(cx, "picture-stage");
+    assert!(
+        fitted.1 < natural.1 && fitted.0 < natural.0,
+        "scaled down to fit: {fitted:?} of {natural:?}"
+    );
+    assert!(
+        (fitted.0 / fitted.1 - natural.0 / natural.1).abs() < 0.01,
+        "in proportion: {fitted:?} of {natural:?}"
+    );
+    assert!(
+        close_enough(stage, fitted),
+        "the whole of it shows: {stage:?}"
+    );
+    let percent = (fitted.1 / natural.1 * 100.).round();
+    assert_eq!(said_scale(cx), format!("{percent} %"), "the scale is said");
+    assert!(
+        inert(&shell, cx, "picture-zoom-out"),
+        "nothing below fitted"
+    );
+    assert!(inert(&shell, cx, "picture-fit"), "it is fitted");
+
+    click(cx, "picture-zoom-in");
+    settle(&shell, cx);
+    assert_eq!(said_scale(cx), "100 %");
+    assert!(close_enough(size_of(cx, "picture-large-0"), natural));
+
+    click(cx, "picture-zoom-out");
+    settle(&shell, cx);
+    assert!(
+        close_enough(size_of(cx, "picture-large-0"), fitted),
+        "− comes back to fitted"
+    );
+    assert!(
+        inert(&shell, cx, "picture-zoom-out"),
+        "and is disabled there"
+    );
+}
+
+#[gpui_kit::test]
+fn a_zoomed_diagram_pans_by_dragging_and_fit_brings_it_whole(cx: &mut TestAppContext) {
+    let (_user, shell, cx, reply, _natural) = tall_drawn(cx);
+    click(cx, block(&reply, "open"));
+    settle(&shell, cx);
+    let fitted = size_of(cx, "picture-large-0");
+
+    // Ctrl and the wheel zoom.
+    let stage = bounds_of(cx, "picture-stage");
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: stage.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(10.))),
+        modifiers: gpui_kit::Modifiers::control(),
+        ..Default::default()
+    });
+    settle(&shell, cx);
+    assert_eq!(said_scale(cx), "100 %", "Ctrl and the wheel zoom in");
+
+    let stage = bounds_of(cx, "picture-stage");
+    let before = bounds_of(cx, "picture-large-0").origin;
+    let from = stage.center();
+    cx.update(|window, cx| window.drag(from, from - gpui_kit::point(px(0.), px(150.)), cx));
+    settle(&shell, cx);
+    let after = bounds_of(cx, "picture-large-0").origin;
+    assert_eq!(after.y - before.y, px(-150.), "the drag pans it");
+
+    click(cx, "picture-fit");
+    settle(&shell, cx);
+    assert!(
+        close_enough(size_of(cx, "picture-large-0"), fitted),
+        "Fit brings back the whole diagram"
+    );
+    assert!(close_enough(size_of(cx, "picture-stage"), fitted));
 }

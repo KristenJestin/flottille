@@ -1946,7 +1946,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   dismissed`, staying in sight: it is the conversation's record of what the user decided), each picture sent inside the bubble of its message, above its words, an
   agent's ` ```mermaid ` fence drawn as a diagram in the window's colours (redrawn when the theme
   changes), in a card headed `Diagram · mermaid · <kind>` with Diagram | Source, copy the source
-  and open larger in the picture viewer (a click on the diagram too); still streaming it is its
+  and open larger in the picture viewer (a click on the diagram too); it is drawn at its own size,
+  narrowed to the card's width but never below the scale at which its text matches the message's
+  code text, and a diagram taller than 480 px (or still wider than the card) scrolls inside the card
+  as a long code block does, never shrunk to it (#1940); still streaming it is its
   growing source with `Drawn when complete`, which cross-fades into the drawing once the fence
   closes, and a fence that cannot be drawn (or over 12 KB, 400 lines or 3 s to draw) stays its
   source with one line saying why. Only the conversation draws it, not a text of a forge. The diagram
@@ -2044,7 +2047,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the conversation shows the chip, and a click opens the text in the large modal, read-only. The
   same holds in the project page's composer. A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
-  up, with the arrows (keys and buttons, "2 of 3") through the message's pictures; what the root does while a turn runs (`Thinking…`,
+  up (a diagram sized by its view box), with the arrows (keys and buttons, "2 of 3") through the
+  message's pictures. Its header says the scale (`38 %`); `+` and `−` (buttons and keys) step it
+  through fit, 100 %, 200 % and 400 %, `−` down to fit and disabled only there, Ctrl and the wheel
+  and a touchpad's pinch zoom around the pointer, and Fit, `0` and a double click come back to fit.
+  Larger than the window, the picture pans by a drag, the wheel and the arrow keys (which then pan
+  rather than go through the pictures); zoom and pan ease over `PANEL` (#1940); what the root does while a turn runs (`Thinking…`,
   `Writing…`, `Running <tool>…`) is said in the same bar, where the words cross-fade as they change,
   and goes with the turn. A running agent is
   drawn by its icon alone, in the tree and in the rail: no text badge, nothing in the header. In the

@@ -344,7 +344,7 @@ fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// The size of the drawing, from its root's view box.
-fn size(svg: &str) -> Option<(f32, f32)> {
+pub(crate) fn size(svg: &str) -> Option<(f32, f32)> {
     let (start, end) = root(svg)?;
     let view = attribute(&svg[start..end], "viewBox")?;
     let numbers: Vec<f32> = view
