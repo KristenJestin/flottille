@@ -624,6 +624,10 @@ pub struct Project {
     /// "Rules").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<String>,
+    /// What the user added to its rules from the memory (**Copy to my rules**), after its own and
+    /// after whatever global rules apply (`rules_added`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules_added: Option<String>,
     /// Each extension's switch and its own values for the project, by the extension's name, as
     /// written: the extension checks them against its schema (`docs/extensions.md`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -741,6 +745,7 @@ struct File {
     /// Obsolete: read as nothing, and said (`OBSOLETE_AGENT_ACTIONS`).
     agent_actions: Option<toml::Value>,
     rules: Option<String>,
+    rules_added: Option<String>,
     #[serde(default)]
     extensions: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     #[serde(default)]
@@ -835,6 +840,7 @@ impl Project {
             message_checks: Vec::new(),
             tracker: None,
             rules: None,
+            rules_added: None,
             extensions: BTreeMap::new(),
             rules_alone: false,
             windows: false,
@@ -1229,6 +1235,7 @@ fn check(name: &str, mut file: File, places: &Places) -> Result<Project, String>
         message_checks: file.message_checks,
         tracker,
         rules: file.rules,
+        rules_added: file.rules_added,
         extensions: file.extensions,
         rules_alone: file.rules_alone,
         windows: file.windows,
@@ -1863,7 +1870,7 @@ pub fn slug(text: &str) -> String {
 /// rules, its branch and commit conventions. Its folder, its workspaces' folder, its caps, its
 /// provider, its forges, its tracker, its variables (whose values may be secrets) and every other
 /// key are the machine's own.
-pub const TRAVELLING: [&str; 10] = [
+pub const TRAVELLING: [&str; 11] = [
     "branch_prefix",
     "branch_format",
     "never",
@@ -1873,6 +1880,7 @@ pub const TRAVELLING: [&str; 10] = [
     "message_checks",
     "pull_requests",
     "rules",
+    "rules_added",
     "rules_alone",
 ];
 

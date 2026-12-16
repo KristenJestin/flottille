@@ -912,3 +912,102 @@ fn the_server_explains_flottille_on_both_protocol_revisions() {
     let discovered: Value = serde_json::from_str(&discover.1).unwrap();
     assert_eq!(discovered["result"]["instructions"], text, "{discovered}");
 }
+
+/// A second project `docs`, with no rules of its own.
+fn other_project(user: &User) {
+    let folder = user.path("work/docs");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "docs\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "docs"}))
+        .unwrap();
+}
+
+#[test]
+fn a_project_entry_copied_to_the_rules_goes_to_that_project_alone() {
+    let user = User::with_fake_agent();
+    project(&user);
+    other_project(&user);
+    user.call(
+        "rules.append",
+        json!({"project": "app", "text": "Uploads retry with a fixed backoff."}),
+    )
+    .unwrap();
+
+    let app = user.call("rules.show", json!({"project": "app"})).unwrap();
+    assert_eq!(app["added"], "Uploads retry with a fixed backoff.");
+    assert_eq!(app["text"], "", "its own text is untouched");
+    let docs = user.call("rules.show", json!({"project": "docs"})).unwrap();
+    assert_eq!(docs["added"], "", "{docs}");
+    assert_eq!(user.call("rules.show", json!({})).unwrap()["added"], "");
+    assert!(!user.path("config/flottille/rules-added.md").exists());
+
+    // The project's agents get it after the rules that apply; the user's file stays absent.
+    let (agent, _) = root(&user, None);
+    let (before, after) = instructions(&user, &agent);
+    let all = format!("{before}{after}");
+    assert!(all.contains(default_rules(&user).trim()), "{all}");
+    assert!(all.contains("Uploads retry with a fixed backoff."), "{all}");
+    assert!(!user.path("config/flottille/rules.md").exists());
+}
+
+#[test]
+fn an_entry_added_with_no_rules_file_keeps_the_default_followed() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let shown = user
+        .call(
+            "rules.append",
+            json!({"text": "Commits are squashed at the merge only."}),
+        )
+        .unwrap();
+    // The default is still what applies, and the file holds the entry alone.
+    assert_eq!(shown["source"], "default", "{shown}");
+    assert_eq!(shown["added"], "Commits are squashed at the merge only.");
+    assert!(!user.path("config/flottille/rules.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(user.path("config/flottille/rules-added.md")).unwrap(),
+        "Commits are squashed at the merge only."
+    );
+    let (agent, _) = root(&user, None);
+    let (before, _) = instructions(&user, &agent);
+    let default = default_rules(&user);
+    assert!(before.contains(default.trim()), "{before}");
+    let at_default = before.find(default.trim()).unwrap();
+    let at_added = before.find("Commits are squashed").expect("added");
+    assert!(at_default < at_added, "after the default: {before}");
+
+    // The user's own rules, written later, replace the default; the addition follows them.
+    user.call("rules.set", json!({"text": "Answer in French."}))
+        .unwrap();
+    let (later, _) = root(&user, None);
+    let (before, _) = instructions(&user, &later);
+    assert!(
+        before.contains("Answer in French.\n\nCommits are squashed at the merge only."),
+        "{before}"
+    );
+}
+
+#[test]
+fn two_additions_at_once_keep_both() {
+    let user = User::with_fake_agent();
+    project(&user);
+    std::thread::scope(|scope| {
+        for text in ["First rule.", "Second rule."] {
+            let user = &user;
+            scope.spawn(move || user.call("rules.append", json!({"text": text})).unwrap());
+        }
+    });
+    let added = user.call("rules.show", json!({})).unwrap()["added"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        added.contains("First rule.") && added.contains("Second rule."),
+        "{added}"
+    );
+    // Edited away, nothing is added any more.
+    user.call("rules.set", json!({"added": ""})).unwrap();
+    assert!(!user.path("config/flottille/rules-added.md").exists());
+}

@@ -149,6 +149,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `rules.show` | read |
 | `rules.set` | drive |
 | `rules.reset` | drive |
+| `rules.append` | drive |
 | `judge.show` | read |
 | `judge.set` | drive |
 | `judge.reset` | drive |
@@ -762,6 +763,13 @@ own (the `rules` key of its file, where it stands, what is around it kept).
 - `rules.set {project?, text}` writes the text and answers as `rules.show`. `refused` above
   8,000 characters. An empty text is no rules.
 - `rules.reset {project?}` removes the file or the key, and answers as `rules.show`.
+- `rules.append {project?, text}` adds `text` to what was **added** to the rules (the memory's
+  **Copy to my rules**): with `project`, to the project's `rules_added` key; without, to
+  `rules-added.md` beside `rules.md`. It is written at once, while held, after what was added
+  before, a blank line between, and answers as `rules.show`. It never copies the rules that apply
+  into a file: the added part follows them, whatever they are (the user's, all machines', the
+  default). `rules.show` says it as `added`; `rules.set {project?, added}` edits it, an empty text
+  removing it.
 
 A change to the user's rules emits `rules.changed {project: null}`; a project's emits
 `project.changed` like any edit of its file.
@@ -3925,14 +3933,15 @@ commit (removed, or not fetched yet). `stale` is whether one of them counts any.
 kept per entry and tip of the base, in the daemon's memory alone. A stale entry stays as it is.
 
 - `memory.list {project?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?,
-  state?, limit?, cursor?}` answers `{"entries": [...], "cursor"}`: newest first, or best matched
+  by?, state?, limit?, cursor?}` answers `{"entries": [...], "cursor", "total"}`: newest first, or best matched
   first with `words` (searched in titles, bodies and fields, each word a prefix). With `project`,
   the project's entries and the global ones (`scope`: `both`, the default, `project` or `global`);
   without, the global ones only. `since` and `until` are a day (`2026-11-01`, in UTC; `until`
   takes the whole day) or an instant (`2026-11-12T13:00Z`); `ticket` and `pull` a number
   (`212`, `#212`, `api#212`) or a key; `file` a path or a folder; `session` an agent's id;
-  `state` `current` (the default) or `all`. A page holds `limit` entries (50 by default, 200 at
-  most), and `cursor` is the next page's, `null` after the last. `not-found` for a project there
+  `by` who wrote it (`flottille`, `writer` or `user`); `state` `current` (the default) or `all`. A
+  page holds `limit` entries (50 by default, 200 at most), and `cursor` is the next page's, `null`
+  after the last; the first page says `total`, how many entries every page holds together. `not-found` for a project there
   is none of, `invalid-params` for a scope, a state, a date or a cursor that is not one.
 - With a hub, `memory.list` and `memory.show` give each global entry `hub`, whether the hub has
   it (`docs/memory.md`, "Machines and the hub"): `{"state": "held"}` when it holds this machine's
