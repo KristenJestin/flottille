@@ -587,9 +587,11 @@ fn note(
             "vault",
             format!("vault:{}", event.seq),
             agent,
-            match data["edit"].is_object() {
-                true => "Proposes a vault edit",
-                false => "Asks you for a vault entry",
+            match (data["proposal"].as_str(), data["edit"].is_object()) {
+                (Some("remove"), _) => "Proposes to remove a vault entry",
+                (Some("merge"), _) => "Proposes to merge two vault entries",
+                (_, true) => "Proposes a vault edit",
+                (_, false) => "Asks you for a vault entry",
             },
             notification::excerpt(data["name"].as_str().unwrap_or_default()),
         )?,

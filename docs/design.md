@@ -1994,14 +1994,18 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   question moves to the next question still unanswered; a several-choice question moves on with
   Next. So "+ Add a note" is offered under the options before a choice too (a note alone is no
   answer, and stays when the choice is let go), and Previous brings a question back with its
-  choice and its note. "Something else…", Answer and `Ctrl+Enter` are as the card always had
-  them, Answer once every question has a choice or words. The asks are the root's: the dock is
+  choice and its note. "Something else…" and Answer are as the card always had them, Answer once
+  every question has a choice or words; `Ctrl+Enter` moves on: on a question that is not the last
+  one still unanswered it goes to the next unanswered question (as Next does), and once every
+  question has an answer it sends (Answer). The footer's hint says what it does now
+  (`Ctrl+Enter  Next`, `Ctrl+Enter  Answer`), its word cross-fading when it changes. The asks are the root's: the dock is
   the session's, not its page's, so what the user chose and wrote stays while a sub-agent's
   conversation is shown (the dock still shows) and when the page is left and opened again. At its
   place in the conversation, one short line, `Asked you 4 questions · answer below`, a link that
-  brings the focus to the card, whose ring lights once, and unfolds it if it is folded. A control
-  in the card's header ("Fold the question" / "Unfold the question", its chevron turning) folds
-  the card to that header, so that a long card leaves the message above it in sight: the title,
+  brings the focus to the card, whose ring lights once, and unfolds it if it is folded. A ghost icon
+  button at the right end of the card's header, after the time, always drawn (one question or
+  several, paged or not; "Fold the question" / "Unfold the question", its chevron turning), folds
+  the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
   what was chosen or written is kept; once every question has an answer the footer stays, so
   Answer is one click away. The fold is the card's own, and a new card comes unfolded. Once the agent took the answers, the dock

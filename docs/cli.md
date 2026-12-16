@@ -1005,13 +1005,14 @@ them in Ask and Auto; in Full a command they run can read them (`docs/vault.md`)
 
 ### `flottille vault list [--project <project>]`
 
-The entries: name, description, URL, username, project and use (`for`); never a secret. `--project` keeps the
-entries that project's agents see. `--json` prints `vault.list`.
+The entries: name, description, every URL, username, project, group and every use (`for`); never
+a secret. `--project` keeps the entries that project's agents see. `--json` prints `vault.list`.
 
 ```
 $ flottille vault list
 The vault's entries (their secrets are never shown):
   jira  Logs time on Jira  url https://tracker.example.com  username dev@example.com
+  sso  url https://dev.example.com/login  url https://staging.example.com/login  group Dev SSO
 ```
 
 ### `flottille vault set <name>`
@@ -1030,7 +1031,10 @@ unknown project. `--json` prints `vault.set`.
 
 Changes what an entry says, with `--description <line>`, `--url <url>`, `--username <login>`,
 `--group <group>` and `--project <project>`: each flag given replaces its value, and each flag left out keeps the
-entry's. An empty value clears it, so `--project ""` makes the entry every project's again. The
+entry's. An empty value clears it, so `--project ""` makes the entry every project's again.
+`--add-url <url>` adds one address to those it has, `--remove-url <url>` takes one away.
+`--rename <name>` renames it (`docs/vault.md`, "Renaming an entry"): its secret moves under the
+new name inside the daemon, and every connection that names it follows; a name taken is refused. The
 secret and the use the entry is bound to (`--for`) are kept as they are; the command never reads
 a secret. To replace the secret, use `vault set`, which reads it from the standard input, so that
 it never reaches the shell's history: `printf %s "$TOKEN" | flottille vault set jira`. Refused
@@ -1039,6 +1043,19 @@ for an entry the vault does not hold. `--json` prints `vault.set`.
 ```
 $ flottille vault edit jira --url https://tracker.example.org
 Changed jira; its secret is kept as it was.
+```
+
+### `flottille vault merge <keep> <remove>`
+
+Folds the entry `remove` into `keep` (`docs/vault.md`, "Merging two entries"): `keep` gains its
+URLs and its uses, and its group and description when it has none; every connection that names
+`remove` names `keep`; then `remove` goes, its secret with it. `keep`'s secret is kept, and the
+command says whether the two were the same, never either secret. All of it or nothing: a refusal
+changes neither entry. `--json` prints `vault.merge`.
+
+```
+$ flottille vault merge sso sso-staging
+Merged sso-staging into sso. Same secret.
 ```
 
 ### `flottille vault remove <name>`

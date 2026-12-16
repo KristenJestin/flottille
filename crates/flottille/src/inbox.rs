@@ -228,6 +228,17 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
             "report" => event.data["text"].clone(),
             "question" => event.data["question"].clone(),
             "unchecked" | "put_back" => json!(daemon_text(kind, &event.data)),
+            "vault" if event.data["proposal"] == "remove" => json!(format!(
+                "It proposes to remove the vault entry {}: {}",
+                event.data["name"].as_str().unwrap_or_default(),
+                event.data["why"].as_str().unwrap_or_default()
+            )),
+            "vault" if event.data["proposal"] == "merge" => json!(format!(
+                "It proposes to merge the vault entry {} into {}: {}",
+                event.data["remove"].as_str().unwrap_or_default(),
+                event.data["name"].as_str().unwrap_or_default(),
+                event.data["why"].as_str().unwrap_or_default()
+            )),
             "vault" if event.data["edit"].is_object() => {
                 let fields: Vec<&str> = event.data["edit"]
                     .as_object()
