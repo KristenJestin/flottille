@@ -24,9 +24,9 @@ use std::time::Duration;
 
 use flottille_core::question::{Answer, Question};
 use gpui_design_system::{
-    Block, Button, Card, ChoiceRow, Dots, Field, Icon, Toast, Type as _, changing, fade, icon,
-    palette, presence, pressable, quoted_title, sliding, space, tipped, tipped_when_cut, toast,
-    turning,
+    Block, Button, Card, ChoiceRow, Dots, Field, Icon, Toast, Type as _, changing, fade, hoverable,
+    icon, palette, presence, pressable, quoted_title, sliding, space, tipped, tipped_when_cut,
+    toast, turning,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -809,6 +809,7 @@ impl Render for QuestionCard {
         let header = div()
             .id(id("question-head"))
             .w_full()
+            .rounded(px(8.))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.fold(!this.folded, cx)))
             .child(head(
@@ -819,6 +820,7 @@ impl Render for QuestionCard {
                 (p.wait, p.wait_bg),
                 Some(trailing),
             ));
+        let header = hoverable(header, move |d, hover| d.bg(p.hover.opacity(hover * 0.5)));
         let mut card = Card::new().title(header);
         let current = self.current;
         let question = self.block(current, !sent, cx);
