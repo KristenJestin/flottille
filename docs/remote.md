@@ -1192,8 +1192,8 @@ local child's work; nothing moves your branch.*
   project it runs in, and when it makes one.
 - **The project's settings travel with each launch**: its branch rules (`branch_prefix`,
   `branch_format`), `never`, its tasks and services (`tasks`), its `setup`, its `message_checks`,
-  its pull request conventions, its `rules` and `rules_alone`, and each repository's `base`,
-  `depends_on` and `commit_checks`. A project Flottille made takes them, each replaced by the
+  its pull request conventions, its `rules` and `rules_alone`, its `title_rule`, and each
+  repository's `base`, `depends_on` and `commit_checks`. A project Flottille made takes them, each replaced by the
   caller's at every launch, **once the launch is allowed** (by the gate at once or by the user's
   answer): a launch held or refused lays nothing. Every other key, its folder, its workspaces'
   folder, its caps, its provider, its forges, its tracker and its `variables` (whose values may be
@@ -2351,6 +2351,7 @@ by each setting's own loader under the machine's own file:
 | Setting | Value | A machine's own |
 |---|---|---|
 | The rules for every project | `rules` | `rules.md` |
+| The title rule of sessions (#1889) | `new_session_title_rule` | `new_session_title_rule` of `providers.toml`; a project's `title_rule` replaces either |
 | The judge's and the compaction's guidance | `judge.guidance`, `compaction.guidance` | `judge.md`, `compaction.md` |
 | Review's guidance, and each check's | `review.guidance`, `review.guidance.<check>` | `review.md`, `review-<check>.md` |
 | Long tool results | `tool_results.limit`, `tool_results.unchanged`, `tool_results.outline`, `tool_results.filters` | the key of `tool-results.toml` |
@@ -2404,7 +2405,7 @@ all machines, each section by its own Save, drawn once something differs; a mode
 this machine's providers, or `Each machine's own`. On a machine that has a hub, each setting says
 where its value comes from, with the kit's tag: `All machines` while it shows the value all machines
 use, `This machine` once this machine changed it (the machine's name on another machine's page, where
-`This machine` would read as the window's own), with **Use all machines' value** beside it (on a machine's page: New sessions, Sessions,
+`This machine` would read as the window's own), with **Use all machines' value** beside it (on a machine's page: New sessions, Session titles, Sessions,
 the judge, the compaction, Review, Connections, the workspaces folder, the rules, the judge's
 guidance, Long tool results, Appearance, Specs, Automatic subscriptions, and on this machine's
 Version), a value it ignores is said under the section's heading, and Appearance and Version say

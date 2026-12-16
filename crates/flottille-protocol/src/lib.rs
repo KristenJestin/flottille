@@ -177,8 +177,8 @@ pub struct CommitChecks {
     pub commit_msg: Vec<String>,
 }
 
-/// The parameters of `project.set_conventions`: the project's branch format and pull request
-/// template, each kept when left out and removed when empty.
+/// The parameters of `project.set_conventions`: the project's branch format, pull request
+/// template and title rule, each kept when left out and removed when empty.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Conventions {
@@ -187,6 +187,8 @@ pub struct Conventions {
     pub branch_format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request_template: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_rule: Option<String>,
 }
 
 /// The parameters of `workspace.create`.

@@ -2557,6 +2557,21 @@ in its first turn, in the user's language, with a few words that say the work (`
 Flottille site`). There is no model call of Flottille's for it: the title is the agent's, in the
 turn it runs anyway, and costs no quota.
 
+- **The title rule.** The user may say how titles are made, in their words, on one line of at
+  most 500 characters ("Start with the ticket's key, then what is done, in French"): once for
+  every project (Settings › Agents, "Session titles"; `new_session_title_rule` of
+  `providers.toml`, `flottille provider new-session --title-rule`), a value of all machines as
+  the rules are (`docs/remote.md`, "The guidance and the rest": shared from All machines, New
+  sessions, under each machine's own), and per project (its Settings, Instructions; `title_rule`
+  of its file, `flottille project edit --title-rule`), which replaces the global one for that
+  project's sessions only. Either written by hand on several lines or past 500 characters is
+  refused with its key's name, as the methods refuse it. The rule in force is frozen in a
+  new root's instructions, beside the guidance above (`The user's rule for titles, within those
+  limits (one line, 60 characters at most): …`), and given at the end of `agent_launch`'s guide
+  for the `title` a launch names (led, handed or a child); never in a listed tool description.
+  Without a rule nothing is added. The rule never loosens the limits below, and the user's own
+  title still always wins.
+
 - The title is 3 to 8 words, on one line, at most 60 characters; anything else is refused with
   the reason (`refused: a title is at most 60 characters, this one has 72: …`, `… is one line …`,
   `… is 3 to 8 words …`). It is masked of the daemon's secrets and of those of the caller's

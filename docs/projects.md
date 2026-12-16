@@ -47,6 +47,16 @@ included (`project.set_settings`, `branch_prefix`); the workspaces that exist ke
 A prefix whose default branch (`<prefix>/ABC-1-example`) the branch format refuses is warned about
 under the field, as a warning and not a refusal.
 
+**The title rule** says how the project's sessions are titled, in the user's words, on one line
+of at most 500 characters (`title_rule = "Name the screen first, then the change"`): it replaces
+the user's rule for every project (`new_session_title_rule` of `providers.toml`) for this project's
+sessions only, and none follows the global one. An agent reads it beside its title guidance and in
+`agent_launch`'s guide; the limits of a title stay (`docs/tools.md`, "The session's title"). The
+project's Settings, Instructions tab, "Session titles", edits it in its dialog
+(`project.set_conventions`, `title_rule`), and so does `flottille project edit --title-rule`; an
+agent never writes it. It travels with a launch to another machine, as the rules do. Written by
+hand on several lines or past 500 characters, the file is refused, saying `title_rule: …`.
+
 **The branch format** is a regular expression a branch must match, off by default
 (`branch_format = '^(feat|fix|chore)/[A-Z]+-[0-9]+-[a-z0-9-]+$'`; it is not anchored unless it
 says `^` and `$`). With one, a workspace refuses to start a branch that does not match it, the
@@ -231,6 +241,7 @@ repository cloned meanwhile is a row `web/ found in the folder`, with Add. There
 folder = "/work/app"                  # absolute
 branch_prefix = "app"                 # default: a slug of the name; "" for none: the branch is the workspace's name
 branch_format = '^(feat|fix)/[A-Z]+-[0-9]+-[a-z0-9-]+$'   # a branch must match it ("Allowed names"); none by default
+title_rule = "Name the screen first, then the change"   # how its sessions are titled, in place of the global rule ("Title rule"); none by default
 workspaces_root = "/work/app-work"    # absolute (`~` and `<project>` allowed); default: the user's, see "Where the workspaces go"
 default_repositories = "all"          # "all", or a list of the repositories a workspace takes
 max_children = 12                     # children running at once, 1 to 12

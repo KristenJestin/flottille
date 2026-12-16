@@ -199,6 +199,8 @@ fn all_machines_shares_a_connection_with_every_machine(cx: &mut TestAppContext) 
         )
         .unwrap();
     let (shell, cx) = window(&pc, cx);
+    // Tall enough for Connections' Save, under New sessions and its title rule.
+    cx.simulate_resize(size(px(1280.), px(3000.)));
     shell.update(cx, |s, _| s.sign_with(signing(&pc)));
     all_machines(&shell, cx);
     until(&shell, cx, "the connection is offered", |cx| {
@@ -520,4 +522,118 @@ fn the_ignored_value_is_said_under_the_heading(cx: &mut TestAppContext) {
         "under the heading and its sentence: {ignored:?} / {title:?} / {sentence:?}"
     );
     assert_eq!(ignored.left(), title.left(), "on the heading's left edge");
+}
+
+/// #1889's title rule shared, as All machines and the toasts name it.
+const TITLE_RULE: &str = "Start with the ticket's key, then what is done";
+
+/// The title rule new sessions follow on `machine`.
+fn title_rule(machine: &Machine) -> Value {
+    call(machine, "provider.list")["new_session_title_rule"].clone()
+}
+
+/// The "Session titles" block says `All machines`, `This machine` once the machine has its own
+/// rule, and "Use all machines' value" brings all machines' back; emptying the machine's own
+/// says, in its toast, that it follows all machines' rule.
+#[gpui_kit::test]
+fn the_session_titles_block_says_whose_rule_it_is_and_goes_back(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    share(&pc, json!({"new_session_title_rule": TITLE_RULE}));
+    eventually("pc follows the rule", || title_rule(&pc) == TITLE_RULE);
+    let (shell, cx) = window(&pc, cx);
+    cx.simulate_resize(size(px(1280.), px(3000.)));
+    settings(&shell, "general", cx);
+    click(&shell, "settings-tabs-agents", cx);
+    let mark = "shared-title-rule-mark-tag";
+
+    until(&shell, cx, "the block follows all machines", |cx| {
+        label(cx, mark).as_deref() == Some(ALL)
+    });
+    assert!(!present(cx, "shared-title-rule-reset"));
+
+    pc.user
+        .call(
+            "provider.set_new_session_title_rule",
+            json!({"title_rule": "Name the screen first"}),
+        )
+        .unwrap();
+    until(&shell, cx, "the block is this machine's", |cx| {
+        label(cx, mark).as_deref() == Some(THIS)
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, "shared-title-rule-reset").as_deref(),
+        Some(USE_ALL)
+    );
+    cx.update(|window, cx| window.click("shared-title-rule-reset".to_owned(), cx));
+    until(&shell, cx, "the block follows all machines again", |cx| {
+        label(cx, mark).as_deref() == Some(ALL)
+    });
+    eventually("pc follows all machines' rule again", || {
+        title_rule(&pc) == TITLE_RULE
+    });
+
+    // Its own again, then emptied in its dialog: the toast names all machines' rule.
+    pc.user
+        .call(
+            "provider.set_new_session_title_rule",
+            json!({"title_rule": "Name the screen first"}),
+        )
+        .unwrap();
+    until(&shell, cx, "the block is this machine's again", |cx| {
+        label(cx, mark).as_deref() == Some(THIS)
+    });
+    let section = shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .settings_page()
+            .unwrap()
+            .read(cx)
+            .title_rule()
+            .clone()
+    });
+    section.update_in(cx, |s, window, cx| s.edit(window, cx));
+    settle(&shell, cx);
+    section.update_in(cx, |s, window, cx| s.type_text("", window, cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("global-title-rule-save".to_owned(), cx));
+    until(&shell, cx, "the toast names all machines' rule", |cx| {
+        crate::window_any_machine::toasts(&shell, cx)
+            .iter()
+            .any(|title| title == "This machine follows all machines' title rule")
+    });
+    until(&shell, cx, "the block follows all machines", |cx| {
+        label(cx, mark).as_deref() == Some(ALL)
+    });
+}
+
+#[gpui_kit::test]
+fn all_machines_shares_the_title_rule_typed_in_new_sessions(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (shell, cx) = window(&pc, cx);
+    cx.simulate_resize(size(px(1280.), px(3000.)));
+    shell.update(cx, |s, _| s.sign_with(signing(&pc)));
+    all_machines(&shell, cx);
+    assert!(
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .unwrap()
+                .read(cx)
+                .all_settings()
+                .read(cx)
+                .title_rule_field()
+                .is_some()
+        }),
+        "the field is made with the section"
+    );
+
+    type_in(&shell, "all-title-rule-box", TITLE_RULE, cx);
+    click(&shell, "all-new-sessions-save", cx);
+
+    eventually("the server follows the rule", || {
+        title_rule(&server) == TITLE_RULE
+    });
+    assert_eq!(title_rule(&pc), TITLE_RULE);
 }

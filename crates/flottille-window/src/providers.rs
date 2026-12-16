@@ -101,6 +101,8 @@ pub struct Providers {
     /// The mode a session the user starts is in, `ask`, `auto` or `full`, as the machine keeps it;
     /// `None` until the daemon said.
     pub new_session_mode: Option<String>,
+    /// How the user wants sessions titled, for every project; `None` when they said nothing.
+    pub new_session_title_rule: Option<String>,
 }
 
 /// The provider, the model and the effort a new session starts on, as the user chose them.
@@ -353,6 +355,7 @@ impl Providers {
                     )
                 }),
                 new_session_mode: text(&answer["new_session_mode"]),
+                new_session_title_rule: text(&answer["new_session_title_rule"]),
             },
             Err(error) => Providers {
                 list: Vec::new(),
@@ -362,6 +365,7 @@ impl Providers {
                 judge_picked: false,
                 new_session: None,
                 new_session_mode: None,
+                new_session_title_rule: None,
             },
         }
     }
