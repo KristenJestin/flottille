@@ -3306,6 +3306,8 @@ pub(crate) fn summary_known(
         "exchanged_at": agent.exchanged_at,
         "ended_at": agent.ended_at,
         "waiting_on_answer": agent.waiting_on_answer,
+        // The user keeps it open: the inactivity ending never ends it (`agent.pin`).
+        "pinned": agent.pinned,
         // At rest, it waits on a person through a subscription (`blocked`): who, what for,
         // since when; `null` otherwise.
         "blocked": crate::blocked::of(daemon, agent),

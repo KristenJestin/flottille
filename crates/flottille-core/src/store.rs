@@ -1579,6 +1579,10 @@ const MIGRATIONS: &[&str] = &[
             WHERE name = NEW.name;
     END;
 ",
+    "
+    -- The user pinned the root: the inactivity ending never ends it (`docs/design.md` §5.7).
+    ALTER TABLE agents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -1757,7 +1761,7 @@ const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, sta
     created_at, updated_at, active_at, ended_at, chosen_model, chosen_effort, chosen_mode, \
     taken_model, taken_effort, taken_mode, native_id, agent_version, instructions, tools, parent, \
     depth, epoch, title, brief, reported_at, quiet_turns, waiting_on_answer, reopens, images, gate_mode, \
-    launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by, account";
+    launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by, account, pinned";
 
 const DELIVERY_COLUMNS: &str =
     "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands";
@@ -1777,6 +1781,8 @@ pub struct AgentChange {
     pub images: Option<bool>,
     /// Only the user changes it (`agent.mode`).
     pub gate_mode: Option<GateMode>,
+    /// Only the user changes it (`agent.pin`).
+    pub pinned: Option<bool>,
     pub taken: Option<Choices>,
     /// The model and the effort a later process opens with (the mode is left as it is).
     pub chosen: Option<Choices>,
@@ -2354,7 +2360,7 @@ impl Store {
                 "INSERT INTO agents ({AGENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, \
                  ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, \
-                 ?41)"
+                 ?41, ?42)"
             ),
             params![
                 agent.id,
@@ -2398,6 +2404,7 @@ impl Store {
                 agent.detached_from,
                 agent.titled_by,
                 agent.account,
+                agent.pinned,
             ],
         )?;
         // A child of a session that may write nothing may write nothing either, whatever becomes
@@ -2642,6 +2649,12 @@ impl Store {
             transaction.execute(
                 "UPDATE agents SET gate_mode = ?2 WHERE id = ?1",
                 params![id, mode.as_str()],
+            )?;
+        }
+        if let Some(pinned) = change.pinned {
+            transaction.execute(
+                "UPDATE agents SET pinned = ?2 WHERE id = ?1",
+                params![id, pinned],
             )?;
         }
         if let Some(reported_at) = change.reported_at {
@@ -2922,7 +2935,8 @@ impl Store {
 
     /// The latest sign of activity of these agents, from what is recorded: their events (but
     /// those the daemon says on its own, `agent.tools_outdated`, `agent.tools_reload`,
-    /// `agent.released`, `agent.requests_said` and `agent.questions_said`), their
+    /// `agent.released`, `agent.requests_said` and `agent.questions_said`, and the user's pin,
+    /// `agent.pinned`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
     /// Of each agent's events, the last one written is read: a conversation of any length is
@@ -2936,7 +2950,8 @@ impl Store {
                UNION ALL SELECT (SELECT e.at FROM agent_events a JOIN events e ON e.seq = a.seq \
                  WHERE a.agent = tree.id \
                  AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
-                   'agent.released', 'agent.requests_said', 'agent.questions_said') \
+                   'agent.released', 'agent.requests_said', 'agent.questions_said', \
+                   'agent.pinned') \
                  ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
@@ -7639,6 +7654,7 @@ fn agent_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Agent>> {
         detached_from: text(38)?,
         titled_by: text(39)?,
         account: text(40)?,
+        pinned: row.get(41)?,
     }))
 }
 
@@ -9163,6 +9179,7 @@ mod tests {
             reopens: false,
             images: None,
             gate_mode: GateMode::Auto,
+            pinned: false,
             launched_by: None,
             led: false,
             detached_from: None,

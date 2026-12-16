@@ -1155,7 +1155,7 @@ local child's work; nothing moves your branch.*
   take back or send now), `agent.cancel`, `agent.rename`, `agent.quota_resume`,
   `agent.reload_tools`, `agent.resume` (its session is not kept for the user), and `agent.mode`
   (its mode is its session's, set on the machine of its parent's session: no switch here sets it
-  apart from its tree). The inactivity sweep never ends it (it ends with its parent), a review is
+  apart from its tree), and `agent.pin` (it ends with its root). The inactivity sweep never ends it (it ends with its parent), a review is
   not asked for it, `session_title` is refused to it, and its report and failure are no
   notification or inbox entry of the user: they go to its parent. Its question to the user while
   its parent's machine is off stays the user's. It is subscribed to nothing automatically, and

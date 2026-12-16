@@ -479,6 +479,40 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             }
             Ok(json!({"agent": agent.to_json()}))
         }
+        "agent.pin" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Pin {
+                agent: String,
+                pinned: bool,
+            }
+            let asked: Pin = serde_json::from_value(params)?;
+            let agent = find(daemon, &asked.agent)?;
+            // A child ends with its root: only a root is kept open.
+            if agent.is_child() {
+                return Err(Failure::refused("only a root session can be pinned"));
+            }
+            if agent.pinned != asked.pinned {
+                // Only the user's door reaches this method: no tool of an agent pins a session.
+                daemon.write(|store| {
+                    let (_, event) = store.change_agent(
+                        &agent.id,
+                        flottille_core::store::AgentChange {
+                            pinned: Some(asked.pinned),
+                            ..Default::default()
+                        },
+                        Some((
+                            "agent.pinned",
+                            json!({"agent": agent.id, "pinned": asked.pinned}),
+                        )),
+                    )?;
+                    Ok(((), event))
+                })?;
+            }
+            let mut agent = find(daemon, &agent.id)?;
+            agent.gate_mode = crate::judge::mode(daemon, &agent.id);
+            Ok(json!({"agent": agent.to_json()}))
+        }
         "agent.options" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1267,6 +1301,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         reopens: false,
         images: None,
         gate_mode: new.gate_mode.unwrap_or_default(),
+        pinned: false,
         launched_by: new.launched_by,
         led: new.led,
         detached_from: None,

@@ -1337,6 +1337,7 @@ fn as_agent(folder: &Path, instructions: &str) -> Agent {
         instructions: instructions.into(),
         tools: Vec::new(),
         gate_mode: GateMode::Ask,
+        pinned: false,
         launched_by: None,
         led: false,
         detached_from: None,

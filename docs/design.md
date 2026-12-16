@@ -540,10 +540,18 @@ When it is on, the daemon ends a root that is between turns and had **no activit
 days** in its whole tree: no event of its conversation (a turn, a tool call, a message of the
 user's), no delivery made or sent, no command started or ended, no request asked or answered
 (`docs/events.md` has the events; the three the daemon says on its own, `agent.tools_outdated`,
-`agent.tools_reload` and `agent.released`, do not count). Nothing new is recorded for it: the latest of those is the
+`agent.tools_reload` and `agent.released`, do not count, nor does the user pinning or unpinning
+it, `agent.pinned`). Nothing new is recorded for it: the latest of those is the
 session's last activity. **A session with anything pending or running is never ended, whatever
 the dates**: a turn running, a message queued, a command running, a request or a question
 waiting for an answer, a subscription or a timer pending anywhere in its tree.
+
+**A pinned session is never ended**, whatever its dates (#1957): the user pins a root to keep it
+open, "Stays open: never closed for inactivity" in its menus (the sidebar row's and the page's
+"Session actions"), or `agent.pin` (`flottille agent pin`, `docs/protocol.md`). A small pin follows
+its title on its row, and its Agents panel says it once. The pin is the root's own, kept across
+restarts, and only the user sets it; a child is refused, it ends with its root. A pinned session
+still ends by the user's "End session", as any session.
 
 It ends the session as the user's "End session" does (`agent.stop`: the tree under it, the
 commands it ran, what was queued; the workspaces stay), with the reason `inactive for N days`:

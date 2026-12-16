@@ -1370,6 +1370,16 @@ The user put the agent's session in Ask, Auto or Full (`agent.mode`, `docs/proto
 | `agent` | |
 | `mode` | `ask`, `auto` or `full`. |
 
+#### `agent.pinned`
+
+The user pinned the session or unpinned it (`agent.pin`, `docs/protocol.md`): a pinned session is
+never ended for inactivity (`docs/design.md` §5.7). The window's row and Agents panel follow it.
+
+| Field | |
+|---|---|
+| `agent` | The session's root. |
+| `pinned` | `true` once pinned, `false` once unpinned. |
+
 #### `agent.options_pending`
 
 The user (or a parent, for its child) changed the agent's model or effort (`agent.options`,
