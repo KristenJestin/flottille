@@ -2599,6 +2599,29 @@ impl Shell {
         self.read_folders(cx);
     }
 
+    /// A folder of another machine a message wrote (`crate::inline_paths`): that machine's folder
+    /// picker (the form that adds a project, at its folder step) opens on it, listed by
+    /// `project.folders` as any folder of that machine is.
+    pub fn browse_folder_of(
+        &mut self,
+        machine: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.left.update(cx, |drawer, cx| drawer.close(cx));
+        self.add_project.update(cx, |form, cx| {
+            form.open(false, Some(machine.clone()), window, cx)
+        });
+        self.perform_on(
+            Some(&machine),
+            Command::ProjectFolders {
+                machine: Some(machine.clone()),
+                path: Some(path),
+            },
+        );
+    }
+
     /// The folders the machine shown offers to add a project from, while the form is open on
     /// another machine: this one's are picked with the system's dialog.
     fn read_folders(&mut self, cx: &mut Context<Self>) {

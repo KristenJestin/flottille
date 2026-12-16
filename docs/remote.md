@@ -3157,8 +3157,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   never reached. Reversible: the agent's own run could be named by the link later.
 - **A file of another machine is not opened (#830)**, but for a picture or a video (#1150), and a
   file whose path a message writes (#1932): any other file's card says where it is and draws no
-  Open. A folder a message writes, on another machine, is not copied: a click on its link says
-  where it is.
+  Open. A folder a message writes, on another machine, is not copied: its link opens that
+  machine's folder picker on it.
 - **A video of another machine plays from a copy written here (#1150)**: the player is given the
   file as soon as its first chunk is in, and the rest is written into it in order; a seek in the
   player reaches what has arrived. The machine serves any range (`agent.file {offset}`), so a

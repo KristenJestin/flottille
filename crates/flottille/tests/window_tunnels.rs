@@ -77,7 +77,8 @@ fn script(port: u16, folder: &Path) -> Value {
         {"when": "SHOW CLIP", "do": [file("clip.mp4")]},
         {"when": "SHOW NOTES", "do": [file("notes.md")]},
         {"when": "SAY PICTURE", "do": [{"say": "Here:\n\n![A shot](shot.png)\n"}]},
-        {"when": "SAY PATH", "do": [{"say": format!("The report: file://{}/report.html", folder.display())}]}
+        {"when": "SAY PATH", "do": [{"say": format!("The report: file://{}/report.html", folder.display())}]},
+        {"when": "SAY FOLDER", "do": [{"say": format!("The pages: `{}/out`", folder.display())}]}
     ]})
 }
 
@@ -902,4 +903,44 @@ fn a_path_written_in_a_message_on_another_machine_opens_the_copy_it_sends(cx: &m
     assert_eq!(std::fs::read(&copy).unwrap(), b"<h1>report</h1>");
     settle(&shell, cx);
     assert_eq!(pending_frames(cx), 0, "its fade back ended once it opened");
+}
+
+#[gpui_kit::test]
+fn a_folder_written_in_a_message_on_another_machine_opens_in_its_folder_picker(
+    cx: &mut TestAppContext,
+) {
+    let (_turn, machines) = machines();
+    let out = machines.server.user.path("work/app/out");
+    std::fs::create_dir_all(out.join("pages")).unwrap();
+    let (shell, cx, opened) = window(&machines.pc, cx);
+    on_the_server(&shell, cx);
+    open_session(&shell, &machines.agent, cx);
+    tell(&machines.server, &machines.agent, "SAY FOLDER");
+    let src = format!("{}/out", machines.server.user.path("work/app").display());
+    let text = format!("The pages: `{src}`");
+    let link = format!("path-{src}-{}", text.find('`').unwrap());
+
+    until(&shell, cx, "the folder is a link", |cx| present(cx, &link));
+    settle(&shell, cx);
+
+    // The server's folder is listed in its folder picker, as any folder of that machine is.
+    click(&shell, cx, &link);
+    let real = std::fs::canonicalize(&out).unwrap();
+    until(&shell, cx, "the server's folder is listed", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let form = s.add_project_form().read(cx);
+            form.is_open()
+                && form.machine() == Some("server")
+                && form
+                    .folders_of(Some("server"))
+                    .and_then(|listed| listed.as_ref().ok())
+                    .is_some_and(|browsed| {
+                        browsed.path == real.to_str().unwrap()
+                            && browsed.folders.iter().any(|folder| folder.name == "pages")
+                    })
+        })
+    });
+    assert!(opened.lock().unwrap().is_empty(), "nothing is opened here");
+    settle(&shell, cx);
+    assert_eq!(pending_frames(cx), 0, "at rest once the picker shows it");
 }

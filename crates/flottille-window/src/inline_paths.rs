@@ -5,7 +5,8 @@
 //! draws each one it said as a link, nothing else. A click opens it with the system's default
 //! handler as a link opens: a file of this machine where it is, a folder in the file manager, a
 //! file of another machine through the copy that machine sends (`crate::shown_files`), the very
-//! way a picture of it opens. A path the daemon did not say stays text.
+//! way a picture of it opens, a folder of another machine in that machine's folder picker. A path
+//! the daemon did not say stays text.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -211,7 +212,7 @@ fn link(
                 fetching,
                 move |d, _, fetched| d.opacity(1.0 - 0.5 * fetched),
             ))
-            .on_click(move |_, _, cx| open(&paths, &path, cx)),
+            .on_click(move |_, window, cx| open(&paths, &path, window, cx)),
         move |d, hover, press| {
             let ink = mix(p.acc, p.text, hover);
             d.text_color(ink)
@@ -222,9 +223,9 @@ fn link(
 }
 
 /// Opens a path the daemon said, as a link opens: a file of this machine after the checks Open
-/// makes, a folder in the file manager, a file of another machine through the copy it sends. A
-/// folder of another machine is not copied: a toast says where it is.
-pub fn open(paths: &Paths, path: &ShownPath, cx: &mut App) {
+/// makes, a folder in the file manager, a file of another machine through the copy it sends, a
+/// folder of another machine in that machine's folder picker.
+pub fn open(paths: &Paths, path: &ShownPath, window: &mut Window, cx: &mut App) {
     match (crate::machines::shown_machine(cx), path.folder) {
         (None, false) => crate::tunnels::open_shown(&path.link.target, cx),
         (None, true) => crate::tunnels::open_folder(&path.link.target, cx),
@@ -238,12 +239,8 @@ pub fn open(paths: &Paths, path: &ShownPath, cx: &mut App) {
                 cx.refresh_windows();
             });
         }
-        (Some(machine), true) => crate::tunnels::failed(
-            &format!(
-                "{} is a folder of {machine}, and only a file is copied here",
-                path.link.whence
-            ),
-            cx,
-        ),
+        (Some(machine), true) => {
+            crate::tunnels::browse_folder(&machine, &path.link.target, window, cx)
+        }
     }
 }

@@ -378,3 +378,39 @@ fn the_link_fades_on_hover(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(pending_frames(cx), 0, "and comes to rest");
 }
+
+#[gpui_kit::test]
+fn a_reply_with_a_non_breaking_space_before_its_paths_draws_them_as_links(cx: &mut TestAppContext) {
+    let (user, text) = user(
+        |folder, _| {
+            format!(
+                "Le rapport\u{a0}: {f}/notes.md\u{202f}; et {f}/todo.md.",
+                f = folder.display()
+            )
+        },
+        |folder, _| {
+            std::fs::write(folder.join("notes.md"), "# notes\n").unwrap();
+            std::fs::write(folder.join("todo.md"), "# todo\n").unwrap();
+        },
+    );
+    let folder = user.path("home/work/app");
+    let (notes, todo) = (
+        format!("{}/notes.md", folder.display()),
+        format!("{}/todo.md", folder.display()),
+    );
+    let (shell, cx, opened) = said(&user, cx);
+    let (first, second) = (link_id(&text, &notes, &notes), link_id(&text, &todo, &todo));
+
+    until(&shell, cx, "both are links", |cx| {
+        has(&first, cx) && has(&second, cx)
+    });
+    settle(cx);
+    assert_eq!(pending_frames(cx), 0);
+
+    cx.update(|window, cx| window.click(second.clone(), cx));
+    settle(cx);
+    assert_eq!(
+        *opened.lock().unwrap(),
+        [std::fs::canonicalize(folder.join("todo.md")).unwrap()]
+    );
+}

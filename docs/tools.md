@@ -2902,7 +2902,9 @@ link that opens the file, whatever machine the session runs on and whatever devi
   said only when it leads, once links and `..` are followed, inside the session's place: its own
   folder, the project's folder or any workspace of the project. There it must be a folder, or a
   file that passes the checks of `show_link` on a file (a regular file opened without following
-  a link, no execute bit, no extension a desktop runs). A path that leads nowhere or out of the
+  a link, no execute bit, no extension a desktop runs). A file of secrets (`.env`, `.env.*`) and
+  anything through a `.git` folder are never offered, as written and where they lead, and
+  `agent.file` refuses them again. A path that leads nowhere or out of the
   place says nothing and stays text: no event, no refusal. Each one is said in an
   `agent.path_shown` event (`docs/events.md`), the file's place and never its bytes; a file written
   several ways (`/w/a.html`, `file:///w/a.html`) is one event with every source.
@@ -2913,8 +2915,8 @@ link that opens the file, whatever machine the session runs on and whatever devi
   after the checks Open makes, a folder in the file manager. A file of another machine opens
   through the copy that machine sends with `agent.file`, named by the event (`docs/remote.md`, "A
   file an agent showed"), the very way a picture of it opens; an HTML file opens as it is, its
-  sibling files (its CSS, its pictures) not fetched. A folder of another machine is not copied:
-  a toast says where it is. The line a path names is not given to the handler, which takes none.
+  sibling files (its CSS, its pictures) not fetched. A folder of another machine opens in that
+  machine's folder picker (the one adding a project uses, `project.folders`), listed there. The line a path names is not given to the handler, which takes none.
 - **In the window**, the link is drawn in the accent, a code span keeping its code font; its ink
   fades to the text's on hover (`HOVER`), it dims on press (`PRESS`), and while the copy of a file
   of another machine is fetched it fades to half its ink and back once the copy opens (`PANEL`).

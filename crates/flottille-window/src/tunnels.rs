@@ -243,6 +243,20 @@ pub fn open_folder(target: &str, cx: &mut App) {
         .ok();
 }
 
+/// Opens a folder of another machine a message wrote in that machine's folder picker
+/// (`Shell::browse_folder_of`).
+pub fn browse_folder(machine: &str, target: &str, window: &mut gpui_kit::Window, cx: &mut App) {
+    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
+        return;
+    };
+    let (machine, target) = (machine.to_owned(), target.to_owned());
+    shell
+        .update(cx, |shell, cx| {
+            shell.browse_folder_of(machine, target, window, cx)
+        })
+        .ok();
+}
+
 /// Closes a tunnel the window holds.
 pub fn close(tunnel: &str, cx: &mut App) {
     let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
