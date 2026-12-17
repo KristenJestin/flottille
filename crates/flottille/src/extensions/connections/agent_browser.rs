@@ -318,7 +318,8 @@ pub static AGENT_BROWSER: Adapter = Adapter {
            profile when it changes. Its cookies, storage and saved state are not yours to read: \
            cookies_get, storage_get, state_save, upload, download, pdf, network_request and \
            batch are off, and no action takes a file's path, extraArgs, restore or capture; a \
-           screenshot without a path comes back as an image.",
+           screenshot without a path comes back as an image. Your own tabs only: your first action opens one, \
+           and another session's tabs are not yours to select or close.",
     shows: Some((OPEN, SHOWS)),
     upload: None,
 };
@@ -2040,6 +2041,23 @@ pub fn provide(socket: &Path) -> std::process::ExitCode {
         true => std::process::ExitCode::SUCCESS,
         false => std::process::ExitCode::FAILURE,
     }
+}
+
+/// The `t<N>` ids of the tabs `agent_browser_tab_list` answered, each with the target id
+/// [`tabs_listed`] names it by when the structured answer gives both (#1937): an agent names a
+/// tab by either.
+pub(super) fn tab_aliases(result: &Value) -> Vec<(String, String)> {
+    result
+        .pointer("/structuredContent/response/data/tabs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tab| {
+            let alias = tab["tabId"].as_str().filter(|id| !id.is_empty())?;
+            let id = tab["targetId"].as_str().filter(|id| !id.is_empty())?;
+            Some((alias.to_owned(), id.to_owned()))
+        })
+        .collect()
 }
 
 /// The tabs `agent_browser_tab_list` answered (#1846), in its order, each its id, its address

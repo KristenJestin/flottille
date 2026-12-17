@@ -212,7 +212,8 @@ pub static PLAYWRIGHT: Adapter = Adapter {
            screenshot comes back as an image, and the snapshot after an action \
            comes back in its answer. Every action takes session, Flottille's own argument: the name \
            of another browser of the connection, with its own profile and sign-ins, opened at \
-           its first action (a second account, a second user); left out, the first browser.",
+           its first action (a second account, a second user); left out, the first browser. Your own tabs only: your first action opens one, \
+           and another session's tabs are not yours to select or close.",
     shows: Some((OPEN, SHOWS)),
     upload: Some((UPLOAD, UPLOADS)),
 };

@@ -1140,13 +1140,13 @@ fn other_session(user: &User) -> (String, Mcp) {
 }
 
 #[gpui_kit::test]
-fn a_tab_closed_as_its_session_ends_folds_away_from_the_panel(cx: &mut TestAppContext) {
+fn a_tab_closed_as_its_child_ends_folds_away_from_the_panel(cx: &mut TestAppContext) {
     let (user, _wayland) = user();
     let (id, mcp) = browsing(&user);
     open_page(&mcp);
-    // Another session opens the second tab of the same browser (#1846).
-    let (other, other_mcp) = other_session(&user);
-    new_tab(&other_mcp, "browser");
+    // A child of the session opens the second tab of the same browser (#1846, #1937).
+    let (child, child_mcp) = child_of(&user, &mcp, "help");
+    new_tab(&child_mcp, "browser");
     let (shell, cx) = window(&user, cx);
     let shown = open(&shell, cx, &id);
     until(&shell, cx, "two tabs", |cx| {
@@ -1155,8 +1155,8 @@ fn a_tab_closed_as_its_session_ends_folds_away_from_the_panel(cx: &mut TestAppCo
     settle(cx);
     let whole = tab_height(cx, SECOND_TAB);
 
-    user.call("agent.stop", json!({"agent": other})).unwrap();
-    until(&shell, cx, "the other session's tab closed", |cx| {
+    user.call("agent.stop", json!({"agent": child})).unwrap();
+    until(&shell, cx, "the child's tab closed", |cx| {
         tabs_of(&shown, cx, "browser").len() == 1
     });
     // It folds away as any tab that closes, then is gone; the session's own stays.
@@ -1313,4 +1313,151 @@ fn two_browsers_with_two_tabs_each_show_four_cards_in_two_groups(cx: &mut TestAp
             );
         }
     }
+}
+
+// ── A session's own tabs (#1937) ─────────────────────────────────────────────────────────────
+
+/// A child of the session of `mcp`, titled `title`: its id and its MCP client.
+fn child_of(user: &User, mcp: &Mcp, title: &str) -> (String, Mcp) {
+    let opened = user.received_requests("session/new").len();
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": title, "brief": "Read the help."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let (url, authorization) = server_of(user, opened);
+    let child = Mcp::initialize(&url, &authorization);
+    let id = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == title)
+        .and_then(|agent| agent["id"].as_str())
+        .unwrap()
+        .to_owned();
+    (id, child)
+}
+
+/// What the window opens with the system's handler, recorded instead of opened.
+fn recording_opener(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Arc<std::sync::Mutex<Vec<PathBuf>>> {
+    let opened: Arc<std::sync::Mutex<Vec<PathBuf>>> = Default::default();
+    let given = opened.clone();
+    shell.update(cx, |s, _| {
+        s.set_opener(Arc::new(move |path: &Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    opened
+}
+
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .map(|toast| toast.title().to_owned())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_session_s_panel_shows_its_own_tab_and_never_another_session_s(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    // Another session acts in the same browser: in a tab of its own.
+    let (_other, other_mcp) = other_session(&user);
+    act(
+        &other_mcp,
+        "browser_navigate",
+        json!({"url": "https://shop.example.com/help"}),
+    );
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the session's tab", |cx| {
+        tabs_of(&shown, cx, "browser").len() == 1
+    });
+    settle(cx);
+    assert!(present(cx, &format!("browser-tab-{TAB}")));
+    assert!(!present(cx, &format!("browser-tab-{SECOND_TAB}")));
+    assert_ne!(
+        label(cx, format!("browser-url-{TAB}")).unwrap(),
+        "https://shop.example.com/help"
+    );
+    assert_eq!(label(cx, "rail-browser-heading-count").unwrap(), "1");
+}
+
+#[gpui_kit::test]
+fn a_child_s_tab_shows_under_its_name_in_its_root_s_panel(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the session's tab", |cx| {
+        tabs_of(&shown, cx, "browser").len() == 1
+    });
+    settle(cx);
+    let heading = format!("browser-group-{CARD}|group|help");
+    assert!(!present(cx, &heading));
+
+    let (_child, child_mcp) = child_of(&user, &mcp, "help");
+    new_tab(&child_mcp, "browser");
+    until(&shell, cx, "the child's heading", |cx| {
+        present(cx, &heading)
+    });
+    // The heading unfolds with the child's tab, after the root's own.
+    one_frame(cx);
+    let item = format!("browser-tab-item-{CARD}|group|help");
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find(item.clone()).bounds().size.height)
+    };
+    let start = height(cx);
+    settle(cx);
+    assert!(start < height(cx), "{start:?} {:?}", height(cx));
+    assert_eq!(label(cx, heading.clone()).unwrap(), "help");
+    let (root_tab, child_tab, under) = cx.update(|window, _| {
+        (
+            window.find(format!("browser-tab-{TAB}")).bounds(),
+            window.find(format!("browser-tab-{SECOND_TAB}")).bounds(),
+            window.find(heading.clone()).bounds(),
+        )
+    });
+    assert!(root_tab.bottom() <= under.origin.y && under.bottom() <= child_tab.origin.y);
+}
+
+#[gpui_kit::test]
+fn a_tab_s_address_opens_in_the_user_s_browser_and_copies(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    let (shell, cx) = window(&user, cx);
+    let opened = recording_opener(&shell, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the session's tab", |cx| {
+        tabs_of(&shown, cx, "browser").len() == 1
+    });
+    settle(cx);
+    let url = tabs_of(&shown, cx, "browser")[0].url.clone();
+    assert!(url.starts_with("https://"), "{url}");
+    // Tall enough for the rail to draw the address, which a click needs.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    settle(cx);
+    // Its tooltip holds the whole address: this machine's, it names none.
+    assert_eq!(label(cx, format!("browser-address-{TAB}")).unwrap(), url);
+
+    cx.update(|window, cx| window.click(format!("browser-link-{TAB}"), cx));
+    settle(cx);
+    assert_eq!(*opened.lock().unwrap(), [PathBuf::from(&url)]);
+
+    cx.update(|window, cx| window.click(format!("browser-copy-{TAB}"), cx));
+    settle(cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(url)
+    );
+    assert!(toasts(&shell, cx).contains(&"Copied".to_owned()));
 }

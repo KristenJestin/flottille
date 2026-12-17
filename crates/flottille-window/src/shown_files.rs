@@ -242,15 +242,24 @@ fn rest(begun: Begun, link: &ShownLink) -> Result<(), String> {
 /// machine, the system's handler is given it once its first chunk is in, and the rest follows.
 /// A link opened again is given the copy it has, never written over or fetched again.
 pub fn open(link: &ShownLink, cx: &mut App) {
+    open_then(link, cx, |_| {});
+}
+
+/// [`open`], then `opened` once the handler was given the copy, or the copy failed: what waits
+/// for it stops waiting.
+pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
     let Some(files) = cx.try_global::<ShownFiles>() else {
+        opened(cx);
         return;
     };
     if !is_plain_agent(&link.agent) {
         crate::tunnels::failed("that machine named a session in a way that is no name", cx);
+        opened(cx);
         return;
     }
     let Some(folder) = files.folder.clone() else {
         crate::tunnels::failed("no private folder to copy it into", cx);
+        opened(cx);
         return;
     };
     let (connect, shell, copies) = (
@@ -265,9 +274,13 @@ pub fn open(link: &ShownLink, cx: &mut App) {
     let path = folder.join(format!("{}-{}-{name}", link.agent, link.seq));
     let claim = copies.lock().unwrap().claim(&path);
     match claim {
-        Claim::Wait => return,
+        Claim::Wait => {
+            opened(cx);
+            return;
+        }
         Claim::Open => {
             shell.update(cx, |shell, _| shell.open_local(&path)).ok();
+            opened(cx);
             return;
         }
         Claim::Fetch => {}
@@ -287,12 +300,16 @@ pub fn open(link: &ShownLink, cx: &mut App) {
             Err(why) => {
                 copies.lock().unwrap().failed(&path);
                 let _ = std::fs::remove_file(&path);
-                cx.update(|cx| crate::tunnels::failed(&why, cx));
+                cx.update(|cx| {
+                    crate::tunnels::failed(&why, cx);
+                    opened(cx);
+                });
                 return;
             }
         };
         copies.lock().unwrap().begun(&path);
         shell.update(cx, |shell, _| shell.open_local(&path)).ok();
+        cx.update(opened);
         match executor.spawn(async move { rest(begun, &link) }).await {
             Ok(()) => copies.lock().unwrap().complete(&path),
             Err(why) => {

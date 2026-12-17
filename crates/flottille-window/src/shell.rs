@@ -2599,6 +2599,29 @@ impl Shell {
         self.read_folders(cx);
     }
 
+    /// A folder of another machine a message wrote (`crate::inline_paths`): that machine's folder
+    /// picker (the form that adds a project, at its folder step) opens on it, listed by
+    /// `project.folders` as any folder of that machine is.
+    pub fn browse_folder_of(
+        &mut self,
+        machine: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.left.update(cx, |drawer, cx| drawer.close(cx));
+        self.add_project.update(cx, |form, cx| {
+            form.open(false, Some(machine.clone()), window, cx)
+        });
+        self.perform_on(
+            Some(&machine),
+            Command::ProjectFolders {
+                machine: Some(machine.clone()),
+                path: Some(path),
+            },
+        );
+    }
+
     /// The folders the machine shown offers to add a project from, while the form is open on
     /// another machine: this one's are picked with the system's dialog.
     fn read_folders(&mut self, cx: &mut Context<Self>) {
@@ -3034,8 +3057,21 @@ impl Shell {
     /// of the web opens as it is; a path of that machine opens nowhere here (`docs/remote.md`,
     /// "Tunnels"). `run` is the run whose address it is, when the row knows it.
     pub fn open_address(&mut self, run: Option<&str>, url: &str, cx: &mut Context<Self>) {
+        let machine = self.front.clone();
+        self.open_address_on(machine, run, url, cx);
+    }
+
+    /// [`Shell::open_address`] for an address of `machine` (`None`: this one), whichever machine
+    /// the page shows: a browser of a child of the page's tree on a third machine (#1937).
+    pub fn open_address_on(
+        &mut self,
+        machine: Option<String>,
+        run: Option<&str>,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) {
         use crate::tunnels::{Ask, Tunnels, failed};
-        let Some(machine) = self.front.clone() else {
+        let Some(machine) = machine else {
             self.open_link(url);
             return;
         };

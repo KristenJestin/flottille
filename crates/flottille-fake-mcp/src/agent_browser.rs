@@ -681,7 +681,7 @@ pub fn origin(url: &str) -> String {
 /// own, which `agent_browser_close` with it ends (logged `session_closed`); an answer's
 /// `fails_next_list` fails the next list once;
 /// `agent_browser_tab_close` closes the tab `tab` (logged `tab_closed`, `tab_close_fail` failing
-/// it). An answer's `opens_tab` (`{"url", "title"}`) opens a tab it does not make active, as a
+/// it); `agent_browser_tab_switch` makes the tab `tab` (either id) the active one (#1937). An answer's `opens_tab` (`{"url", "title"}`) opens a tab it does not make active, as a
 /// popup does. `None` for any other tool.
 pub fn tabs(
     tool: &str,
@@ -693,7 +693,10 @@ pub fn tabs(
     let opens = answer["opens_tab"].is_object();
     let tab_tool = matches!(
         tool,
-        "agent_browser_tab_new" | "agent_browser_tab_list" | "agent_browser_tab_close"
+        "agent_browser_tab_new"
+            | "agent_browser_tab_list"
+            | "agent_browser_tab_close"
+            | "agent_browser_tab_switch"
     );
     // The next list fails once: the daemon's look after this action (#1846).
     if answer["fails_next_list"] == true
@@ -791,6 +794,18 @@ pub fn tabs(
                     "data": {"tabs": listed}}});
             }
             Some(result)
+        }
+        "agent_browser_tab_switch" => {
+            let asked = arguments["tab"].as_str().unwrap_or_default();
+            match tabs.iter().position(|tab| names(tab, asked)) {
+                Some(at) => {
+                    active = at;
+                    Some(json!({"content": [{"type": "text",
+                        "text": format!("✓ Switched to {asked}")}]}))
+                }
+                None => Some(json!({"content": [{"type": "text",
+                    "text": "✗ Tab not found"}], "isError": true})),
+            }
         }
         "agent_browser_tab_close" => {
             let asked = arguments["tab"].as_str().map(str::to_owned);

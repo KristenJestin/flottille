@@ -2728,15 +2728,16 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
     })
 }
 
-/// `connection.show_browser {name, session?, shown}`: the user shows a browser of the connection,
-/// or hides it (#1691), its first one when no `session` names another.
+/// `connection.show_browser {name, session?, shown, tab?}`: the user shows a browser of the
+/// connection, or hides it (#1691), its first one when no `session` names another, opened again
+/// on the tab `tab` of its card, the session's own (#1937), else on its current one.
 async fn show_browser(daemon: &Arc<Daemon>, params: &Value) -> std::result::Result<Value, Failure> {
     let name = named(params)?;
     let session = browser_session(params)?;
     let shown = params["shown"]
         .as_bool()
         .ok_or_else(|| Failure::refused("`shown` is required: true shows it, false hides it"))?;
-    client::show(daemon, &name, &session, shown)
+    client::show(daemon, &name, &session, shown, params["tab"].as_u64())
         .await
         .map_err(Failure::refused)
 }
