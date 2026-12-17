@@ -1502,7 +1502,11 @@ fn a_run_under_way_is_no_row_and_the_group_says_it_runs(cx: &mut TestAppContext)
     settle(cx);
     assert_eq!(
         label(cx, "project-routines-app").as_deref(),
-        Some("Routines · 1 running")
+        Some("Routines")
+    );
+    assert_eq!(
+        label(cx, "project-routines-counts-app").as_deref(),
+        Some("1 running")
     );
     assert!(!present(cx, &format!("session-{session}")), "no row of it");
     let found = shell.read_with(cx, |s, _| {
@@ -1524,7 +1528,7 @@ fn an_unopened_result_is_counted_and_the_group_goes_once_it_is_opened(cx: &mut T
 
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the project's group shows", |cx| {
-        label(cx, "project-routines-app").as_deref() == Some("Routines · 1 result")
+        label(cx, "project-routines-counts-app").as_deref() == Some("1 result")
     });
     assert!(!present(cx, &format!("session-{session}")), "no row of it");
     let ended = shell.read_with(cx, |s, _| {

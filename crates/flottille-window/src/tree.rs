@@ -330,6 +330,9 @@ pub fn project_routines_id(key: &str) -> ElementId {
     ElementId::Name(format!("project-routines-{key}").into())
 }
 
+/// The title of a project's Routines group; what it counts follows it.
+const ROUTINES: &str = "Routines";
+
 /// The element id of the icon that says a command runs in a project.
 pub fn project_commands_id(name: &str) -> ElementId {
     ElementId::Name(format!("commands-project-{name}").into())
@@ -1702,14 +1705,32 @@ impl Render for ProjectNode {
         // Its routines' runs live in its Routines tab: a folded group at the bottom of its rows
         // says what they hold while one runs or has a result not opened, and opens the tab. It
         // unfolds and folds away with its gap, with the project's rows as they fold.
+        // Its title stays; what it counts fades from one count to the next.
         let routines = {
             let (shell, project, key) = (self.shell.clone(), self.name.clone(), key.clone());
             presence_of(
                 ElementId::Name(format!("project-routines-fade-{key}").into()),
                 self.routines.clone().filter(|_| self.open),
                 move |said| {
+                    let counts = said
+                        .strip_prefix(ROUTINES)
+                        .and_then(|counts| counts.strip_prefix(" · "))
+                        .unwrap_or_default()
+                        .to_owned();
+                    let id = format!("project-routines-counts-{key}");
+                    let counts = changing(format!("{id}-fade"), counts, move |counts| {
+                        div()
+                            .id(ElementId::Name(id.into()))
+                            .text_size(px(12.))
+                            .text_color(p.faint)
+                            .aria_label(counts.clone())
+                            .child(counts)
+                            .test_support()
+                            .into_any_element()
+                    });
                     TreeLevel::Session
-                        .row(project_routines_id(&key), said)
+                        .row(project_routines_id(&key), ROUTINES)
+                        .trailing(counts)
                         .expanded(false)
                         .on_click(move |_, window, cx| {
                             let project = project.clone();
