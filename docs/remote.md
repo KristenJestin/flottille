@@ -1876,12 +1876,17 @@ recreated.
   send (`agent.cancel`: the agent stays); a line above says the session works and what waits for
   the user. **A child's page has no composer**, no mode and no
   Stop; an ended session says it has ended in place of the composer.
+- **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
+  the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
+  result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the
+  pin after its words.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and
   `drive`), which `remote_requests` and the catalogue's tests pin for each write this page makes.
 - **The core gained**, for the page: `follow` reads a page and the tree, `unfollow`, `older`, `send`
-  (checks the pictures' limits), `answer_ask`, `set_mode`, `image`; the conversation of the view
+  (checks the pictures' limits), `answer_ask`, `set_mode`, `pin`, `image`; a session carries
+  `pinned`; the conversation of the view
   state carries the title, the mode, `working`, `child`, `ended`, `more`, each entry's number and
   picture names, and the tree; a request carries the call line, its kind and class (`base`), what it
   says, the judge's sentence, every reason and forward, who asked and the warning; an ask carries each question with its options.
@@ -1897,7 +1902,9 @@ recreated.
   the side of the move, the dots and the option rows move their fill and ring (`PANEL`), the field
   of "Something else…" and the note unfold and fold; a refusal comes in on its card; the mode's
   fill and ink move (`PANEL`) and Full's turns to the alarm colour; Send and Stop cross-fade; the
-  attached pictures unfold in the composer and fold away; a picture fades in once read; the page
+  attached pictures unfold in the composer and fold away; the menu's icon fades and scales in, its
+  panel rises, the switch's track and thumb move (`PANEL`) and its row's fill fades when pressed,
+  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read; the page
   and the banner for a shared picture come in and out as Settings does.
 
 **Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a

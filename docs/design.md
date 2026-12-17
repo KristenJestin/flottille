@@ -548,8 +548,8 @@ waiting for an answer, a subscription or a timer pending anywhere in its tree.
 
 **A pinned session is never ended**, whatever its dates (#1957): the user pins a root to keep it
 open, "Stays open: never closed for inactivity" in its menus (the sidebar row's and the page's
-"Session actions"), or `agent.pin` (`flottille agent pin`, `docs/protocol.md`). A small pin follows
-its title on its row, and its Agents panel says it once. The pin is the root's own, kept across
+"Session actions", the phone's session page's, #1977), or `agent.pin` (`flottille agent pin`,
+`docs/protocol.md`). A small pin follows its title on its row, the phone's too, and its Agents panel says it once. The pin is the root's own, kept across
 restarts, and only the user sets it; a child is refused, it ends with its root. A pinned session
 still ends by the user's "End session", as any session.
 
