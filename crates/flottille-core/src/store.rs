@@ -1584,7 +1584,8 @@ const MIGRATIONS: &[&str] = &[
     "
     -- The user pinned the root: the inactivity ending never ends it (`docs/design.md` §5.7).
     ALTER TABLE agents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
-",    "
+",
+    "
     -- The passages a message quoted, with the user's answer to each and where each was written
     -- (`docs/protocol.md`, `agent.send`), as JSON: the agent read them in `body`, the window
     -- draws them from here. A composer's draft keeps its quotes the same way.
