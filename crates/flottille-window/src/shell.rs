@@ -7572,8 +7572,16 @@ impl Shell {
         if self.top.read(cx).counts() != counts {
             self.top.update(cx, |top, cx| top.set_counts(counts, cx));
         }
+        // A bot's picture read or changed redraws the avatar its group heads with.
         let pictures = self.bot_pictures.clone();
-        if self.bell.read(cx).rows != rows || self.bell.read(cx).pictures.len() != pictures.len() {
+        let drawn = &self.bell.read(cx).pictures;
+        let pictured = drawn.len() != pictures.len()
+            || pictures.iter().any(|(id, picture)| {
+                drawn
+                    .get(id)
+                    .is_none_or(|drawn| !Arc::ptr_eq(drawn, picture))
+            });
+        if self.bell.read(cx).rows != rows || pictured {
             self.bell
                 .update(cx, |bell, cx| bell.set(rows, counts, pictures, cx));
         } else if self.bell.read(cx).counts != counts {
@@ -8892,7 +8900,7 @@ impl Shell {
                 reply,
                 dock,
                 follow,
-                (machine, asks),
+                (None, asks),
                 layout,
                 cx,
             )
@@ -10455,6 +10463,7 @@ impl Shell {
                 if let Some(picture) = answer.ok().as_ref().and_then(crate::bots::picture_of) {
                     self.bot_pictures.insert(id, picture);
                     self.sync_bots(window, cx);
+                    self.ring(cx);
                 }
             }
         }
