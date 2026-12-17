@@ -6,9 +6,10 @@
 //! is its daemon stopped, then started again on the same folders; throwaway repositories.
 
 use crate::common;
-use crate::remote::{Machine, eventually, json_of, pc_and_server_on};
+use crate::remote::{Machine, eventually, json_of, pc_and_server_on, signed};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use serde_json::{Value, json};
 
 fn add_app(user: &User) {
@@ -162,4 +163,48 @@ fn a_message_waiting_for_the_bot_while_its_machine_is_off_is_answered_once_it_is
     eventually("the bot back on the pc", || {
         listed(&pc, &id).is_some_and(|bot| bot["state"] != "offline")
     });
+}
+
+#[test]
+fn the_notebook_of_a_bot_on_another_machine_is_read_on_that_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    // The bot writes its notebook on its machine.
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    let written = Mcp::initialize(&url, &authorization).call(
+        "notebook",
+        json!({"action": "write", "text": "Waiting for the checks of #12."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    // Read from the pc: carried to the server, which reads its own store.
+    let read = pc.raw(&signed(
+        &pc.device(),
+        "n",
+        "server",
+        "bot.notebook",
+        json!({"bot": id}),
+    ));
+    assert_eq!(read["result"]["bot"], id.as_str(), "{read}");
+    assert_eq!(
+        read["result"]["text"], "Waiting for the checks of #12.",
+        "{read}"
+    );
+    // The pc holds no notebook of it: the text came from the bot's machine.
+    assert!(pc.user.call("bot.notebook", json!({"bot": id})).is_err());
 }
