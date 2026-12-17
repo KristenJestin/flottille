@@ -1,12 +1,8 @@
 package org.flottille.app
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,26 +16,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.onLongClick
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -105,7 +99,9 @@ private val Mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp
 /**
  * A message's text, as the daemon sent it (masked already), rendered as Markdown: nothing is read
  * or asked for to draw it. A message still arriving is parsed again as it grows; a fence still
- * open is code until it closes, as CommonMark reads it. A long press copies the Markdown source.
+ * open is code until it closes, as CommonMark reads it. Its text is a real selection (a long press),
+ * whose menu offers Copy, Select all and, when [onQuote] is given, Quote: the passage selected, as
+ * it is drawn, handed to [onQuote].
  * A link is handed to [onLink], never opened here: the page opens it as it opens a link card
  * (a page of the web in the browser, the machine's own through a tunnel, any other scheme not at all).
  * A path the machine said is a file of the session's place ([files]), in a line or a code span, is a
@@ -119,53 +115,29 @@ fun Markdown(
     onLink: (String) -> Unit = {},
     files: List<FileLink> = emptyList(),
     onFile: (FileLink) -> Unit = {},
+    onQuote: ((String) -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
-    val clipboard = LocalClipboardManager.current
-    val current by rememberUpdatedState(source)
-    val copied by rememberUpdatedState(onCopied)
     val document = remember(source) { parser.parse(source) }
-    var pressed by remember { mutableStateOf(false) }
-    val fill by animateColorAsState(
-        if (pressed) palette.hover else palette.hover.copy(alpha = 0f),
-        Motion.spec(Motion.HOVER),
-        label = "message press",
-    )
-    val copy = {
-        clipboard.setText(AnnotatedString(current))
-        copied()
+    val view = LocalView.current
+    val presenter = LocalMenuPresenter.current
+    val system = LocalClipboardManager.current
+    val copied by rememberUpdatedState(onCopied)
+    val quote by rememberUpdatedState(onQuote)
+    val quoting = onQuote != null
+    val clipboard = remember(system) { QuotingClipboard(system) }
+    val toolbar = remember(view, presenter, clipboard, quoting) {
+        SelectionToolbar(view, presenter, clipboard, { copied() }, if (quoting) ({ passage -> quote?.invoke(passage) }) else null)
     }
-    Column(
-        modifier
-            .background(fill, RoundedCornerShape(6.dp))
-            .pointerInput(Unit) {
-                // Seen before a link or a scroll takes the touch, so that a long press anywhere on the
-                // message copies it; a drag (the list scrolls) or a lift before the timeout does not.
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    pressed = true
-                    var ended = false
-                    withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        waitForUpOrCancellation(PointerEventPass.Final)
-                        ended = true
-                    }
-                    if (!ended) {
-                        copy()
-                        waitForUpOrCancellation(PointerEventPass.Final)
-                    }
-                    pressed = false
-                }
+    CompositionLocalProvider(LocalTextToolbar provides toolbar, LocalClipboardManager provides clipboard) {
+        SelectionContainer(modifier) {
+            Column(
+                Modifier.animateContentSize(Motion.spec(Motion.ENTER)),
+                verticalArrangement = Arrangement.spacedBy(Space.Sm),
+            ) {
+                MarkdownBlocks(document, palette.text, Actions(onCopied, onLink, files, onFile), 0)
             }
-            .semantics {
-                onLongClick("Copy the message") {
-                    copy()
-                    true
-                }
-            }
-            .animateContentSize(Motion.spec(Motion.ENTER)),
-        verticalArrangement = Arrangement.spacedBy(Space.Sm),
-    ) {
-        MarkdownBlocks(document, palette.text, Actions(onCopied, onLink, files, onFile), 0)
+        }
     }
 }
 

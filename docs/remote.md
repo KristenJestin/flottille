@@ -1824,7 +1824,10 @@ recreated.
   the system's handler, tables and code blocks that scroll sideways, a code block with **Copy**. A
   block the window draws (a ` ```mermaid ` diagram, a ` ```chart `, a picture) is its source,
   labelled with its kind. A message still arriving is drawn as it grows, a fence still open as code.
-  A long press copies the message's Markdown source (`Copied`).
+  A message's text is a real selection (#1988): a long press selects a word, its handles a
+  passage, and the system's menu offers **Copy** (`Copied`), **Quote** where the page has a
+  composer, and **Select all**; the whole message is copied by Select all, then Copy, as it is
+  drawn.
   **It follows its end** (#1442): it opens on its last message and keeps it in sight as messages
   arrive and unfold, until the user drags it up; then nothing moves it, and **New messages** says
   what arrived below and brings them down. **A delivery is drawn as the window draws it**: the
@@ -1833,7 +1836,12 @@ recreated.
   is one line, what it is and what it says (`woken by` and the window's own sentence for a
   subscription's news, `report` and `Report from <child>`, `message` and who wrote), its body
   folded under it until a tap. What replays the conversation after a compaction is left out.
-- **Writing**: the composer sends text and pictures (`send`: `agent.send` with `images`). Pictures
+- **Writing**: the composer sends text, pictures and quotes (`send`: `agent.send` with `images`
+  and `quotes`). **Quote** puts the passage selected in a message (the agent's, the user's own)
+  above the composer as a chip, its first words and a × that folds it away; a tap opens the field
+  of its answer (`Your answer to this (optional)`). Several passages can be quoted before sending,
+  each sent in order with its answer and where it was written (`{agent, seq}`), as the window
+  sends them (#1933): the agent reads each as a block quote, its answer under it, then the text. Pictures
   come from the gallery (the system's photo picker, no storage permission), the camera (it writes one
   shot into a file of the app's cache that a `FileProvider` gives the camera app alone, then the
   file is deleted) and the share sheet (an intent filter for `image/*` only: the pictures wait in

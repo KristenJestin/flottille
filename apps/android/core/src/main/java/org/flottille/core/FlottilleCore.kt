@@ -12,6 +12,7 @@ import org.flottille.core.ffi.Batch
 import org.flottille.core.ffi.Core
 import org.flottille.core.ffi.Listener
 import org.flottille.core.ffi.Picture
+import org.flottille.core.ffi.Quote
 import org.flottille.core.ffi.Reply
 import org.flottille.core.ffi.Sealer
 import org.flottille.core.ffi.ViewState
@@ -114,9 +115,9 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** The messages before the oldest held. */
     suspend fun older(machine: String, agent: String) = core.older(machine, agent)
 
-    /** A message of the user with its pictures, which the core checks before it sends. */
-    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>) =
-        core.send(machine, agent, text, pictures)
+    /** A message of the user with its pictures, which the core checks before it sends, and the passages it quotes. */
+    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
+        core.send(machine, agent, text, pictures, quotes)
 
     /** The answers to the ask `asked`, one [Reply] per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =

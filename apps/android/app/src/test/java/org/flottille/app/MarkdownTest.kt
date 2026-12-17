@@ -38,8 +38,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * A message rendered as Markdown (#1794), with invented messages: one test for each scenario of the
- * issue, named after it. The session page's own (the page renders it, a long press copies it) are
- * in `SessionPageTest`, its links in `TunnelPageTest`.
+ * issue, named after it. The session page's own (the page renders it, a long press selects in it) are
+ * in `SessionPageTest` and `QuotesTest`, its links in `TunnelPageTest`.
  */
 // Native graphics: text is measured as on a phone (the legacy shadows give each glyph one pixel), so
 // that a long line is wider than the screen.

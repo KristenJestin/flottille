@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -29,6 +30,8 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -89,6 +92,7 @@ import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.FillColour
 import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Field
 import org.flottille.app.ui.IconButton
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
@@ -111,6 +115,7 @@ import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
 import org.flottille.core.Picture
+import org.flottille.core.Quote
 import org.flottille.core.Request
 
 /** A session of a machine: the one entry point of its page, for the list and for a notification. */
@@ -237,6 +242,10 @@ fun SessionPage(
     DisposableEffect(key) { onDispose { phone.unfollow() } }
 
     val attached = remember(key) { mutableStateListOf<Picture>().apply { addAll(carried) } }
+    // The passages quoted into the composer, in the order they were added; one removed folds away first.
+    val quotes = remember(key) { mutableStateListOf<Quoting>() }
+    var quoted by remember(key) { mutableStateOf(0L) }
+    val composing = page != null && !readOnly && !page.child && !page.ended
     LaunchedEffect(key) { if (carried.isNotEmpty()) onCarried() }
 
     // What the machine refused of an answer stays on its card until it folds.
@@ -416,7 +425,11 @@ fun SessionPage(
                         modifier = Modifier.padding(Space.Lg),
                     )
                 } else {
-                    ConversationList(phone, key, page, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onOlder = {
+                    // A passage of a message is quoted only where there is a composer to answer it in.
+                    val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
+                        if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
+                    }
+                    ConversationList(phone, key, page, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOlder = {
                         scope.launch {
                             try {
                                 phone.older(key.machine, key.agent)
@@ -479,6 +492,7 @@ fun SessionPage(
                     page = page,
                     key = key,
                     attached = attached,
+                    quotes = quotes,
                     pictures = pictures,
                     offline = if (online) null else offlineSentence(key.machine, machine, zone),
                     onToast = onToast,
@@ -667,6 +681,7 @@ private fun ConversationList(
     records: List<Pair<Request, Boolean>>,
     requestCard: @Composable (Request, Modifier) -> Unit,
     onCopied: () -> Unit,
+    onQuote: ((Entry, String) -> Unit)?,
     onOlder: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -753,7 +768,7 @@ private fun ConversationList(
                             when (line) {
                                 is Block.Message -> when (line.entry.kind) {
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening)
-                                    else -> MessageView(phone, key, line.entry, line.id, opening, onCopied)
+                                    else -> MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote)
                                 }
                                 is Block.Delivery -> DeliveryView(line.entry, line.id, open, toggle)
                                 is Block.Steps -> StepsView(line.steps, open, toggle)
@@ -795,13 +810,22 @@ private fun ConversationList(
 
 /** A message, in Markdown: the user's in a bubble on the right, the agent's on the page. */
 @Composable
-private fun MessageView(phone: Phone, key: SessionKey, entry: Entry, id: String, opening: Opening, onCopied: () -> Unit) {
+private fun MessageView(
+    phone: Phone,
+    key: SessionKey,
+    entry: Entry,
+    id: String,
+    opening: Opening,
+    onCopied: () -> Unit,
+    onQuote: ((Entry, String) -> Unit)?,
+) {
     val palette = LocalPalette.current
     // A link of the message opens as a link card's Open: the machine's own through a tunnel, a page
     // of the web in the user's browser, any other scheme not at all.
     val onLink: (String) -> Unit = { url -> opening.open("message:$id", null, url, false) }
+    val quote = onQuote?.let { add -> { passage: String -> add(entry, passage) } }
     if (entry.kind != "user") {
-        Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"), onCopied, onLink, entry.files, opening.file)
+        Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"), onCopied, onLink, entry.files, opening.file, quote)
         return
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -815,7 +839,7 @@ private fun MessageView(phone: Phone, key: SessionKey, entry: Entry, id: String,
             ) {
                 // Each picture sent sits inside the bubble of its message, above its words.
                 entry.images.forEach { name -> PictureView(phone, key, name) }
-                if (entry.text.isNotEmpty()) Markdown(entry.text, onCopied = onCopied, onLink = onLink)
+                if (entry.text.isNotEmpty()) Markdown(entry.text, onCopied = onCopied, onLink = onLink, onQuote = quote)
             }
         }
     }
@@ -1111,6 +1135,7 @@ private fun Composer(
     page: Conversation,
     key: SessionKey,
     attached: MutableList<Picture>,
+    quotes: MutableList<Quoting>,
     pictures: PictureSource,
     offline: String?,
     onToast: (String) -> Unit,
@@ -1120,7 +1145,8 @@ private fun Composer(
     val scope = rememberCoroutineScope()
     var text by remember(key) { mutableStateOf("") }
     var sending by remember(key) { mutableStateOf(false) }
-    val canSend = (text.isNotBlank() || attached.isNotEmpty()) && !sending
+    val kept = quotes.filter { !it.removed }
+    val canSend = (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
 
     fun attach(picked: Pictured) {
         picked.refused?.let(onToast)
@@ -1139,9 +1165,10 @@ private fun Composer(
         sending = true
         scope.launch {
             try {
-                phone.send(key.machine, key.agent, text.trim(), attached.toList())
+                phone.send(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
                 text = ""
                 attached.clear()
+                kept.forEach { it.remove() }
             } catch (refused: PhoneException) {
                 onToast(refused.why)
             } finally {
@@ -1158,6 +1185,8 @@ private fun Composer(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         ComposerStatus(page.working, waiting)
+        // Each passage quoted, a chip that unfolds in, opens on its answer and folds away on ×.
+        quotes.toList().forEach { quoting -> androidx.compose.runtime.key(quoting.id) { QuoteChip(quoting, onGone = { quotes.remove(quoting) }) } }
         // What is attached unfolds in the composer and folds away when it leaves.
         AnimatedVisibility(
             visible = attached.isNotEmpty(),
@@ -1396,5 +1425,85 @@ private fun ModeChoices(mode: String, onChoose: (String) -> Unit) {
             color = palette.faint,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = Space.Sm),
         )
+    }
+}
+
+/** What a quote's field says: the window's words. */
+const val ANSWER_LABEL = "Your answer to this (optional)"
+
+/**
+ * A passage of the conversation quoted into the composer ([id] names its chip), where it was
+ * written ([agent], [seq]) and the user's [answer]. [remove] folds its chip away: from then on it
+ * is not sent, and the page forgets it once it is gone.
+ */
+class Quoting(val id: Long, val text: String, val agent: String, val seq: Long) {
+    var answer by mutableStateOf("")
+    var open by mutableStateOf(false)
+    val shown = MutableTransitionState(false).apply { targetState = true }
+    val removed: Boolean get() = !shown.targetState
+
+    fun remove() {
+        shown.targetState = false
+    }
+
+    /** What the core sends: the answer as typed, without its blanks; empty sends the quote alone. */
+    fun quote() = Quote(text, answer.trim(), agent, seq)
+}
+
+/** A quote above the composer: its first words, a tap opens its answer, × folds it away. */
+@Composable
+private fun QuoteChip(quoting: Quoting, onGone: () -> Unit) {
+    val palette = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    if (quoting.shown.isIdle && !quoting.shown.currentState) LaunchedEffect(quoting) { onGone() }
+    AnimatedVisibility(
+        visibleState = quoting.shown,
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(palette.card2, RoundedCornerShape(10.dp))
+                .testTag("quote:${quoting.id}"),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(pressedFill(source), RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button, indication = null, interactionSource = source) { quoting.open = !quoting.open }
+                    .testTag("quote:${quoting.id}:line")
+                    .padding(start = Space.Md, top = Space.Xs, bottom = Space.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+            ) {
+                // A block quote's bar, as the message sent will draw it.
+                Box(Modifier.width(3.dp).height(18.dp).background(palette.line2, RoundedCornerShape(2.dp)))
+                BasicText(
+                    quoting.text.lines().joinToString(" ") { it.trim() },
+                    Modifier.weight(1f),
+                    style = Type.Label.copy(color = palette.text),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Chevron(quoting.open, down = true)
+                IconButton(Icons.Close, "Remove quote", { quoting.remove() }, modifier = Modifier.testTag("quote:${quoting.id}:remove"), size = 36.dp)
+            }
+            AnimatedVisibility(
+                visible = quoting.open,
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) {
+                Field(
+                    ANSWER_LABEL,
+                    quoting.answer,
+                    { quoting.answer = it },
+                    tag = "quote:${quoting.id}:answer",
+                    modifier = Modifier.padding(start = Space.Md, end = Space.Md, bottom = Space.Sm),
+                    singleLine = false,
+                    maxLines = 4,
+                )
+            }
+        }
     }
 }

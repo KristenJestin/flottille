@@ -158,6 +158,12 @@ data class Ask(
 /** A picture of a message: its type, its bytes and the name shown for it. */
 class Picture(val mime: String, val bytes: ByteArray, val name: String = "")
 
+/**
+ * A passage of the conversation the user quoted to answer it, and their [answer] (empty: the quote
+ * goes alone); [agent] and [seq] are where it was written, the conversation and its entry.
+ */
+data class Quote(val text: String, val answer: String, val agent: String, val seq: Long)
+
 /** What the user answered to one question: the options chosen and the words written. */
 data class Reply(val choices: List<String>, val text: String)
 
@@ -330,8 +336,8 @@ interface Phone {
     /** The page is left: nothing of it is kept. */
     fun unfollow()
 
-    /** A message of the user, with pictures, as the window's composer sends it. */
-    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>)
+    /** A message of the user, with pictures and the passages it quotes in order, as the window's composer sends it. */
+    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList())
 
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)

@@ -23,7 +23,7 @@ use flottille_link::{
     Requests, Role, Tls, ToDevice, arrive,
 };
 use flottille_mobile::{
-    Batch, Core, Listener, MobileError, Picture, Reply, Sealer, ViewState, hub_card,
+    Batch, Core, Listener, MobileError, Picture, Quote, Reply, Sealer, ViewState, hub_card,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -1950,6 +1950,7 @@ async fn a_message_with_a_picture_is_sent() {
                 mime: "image/png".to_owned(),
                 data: png(),
             }],
+            vec![],
         )
         .await
         .unwrap();
@@ -1977,10 +1978,89 @@ async fn a_message_with_a_picture_is_sent() {
                 mime: "image/jpeg".to_owned(),
                 data: vec![0xFF, 0xD8, 1],
             }],
+            vec![],
         )
         .await
         .unwrap();
     assert_eq!(place.runner.taken("agent.send").len(), 2);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_with_quotes_sends_each_with_its_answer_and_where_it_was_written() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let quote = |text: &str, answer: &str, seq: u64| Quote {
+        text: text.to_owned(),
+        answer: answer.to_owned(),
+        agent: "a1".to_owned(),
+        seq,
+    };
+    phone
+        .send(
+            "server".to_owned(),
+            "a1".to_owned(),
+            "and ship it".to_owned(),
+            vec![],
+            vec![
+                quote("Run the migration first", "done", 4),
+                quote("Then the tests", "", 6),
+            ],
+        )
+        .await
+        .unwrap();
+    let sent = place.runner.taken("agent.send");
+    assert_eq!(sent.len(), 1);
+    let params = params_of(&sent[0]);
+    assert_eq!(params["message"], "and ship it");
+    assert_eq!(
+        params["quotes"],
+        json!([
+            {"text": "Run the migration first", "answer": "done", "from": {"agent": "a1", "seq": 4}},
+            {"text": "Then the tests", "from": {"agent": "a1", "seq": 6}},
+        ]),
+        "in order, an empty answer left out, as the window sends them"
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quote_alone_is_a_message() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    phone
+        .send(
+            "server".to_owned(),
+            "a1".to_owned(),
+            String::new(),
+            vec![],
+            vec![Quote {
+                text: "Run the migration first".to_owned(),
+                answer: String::new(),
+                agent: "a1".to_owned(),
+                seq: 4,
+            }],
+        )
+        .await
+        .unwrap();
+    let sent = place.runner.taken("agent.send");
+    assert_eq!(sent.len(), 1);
+    let params = params_of(&sent[0]);
+    assert_eq!(params["message"], "");
+    assert_eq!(params["quotes"][0]["text"], "Run the migration first");
+    // Without a quote, a message says nothing of them.
+    phone
+        .send(
+            "server".to_owned(),
+            "a1".to_owned(),
+            "hello".to_owned(),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap();
+    let sent = place.runner.taken("agent.send");
+    assert!(params_of(&sent[1]).get("quotes").is_none());
     place.served.stop().await;
 }
 
@@ -1994,6 +2074,7 @@ async fn the_window_s_limits_on_pictures_hold_before_anything_is_sent() {
             "a1".to_owned(),
             text.to_owned(),
             pictures,
+            vec![],
         )
     };
     let picture = |mime: &str, size: usize| Picture {
@@ -2030,6 +2111,7 @@ async fn the_phone_sends_a_full_size_picture() {
                 mime: "image/jpeg".to_owned(),
                 data: photo.clone(),
             }],
+            vec![],
         )
         .await
         .unwrap();
@@ -2072,6 +2154,7 @@ async fn the_phone_sends_a_full_size_picture() {
                 mime: "image/png".to_owned(),
                 data: png(),
             }],
+            vec![],
         )
         .await
         .unwrap();
@@ -2370,7 +2453,7 @@ async fn a_message_whose_escapes_pass_the_frame_is_refused() {
     // a second time: the frame is past 1 MiB while the parameters are not.
     let quotes = "\"".repeat(400_000);
     let why = phone
-        .send("server".to_owned(), "a1".to_owned(), quotes, vec![])
+        .send("server".to_owned(), "a1".to_owned(), quotes, vec![], vec![])
         .await
         .unwrap_err()
         .to_string();
@@ -2385,6 +2468,7 @@ async fn a_message_whose_escapes_pass_the_frame_is_refused() {
             "server".to_owned(),
             "a1".to_owned(),
             "hello".to_owned(),
+            vec![],
             vec![],
         )
         .await
@@ -2486,7 +2570,7 @@ async fn a_viewer_s_writes_are_refused_by_the_machine() {
         (
             "send a message",
             phone
-                .send(server.clone(), agent.clone(), "hi".into(), vec![])
+                .send(server.clone(), agent.clone(), "hi".into(), vec![], vec![])
                 .await,
         ),
         (
