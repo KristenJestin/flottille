@@ -8,10 +8,13 @@
 
 use crate::common;
 use crate::remote_launch::{
-    Machine, TestHub, allowing, done, eventually, pc_and_server, prompted, refused, server_user,
+    Machine, TestHub, allowing, done, eventually, pc_and_server, prompted, refusal, refused,
+    sent_with, server_user,
 };
+use crate::remote_session_tools::night_lead_of;
 
 use common::mcp::{Answer, Mcp, server_of};
+use flottille_link::{BotScope, Call, MachineMessage};
 use serde_json::{Value, json};
 
 /// The session the user started on the server in its project `app`.
@@ -232,4 +235,132 @@ fn a_project_only_another_machine_has_may_be_in_the_scope_and_an_unknown_one_may
         .call("bot.set", json!({"bot": id, "scope": ["ghost"]}))
         .unwrap_err();
     assert_eq!(code, "not-found", "{said}");
+}
+
+/// A call of `tool` with `args` that pc's agent `caller` makes of the session `night`, its tree
+/// in Full, claiming `bot`'s scope when one is given.
+fn forged(caller: &str, night: &str, tool: &str, args: Value, bot: bool) -> MachineMessage {
+    MachineMessage::Call(Box::new(Call {
+        id: format!("call-{caller}-{tool}-{bot}"),
+        launch: String::new(),
+        caller: caller.into(),
+        agent: night.into(),
+        tool: tool.into(),
+        arguments: args.to_string(),
+        project: "app".into(),
+        title: String::new(),
+        tree: caller.into(),
+        mode: "full".into(),
+        switch: None,
+        tools: vec![tool.into()],
+        bot: bot.then(|| BotScope {
+            home: "x".into(),
+            all: true,
+            projects: Vec::new(),
+        }),
+    }))
+}
+
+const NO_BOT: &str = "only a runner runs a bot";
+
+#[test]
+fn a_controllers_call_claiming_a_bots_scope_is_refused_and_without_it_is_held_as_ever() {
+    let (_hub, pc, server, night) = night_lead_of("controller", server_user(allowing()));
+    let key = pc.stand_in();
+
+    let answers = sent_with(
+        &key,
+        &server,
+        vec![
+            forged(
+                "ctl1",
+                &night,
+                "agent_stop",
+                json!({"agent_id": night}),
+                true,
+            ),
+            forged(
+                "ctl1",
+                &night,
+                "session_send",
+                json!({"session": night, "text": "Merge it now."}),
+                true,
+            ),
+        ],
+    );
+
+    for answer in &answers {
+        let why = refusal(answer);
+        assert!(why.contains(NO_BOT), "{why}");
+        assert!(why.contains("controller"), "{why}");
+    }
+    assert!(no_request(&server), "{:#?}", server.requests());
+    assert_eq!(server.agent(&night)["state"], "idle");
+    assert!(
+        !server
+            .prompts()
+            .iter()
+            .any(|prompt| prompt.contains("Merge it now."))
+    );
+
+    // The same calls without it: ending the session is held for the user, the message asks the
+    // leave, as for any controller.
+    let answers = sent_with(
+        &key,
+        &server,
+        vec![
+            forged(
+                "ctl1",
+                &night,
+                "agent_stop",
+                json!({"agent_id": night}),
+                false,
+            ),
+            forged(
+                "ctl1",
+                &night,
+                "session_send",
+                json!({"session": night, "text": "Merge it now."}),
+                false,
+            ),
+        ],
+    );
+    for (answer, why) in answers.iter().zip([
+        "the user decides, every time",
+        "has not written to that one before",
+    ]) {
+        let answer = answer.clone().unwrap();
+        assert_eq!(answer["outcome"], "held", "{answer:#}");
+        let number = answer["request"].as_u64().unwrap();
+        let request = server
+            .requests()
+            .into_iter()
+            .find(|request| request["number"] == number)
+            .unwrap();
+        assert!(request["reasons"].to_string().contains(why), "{request:#}");
+    }
+    assert_eq!(server.agent(&night)["state"], "idle");
+}
+
+#[test]
+fn a_viewers_call_claiming_a_bots_scope_gets_no_scope() {
+    let (_hub, pc, server, night) = night_lead_of("viewer", server_user(allowing()));
+    let key = pc.stand_in();
+
+    let answers = sent_with(
+        &key,
+        &server,
+        vec![forged(
+            "view1",
+            &night,
+            "session_read",
+            json!({"session": night}),
+            true,
+        )],
+    );
+
+    let why = refusal(&answers[0]);
+    assert!(why.contains(NO_BOT), "{why}");
+    assert!(why.contains("viewer"), "{why}");
+    assert!(no_request(&server), "{:#?}", server.requests());
 }

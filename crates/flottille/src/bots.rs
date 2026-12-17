@@ -446,6 +446,26 @@ pub fn stood_in(daemon: &Daemon, stand_in: &str, bot: Option<&flottille_link::Bo
     }
 }
 
+/// Forgets the scopes of the stand-ins this machine no longer keeps (`across::drop_old`).
+pub fn forget_stand_ins(daemon: &Daemon) {
+    let ids: Vec<String> = daemon
+        .bots
+        .stand_ins
+        .lock()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let gone: Vec<String> = ids
+        .into_iter()
+        .filter(|id| matches!(daemon.read(|store| store.agent(id)), Ok(None)))
+        .collect();
+    let mut stand_ins = daemon.bots.stand_ins.lock().unwrap();
+    for id in gone {
+        stand_ins.remove(&id);
+    }
+}
+
 /// The refusal of a call outside the scope.
 fn outside((home, scope): &(String, Scope), project: &str) -> String {
     let said = match scope {
