@@ -92,6 +92,7 @@ use crate::text_viewer::TextViewer;
 use crate::to_end::ToEnd;
 use crate::tree::place_name;
 use crate::waiting::Waiting;
+use flottille_protocol::QuoteSource;
 use flottille_protocol::words::{forwarded, judged, sentences, source as source_line};
 use gpui_design_system::drawer::Closed;
 
@@ -664,6 +665,13 @@ pub struct SessionPage {
     asking_reply: bool,
     /// The page is a bot's (`docs/bots.md`): its header is the bot's, and it has no rail.
     bot: Option<BotHead>,
+    /// The message a quote clicked was written in, until it is shown (#1933).
+    quoted_wanted: Option<QuoteSource>,
+    /// Where a selection in the conversation ended, and what it selected in which row (its
+    /// event): Quote stands there until it is used or the selection goes. The passage is kept
+    /// here, as a press on Quote clears the selection before its click arrives.
+    quote_at: Option<gpui_kit::Point<Pixels>>,
+    quote_passage: Option<(u64, String)>,
 }
 
 /// What a bot's page header draws.
@@ -885,6 +893,9 @@ impl SessionPage {
             _launched_reply: None,
             asking_reply: false,
             bot: None,
+            quoted_wanted: None,
+            quote_at: None,
+            quote_passage: None,
             opened,
             blocked: None,
             subject: None,
@@ -1941,6 +1952,107 @@ impl SessionPage {
         self.run_drawer.update(cx, |drawer, cx| drawer.close(cx));
     }
 
+    /// A press of the mouse in the conversation ended at `at`: Quote stands there when it ended
+    /// a selection, and goes when it did not.
+    fn selection_ended(&mut self, at: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) {
+        self.quote_passage = self.conversation.read(cx).selected_passage(cx);
+        let quote_at = self.quote_passage.is_some().then_some(at);
+        if self.quote_at != quote_at {
+            self.quote_at = quote_at;
+            cx.notify();
+        }
+    }
+
+    /// Whether Quote stands by a selection, and where.
+    pub fn quote_offered(&self) -> Option<gpui_kit::Point<Pixels>> {
+        self.quote_at
+    }
+
+    /// Quotes what is selected in the conversation into the session's composer (Quote, or
+    /// `Ctrl+Shift+Q`): its chip unfolds above the field, the selection is cleared and the field
+    /// keeps the caret (#1933). Nothing selected, nothing happens.
+    pub fn quote_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.conversation.read(cx).selected_passage(cx);
+        self.quote_passage = None;
+        self.quote_found(found, window, cx);
+    }
+
+    /// Quote was clicked: what was selected when it showed is quoted. The press on it may have
+    /// cleared the selection already.
+    pub fn quote_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.quote_passage.take();
+        self.quote_found(found, window, cx);
+    }
+
+    fn quote_found(
+        &mut self,
+        found: Option<(u64, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quote_at = None;
+        cx.notify();
+        let Some((seq, text)) = found else {
+            return;
+        };
+        let quote = flottille_protocol::Quote {
+            text: text.trim_matches('\n').to_owned(),
+            answer: String::new(),
+            from: Some(QuoteSource {
+                agent: self.shown.clone(),
+                seq,
+            }),
+        };
+        TextSelection::clear(window, cx);
+        self.reply
+            .update(cx, |reply, cx| reply.quote(quote, window, cx));
+    }
+
+    /// A quote of a message the user sent was clicked: the message it was written in is shown,
+    /// the list going to it and lighting it, its conversation first when it is another agent's,
+    /// and the pages before those read until it is in them (#1933).
+    pub fn show_quoted(&mut self, from: &QuoteSource, _: &mut Window, cx: &mut Context<Self>) {
+        self.quoted_wanted = Some(from.clone());
+        if from.agent != self.shown && self.tree.iter().any(|a| a.id == from.agent) {
+            self.select(&from.agent, cx);
+            return;
+        }
+        self.seek_quoted(cx);
+    }
+
+    /// Goes on looking for the message a quote was written in, once the conversation it is in
+    /// shows: it is shown when read, an earlier page is asked while there is one before it, and
+    /// the search ends when it is gone from the conversation.
+    fn seek_quoted(&mut self, cx: &mut Context<Self>) {
+        let Some(from) = self.quoted_wanted.clone() else {
+            return;
+        };
+        if from.agent != self.shown {
+            // Another conversation was chosen meanwhile: the search is over.
+            self.quoted_wanted = None;
+            return;
+        }
+        let view = self.conversation.clone();
+        if let Some(at) = view.read(cx).row_of(from.seq) {
+            self.quoted_wanted = None;
+            view.update(cx, |view, cx| view.show_row(at, cx));
+            return;
+        }
+        let (oldest, earlier) = {
+            let view = view.read(cx);
+            (view.oldest(), view.has_earlier())
+        };
+        match oldest {
+            // Not read yet: the first page comes.
+            None => {}
+            Some(oldest) if from.seq < oldest && earlier => self.show_earlier(cx),
+            Some(_) => {
+                self.quoted_wanted = None;
+                toast(Toast::failure(QUOTED_GONE), cx);
+            }
+        }
+    }
+
     /// The agent that started a run, from its drawer: its conversation is shown.
     pub fn show_agent(&mut self, agent: &str, _: &mut Window, cx: &mut Context<Self>) {
         if self.tree.iter().any(|a| a.id == agent) {
@@ -2560,6 +2672,7 @@ impl SessionPage {
                 }
                 self.fold(events, earlier, cx);
                 self.shown_started(false, cx);
+                self.seek_quoted(cx);
             }
             SessionUpdate::Earlier { events, earlier } => {
                 // What newer events decided stands.
@@ -2572,6 +2685,7 @@ impl SessionPage {
                 let shown = self.conversation.update(cx, |view, _| view.take_events());
                 events.extend(shown);
                 self.fold(events, earlier, cx);
+                self.seek_quoted(cx);
             }
             SessionUpdate::EarlierFailed(why) => {
                 self.conversation
@@ -3840,6 +3954,11 @@ impl SessionPage {
 impl Render for SessionPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        // The selection Quote stood by went (a click elsewhere, a copy that cleared it): so does
+        // Quote.
+        if self.quote_at.is_some() && !TextSelection::has_selection(window, cx) {
+            self.quote_at = None;
+        }
         if !self.memory_started {
             self.memory_started = true;
             let this = cx.entity().downgrade();
@@ -4153,9 +4272,32 @@ impl Render for SessionPage {
                     .flex_1()
                     .min_h_0()
                     .relative()
+                    // A selection that ends offers Quote by its end (#1933).
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.quote_at.take().is_some() {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui_kit::MouseUpEvent, _, cx| {
+                            this.selection_ended(event.position, cx)
+                        }),
+                    )
                     .child(self.conversation.clone())
                     .children(self.starting.clone())
-                    .child(self.room.watch(crate::ask_dock::Part::Conversation)),
+                    .child(self.room.watch(crate::ask_dock::Part::Conversation))
+                    .child(
+                        gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
+                            .leading(Icon::Quote)
+                            .at(self.quote_at)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.quote_offer(window, cx)),
+                            ),
+                    ),
             )
             // A review says what it waits for under its steps, and the line folds away with it.
             .child(presence_of(
@@ -4673,6 +4815,9 @@ pub struct ConversationView {
     pictures: Pictures,
     /// The paths of files written in its replies that the daemon said: drawn as links.
     paths: crate::inline_paths::Paths,
+    /// The scroll to a row shown from a quote, while it moves the list: how far it is, the
+    /// distance it covers, what it scrolled so far, and the task that moves it each frame.
+    glide: Option<(Motion, f32, f32, Task<()>)>,
     renders: usize,
 }
 
@@ -4805,6 +4950,7 @@ impl ConversationView {
             loading,
             pictures: Pictures::default(),
             paths: crate::inline_paths::Paths::default(),
+            glide: None,
             renders: 0,
         };
         this.watch(cx);
@@ -5270,6 +5416,86 @@ impl ConversationView {
     /// The number of the oldest event shown: the page before it is the one to read.
     pub(crate) fn oldest(&self) -> Option<u64> {
         self.events.first().map(|event| event.seq)
+    }
+
+    /// What the user selected in the conversation, and the event of the row it is in: the first
+    /// row holding a selection (a selection stays in the message it begins in).
+    pub fn selected_passage(&self, cx: &App) -> Option<(u64, String)> {
+        self.rows.iter().enumerate().find_map(|(at, row)| {
+            let text = row.read(cx).selected_text(cx);
+            (!text.trim().is_empty()).then(|| (self.model.seq_of(at), text))
+        })
+    }
+
+    /// The number of the event that made row `at`.
+    pub fn seq_of(&self, at: usize) -> u64 {
+        self.model.seq_of(at)
+    }
+
+    /// The row the event `seq` made, among those read.
+    pub fn row_of(&self, seq: u64) -> Option<usize> {
+        (0..self.rows.len()).find(|&at| self.model.seq_of(at) == seq)
+    }
+
+    /// Brings row `at` to the top of the list and lights it (a quote's source shown): the list
+    /// glides there when it knows how far it is, and jumps where it does not (a row above those
+    /// it measured).
+    pub fn show_row(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(&segment) = self.segment_of.get(at) else {
+            return;
+        };
+        let item_ix = match &self.segments[segment] {
+            Segment::Group(_) => self.item_of(segment),
+            Segment::Row(_) => self.item(at),
+        };
+        self.list.pause_following_tail();
+        let top = self.list.viewport_bounds().top() + space::MD;
+        match self.list.bounds_for_item(item_ix) {
+            Some(bounds) => {
+                let distance = f32::from(bounds.top() - top);
+                let mut motion = Motion::settled(0.0);
+                let now = cx.background_executor().now();
+                motion.animate(1.0, PANEL, now, cx.reduce_motion());
+                let steps = cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(FRAME).await;
+                        let more = this.update(cx, |this, cx| this.glide(cx)).unwrap_or(false);
+                        if !more {
+                            break;
+                        }
+                    }
+                });
+                self.glide = Some((motion, distance, 0.0, steps));
+                self.glide(cx);
+            }
+            None => {
+                self.glide = None;
+                self.list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+        if let Some(row) = self.rows.get(at) {
+            row.update(cx, |row, cx| row.light(cx));
+        }
+        cx.notify();
+    }
+
+    /// One step of the glide to a row: whether it goes on.
+    fn glide(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((motion, distance, done, steps)) = self.glide.take() else {
+            return false;
+        };
+        let now = cx.background_executor().now();
+        let aim = distance * motion.value(now);
+        self.list.scroll_by(px(aim - done));
+        cx.notify();
+        let more = motion.is_running(now);
+        if more {
+            self.glide = Some((motion, distance, aim, steps));
+        }
+        more
     }
 
     /// How many bytes of events the view holds beside its rows.
@@ -6597,6 +6823,10 @@ pub struct Row {
     pictured: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
     memory_open: HashSet<String>,
+    /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
+    lit: bool,
+    ever_lit: bool,
+    unlight: Option<Task<()>>,
     renders: usize,
 }
 
@@ -6678,6 +6908,9 @@ impl Row {
                 paths,
                 pictured: false,
                 memory_open: HashSet::new(),
+                lit: false,
+                ever_lit: false,
+                unlight: None,
                 renders: 0,
             };
             row.set_block(block, cx);
@@ -6700,6 +6933,7 @@ impl Row {
                 .map(|n| format!("pending-{}-{n}", pending.key))
                 .collect(),
             commands: None,
+            quotes: pending.quotes.clone(),
         };
         let row = Row::view(
             0,
@@ -7436,6 +7670,64 @@ fn address(previous: Option<char>, ahead: &str) -> Option<usize> {
     Some(end)
 }
 
+/// The quotes of a message the user sent, each a block quote with their answer under it, above
+/// the message's own words (#1933). A click on a quote shows where it was written.
+fn quoted_blocks(
+    id: &dyn Fn(&str) -> ElementId,
+    quotes: &[flottille_protocol::Quote],
+    page: &WeakEntity<SessionPage>,
+    quiet: f32,
+    p: &Palette,
+) -> Vec<AnyElement> {
+    quotes
+        .iter()
+        .enumerate()
+        .map(|(at, quote)| {
+            let mut block =
+                gpui_design_system::QuoteBlock::new(id(&format!("quote-{at}")), quote.text.clone());
+            if let Some(from) = quote.from.clone() {
+                let page = page.clone();
+                block = block.label(SHOW_QUOTED).on_click(move |_, window, cx| {
+                    page.update(cx, |page, cx| page.show_quoted(&from, window, cx))
+                        .ok();
+                });
+            }
+            let answer = (!quote.answer.is_empty()).then(|| {
+                div()
+                    .id(id(&format!("quote-{at}-answer")))
+                    .px(space::SM)
+                    .pt(space::XS)
+                    .text_color(p.text)
+                    .child(quote.answer.clone())
+                    .test_support()
+            });
+            div()
+                .id(id(&format!("quote-{at}-said")))
+                .w_full()
+                .flex()
+                .flex_col()
+                .when(quiet < 1.0, |d| d.opacity(quiet))
+                .child(block)
+                .children(answer)
+                .test_support()
+                .into_any_element()
+        })
+        .collect()
+}
+
+/// The button that stands by a selection in the conversation: `quote-selection`, its button
+/// `quote-selection-button`.
+pub const QUOTE_ID: &str = "quote-selection";
+
+/// Its words.
+pub const QUOTE: &str = "Quote";
+
+/// What the toast says when the message a quote was written in is no longer in its conversation.
+pub const QUOTED_GONE: &str = "That message is no longer in the conversation";
+
+/// What a click on a quote of a sent message does, as its label says it.
+pub const SHOW_QUOTED: &str = "Show where it was written";
+
 /// A text drawn as Markdown on its own, in a selection scope of its own: a pull request's
 /// description, a comment. It is drawn as a reply is.
 pub struct MarkdownText {
@@ -7842,6 +8134,58 @@ pub fn command_chips(text: &str, names: &[String]) -> Vec<std::ops::Range<usize>
 impl Render for Row {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        let drawn = self.drawn(window, cx);
+        // Only a row that was shown from a quote keeps a light, which fades in and away.
+        if !self.ever_lit {
+            return drawn;
+        }
+        let id = ElementId::Name(format!("row-{}-lit", self.at).into());
+        let lit = fade(id.clone(), self.lit, PANEL, window, cx);
+        let p = palette(cx);
+        div()
+            .w_full()
+            .relative()
+            .child(drawn)
+            .when(lit > 0.0, |d| {
+                d.child(
+                    div()
+                        .id(id)
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(10.))
+                        .bg(p.acc.opacity(0.14 * lit))
+                        .test_support(),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Row {
+    /// How long a row shown from a quote stays lit before its light fades.
+    pub const LIT: Duration = Duration::from_millis(1600);
+
+    /// Draws attention to the row: it lights up, and the light fades away after [`Row::LIT`].
+    pub fn light(&mut self, cx: &mut Context<Self>) {
+        self.lit = true;
+        self.ever_lit = true;
+        self.unlight = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Row::LIT).await;
+            this.update(cx, |row, cx| {
+                row.lit = false;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Whether it is lit now.
+    pub fn is_lit(&self) -> bool {
+        self.lit
+    }
+
+    fn drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         // A message being sent is named by its key until the daemon records it.
         let pending = self
@@ -7856,7 +8200,12 @@ impl Render for Row {
         // The row's own block, not a copy of it.
         let block = self.block.clone();
         match &*block {
-            Block::Message { text, images, .. } => {
+            Block::Message {
+                text,
+                images,
+                quotes,
+                ..
+            } => {
                 let page = self.page.upgrade();
                 let pictures: Vec<Option<Arc<gpui_kit::Image>>> = match &self.sent {
                     Some(sent) if !sent.images.is_empty() => {
@@ -7968,6 +8317,7 @@ impl Render for Row {
                                 )
                             })
                             .children(thumbs)
+                            .children(quoted_blocks(&id, quotes, &self.page, quiet, &p))
                             .when(worded, |d| {
                                 d.child(
                                     div()
@@ -13058,6 +13408,8 @@ pub struct Accepted {
 pub struct Pending {
     pub key: u64,
     pub text: String,
+    /// The passages it quotes, each with its answer: they come back with it to be edited.
+    pub quotes: Vec<flottille_protocol::Quote>,
     pub images: Vec<Arc<gpui_kit::Image>>,
     /// The large pasted texts that go with it, as files.
     pub texts: Vec<Pasted>,
@@ -13166,10 +13518,22 @@ pub struct Reply {
     activity: Option<Activity>,
     /// The pictures that go with the next message.
     attached: Attachments,
+    /// The passages of the conversation it quotes, each with its answer (#1933).
+    quotes: crate::quotes::Quotes,
     /// What the daemon keeps of the draft, and the wait before it is written.
     keeping: Keeping,
     renders: usize,
     _subscriptions: Vec<Subscription>,
+}
+
+impl crate::quotes::HoldsQuotes for Reply {
+    fn quotes(&mut self) -> &mut crate::quotes::Quotes {
+        &mut self.quotes
+    }
+
+    fn quotes_changed(&mut self, cx: &mut Context<Self>) {
+        self.draft_changed(cx);
+    }
 }
 
 impl Reply {
@@ -13250,6 +13614,7 @@ impl Reply {
             review: false,
             extensions: WeakEntity::new_invalid(),
             attached: Attachments::new(tokens.clone()),
+            quotes: crate::quotes::Quotes::default(),
             tokens,
             field,
             rechip: false,
@@ -13313,7 +13678,12 @@ impl Reply {
             }
             return;
         }
-        let Draft { text, pictures } = draft;
+        let Draft {
+            text,
+            pictures,
+            quotes,
+        } = draft;
+        self.restore_quotes(quotes, window, cx);
         self.restore_all(&text, pictures, Vec::new(), focused, window, cx);
         self.draft_changed(cx);
     }
@@ -13376,10 +13746,79 @@ impl Reply {
         self.keeping.sent()
     }
 
-    /// The composer as the daemon keeps it: its text and its pictures.
+    /// How many writes of the draft were asked and not answered yet.
+    pub fn drafts_unanswered(&self) -> usize {
+        self.keeping.unanswered()
+    }
+
+    /// The composer as the daemon keeps it: its text, its pictures and its quotes.
     fn draft_now(&self, cx: &App) -> Draft {
         let (text, pictures) = self.attached.draft(cx);
-        Draft { text, pictures }
+        Draft {
+            text,
+            pictures,
+            quotes: self.quotes.quotes(cx),
+        }
+    }
+
+    /// Quotes `quote` after the passages it quotes already: its chip unfolds above the field,
+    /// whose caret stays (or comes) where the user writes (#1933).
+    pub fn quote(
+        &mut self,
+        quote: flottille_protocol::Quote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::quotes::Quotes::add(self, quote, false, window, cx);
+        let focus = self.field.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    /// The keys of the passages it quotes, in order: their chips are `quote-<key>`.
+    pub fn quote_keys(&self) -> Vec<u64> {
+        self.quotes.keys()
+    }
+
+    /// The passages it quotes, as they would be sent now.
+    pub fn quoted(&self, cx: &App) -> Vec<flottille_protocol::Quote> {
+        self.quotes.quotes(cx)
+    }
+
+    /// The field, its text and its chips, its edge lit while it has the caret.
+    fn render_field(&self, focus: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        div()
+            .id("reply-field")
+            .rounded(px(11.))
+            .bg(p.field)
+            .border_1()
+            .border_color(mix(p.field_line, p.focus_line, focus))
+            .min_h(px(60.))
+            .px(space::LG)
+            .py(space::MD)
+            .text_size(px(14.))
+            .line_height(px(21.))
+            .cursor_text()
+            .child(self.tokens.clone())
+            .on_click(cx.listener(|this, _, window, cx| {
+                let focus = this.field.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }))
+            .test_support()
+    }
+
+    /// Puts back the quotes of a draft or of a message taken back, after those it holds.
+    fn restore_quotes(
+        &mut self,
+        quotes: Vec<flottille_protocol::Quote>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for quote in quotes {
+            // A quote that comes back with its answer shows it.
+            let answered = !quote.answer.is_empty();
+            crate::quotes::Quotes::add(self, quote, answered, window, cx);
+        }
     }
 
     /// The draft changed: it is written 500 ms after the last change.
@@ -13419,7 +13858,12 @@ impl Reply {
         self.keeping.answered(found.clone());
         match found {
             Some(draft) if !typed => {
-                let Draft { text, pictures } = draft;
+                let Draft {
+                    text,
+                    pictures,
+                    quotes,
+                } = draft;
+                self.restore_quotes(quotes, window, cx);
                 self.restore_all(&text, pictures, Vec::new(), false, window, cx);
             }
             _ if typed => self.draft_changed(cx),
@@ -13447,9 +13891,9 @@ impl Reply {
         }
     }
 
-    /// The composer holds something the user has not sent: text, or a picture.
+    /// The composer holds something the user has not sent: text, a picture or a quote.
     pub fn holds_draft(&self) -> bool {
-        self.has_text || !self.attachments().is_empty()
+        self.has_text || !self.attachments().is_empty() || !self.quotes.is_empty()
     }
 
     /// A big picture is still being scaled down.
@@ -14113,7 +14557,7 @@ impl Reply {
         if self.is_scaling() {
             return toast(Toast::failure(NOT_SENT).detail(STILL_SCALING), cx);
         }
-        if message.is_empty() && self.attached.is_empty() {
+        if message.is_empty() && self.attached.is_empty() && self.quotes.is_empty() {
             return;
         }
         let key = self.next_pending;
@@ -14121,6 +14565,7 @@ impl Reply {
         self.pending.push(Pending {
             key,
             text: message,
+            quotes: self.quotes.take(cx),
             images: self.attached.take(cx),
             texts: self.attached.take_texts(cx),
             refused: None,
@@ -14160,6 +14605,7 @@ impl Reply {
             // A bot's compaction is Flottille's own, never offered on its page.
             compact: self.compact_offer().filter(|_| !self.to_bot),
             to_bot: self.to_bot,
+            quotes: pending.quotes.clone(),
         };
         self.asks.send(command);
         cx.notify();
@@ -14200,6 +14646,7 @@ impl Reply {
                 bytes: image.bytes.clone(),
             })
             .collect();
+        self.restore_quotes(pending.quotes, window, cx);
         self.restore_all(&pending.text, pictures, pending.texts, true, window, cx);
     }
 
@@ -14216,9 +14663,11 @@ impl Reply {
         &mut self,
         text: &str,
         pictures: Vec<Picture>,
+        quotes: Vec<flottille_protocol::Quote>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.restore_quotes(quotes, window, cx);
         self.restore_all(text, pictures, Vec::new(), true, window, cx);
     }
 
@@ -14343,7 +14792,8 @@ impl Render for Reply {
         let focus = fade("reply-focus", self.focused, HOVER, window, cx);
         self.renders += 1;
         let p = palette(cx);
-        let can_send = (self.has_text || !self.attached.is_empty()) && !self.sending;
+        let can_send = (self.has_text || !self.attached.is_empty() || !self.quotes.is_empty())
+            && !self.sending;
         let squeeze = fade(
             "reply-toolbar-tight",
             self.toolbar_tight(),
@@ -14367,6 +14817,8 @@ impl Render for Reply {
             this.detach(at, window, cx)
         });
         let slash = self.render_slash(cx);
+        // The quotes unfold above the field, each folding its gap with it (#1933).
+        let quoted = crate::quotes::Quotes::render(self, space::XS, cx);
         Attachments::taken_by(div().id("reply").relative().w_full(), cx, Self::attached_of)
             // While the `/` list is open, the arrows move in it and Escape closes it, before the
             // field takes them.
@@ -14408,22 +14860,12 @@ impl Render for Reply {
             .child(strip)
             .child(
                 div()
-                    .id("reply-field")
-                    .rounded(px(11.))
-                    .bg(p.field)
-                    .border_1()
-                    .border_color(mix(p.field_line, p.focus_line, focus))
-                    .min_h(px(60.))
-                    .px(space::LG)
-                    .py(space::MD)
-                    .text_size(px(14.))
-                    .line_height(px(21.))
-                    .cursor_text()
-                    .child(self.tokens.clone())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let focus = this.field.read(cx).focus_handle(cx);
-                        window.focus(&focus, cx);
-                    }))
+                    .id("reply-quotes")
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .children(quoted)
+                    .child(self.render_field(focus, cx))
                     .test_support(),
             )
             .child(
