@@ -124,11 +124,6 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
         .collect();
-    if let Some(unknown) = sessions.iter().find(|id| !known_session(daemon, id)) {
-        return Outcome::Refused(format!(
-            "refused: there is no session {unknown}: sessions lists those of your scope"
-        ));
-    }
     let mut task = match asked.action {
         Action::Add => {
             let Some(title) = title.clone() else {
@@ -164,6 +159,11 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             }
         }
     };
+    if let Some(unknown) = sessions.iter().find(|id| !known_session(daemon, id)) {
+        return Outcome::Refused(format!(
+            "refused: there is no session {unknown}: sessions lists those of your scope"
+        ));
+    }
     let was = task.clone();
     match asked.action {
         Action::Attach if sessions.is_empty() => {

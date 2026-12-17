@@ -405,17 +405,21 @@ impl Render for TaskList {
                         .text_ellipsis()
                         .child(title),
                 )
-                .child(changing(task_state_id(id), state, move |state| {
-                    div()
-                        .id(task_state_id(id))
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(colour)
-                        .aria_label(state.clone())
-                        .child(state)
-                        .test_support()
-                        .into_any_element()
-                }))
+                .child(changing(
+                    ElementId::NamedChild(std::sync::Arc::new(task_state_id(id)), "fade".into()),
+                    state,
+                    move |state| {
+                        div()
+                            .id(task_state_id(id))
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(colour)
+                            .aria_label(state.clone())
+                            .child(state)
+                            .test_support()
+                            .into_any_element()
+                    },
+                ))
                 .on_click(move |_, _, cx| {
                     if foldable {
                         toggles.update(cx, |list, cx| list.toggle(id, cx)).ok();
@@ -544,29 +548,37 @@ pub fn card(
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .child(SharedString::from(task.title.clone())),
                 )
-                .child(changing(card_state_id(id), state, move |state| {
-                    div()
-                        .id(card_state_id(id))
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(colour)
-                        .aria_label(state.clone())
-                        .child(state)
-                        .test_support()
-                        .into_any_element()
-                })),
+                .child(changing(
+                    ElementId::NamedChild(std::sync::Arc::new(card_state_id(id)), "fade".into()),
+                    state,
+                    move |state| {
+                        div()
+                            .id(card_state_id(id))
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(colour)
+                            .aria_label(state.clone())
+                            .child(state)
+                            .test_support()
+                            .into_any_element()
+                    },
+                )),
         )
-        .child(changing(card_sessions_id(id), counted, move |counted| {
-            div()
-                .id(card_sessions_id(id))
-                .pt(space::SM)
-                .text_size(px(12.))
-                .text_color(p.faint)
-                .aria_label(counted.clone())
-                .child(counted)
-                .test_support()
-                .into_any_element()
-        }))
+        .child(changing(
+            ElementId::NamedChild(std::sync::Arc::new(card_sessions_id(id)), "fade".into()),
+            counted,
+            move |counted| {
+                div()
+                    .id(card_sessions_id(id))
+                    .pt(space::SM)
+                    .text_size(px(12.))
+                    .text_color(p.faint)
+                    .aria_label(counted.clone())
+                    .child(counted)
+                    .test_support()
+                    .into_any_element()
+            },
+        ))
         .child(div().flex().flex_col().children(lines))
         .child(fact("pull", "Pull request", task.pull.clone()))
         .child(fact("ticket", "Ticket", task.ticket.clone()))
