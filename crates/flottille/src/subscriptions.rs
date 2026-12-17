@@ -396,6 +396,15 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         .filter(|request| request.seq > said && request.seq <= before)
         .collect();
     let plain = !asked && !reported && requests.is_empty();
+    // A bot is woken by the end of a session's work, not by each of its turns: a report, a
+    // question, a failure (`docs/bots.md`, "The sessions it launches").
+    if stop_reason != "failed"
+        && !asked
+        && !reported
+        && crate::bot_sessions::led_by_bot(daemon, session)
+    {
+        return;
+    }
     let user_spoke = followed_the_user(daemon, &session.id);
     // The last call of the turn: a plain turn whose last call wrote to the pilot woke it with that
     // message. One that went on after it (a question, a report, more work) still wakes it (#1540).
@@ -945,6 +954,30 @@ pub fn followed_ended(daemon: &Arc<Daemon>, session: &Agent, why: &str) {
             session,
             &format!("{why}. Your following of it is over."),
             None,
+        );
+    }
+}
+
+/// Wakes the agents that lead `session`, of this machine or of another, saying `what` with `said`
+/// under it: what Flottille itself has to tell of the session between its turns (a session a bot
+/// leads that went idle twice).
+pub fn wake_pilots(daemon: &Arc<Daemon>, session: &Agent, what: &str, said: &str) {
+    for follower in followers(daemon, &session.id)
+        .into_iter()
+        .filter(|s| s.seen["paused"] != true)
+    {
+        wake_follower(daemon, &follower, session, what, Some(said));
+    }
+    if crate::across::remote_led(daemon, session) && crate::across::followed(daemon, session) {
+        let body = wake_body(daemon, session, what, Some(said));
+        crate::across::tell(
+            daemon,
+            &session.id,
+            TURN_ENDED,
+            &body,
+            approval::BETWEEN_TURNS,
+            false,
+            false,
         );
     }
 }

@@ -1351,6 +1351,17 @@ after, whatever ended the turns between. No sign of activity.
 | `agent` | |
 | `upto` | The `seq` of the last `agent.asked` event the wake said: the questions past the wake's character budget, shown only as `[N more]`, count as said too, as requests do. |
 
+#### `agent.went_quiet`
+
+A session a bot leads ended a turn with neither a report nor a question, with nothing left to wait
+for, its count of idle turns at zero (`docs/bots.md`, "The sessions it launches"): the user's
+messages to it after this event are said to the bot if it goes idle again after its reminder. No
+sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+
 #### `agent.released`
 
 Its process was let go; the next message starts it again.

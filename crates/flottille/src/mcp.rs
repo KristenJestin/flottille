@@ -3744,6 +3744,17 @@ fn verdict_of(
     if tool == "agent_launch"
         && let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args)
     {
+        // A bot's scope is its leave: a launch in a project of it is judged as one in that
+        // project, in the bot's mode (`docs/bots.md`, "Its scope").
+        if crate::bots::covers(daemon, &grant.agent, elsewhere)
+            && let Ok(project) = projects::load_project(daemon, elsewhere)
+        {
+            let there = Grant {
+                place: Place::main(&project, project.folder.clone()),
+                ..grant.clone()
+            };
+            return verdict_of(daemon, &there, tool, args, first);
+        }
         return launch_elsewhere_verdict(daemon, grant, elsewhere, args, first);
     }
     // A new workspace's launch is classified by its steps below, but its brief is held to the

@@ -261,6 +261,12 @@ pub(crate) fn remote_led(daemon: &Daemon, agent: &Agent) -> bool {
     agent.parent_here().is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "led")
 }
 
+/// Whether `agent` is a session a bot of another machine leads: its launch said its caller is one.
+pub(crate) fn led_by_bot(daemon: &Daemon, agent: &Agent) -> bool {
+    launch_here(daemon, &agent.id)
+        .is_some_and(|launch| launch.kind == "led" && !launch.asked["asked"]["bot"].is_null())
+}
+
 /// Whether the pilot of another machine of `agent`, a session it leads here, still follows it: not
 /// when its machine said it unsubscribed or its following paused.
 pub(crate) fn followed(daemon: &Daemon, agent: &Agent) -> bool {

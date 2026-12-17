@@ -57,6 +57,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::quota::check(daemon);
     crate::routines::check(daemon);
     crate::bots::bring_back(daemon);
+    crate::bot_sessions::remind_idle(daemon);
     crate::unanswered::check(daemon);
     crate::models::check(daemon);
     forget_runs(daemon);

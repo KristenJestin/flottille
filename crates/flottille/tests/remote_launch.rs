@@ -865,6 +865,7 @@ pub(crate) fn launch_ask(launch: &str, caller: &str) -> LaunchAsk {
         copied: Vec::new(),
         tools: Vec::new(),
         account: None,
+        bot: None,
     }
 }
 

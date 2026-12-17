@@ -21,10 +21,10 @@ counts in no children cap, and the inactivity sweep never looks at it. The desig
 It runs through the same runner as every agent (`docs/design.md` §4): ACP, bare mode, Flottille's
 tools only, the gate on every call, judged in the bot's mode (Ask, Auto or Full), in the **main
 checkout of its home project**, no worktree made. Its tools are a root's, but those it has no use
-of yet: it launches no agent (`agent_launch`, `agent_send`, `agent_status`), answers none of the
-gate's requests (they stay the user's), titles no session and reports to nobody. It has
-`sessions`, and `agent_stop` for the sessions of its scope (below); `forge` and `tickets` when a
-project of its scope declares a forge or a tracker.
+of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts sessions only, "The
+sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
+session and reports to nobody. It has `sessions`, and `agent_stop` for the sessions of its scope
+(below); `forge` and `tickets` when a project of its scope declares a forge or a tracker.
 
 Its process starts when it has something to answer and is released at rest, as an idle
 session's.
@@ -44,6 +44,10 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   a card in Ask, the judge in Auto, through in Full), and ending a session it did not launch is
   judged too instead of held for the user every time. Its conversation says `ended by the bot
   <name>`.
+- **`agent_launch`** takes `project`, a project of its scope: the launch is judged in the bot's
+  mode as one in its home is (a card in Ask, the judge in Auto, through in Full), never held for
+  the user every time as a session's launch in another project is, and the session takes the bot's
+  mode there ("The sessions it launches").
 - **`forge` and `workspace`** take `project`, **`tickets`** takes `in_project` (its `project` is
   the tracker's): a project of its scope, acted on as from its main checkout, so that it closes a
   ticket or removes a workspace anywhere it works without asking a session to.
@@ -63,6 +67,44 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   the scope.
 - **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
   for the user (a session's own requests, every base call) reaches the user as ever.
+
+## The sessions it launches
+
+A bot launches real root sessions, the user's own: `agent_launch {"kind": "led", "title",
+"brief", project?, workspace? | new_workspace?, machine?}` (`docs/tools.md`, "Sessions an agent
+starts"), the bot as their pilot (`led_by`). `handed` starts one it then lets go, as any root's;
+`child` is refused (`refused: a bot is the parent of no session: …`): its helpers are its short
+reads. A session it launches is a root of its project, in the sidebar, the user's to talk to,
+with the same page as any session; it runs on the bot's session model (its settings) unless the
+launch names a model or a provider.
+
+- **It wakes the bot only when its work ends**: its `report`, its `ask` (the question goes to the
+  bot, which answers it with `session_send` or asks the user), its end, and its failure (a turn
+  that fails, its agent down, a quota). **A turn that ends with neither wakes nobody**, nor does a
+  request of the gate's, which is the user's.
+- **The idle reminder**: a turn with neither a report nor a question, with nothing left to wait
+  for (no delivery queued, no request held, no question open), counts. Once the session has sat
+  idle **10 minutes** after it, it is reminded once to end with `report` or `ask`; the next such
+  turn wakes the bot, `went idle without reporting`, with the user's own messages to it since it
+  went quiet and its last message. The user's messages keep the count (the wake says them); a
+  report, a question or a message of the bot's starts it again.
+- **It never ends with the bot**: "The pilot ends" (`docs/tools.md`) does not apply, a bot never
+  stops, and **removing the bot leaves its sessions as they are**, at rest: nothing is said to
+  them, they record no bot any more, and a question still open to it goes to the user.
+- **No detach**: `agent.detach` refuses a bot's session, which is the user's already; the relation
+  is only who hears of its end.
+- **What stays**: the user writes to it directly, as to any session; "no chain without the user"
+  (a session the bot launched starts one of its own only as base); the fifty-message pause between
+  it and the bot without the user.
+- **Sessions know nothing of any bot**: nothing in a session's prompt, tools or deliveries names
+  one. Its first message, a bot's message and the reminder say an agent, never a bot.
+- **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
+  queue as any message does, each delivered under the line naming its sender, and `session_read`
+  shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
+  other"). Only the bot that launched a session is woken by it.
+- **Machines are one**: with `machine`, it launches on another machine as any root does; the
+  launch says its caller is a bot, so that the machine the session runs on wakes it through the
+  link by the same rules, its reminder included.
 
 ## Its instructions
 
@@ -144,7 +186,7 @@ tells it.
   never sent to an agent.
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
-- **Models**: of the sessions it launches (used by the step that launches them), of its helpers.
+- **Models**: of the sessions it launches, of its helpers.
 - **Home project**: the first registered when it is made.
 - **Scope**: All projects, or a list of them, its home always among them ("Its scope").
 - **Default**: the bot the window opens at start; one at most.
@@ -186,6 +228,9 @@ what waits for it waits there; it comes back by itself with its machine.
   "Something else…". The bell gathers them with every other notification, grouped under the
   bot's avatar and name, and a click opens its page; its row in the section says how many wait.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
+- **A session it launches** has the same page as any session, in the sidebar among its project's.
+  Its only mark is the bot's avatar after its title on its row, which comes with the row and folds
+  away if the bot is removed; its header says nothing of who leads it, and its menus have no Detach.
 - **The default bot opens at start**; with no bot, the window opens as it did.
 
 ## In the Usage tab

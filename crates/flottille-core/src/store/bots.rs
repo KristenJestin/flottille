@@ -209,6 +209,15 @@ impl Store {
             let rows = statement.query_map(params![id], |row| row.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        // The sessions it launched stay, the user's alone: nothing records the bot any more.
+        transaction.execute(
+            "UPDATE agents SET launched_by = NULL, led = 0 WHERE launched_by = ?1",
+            params![id],
+        )?;
+        transaction.execute(
+            "UPDATE agents SET detached_from = NULL WHERE detached_from = ?1",
+            params![id],
+        )?;
         // What its agent record holds goes with it: every table of an agent's cascades.
         transaction.execute("DELETE FROM agents WHERE parent = ?1", params![id])?;
         transaction.execute("DELETE FROM agents WHERE id = ?1", params![id])?;

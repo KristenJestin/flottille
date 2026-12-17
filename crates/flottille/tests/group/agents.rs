@@ -27,6 +27,8 @@ mod bot_notebook;
 mod bot_questions;
 #[path = "../bot_scope.rs"]
 mod bot_scope;
+#[path = "../bot_sessions.rs"]
+mod bot_sessions;
 #[path = "../bots.rs"]
 mod bots;
 #[path = "../bridge.rs"]
