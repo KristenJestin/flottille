@@ -106,3 +106,60 @@ fn a_bot_runs_on_its_machine_is_listed_everywhere_and_is_offline_while_its_machi
         listed(&pc, &id).is_some_and(|bot| bot["state"] == "at_rest")
     });
 }
+
+#[test]
+fn a_message_waiting_for_the_bot_while_its_machine_is_off_is_answered_once_it_is_back() {
+    let server_user = agent_user();
+    server_user.fake_script(json!({"turns": [
+        {"when": "think long", "do": [{"hold": "release"}]},
+        {"when": "hello", "do": [{"say": "Hello from the server's bot."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server_user);
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's default bot", || {
+        listed(&pc, &id).is_some_and(|bot| bot["default"] == true)
+    });
+
+    // A long turn, and a message that waits behind it on the bot's machine.
+    let sent = pc.on("server", &["bot", "send", "Ada", "think long"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    eventually("the long turn", || {
+        listed(&server, &id).is_some_and(|bot| bot["state"] == "working")
+    });
+    let sent = pc.on("server", &["bot", "send", "Ada", "hello"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+
+    // Its machine off: it waits there.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+    server.user.status();
+
+    eventually("the message answered once its machine is back", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .is_ok_and(|shown| said(&shown).contains("Hello from the server"))
+    });
+    eventually("the bot back on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] != "offline")
+    });
+}

@@ -344,6 +344,8 @@ pub struct LightBot {
     pub state: String,
     pub home: String,
     pub mode: String,
+    /// The bot the windows open at start.
+    pub default: bool,
 }
 
 /// The most bots a list names.
