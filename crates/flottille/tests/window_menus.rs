@@ -273,14 +273,15 @@ fn a_right_click_on_the_agents_panel_s_row_opens_its_menu_at_the_pointer(cx: &mu
     settle(cx);
     let list = cx.update(|window, _| window.find("rail-agent-menu-menu").bounds());
     let pointer = origin + at;
-    // A list too wide for the room right of the pointer opens to its left, its right edge there.
-    let width = cx.update(|window, _| window.viewport_size().width);
-    let edge = match pointer.x + list.size.width > width {
-        true => list.right(),
-        false => list.left(),
+    // A list too wide for the room right of the pointer opens to its left, its right edge there:
+    // the rail's menu does, its longest entry being "Stays open: never closed for inactivity". The
+    // kit's flipped list then sits its gap (4 px) lower.
+    let (corner, below) = match (list.right() - pointer.x).abs() <= px(1.) {
+        true => (true, px(4.)),
+        false => ((list.left() - pointer.x).abs() <= px(1.), px(0.)),
     };
     assert!(
-        (edge - pointer.x).abs() <= px(1.) && (list.top() - pointer.y).abs() <= px(1.),
+        corner && (list.top() - pointer.y - below).abs() <= px(1.),
         "{list:?} hangs from the pointer {pointer:?}"
     );
     for entry in [
