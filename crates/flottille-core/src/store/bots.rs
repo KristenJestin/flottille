@@ -241,6 +241,7 @@ mod tests {
             led: false,
             detached_from: None,
             account: None,
+            routine: None,
             instructions: String::new(),
             tools: Vec::new(),
         }
