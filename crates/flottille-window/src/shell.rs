@@ -7208,9 +7208,11 @@ impl Shell {
             self.forms
                 .retain(|name, _| snapshot.projects.iter().any(|p| &p.name == name));
         }
+        // A bot's page is a conversation too: its composer and its dock are kept as a session's.
         let in_list = |id: &String| {
             snapshot.sessions.iter().any(|s| &s.id == id)
                 || snapshot.elsewhere.iter().any(|s| &s.id == id)
+                || snapshot.bots.iter().any(|bot| &bot.id == id)
         };
         // Listed, a session just started is a session as any other.
         if self.just_started.as_ref().is_some_and(|s| in_list(&s.row)) {
@@ -7541,22 +7543,44 @@ impl Shell {
                     None => snapshot.session(id),
                     Some(_) => snapshot.elsewhere(id),
                 });
+                // A bot's question is grouped under the bot: its avatar and its name.
+                let bot = item
+                    .session
+                    .as_deref()
+                    .and_then(|id| snapshot.bot_of_session(machine, id))
+                    .cloned();
                 let mut title = found
                     .map(|s| match &s.started_by {
                         Some(by) => format!("{} · started by {by}", s.title),
                         None => s.title.clone(),
                     })
+                    .or_else(|| bot.as_ref().map(|bot| bot.name.clone()))
                     .unwrap_or_else(|| "Flottille".to_owned());
-                if let Some(machine) = machine {
+                if let Some(machine) = machine
+                    && bot.is_none()
+                {
                     title = format!("{title} · on {machine}");
                 }
                 BellRow {
                     project: found.map(|s| s.project.clone()).unwrap_or_default(),
                     item,
                     title,
+                    bot,
                 }
             })
             .collect();
+        // Each bot's row says how many of its questions wait, every machine's bell read.
+        let mut questions: std::collections::HashMap<String, usize> = Default::default();
+        for row in rows
+            .iter()
+            .filter(|row| row.item.kind == "question" && !row.item.resolved && row.bot.is_some())
+        {
+            if let Some(bot) = &row.bot {
+                *questions.entry(bot.id.clone()).or_default() += 1;
+            }
+        }
+        self.bots_section
+            .update(cx, |section, cx| section.set_questions(questions, cx));
         let counts = self
             .bells
             .values()
@@ -7567,8 +7591,18 @@ impl Shell {
         if self.top.read(cx).counts() != counts {
             self.top.update(cx, |top, cx| top.set_counts(counts, cx));
         }
-        if self.bell.read(cx).rows != rows {
-            self.bell.update(cx, |bell, cx| bell.set(rows, counts, cx));
+        // A bot's picture read or changed redraws the avatar its group heads with.
+        let pictures = self.bot_pictures.clone();
+        let drawn = &self.bell.read(cx).pictures;
+        let pictured = drawn.len() != pictures.len()
+            || pictures.iter().any(|(id, picture)| {
+                drawn
+                    .get(id)
+                    .is_none_or(|drawn| !Arc::ptr_eq(drawn, picture))
+            });
+        if self.bell.read(cx).rows != rows || pictured {
+            self.bell
+                .update(cx, |bell, cx| bell.set(rows, counts, pictures, cx));
         } else if self.bell.read(cx).counts != counts {
             self.bell.update(cx, |bell, cx| bell.set_counts(counts, cx));
         }
@@ -8502,6 +8536,16 @@ impl Shell {
                 self.ring(cx);
             }
         }
+        // So are a bot's, whose page is its conversation, on whichever machine it runs.
+        if let Selection::Bot(id) = &selection
+            && let Some(bot) = self.snapshot.bot(id)
+        {
+            let session = match &bot.machine {
+                None => id.clone(),
+                Some(machine) => crate::model::elsewhere_id(machine, id),
+            };
+            self.read_session(&session);
+        }
         // Opened, the page reads the providers again: the file is the user's to edit by hand.
         let tab = self.selected_on.as_ref().map(|(_, tab)| *tab);
         let moved = self.selected_on.as_ref().map(|(front, _)| front) != Some(&self.front);
@@ -8983,6 +9027,16 @@ impl Shell {
         if let Some(link) = &item.link {
             self.open_link(link);
         }
+        // A bot's question opens the bot's page, its conversation, where its card is.
+        if let Some(bot) = item
+            .session
+            .as_deref()
+            .and_then(|session| self.snapshot.bot_of_session(machine.as_deref(), session))
+        {
+            let id = bot.id.clone();
+            self.open(Selection::Bot(id), window, cx);
+            return;
+        }
         // Another machine's: its session opens on that machine's page, which reads it there.
         if let Some(machine) = machine {
             match item.session {
@@ -9458,6 +9512,8 @@ pub struct BellRow {
     /// session's.
     pub title: String,
     pub project: String,
+    /// The bot whose question it is: its group heads with the bot's avatar.
+    pub bot: Option<crate::model::Bot>,
 }
 
 /// The unread counts said apart: `2 need you · 5 new`; the fallback when nothing is unread.
@@ -9478,6 +9534,7 @@ enum Entry {
         title: String,
         project: String,
         unread: usize,
+        bot: Option<crate::model::Bot>,
     },
     Row(BellRow),
 }
@@ -9517,6 +9574,7 @@ fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
                 title: first.title.clone(),
                 project: first.project.clone(),
                 unread: rows.iter().filter(|row| !row.item.read).count(),
+                bot: first.bot.clone(),
             },
         ));
         for row in rows {
@@ -9547,6 +9605,8 @@ pub struct BellList {
     shell: WeakEntity<Shell>,
     rows: Vec<BellRow>,
     counts: (usize, usize),
+    /// The bots' pictures, for the avatar that heads a bot's group.
+    pictures: std::collections::HashMap<String, Arc<gpui_kit::Image>>,
     list: Listing<Entry>,
     open: bool,
     /// What the daemon says of what rings, for the panel's Do not disturb.
@@ -9561,6 +9621,7 @@ impl BellList {
             shell,
             rows: Vec::new(),
             counts: (0, 0),
+            pictures: Default::default(),
             list: Listing::default(),
             open: false,
             settings: None,
@@ -9587,9 +9648,16 @@ impl BellList {
         self.settings.as_ref().map(|settings| settings.dnd_on)
     }
 
-    fn set(&mut self, rows: Vec<BellRow>, counts: (usize, usize), cx: &mut Context<Self>) {
+    fn set(
+        &mut self,
+        rows: Vec<BellRow>,
+        counts: (usize, usize),
+        pictures: std::collections::HashMap<String, Arc<gpui_kit::Image>>,
+        cx: &mut Context<Self>,
+    ) {
         self.rows = rows;
         self.counts = counts;
+        self.pictures = pictures;
         cx.notify();
     }
 
@@ -9724,6 +9792,7 @@ impl Render for BellList {
                             title,
                             project,
                             unread,
+                            bot,
                         } => {
                             let key = session.as_deref().unwrap_or("flottille");
                             let faded = fade(
@@ -9742,6 +9811,19 @@ impl Render for BellList {
                                 .items_baseline()
                                 .gap(space::SM)
                                 .min_w_0()
+                                .when_some(bot.as_ref(), |d, bot| {
+                                    let picture = self.pictures.get(&bot.id).cloned();
+                                    d.child(
+                                        div()
+                                            .id(ElementId::Name(
+                                                format!("bell-group-{key}-avatar").into(),
+                                            ))
+                                            .flex_none()
+                                            .self_center()
+                                            .child(crate::bots::avatar(bot, 14., picture, cx))
+                                            .test_support(),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id(bell_group_title_id(key))
@@ -10231,8 +10313,13 @@ impl Shell {
             child_of: None,
         };
         let this = cx.entity().downgrade();
-        let asks = self.actions.clone();
-        let reply = self.reply_for(&bot.id, &bot.id, &bot.home, None, window, cx);
+        // Its machine's actions, taken now, as a session's page of another machine takes them:
+        // what the page reads and answers goes to the machine the bot runs on.
+        let machine = self.machine_of(&Selection::Bot(bot.id.clone()), cx);
+        let asks = self
+            .actions_of(machine.as_deref())
+            .unwrap_or_else(|| self.actions.clone());
+        let reply = self.reply_for(&bot.id, &bot.id, &bot.home, machine.clone(), window, cx);
         reply.update(cx, |reply, _| reply.to_bot());
         let dock = self
             .docks
@@ -10248,7 +10335,7 @@ impl Shell {
                 reply,
                 dock,
                 follow,
-                (None, asks),
+                (machine, asks),
                 layout,
                 cx,
             )
@@ -10435,6 +10522,7 @@ impl Shell {
                 if let Some(picture) = answer.ok().as_ref().and_then(crate::bots::picture_of) {
                     self.bot_pictures.insert(id, picture);
                     self.sync_bots(window, cx);
+                    self.ring(cx);
                 }
             }
         }
