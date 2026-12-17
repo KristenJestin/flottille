@@ -100,11 +100,13 @@ what waits for it waits there; it comes back by itself with its machine.
   and its state (in a turn, at rest, offline); "New bot" at its end. It folds as the others do.
 - **New bot** asks a name, a look (a colour, an icon, or a picture of the user's) and the role, an
   empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
-  the machine it runs on, when the user has more than one that runs agents.
+  the machine it runs on, when the user has more than one that runs agents. A picture chosen is
+  shrunk by the window to the 128 px square before it is sent, so a large file reaches another
+  machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
 - **Its page is its conversation**: the header says its avatar, its name and its state; the
   messages; the composer.
 - **Its "⋯"**: Settings… (name, role, mode, models, home project, look, and the machine it runs
-  on), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
+  on; its home is one of the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
   changed.
 - **Its questions** are the real ask card in its conversation: its options, several questions,

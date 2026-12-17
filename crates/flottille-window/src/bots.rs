@@ -96,6 +96,8 @@ pub enum Then {
     Shown(String),
     /// `bot.show` of this bot on its machine, read to open its settings.
     Settings(String),
+    /// `project.list` of the bot's machine, the homes its settings offer; the bot as it was read.
+    Homes(Box<Bot>),
     /// `bot.notebook` of this bot on its machine, read to show it.
     Notebook(String),
 }
@@ -391,17 +393,29 @@ impl LookChoice {
         }
     }
 
-    /// Takes the picture of the file at `path`; why not, when it cannot be read.
+    /// Takes the picture of the file at `path`, shrunk here to the square the daemon keeps: sent
+    /// whole, a large file would not fit in a frame of the link to another machine. Why not, when
+    /// it cannot be read.
     fn take(&mut self, path: &std::path::Path) -> Result<(), String> {
         use base64::Engine as _;
+        use flottille_core::images::{MAX_SIDE, Refused, is_picture, thumbnail};
         let bytes = std::fs::read(path)
             .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let mime = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+            .into_iter()
+            .find(|mime| is_picture(mime, &bytes))
+            .ok_or_else(|| format!("{name} is not a PNG, JPEG, GIF or WebP"))?;
+        let side = flottille_core::bot::PICTURE_SIDE;
+        let small = thumbnail(mime, &bytes, (side, side)).map_err(|refused| match refused {
+            Refused::TooLarge => format!("{name} is larger than {MAX_SIDE} px on a side"),
+            Refused::NotAPicture | Refused::Unreadable => format!("{name} cannot be read"),
+        })?;
         self.picture = Some((
-            base64::engine::general_purpose::STANDARD.encode(bytes),
+            base64::engine::general_purpose::STANDARD.encode(small),
             name,
         ));
         Ok(())
@@ -833,6 +847,15 @@ impl BotSettings {
 
     pub fn role_field(&self) -> &Entity<TextareaState> {
         &self.role
+    }
+
+    /// The projects offered as its home: those of the bot's machine.
+    pub fn homes(&self) -> &[String] {
+        &self.projects
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// Takes the picture at `path` for the look.
