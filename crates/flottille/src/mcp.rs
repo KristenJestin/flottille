@@ -4894,11 +4894,12 @@ mod tests {
             let name = format!("mcp__flottille__{}", definition.name);
             // The old names of ask are answered, never listed to a new agent; a routine's
             // session alone gets its result's tool; the memory's is given while it is on in the
-            // project (`agents::tools_of`).
+            // project (`agents::tools_of`); a bot alone lists the sessions of its scope
+            // (`bots::bot_tools`).
             assert!(
                 matches!(
                     definition.name,
-                    "ask_user" | "ask_parent" | "routine_result" | "memory"
+                    "ask_user" | "ask_parent" | "routine_result" | "memory" | "sessions"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)
