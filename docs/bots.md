@@ -77,8 +77,13 @@ One-shot helpers of its own, for a short read: a lookup, a summary, reading many
   anything is asked, with the flag a read-only routine's session has.
 - **Counted in the home project's children cap**: above it, `helper` is refused with the cap's
   sentence, never queued.
+- **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the
+  gate's requests, so it is never asked to.
 - **Ended by its `report`**: the report is delivered to the bot as its next message ("Your
-  helper … reported"), and the helper ends with its turn.
+  helper … reported"), and the helper ends with its turn. **A turn that ends without a report
+  ends it too** (once nothing waits for it: a request held for the user, a message queued), and
+  the bot is told that it ended without a report, with its last message: a helper is never
+  reminded and never waits.
 - **No session**: it is its bot's child, in no list of sessions (`agent.list`, `agent.trees`, the
   sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with `helper`, the
   first words of its brief.

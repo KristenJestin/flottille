@@ -2637,6 +2637,21 @@ pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, 
     );
 }
 
+/// Why a bot's helper ended with a turn of no report.
+const ENDED_WITHOUT_REPORT: &str = "ended without a report: its turn ended and a helper does not \
+     wait";
+
+/// [`stop_tree`], saying whether the agent was still running, and so ended now.
+fn stop_tree_ended(daemon: &Arc<Daemon>, id: &str, reason: &str) -> bool {
+    let running = daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| !agent.state.is_final());
+    stop_tree(daemon, id, reason);
+    running
+}
+
 /// The agent and its tree end, deepest first: each stops, and what was queued for it is
 /// superseded.
 pub fn stop_tree(daemon: &Arc<Daemon>, id: &str, reason: &str) {
@@ -2986,6 +3001,24 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         .read(|store| store.children(id))
         .is_ok_and(|children| children.iter().any(|child| !child.state.is_final()));
     if !queued.is_empty() || asking || agent.waiting_on_answer || children_run {
+        return;
+    }
+    // A bot's helper is one-shot: its turn over, it ends, reported or not, and its bot, which has
+    // no tool to remind or stop it, is told.
+    if crate::bots::is_helper(daemon, &agent) {
+        let last = last_messages(daemon, id)
+            .pop()
+            .map(|m| format!(" Its last message:\n\n{}", cut(&m, MESSAGE_CHARS)))
+            .unwrap_or_default();
+        if stop_tree_ended(daemon, id, ENDED_WITHOUT_REPORT) {
+            tell_parent(
+                daemon,
+                &agent,
+                "child-ended",
+                &format!("{ENDED_WITHOUT_REPORT}.{last}"),
+                approval::BETWEEN_TURNS,
+            );
+        }
         return;
     }
     let quiet = |turns| {

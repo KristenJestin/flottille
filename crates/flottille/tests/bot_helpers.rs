@@ -338,3 +338,70 @@ fn only_a_bot_has_helper() {
     let refused = session.call("helper", json!({"brief": BRIEF}));
     assert!(refused.error, "{}", refused.text);
 }
+
+#[test]
+fn a_helpers_held_request_goes_to_the_user_and_the_bot_is_not_asked() {
+    let user = user();
+    project(&user);
+    let outside = user.path("elsewhere/notes.md");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, "kept elsewhere\n").unwrap();
+    let id = bot(&user, "ask");
+    let mcp = talked_to(&user, &id);
+    let (helper_id, helper) = helper(&user, &mcp);
+
+    let read = helper.call("fs_read", json!({"path": outside}));
+    assert!(read.text.starts_with("Waiting for"), "{}", read.text);
+    assert!(!read.text.contains("parent"), "{}", read.text);
+
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    let requests = requests.as_array().unwrap();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    assert_eq!(requests[0]["agent"], helper_id.as_str());
+    assert_eq!(requests[0]["held_by"], "user", "{requests:#?}");
+    // The bot is never asked to answer what it cannot.
+    std::thread::sleep(Duration::from_millis(500));
+    let asked_bot = user
+        .received_requests("session/prompt")
+        .iter()
+        .any(|prompt| {
+            prompt["params"]["prompt"]
+                .to_string()
+                .contains("approval_answer")
+        });
+    assert!(!asked_bot, "the bot was asked to answer a request");
+}
+
+#[test]
+fn a_helper_whose_turn_ends_without_a_report_ends_and_the_bot_is_told() {
+    let user = user();
+    user.fake_script(json!({"models": ["fake-large", "fake-small"], "turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
+        {"when": "Read the export code", "times": 1, "do": [{"say": "I looked around."}]}
+    ]}));
+    project(&user);
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("max_children = 12", "max_children = 1")).unwrap();
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let asked = mcp.call("helper", json!({"brief": BRIEF}));
+    assert!(!asked.error, "{}", asked.text);
+    let helper_id = id_in(&asked.text);
+
+    eventually("the helper's end", || {
+        state_of(&user, &helper_id) == "ended"
+    });
+    eventually("the bot told it ended without a report", || {
+        user.received_requests("session/prompt")
+            .iter()
+            .any(|prompt| {
+                prompt["params"]["prompt"]
+                    .to_string()
+                    .contains("ended without a report")
+            })
+    });
+    // Its slot in the cap is free again.
+    let again = mcp.call("helper", json!({"brief": "Read the README."}));
+    assert!(!again.error, "{}", again.text);
+}
