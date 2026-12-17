@@ -465,7 +465,8 @@ pub struct Shell {
     key_reading: Option<Task<()>>,
     /// Whether the device key could not be read for the bells, which was said once.
     key_failed: bool,
-    /// Whether the device key could not be read for a page's link: not read again for it.
+    /// Whether the device key could not be read for a page's link: not read again for it until
+    /// the next news of the machines.
     key_refused: bool,
     /// The sessions that ended on each other machine, as it last answered (#1280).
     ended_there: HashMap<String, Vec<crate::model::Session>>,
@@ -1316,6 +1317,11 @@ impl Shell {
             .update(cx, |section, cx| section.news(news, window, cx));
         self.say_held(cx);
         self.forget_gone_machines(window, cx);
+        // A key a page could not read (a locked keyring) is read again at each news of the
+        // machines, as the bells' is: its pages ask again (#1981).
+        if self.key.is_none() && std::mem::take(&mut self.key_refused) {
+            self.draw_pages_again(cx);
+        }
         self.follow_bells(window, cx);
         if let Some(lists) = self.machines.read(cx).machines().map(|read| &read.lists) {
             // Listed by its machine, or never in a while: its row is the machine's, or none.
@@ -1562,7 +1568,7 @@ impl Shell {
                         shell.key_reading = None;
                         match key {
                             Ok(key) => {
-                                shell.key.get_or_insert(Arc::new(key));
+                                shell.key_read(key, cx);
                                 shell.follow_bells(window, cx);
                             }
                             Err(why) if !shell.key_failed => {
@@ -2189,7 +2195,7 @@ impl Shell {
             let key = cx.background_spawn(async move { remote.key() }).await;
             this.update_in(cx, |shell, window, cx| match key {
                 Ok(key) => {
-                    shell.key = Some(Arc::new(key));
+                    shell.key_read(key, cx);
                     then(shell, window, cx);
                 }
                 Err(why) => gpui_design_system::toast(
@@ -2342,7 +2348,7 @@ impl Shell {
     /// key is read. Until then the key is read, off the UI thread, and the pages kept are drawn
     /// again once it is, so that they make their links then (#1974): with every other machine
     /// off, nothing else reads it. A key that cannot be read is not read again here, which would
-    /// draw the pages again and again.
+    /// draw the pages again and again, until the next news of the machines.
     pub(crate) fn can_reach(&mut self, machine: Option<&str>, cx: &mut Context<Self>) -> bool {
         if machine.is_none() || self.key.is_some() {
             return true;
@@ -2353,23 +2359,34 @@ impl Shell {
                 let key = cx.background_spawn(async move { remote.key() }).await;
                 this.update(cx, |shell, cx| {
                     shell.key_reading = None;
-                    let Ok(key) = key else {
-                        shell.key_refused = true;
-                        return;
-                    };
-                    shell.key.get_or_insert(Arc::new(key));
-                    let pages: Vec<_> = (shell.session_page.iter())
-                        .chain(shell.kept_pages.values())
-                        .cloned()
-                        .collect();
-                    for page in pages {
-                        page.update(cx, |_, cx| cx.notify());
+                    match key {
+                        Ok(key) => shell.key_read(key, cx),
+                        Err(_) => shell.key_refused = true,
                     }
                 })
                 .ok();
             }));
         }
         false
+    }
+
+    /// Keeps the device key, whichever read it, and draws the pages kept again: one that waited
+    /// for it makes its links then (#1981).
+    fn key_read(&mut self, key: flottille_link::DeviceKey, cx: &mut Context<Self>) {
+        self.key.get_or_insert(Arc::new(key));
+        self.key_refused = false;
+        self.draw_pages_again(cx);
+    }
+
+    /// The page shown and those kept, drawn again: each asks again what it waits for.
+    fn draw_pages_again(&self, cx: &mut Context<Self>) {
+        let pages: Vec<_> = (self.session_page.iter())
+            .chain(self.kept_pages.values())
+            .cloned()
+            .collect();
+        for page in pages {
+            page.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// The machine (`None`: this one) and the id there of the session of the row `row`.
