@@ -2622,12 +2622,17 @@ pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, 
     if crate::extensions::hidden(daemon, parent, &child.id) {
         return;
     }
+    // A bot's child is its helper, and is told of as one.
+    let whose = match crate::bots::is_bot(daemon, parent) {
+        true => "helper",
+        false => "child",
+    };
     deliveries::deliver(
         daemon,
         parent,
         kind,
         None,
-        &format!("Your child {} {text}", named(child)),
+        &format!("Your {whose} {} {text}", named(child)),
         urgency,
     );
 }
@@ -3332,6 +3337,9 @@ pub(crate) fn summary_known(
         // The last run its tree followed that ended, a session's root alone keeping one
         // (`forge::followed`): `null` while none ended.
         "run": held["run"],
+        // A bot's helper: the first words of its brief, its line on the bot's page; `null` for
+        // any other agent (`docs/bots.md`, "Its helpers").
+        "helper": crate::bots::helper_line(daemon, agent),
         // The browsers open for its session, a root's alone (#1691): its sidebar row's mark. Those
         // its children drive on other machines count as those of a child here (#1716).
         "browsers": match agent.parent_here() {
@@ -3381,7 +3389,7 @@ pub const TREES_PAGE: usize = 20;
 pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
     // The live trees alone, unless the ended ones are asked for: not every agent that ever ran
     // (#1744).
-    let all = match asked.ended {
+    let mut all = match asked.ended {
         true => daemon.read(Store::agents)?,
         false => {
             let mut live = daemon.read(Store::live_tree_agents)?;
@@ -3389,6 +3397,8 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
             live
         }
     };
+    // A bot's helpers are no session: its parent is in no list, they would be roots of their own.
+    crate::bots::without_helpers(daemon, &mut all);
     let by_id: std::collections::HashMap<&str, &Agent> =
         all.iter().map(|agent| (agent.id.as_str(), agent)).collect();
     fn root_in<'a>(

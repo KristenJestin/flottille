@@ -1,0 +1,340 @@
+//! The scenarios of a bot's helpers (`docs/bots.md`, "Its helpers"): one-shot agents of the bot's,
+//! not sessions, started with `helper`, read only in every mode, on the bot's helper model, in its
+//! home project's main checkout, counted in that project's children cap, ended by their `report`,
+//! which wakes the bot, and stopped with the bot. The agents are fake ACP agents
+//! (`crates/flottille-fake-agent`), in throwaway repositories and temporary XDG folders.
+
+use crate::common;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use flottille_core::store::Store;
+use serde_json::{Value, json};
+
+/// What the helper of these tests is asked: its brief, whose first words its line says.
+const BRIEF: &str = "Read the export code and say where the CSV is written.";
+
+fn user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(
+        json!({"models": ["fake-large", "fake-small"], "efforts": ["low", "high"],
+            "turns": [
+            {"when": "hello", "do": [{"say": "Hello from the bot."}]},
+            // The helper's turn lasts as long as the test needs it.
+            {"when": "Read the export code", "times": 1, "do": [{"hold": "release"}]}
+        ]}),
+    );
+    user
+}
+
+fn project(user: &User) -> PathBuf {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    folder
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A bot in `mode`, its helpers on `fake-small`: its id.
+fn bot(user: &User, mode: &str) -> String {
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": "", "mode": mode,
+            "models": {"helpers": "fake-small"}}),
+    )
+    .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn said(user: &User, id: &str) -> String {
+    user.call("agent.show", json!({"agent": id})).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["name"] == "agent.message")
+        .filter_map(|event| event["data"]["text"].as_str())
+        .collect()
+}
+
+fn store(user: &User) -> Store {
+    Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap()
+}
+
+/// The bot `id` once it answered its first message: its MCP session.
+fn talked_to(user: &User, id: &str) -> Mcp {
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || {
+        said(user, id).contains("Hello from the bot.")
+    });
+    Mcp::initialize(&url, &authorization)
+}
+
+/// The agent id (12 hexadecimal digits) an answer names first.
+fn id_in(text: &str) -> String {
+    text.split(|c: char| !c.is_ascii_hexdigit())
+        .find(|word| word.len() == 12)
+        .unwrap_or_else(|| panic!("no agent id in {text}"))
+        .to_owned()
+}
+
+/// The bot asks for a helper: the helper's id, and its own MCP session once its process opened.
+fn helper(user: &User, bot: &Mcp) -> (String, Mcp) {
+    let opened = user.received_requests("session/new").len();
+    let asked = bot.call("helper", json!({"brief": BRIEF}));
+    assert!(!asked.error, "{}", asked.text);
+    let id = id_in(&asked.text);
+    let (url, authorization) = server_of(user, opened);
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+fn state_of(user: &User, id: &str) -> String {
+    store(user)
+        .agent(id)
+        .unwrap()
+        .map(|agent| agent.state.as_str().to_owned())
+        .unwrap_or_default()
+}
+
+/// The helpers the bot's page shows a line for: those of its tree that run, each with the first
+/// words of its brief.
+fn shown_helpers(user: &User, bot: &str) -> Vec<Value> {
+    user.call("agent.tree", json!({"agent": bot})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent"].clone())
+        .filter(|agent| agent["helper"].is_string() && agent["state"] != "ended")
+        .collect()
+}
+
+#[test]
+fn helper_starts_an_agent_on_the_bots_helper_model_in_the_home_main_checkout_and_no_session_row_appears()
+ {
+    let user = user();
+    let folder = project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+
+    let (helper, _) = helper(&user, &mcp);
+
+    let opened = user.received_requests("session/new");
+    assert_eq!(
+        opened.last().unwrap()["params"]["cwd"],
+        folder.to_str().unwrap()
+    );
+    let shown = user.call("agent.show", json!({"agent": helper})).unwrap();
+    assert_eq!(shown["agent"]["chosen"]["model"], "fake-small", "{shown:#}");
+    assert_eq!(shown["agent"]["parent"], id.as_str(), "{shown:#}");
+    // No session row: no list of sessions has it, the live trees neither.
+    let sessions = user.call("agent.list", json!({})).unwrap()["agents"].clone();
+    assert_eq!(sessions, json!([]));
+    let trees = user.call("agent.list", json!({"live": true})).unwrap()["agents"].clone();
+    assert_eq!(trees, json!([]));
+    // Its line on the bot's page says its brief's first words.
+    let helpers = shown_helpers(&user, &id);
+    assert_eq!(helpers.len(), 1, "{helpers:#?}");
+    assert_eq!(helpers[0]["id"], helper.as_str());
+    assert!(
+        helpers[0]["helper"]
+            .as_str()
+            .unwrap()
+            .starts_with("Read the export code"),
+        "{helpers:#?}"
+    );
+}
+
+#[test]
+fn a_model_and_an_effort_given_to_helper_win_over_the_bots_defaults() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+
+    let asked = mcp.call(
+        "helper",
+        json!({"brief": BRIEF, "model": "fake-large", "effort": "high"}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+    let shown = user
+        .call("agent.show", json!({"agent": id_in(&asked.text)}))
+        .unwrap();
+    assert_eq!(shown["agent"]["chosen"]["model"], "fake-large", "{shown:#}");
+    assert_eq!(shown["agent"]["chosen"]["effort"], "high", "{shown:#}");
+}
+
+#[test]
+fn with_no_helper_model_a_helper_runs_on_the_smallest_model_offered_else_the_default() {
+    for (offered, expected) in [
+        (json!(["fake-large", "haiku"]), json!("haiku")),
+        (json!(["fake-large", "fake-small"]), Value::Null),
+    ] {
+        let user = user();
+        user.fake_script(json!({"models": offered, "turns": [
+            {"when": "hello", "do": [{"say": "Hello from the bot."}]}
+        ]}));
+        project(&user);
+        let id = user
+            .call(
+                "bot.create",
+                json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": ""}),
+            )
+            .unwrap()["bot"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mcp = talked_to(&user, &id);
+
+        let asked = mcp.call("helper", json!({"brief": BRIEF}));
+        assert!(!asked.error, "{offered}: {}", asked.text);
+        let shown = user
+            .call("agent.show", json!({"agent": id_in(&asked.text)}))
+            .unwrap();
+        assert_eq!(shown["agent"]["chosen"]["model"], expected, "{shown:#}");
+    }
+}
+
+#[test]
+fn the_helpers_fs_read_passes_and_its_fs_write_and_run_are_refused_in_every_mode() {
+    for mode in ["ask", "auto", "full"] {
+        let user = user();
+        let folder = project(&user);
+        let id = bot(&user, mode);
+        let mcp = talked_to(&user, &id);
+        let (_, helper) = helper(&user, &mcp);
+
+        let read = helper.call("fs_read", json!({"path": "README.md"}));
+        assert!(!read.error, "{mode}: {}", read.text);
+        assert!(read.text.contains("app"), "{mode}: {}", read.text);
+        let written = helper.call("fs_write", json!({"path": "NOTES.md", "content": "a\n"}));
+        assert!(written.error, "{mode}: {}", written.text);
+        assert!(written.text.contains("helper"), "{mode}: {}", written.text);
+        assert!(!folder.join("NOTES.md").exists(), "{mode}");
+        let ran = helper.call("run", json!({"line": "touch RAN"}));
+        assert!(ran.error, "{mode}: {}", ran.text);
+        assert!(!folder.join("RAN").exists(), "{mode}");
+        // Nothing was held for the user: refused, never asked.
+        let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+        assert_eq!(requests, json!([]), "{mode}");
+    }
+}
+
+#[test]
+fn the_helpers_report_wakes_the_bot_with_the_text_and_the_helper_ends() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let (helper_id, helper) = helper(&user, &mcp);
+
+    let reported = helper.call(
+        "report",
+        json!({"text": "The CSV is written by src/export.rs, line 40."}),
+    );
+    assert!(!reported.error, "{}", reported.text);
+    // The helper's turn ends: the fake agent's hold is released in its own folder.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+
+    eventually("the bot woken with the report", || {
+        user.received_requests("session/prompt")
+            .iter()
+            .any(|prompt| {
+                prompt["params"]["prompt"]
+                    .to_string()
+                    .contains("The CSV is written by src/export.rs, line 40.")
+            })
+    });
+    eventually("the helper's end", || {
+        state_of(&user, &helper_id) == "ended"
+    });
+    eventually("its line folded away", || {
+        shown_helpers(&user, &id).is_empty()
+    });
+}
+
+#[test]
+fn at_the_children_cap_helper_is_refused_with_the_caps_sentence() {
+    let user = user();
+    project(&user);
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("max_children = 12", "max_children = 1")).unwrap();
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    helper(&user, &mcp);
+
+    let refused = mcp.call("helper", json!({"brief": BRIEF}));
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused
+            .text
+            .contains("1 children already run in project app, its cap"),
+        "{}",
+        refused.text
+    );
+}
+
+#[test]
+fn the_bot_removed_while_a_helper_runs_the_helper_stops() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let (helper_id, helper) = helper(&user, &mcp);
+    eventually("the helper working", || {
+        state_of(&user, &helper_id) == "working"
+    });
+
+    user.call("bot.remove", json!({"bot": id})).unwrap();
+
+    eventually("the helper gone", || {
+        store(&user).agent(&helper_id).unwrap().is_none()
+    });
+    assert!(store(&user).bot(&id).unwrap().is_none());
+    // Its process stopped: its grant is revoked, and a call of its is turned away.
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        helper.call("fs_read", json!({"path": "README.md"}))
+    }));
+    match read {
+        Ok(read) => assert!(read.error, "{}", read.text),
+        Err(refused) => {
+            let said = refused
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            assert!(said.contains("401"), "{said}");
+        }
+    }
+}
+
+#[test]
+fn only_a_bot_has_helper() {
+    let user = user();
+    project(&user);
+    let opened = user.received_requests("session/new").len();
+    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let session = Mcp::initialize(&url, &authorization);
+
+    let refused = session.call("helper", json!({"brief": BRIEF}));
+    assert!(refused.error, "{}", refused.text);
+}
