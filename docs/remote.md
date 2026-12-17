@@ -1008,7 +1008,8 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   conversation (its last 2000 events, as that machine's `agent.show` gives them), its tree and its
   waits (as its `agent.tree`, `approval.list` and `vault.asks` answer), what its tree follows
   (its `subscription.list {tree}`) and the runs of its tree, with their states and last lines (its
-  `run.list {tree, ended}`, #1974), what that machine shows and nothing more, its secrets masked
+  `run.list {tree, ended}`, #1974; runs it could not read are left out, and the last ones kept
+  stay, #1981), what that machine shows and nothing more, its secrets masked
   there as they are for its own window. Once a link to a runner is made, this machine asks it for
   them (`ghost`, "What a machine may send"), each from after the last event it holds: a gap is
   caught up from where it stopped, not read whole again. Then that machine sends each new event of
