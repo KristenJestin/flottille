@@ -465,3 +465,129 @@ fn the_role_s_fixed_part_holds_what_a_task_is_and_that_what_waits_long_is_no_tas
         "{fixed}"
     );
 }
+
+/// A user with the fake `gh`, the project `app` of one repository `api` on GitHub `acme/api`, its
+/// issues the tracker, its workspace `login` on `app/login` linked to the issue #5, whose pull
+/// request #12 is open: a round of the items read them.
+fn with_a_pull_request() -> User {
+    let user = User::with_fake_agent().with_fake_gh();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    let folder = user.path("work/app");
+    let dir = folder.join("api");
+    user.git_init(&dir);
+    std::fs::write(dir.join("README.md"), "api\n").unwrap();
+    user.git(&dir, &["add", "."]);
+    user.git(&dir, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path("remotes/api.git");
+    user.git(
+        &user.path(""),
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    user.git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    user.git(&dir, &["push", "--quiet", "origin", "main"]);
+    user.git(
+        &dir,
+        &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+    );
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let workspace = user
+        .call(
+            "workspace.create",
+            json!({"project": "app", "name": "login", "offline": true}),
+        )
+        .unwrap();
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "repositories": [{"path": "api", "forge": {"kind": "github", "repository": "acme/api"}}],
+            "tracker": {"kind": "github", "repository": "api"}}),
+    )
+    .unwrap();
+    user.gh_script(json!({
+        "issues": {"acme/api": {"5": {
+            "number": 5, "title": "The login fails", "state": "OPEN", "body": "What it is.",
+            "url": "https://github.com/acme/api/issues/5",
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []
+        }}},
+        "pulls": {"acme/api": {"app/login": {
+            "number": 12, "title": "Add the login page", "state": "OPEN", "isDraft": false,
+            "headRefName": "app/login", "headRefOid": "aaaaaaa1", "baseRefName": "main",
+            "url": "https://github.com/acme/api/pull/12", "statusCheckRollup": [],
+            "comments": [], "reviews": [], "updatedAt": "2999-01-01T00:00:01Z"
+        }}}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    user.call(
+        "workspace.link_ticket",
+        json!({"project": "app", "name": "login", "ticket": "#5"}),
+    )
+    .unwrap();
+    user
+}
+
+#[test]
+fn an_attached_session_s_pull_request_is_drawn_from_what_flottille_knows() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login.",
+            "workspace": "login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+
+    let session = &task(&user, &bot, id)["sessions"][0];
+    assert_eq!(session["pull_request"]["key"], "#12", "{session}");
+    assert_eq!(
+        session["pull_request"]["url"],
+        "https://github.com/acme/api/pull/12"
+    );
+}
+
+#[test]
+fn in_ask_a_bot_s_launch_without_a_task_is_refused_before_the_gate_with_no_request() {
+    let user = user();
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "ask"}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || turns(&user, &bot) >= 1);
+    let mcp = Mcp::initialize(&url, &authorization);
+    // In Ask, a launch with a task is held for the user: the gate sees it.
+    let id = add(&mcp, "Fix the login");
+    let held = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    let before = user.call("approval.list", json!({})).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    let (answer, session) = launch(&user, &mcp, "Logout", "Cover the logout.", None);
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("bot_task add"), "{}", answer.text);
+    assert!(session.is_none());
+    let after = user.call("approval.list", json!({})).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(after, before, "no request was made for it");
+}

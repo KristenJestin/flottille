@@ -103,9 +103,91 @@ fn a_bot_launches_on_another_machine_and_its_session_s_report_wakes_it_through_t
     assert_eq!(there["bot"], bot.as_str(), "{there}");
 }
 
+/// The session `session` of `server`: its workspace there works on the issue #5 of GitHub
+/// `acme/app`, whose pull request #12 on its branch is open, as a round of the items read them.
+fn pull_request_there(server: &Machine, session: &str) {
+    eventually("its workspace on server", || {
+        server.agent(session)["workspace"].is_string()
+    });
+    let workspace = server.agent(session)["workspace"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let branch = server
+        .user
+        .call("workspace.list", json!({"project": "app"}))
+        .unwrap()["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == workspace.as_str())
+        .unwrap()["branch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let branch = branch.as_str();
+    let repo = server.user.path("work/app");
+    let bare = server.user.path("remotes/app.git");
+    server.user.git(
+        &server.user.path(""),
+        &["init", "--quiet", "--bare", bare.to_str().unwrap()],
+    );
+    let remotes = server.user.git_output(&repo, &["remote"]);
+    let set = match remotes.lines().any(|remote| remote == "origin") {
+        true => "set-url",
+        false => "add",
+    };
+    server
+        .user
+        .git(&repo, &["remote", set, "origin", bare.to_str().unwrap()]);
+    server
+        .user
+        .git(&repo, &["push", "--quiet", "origin", "--all"]);
+    server.user.git(&repo, &["fetch", "--quiet", "origin"]);
+    server.user.git(
+        &repo,
+        &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
+    );
+    server
+        .user
+        .call(
+            "project.set_settings",
+            json!({"name": "app", "repositories": [{"path": ".",
+                "forge": {"kind": "github", "repository": "acme/app"}}],
+                "tracker": {"kind": "github", "repository": "."}}),
+        )
+        .unwrap();
+    server.user.gh_script(json!({
+        "issues": {"acme/app": {"5": {
+            "number": 5, "title": "The export is slow", "state": "OPEN", "body": "What it is.",
+            "url": "https://github.com/acme/app/issues/5",
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []
+        }}},
+        "pulls": {"acme/app": {branch: {
+            "number": 12, "title": "Export the report", "state": "OPEN", "isDraft": false,
+            "headRefName": branch, "baseRefName": "main",
+            "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+            "url": "https://github.com/acme/app/pull/12", "statusCheckRollup": [],
+            "comments": [], "reviews": [], "updatedAt": "2999-02-01T00:00:02Z"
+        }}}
+    }));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    server
+        .user
+        .call(
+            "workspace.link_ticket",
+            json!({"project": "app", "name": workspace, "ticket": "#5"}),
+        )
+        .unwrap();
+}
+
 #[test]
 fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_state() {
-    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
     script(
         &server,
         json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
@@ -122,6 +204,12 @@ fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_
         let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
         let state = &listed["open"][0]["sessions"][0]["state"];
         state != "unknown" && state.is_string()
+    });
+    // Its pull request too, as the ghost of it here says it.
+    pull_request_there(&server, &session);
+    eventually("its pull request from the server", || {
+        let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+        listed["open"][0]["sessions"][0]["pull_request"]["key"] == "#12"
     });
 }
 

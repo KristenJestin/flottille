@@ -13,9 +13,11 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
-    card_id, card_session_id, card_sessions_id, card_state_id, history_entry_id, history_row_id,
-    list_id, task_line_id, task_session_id, task_state_id,
+    card_id, card_session_id, card_sessions_id, card_state_id, card_state_pending_id,
+    card_title_fade_id, history_entry_id, history_row_id, list_id, task_line_id, task_session_id,
+    task_state_fade_id, task_state_id, task_title_fade_id,
 };
+use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -242,7 +244,17 @@ fn a_task_s_line_unfolds_as_it_comes_and_its_state_cross_fades(cx: &mut TestAppC
     until(&shell, cx, "the new state", |cx| {
         label(cx, task_state_id(id)).as_deref() == Some("In progress")
     });
-    settle(&shell, cx);
+    // It fades in from part of the way: drawn halfway between, then whole.
+    let mut fades = vec![gpui_design_system::seen::seen(task_state_fade_id(id))];
+    for _ in 0..30 {
+        step(&shell, cx);
+        fades.push(gpui_design_system::seen::seen(task_state_fade_id(id)));
+    }
+    assert!(
+        fades.iter().any(|f| f.is_some_and(|f| 0.0 < f && f < 1.0)),
+        "the state cross-fades: {fades:?}"
+    );
+    assert_eq!(fades.last(), Some(&Some(1.0)), "{fades:?}");
     assert_eq!(
         label(cx, task_line_id(id)).as_deref(),
         Some("Fix the login · In progress")
@@ -418,4 +430,217 @@ fn a_task_dropped_is_said_in_one_line_and_the_history_keeps_its_reason(cx: &mut 
     assert!(shell.read_with(cx, |shell, cx| {
         shell.bot_task_history_dialog().read(cx).is_open()
     }));
+}
+
+/// The fades of `ids` over the frames from now, each frame's.
+fn fades(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    ids: &[gpui_kit::ElementId],
+) -> Vec<Vec<Option<f32>>> {
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        seen.push(
+            ids.iter()
+                .map(|id| gpui_design_system::seen::seen(id.clone()))
+                .collect(),
+        );
+        step(shell, cx);
+    }
+    seen
+}
+
+#[gpui_kit::test]
+fn a_task_s_title_cross_fades_on_its_line_and_on_its_card(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    update(&mcp, id, json!({"state": "in_progress"}));
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "the line and the card", |cx| {
+        present(cx, task_line_id(id)) && present(cx, card_id(id))
+    });
+    settle(&shell, cx);
+
+    update(&mcp, id, json!({"title": "Fix the login page"}));
+
+    until(&shell, cx, "the new title", |cx| {
+        label(cx, task_line_id(id)).as_deref() == Some("Fix the login page · In progress")
+    });
+    let seen = fades(
+        &shell,
+        cx,
+        &[task_title_fade_id(id), card_title_fade_id(id)],
+    );
+    for (at, what) in ["its line", "its card"].into_iter().enumerate() {
+        assert!(
+            seen.iter()
+                .any(|frame| frame[at].is_some_and(|f| 0.0 < f && f < 1.0)),
+            "the title cross-fades on {what}: {seen:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn a_card_says_its_state_as_a_skeleton_until_its_task_is_read(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, _) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    // A card whose task its page has not read yet.
+    let card = flottille_core::protocol::Event {
+        seq: 900_000,
+        at: 900_000,
+        name: "bot.task_card".into(),
+        data: json!({"agent": bot, "task": 77, "title": "Add the export"}),
+    };
+    page.update(cx, |p, cx| {
+        let token = p.token().unwrap();
+        p.apply(token, SessionUpdate::Live(card), cx)
+    });
+    settle(&shell, cx);
+
+    assert!(present(cx, card_id(77)));
+    assert!(
+        present(cx, card_state_pending_id(77)),
+        "a skeleton, not a state"
+    );
+    assert_ne!(label(cx, card_state_id(77)).as_deref(), Some("To do"));
+
+    page.update(cx, |p, cx| {
+        let token = p.token().unwrap();
+        let tasks = flottille_window::bot_tasks::Tasks::of(&json!({"open": [{
+            "id": 77, "title": "Add the export", "state": "in_progress", "sessions": []
+        }], "history": []}));
+        p.apply(token, SessionUpdate::BotTasks(tasks), cx)
+    });
+    until(&shell, cx, "its state", |cx| {
+        label(cx, card_state_id(77)).as_deref() == Some("In progress")
+    });
+}
+
+/// [`user`] with the fake `gh` and the project `app` of one repository `api` on GitHub
+/// `acme/api`, its workspace `login` on `app/login`: what a round of the items reads is scripted
+/// later.
+fn with_a_forge() -> User {
+    let user = User::with_fake_agent().with_fake_gh();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let folder = user.path("work/app");
+    let dir = folder.join("api");
+    user.git_init(&dir);
+    std::fs::write(dir.join("README.md"), "api\n").unwrap();
+    user.git(&dir, &["add", "."]);
+    user.git(&dir, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path("remotes/api.git");
+    user.git(
+        &user.path(""),
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    user.git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    user.git(&dir, &["push", "--quiet", "origin", "main"]);
+    user.git(
+        &dir,
+        &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+    );
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let workspace = user
+        .call(
+            "workspace.create",
+            json!({"project": "app", "name": "login", "offline": true}),
+        )
+        .unwrap();
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "repositories": [{"path": "api", "forge": {"kind": "github", "repository": "acme/api"}}],
+            "tracker": {"kind": "github", "repository": "api"}}),
+    )
+    .unwrap();
+    user.gh_script(json!({"issues": {"acme/api": {}}, "pulls": {}}));
+    user
+}
+
+/// The issue #5 of `acme/api` and its pull request #12 on `app/login`, open; the workspace
+/// `login` linked to the issue; a round of the items reads them.
+fn a_pull_request_opens(user: &User) {
+    user.gh_script(json!({
+        "issues": {"acme/api": {"5": {
+            "number": 5, "title": "The login fails", "state": "OPEN", "body": "What it is.",
+            "url": "https://github.com/acme/api/issues/5",
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []
+        }}},
+        "pulls": {"acme/api": {"app/login": {
+            "number": 12, "title": "Add the login page", "state": "OPEN", "isDraft": false,
+            "headRefName": "app/login", "headRefOid": "aaaaaaa1", "baseRefName": "main",
+            "url": "https://github.com/acme/api/pull/12", "statusCheckRollup": [],
+            "comments": [], "reviews": [], "updatedAt": "2999-01-01T00:00:01Z"
+        }}}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    user.call(
+        "workspace.link_ticket",
+        json!({"project": "app", "name": "login", "ticket": "#5"}),
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_session_s_pull_request_opened_later_is_said_on_its_line_and_its_card(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login.",
+            "workspace": "login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let session = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "the task's line", |cx| {
+        present(cx, task_line_id(id))
+    });
+    click(&shell, cx, task_line_id(id));
+    until(&shell, cx, "its session on its line and its card", |cx| {
+        present(cx, task_session_id(id, &session)) && present(cx, card_session_id(id, &session))
+    });
+    settle(&shell, cx);
+    let said = label(cx, task_session_id(id, &session)).unwrap();
+    assert!(!said.contains("pull request"), "{said}");
+
+    // Its pull request opens: the page hears it, though the task itself did not change.
+    a_pull_request_opens(&user);
+
+    until(
+        &shell,
+        cx,
+        "its pull request on its line and its card",
+        |cx| {
+            [task_session_id(id, &session), card_session_id(id, &session)]
+                .into_iter()
+                .all(|line| {
+                    label(cx, line).is_some_and(|said| said.contains(" · pull request #12 open"))
+                })
+        },
+    );
 }

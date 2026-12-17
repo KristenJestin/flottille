@@ -219,6 +219,23 @@ pub fn card_sessions_id(task: u64) -> ElementId {
 pub fn card_session_id(task: u64, session: &str) -> ElementId {
     ElementId::Name(format!("task-card-{task}-session-{session}").into())
 }
+/// The fades of a line's or a card's words that change: what a test reads the cross-fade by.
+pub fn task_title_fade_id(task: u64) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-title-fade").into())
+}
+pub fn task_state_fade_id(task: u64) -> ElementId {
+    ElementId::NamedChild(std::sync::Arc::new(task_state_id(task)), "fade".into())
+}
+pub fn card_title_fade_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-title-fade").into())
+}
+pub fn card_state_fade_id(task: u64) -> ElementId {
+    ElementId::NamedChild(std::sync::Arc::new(card_state_id(task)), "fade".into())
+}
+/// The skeleton a card's state is until its task is read.
+pub fn card_state_pending_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-state-pending").into())
+}
 pub fn history_entry_id() -> ElementId {
     ElementId::Name("bot-menu-tasks".into())
 }
@@ -405,21 +422,17 @@ impl Render for TaskList {
                         .text_ellipsis()
                         .child(title),
                 )
-                .child(changing(
-                    ElementId::NamedChild(std::sync::Arc::new(task_state_id(id)), "fade".into()),
-                    state,
-                    move |state| {
-                        div()
-                            .id(task_state_id(id))
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(colour)
-                            .aria_label(state.clone())
-                            .child(state)
-                            .test_support()
-                            .into_any_element()
-                    },
-                ))
+                .child(changing(task_state_fade_id(id), state, move |state| {
+                    div()
+                        .id(task_state_id(id))
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(colour)
+                        .aria_label(state.clone())
+                        .child(state)
+                        .test_support()
+                        .into_any_element()
+                }))
                 .on_click(move |_, _, cx| {
                     if foldable {
                         toggles.update(cx, |list, cx| list.toggle(id, cx)).ok();
@@ -548,21 +561,17 @@ pub fn card(
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .child(SharedString::from(task.title.clone())),
                 )
-                .child(changing(
-                    ElementId::NamedChild(std::sync::Arc::new(card_state_id(id)), "fade".into()),
-                    state,
-                    move |state| {
-                        div()
-                            .id(card_state_id(id))
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(colour)
-                            .aria_label(state.clone())
-                            .child(state)
-                            .test_support()
-                            .into_any_element()
-                    },
-                )),
+                .child(changing(card_state_fade_id(id), state, move |state| {
+                    div()
+                        .id(card_state_id(id))
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(colour)
+                        .aria_label(state.clone())
+                        .child(state)
+                        .test_support()
+                        .into_any_element()
+                })),
         )
         .child(changing(
             ElementId::NamedChild(std::sync::Arc::new(card_sessions_id(id)), "fade".into()),
