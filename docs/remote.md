@@ -3558,7 +3558,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   is design B's: newest first, the state the row's mark; since #1522 by project, never by machine:
   each row carries its machine's mark, and a session an agent launched is under its launcher, on
   any machine. An ended session leaves its project for the folded **Ended** group pinned at the
-  bottom, grouped by project there. Tapping a session of an online machine opens its page (#826). The app connects
+  bottom, grouped by project there. A routine's run is no row there, as in the window's sidebar,
+  unless it needs the user or the user wrote to it; a project whose routines run or have a result
+  not opened ends its rows with the same words as the sidebar's group (`Routines · 1 running · 1
+  result`), which reads and opens nothing, the phone having no Routines tab (#1893). Tapping a session of an online machine opens its page (#826). The app connects
   to the hub only while it is on screen (the foreground service comes later); the core dials it
   again when it cannot be reached or its session ends, and the Machines tab's hub card says
   **Reconnecting to your hub…** with the last reason under it (#1800). A phone proposes its model's
