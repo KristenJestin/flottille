@@ -376,9 +376,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             let paths = daemon.paths.clone();
             daemon
                 .write(|store| {
+                    // A bot runs on its account as a session does, though no list of
+                    // sessions holds it.
+                    let bots = store.bot_records()?;
                     let running: Vec<String> = store
                         .live_agents()?
                         .into_iter()
+                        .chain(bots.into_iter().filter(|bot| !bot.state.is_final()))
                         .filter(|agent| agent.account.as_deref() == Some(name.as_str()))
                         .map(|agent| match &agent.title {
                             Some(title) => format!("{} ({title})", agent.id),

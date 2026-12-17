@@ -21,7 +21,8 @@ fn user() -> User {
     user.fake_script(json!({"turns": [
         {"when": "hello", "do": [{"say": "Hello from the bot."}],
             "answer_usage": {"totalTokens": 710, "inputTokens": 700, "outputTokens": 10}},
-        {"when": "what did I say", "do": [{"recall": true}]}
+        {"when": "what did I say", "do": [{"recall": true}]},
+        {"when": "crash", "do": [{"die": 3}]}
     ]}));
     user
 }
@@ -398,4 +399,151 @@ fn the_usage_tab_shows_each_bot_as_a_part_of_its_own() {
         purposes.iter().any(|part| part["key"] == "bot"),
         "{purposes:#?}"
     );
+}
+
+/// The tools a root of `app` has, by their names as Flottille says them.
+fn tool_names(tools: &[String]) -> std::collections::BTreeSet<String> {
+    tools
+        .iter()
+        .map(|tool| tool.rsplit("__").next().unwrap_or(tool).to_owned())
+        .collect()
+}
+
+#[test]
+fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
+    let user = user();
+    project(&user, "app");
+    let session = user
+        .call("agent.run", json!({"project": "app", "message": "hi"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = bot(&user, "Ada");
+
+    let root = tool_names(&store(&user).agent(&session).unwrap().unwrap().tools);
+    let bots = tool_names(&store(&user).agent(&id).unwrap().unwrap().tools);
+    let left_out = [
+        "agent_launch",
+        "agent_send",
+        "agent_status",
+        "agent_stop",
+        "approval_answer",
+        "session_title",
+        "report",
+        "wake",
+    ];
+    let expected: std::collections::BTreeSet<String> = root
+        .iter()
+        .filter(|tool| !left_out.contains(&tool.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(bots, expected);
+    assert!(!bots.contains("approval_answer"));
+    assert!(bots.contains("fs_edit") && bots.contains("run"), "{bots:?}");
+}
+
+#[test]
+fn the_bots_fs_edit_is_held_for_the_user_in_ask() {
+    let user = user();
+    let folder = project(&user, "app");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let mcp = talked_to(&user, &id);
+    assert!(!mcp.call("fs_read", json!({"path": "README.md"})).error);
+
+    let edited = mcp.call(
+        "fs_edit",
+        json!({"path": "README.md", "edits": [{"old": "app", "new": "the app"}]}),
+    );
+
+    assert!(edited.text.starts_with("Waiting for"), "{}", edited.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests[0]["agent"], id.as_str(), "{requests}");
+    assert_eq!(requests[0]["tool"], "fs_edit");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("README.md")).unwrap(),
+        "app\n"
+    );
+}
+
+#[test]
+fn a_bot_failed_past_the_restart_limit_comes_back_by_itself() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    talked_to(&user, &id);
+
+    // Each death is a new start; past the limit its agent fails.
+    let failed = || {
+        store(&user)
+            .agent(&id)
+            .unwrap()
+            .is_some_and(|record| record.state == flottille_core::agent::AgentState::Failed)
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !failed() {
+        assert!(Instant::now() < deadline, "its agent never failed");
+        if state(&user, &id) != "working" {
+            let _ = user.call("bot.send", json!({"bot": id, "message": "crash"}));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert_eq!(state(&user, &id), "offline");
+
+    eventually("the bot back", || state(&user, &id) == "at_rest");
+    send(&user, &id, "hello again");
+    eventually("its answer after it came back", || {
+        said(&user, &id).matches("Hello from the bot.").count() >= 2
+    });
+}
+
+#[test]
+fn a_question_of_the_bot_counts_as_waiting_for_the_user() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    let mcp = talked_to(&user, &id);
+    let waiting = |user: &User| {
+        user.call("daemon.status", json!({})).unwrap()["agents"]["waiting_for_user"].clone()
+    };
+    assert_eq!(waiting(&user), 0);
+
+    let asked = mcp.call("ask", json!({"question": "Merge now?"}));
+    assert!(!asked.error, "{}", asked.text);
+
+    eventually("the question counted", || waiting(&user) == 1);
+}
+
+#[test]
+fn a_change_of_the_home_project_gives_a_live_bot_its_tools_now() {
+    let user = user();
+    let folder = project(&user, "app");
+    let id = bot(&user, "Ada");
+    talked_to(&user, &id);
+    let tools = |user: &User| tool_names(&store(user).agent(&id).unwrap().unwrap().tools);
+    assert!(!tools(&user).contains("tickets"));
+
+    // A tracker declared in the project: its sessions get `tickets`, and so does the bot.
+    user.git(
+        &folder,
+        &["remote", "add", "origin", "git@github.com:acme/app.git"],
+    );
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
+            "tracker": {"kind": "github", "repository": "."}}),
+    )
+    .unwrap();
+
+    eventually("the bot's tools follow its project", || {
+        tools(&user).contains("tickets")
+    });
+    assert!(!tools(&user).contains("approval_answer"));
 }

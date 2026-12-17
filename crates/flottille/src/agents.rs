@@ -211,8 +211,10 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
 /// The `agent.*` methods a bot's agent record answers: those of its conversation's page. The
 /// others act on a session, which a bot is not (no stop, no resume, no rename): its own are
 /// `bot.*`.
-const A_BOTS: [&str; 9] = [
+const A_BOTS: [&str; 10] = [
     "agent.show",
+    // Its page reads its tree: the bot's record alone, parent of nothing.
+    "agent.tree",
     "agent.image",
     "agent.file",
     "agent.read",

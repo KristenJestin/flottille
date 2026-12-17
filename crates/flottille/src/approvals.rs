@@ -833,10 +833,13 @@ pub fn waiting_for_user(daemon: &Daemon) -> flottille_core::Result<usize> {
             .into_iter()
             .map(|request| tree::root_in(store, &request.agent))
             .collect();
+        // A bot's question waits for the user as a root's does.
+        let bots = store.bot_records()?;
         agents.extend(
             store
                 .live_agents()?
                 .into_iter()
+                .chain(bots.into_iter().filter(|bot| !bot.state.is_final()))
                 .filter(|agent| tree::asks_the_user_in(store, agent))
                 .map(|agent| agent.id),
         );

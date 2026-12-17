@@ -130,6 +130,18 @@ impl Store {
         Ok(())
     }
 
+    /// The bots' agent records, the oldest first: what counts a bot where a session would be
+    /// counted (an account in use, a question waiting, the tools of a project), since no list of
+    /// sessions holds them.
+    pub fn bot_records(&self) -> Result<Vec<crate::agent::Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {} FROM agents WHERE id IN (SELECT id FROM bots) ORDER BY created_at, id",
+            super::AGENT_COLUMNS
+        ))?;
+        let rows = statement.query_map([], super::agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     pub fn bot(&self, id: &str) -> Result<Option<Bot>> {
         let mut statement = self
             .connection
@@ -290,6 +302,78 @@ mod tests {
         assert_eq!(ids(store.live_roots(None).unwrap()), ["s1"]);
         assert_eq!(ids(store.live_agents_and_stand_ins().unwrap()), ["s1"]);
         assert_eq!(store.running_and_failed().unwrap(), (0, 0));
+        assert_eq!(store.agent("b1").unwrap().unwrap().id, "b1");
+    }
+
+    /// Every query that lists, counts or walks the agents, run against a live bot, a failed one
+    /// kept to be resumed, a root and its child: each leaves the bots out on purpose (they are no
+    /// sessions), but the bot's own tree, read for its page, and `bot_records`, which counts them
+    /// where a session would be.
+    #[test]
+    fn every_list_count_and_tree_query_is_checked_against_a_bot() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b2", false), None).unwrap();
+        store
+            .create_agent(&record("b1"), ("bot.created", serde_json::json!({})))
+            .unwrap();
+        let failed = Agent {
+            state: AgentState::Failed,
+            reopens: true,
+            native_id: Some("n2".into()),
+            ended_at: Some(2),
+            ..record("b2")
+        };
+        store
+            .create_agent(&failed, ("bot.created", serde_json::json!({})))
+            .unwrap();
+        store
+            .create_agent(&record("s1"), ("agent.created", serde_json::json!({})))
+            .unwrap();
+        let child = Agent {
+            parent: Some("s1".into()),
+            depth: 1,
+            ..record("c1")
+        };
+        store
+            .create_agent(&child, ("agent.created", serde_json::json!({})))
+            .unwrap();
+        let ended = Agent {
+            state: AgentState::Ended,
+            reopens: true,
+            native_id: Some("n3".into()),
+            ended_at: Some(3),
+            ..record("s2")
+        };
+        store
+            .create_agent(&ended, ("agent.created", serde_json::json!({})))
+            .unwrap();
+        let ids = |agents: Vec<Agent>| {
+            let mut ids: Vec<String> = agents.into_iter().map(|a| a.id).collect();
+            ids.sort();
+            ids
+        };
+        let all: Vec<String> = ["b1", "b2", "s1", "c1", "s2"].map(str::to_owned).to_vec();
+
+        // Out on purpose: a bot is no session.
+        assert_eq!(ids(store.agents().unwrap()), ["c1", "s1", "s2"]);
+        assert_eq!(ids(store.live_agents().unwrap()), ["c1", "s1"]);
+        assert_eq!(
+            ids(store.live_agents_and_stand_ins().unwrap()),
+            ["c1", "s1"]
+        );
+        assert_eq!(ids(store.agents_of(&all).unwrap()), ["c1", "s1", "s2"]);
+        assert_eq!(ids(store.live_tree_agents().unwrap()), ["c1", "s1"]);
+        assert_eq!(ids(store.live_roots(None).unwrap()), ["s1"]);
+        assert_eq!(ids(store.ended_roots(None, 10).unwrap()), ["s2"]);
+        assert_eq!(store.count_ended_roots(None, None).unwrap(), 1);
+        assert_eq!(ids(store.kept_sessions().unwrap()), ["s2"]);
+        assert_eq!(store.running_and_failed().unwrap(), (0, 0));
+        assert_eq!(store.live_children("app").unwrap(), 1);
+        assert_eq!(ids(store.tree_agents("s1").unwrap()), ["c1", "s1"]);
+        // Its own tree, for its page, and where it counts as a session would.
+        assert_eq!(ids(store.tree_agents("b1").unwrap()), ["b1"]);
+        assert_eq!(ids(store.bot_records().unwrap()), ["b1", "b2"]);
         assert_eq!(store.agent("b1").unwrap().unwrap().id, "b1");
     }
 
