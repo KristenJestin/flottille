@@ -2435,6 +2435,42 @@ async fn the_mode_is_switched_and_stop_interrupts_the_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_switch_pins_and_unpins_a_root_session_through_agent_pin() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    for pinned in [true, false] {
+        phone
+            .pin("server".to_owned(), "a1".to_owned(), pinned)
+            .await
+            .unwrap();
+    }
+    let pins: Vec<Value> = place
+        .runner
+        .taken("agent.pin")
+        .iter()
+        .map(params_of)
+        .collect();
+    assert_eq!(
+        pins,
+        [
+            json!({"agent": "a1", "pinned": true}),
+            json!({"agent": "a1", "pinned": false})
+        ]
+    );
+
+    // A child is the machine's to refuse, in its words.
+    place
+        .runner
+        .refuse("agent.pin", "only a root session can be pinned");
+    let why = phone
+        .pin("server".to_owned(), "c1".to_owned(), true)
+        .await
+        .unwrap_err();
+    assert!(why.to_string().contains("only a root session"), "{why}");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_child_s_conversation_is_a_child_s_and_the_tree_is_read() {
     let place = Place::new().await;
     place.runner.show(

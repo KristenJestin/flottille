@@ -172,6 +172,8 @@ pub struct SessionView {
     /// At rest, it waits on someone else (`blocked`, as its machine derives it, `docs/design.md`
     /// §10, "Blocked by others"); none otherwise.
     pub blocked: Option<BlockedView>,
+    /// The user keeps it open: never closed for inactivity (`agent.pin`); its row has the pin.
+    pub pinned: bool,
 }
 
 /// Whom a session blocked by someone else waits on, what for and since when.
@@ -488,6 +490,8 @@ struct Session {
     /// The user named it (`titled_by`).
     renamed: bool,
     blocked: Option<BlockedView>,
+    /// The user pinned it (`pinned`, `agent.pinned`).
+    pinned: bool,
     /// A routine's run the user did not write to (#1893): no row of theirs unless it needs them.
     routine: bool,
 }
@@ -755,6 +759,7 @@ impl View {
                     subject: subject_view(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
                     blocked: blocked_view(&agent["blocked"]),
+                    pinned: agent["pinned"] == true,
                     routine: is_run(agent),
                 },
             );
@@ -948,6 +953,7 @@ impl View {
                         subject: None,
                         renamed: false,
                         blocked: None,
+                        pinned: false,
                         routine: is_run(data),
                     },
                 );
@@ -963,6 +969,11 @@ impl View {
             "agent.blocked" => {
                 if let Some(session) = self.sessions.get_mut(&key) {
                     session.blocked = blocked_view(&data["blocked"]);
+                }
+            }
+            "agent.pinned" => {
+                if let Some(session) = self.sessions.get_mut(&key) {
+                    session.pinned = data["pinned"] == true;
                 }
             }
             "agent.claimed" => {
@@ -1344,6 +1355,7 @@ impl View {
                     subject: session.subject.clone(),
                     renamed: session.renamed,
                     blocked: session.blocked.clone(),
+                    pinned: session.pinned,
                 });
         }
         let mut waiting: BTreeMap<&str, Waiting> = BTreeMap::new();
@@ -1517,6 +1529,7 @@ impl View {
                 subject: None,
                 renamed: false,
                 blocked: None,
+                pinned: false,
                 routine: false,
             });
     }
@@ -2450,6 +2463,42 @@ mod tests {
             .find(|session| session.agent == "s1")
             .unwrap();
         assert_eq!(s1.state, "idle");
+    }
+
+    #[test]
+    fn a_pinned_row_shows_the_mark_and_unpinning_removes_it() {
+        let mut view = View::default();
+        let mut pinned = agent("s1", "app", "idle", 10);
+        pinned["pinned"] = serde_json::json!(true);
+        view.load(
+            "server",
+            &serde_json::json!({"agents": [pinned, agent("s2", "app", "idle", 20)]}),
+            &serde_json::json!({"requests": []}),
+        );
+        let pins = |view: &View| -> Vec<(String, bool)> {
+            view.state().projects[0]
+                .sessions
+                .iter()
+                .map(|s| (s.agent.clone(), s.pinned))
+                .collect()
+        };
+        assert_eq!(
+            pins(&view),
+            [("s2".to_owned(), false), ("s1".to_owned(), true)]
+        );
+
+        // The user pins one and unpins the other, from any of their devices.
+        for (agent, pinned) in [("s1", false), ("s2", true)] {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": "agent.pinned", "at": 30,
+                    "data": {"agent": agent, "pinned": pinned}}),
+            );
+        }
+        assert_eq!(
+            pins(&view),
+            [("s2".to_owned(), true), ("s1".to_owned(), false)]
+        );
     }
 
     /// The sessions of the phone that stand alone in its list (no pilot), as `machine:agent`,
