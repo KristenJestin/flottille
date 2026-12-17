@@ -101,14 +101,23 @@ impl Room {
     /// What the dock may take, as the last frame measured it; the frame draws with it.
     pub fn take(&self) -> Option<f32> {
         let spare = self.spare();
+        // Within a rounding of the room handed, it is that room: the card keeps its height.
+        if let Some(spare) = spare
+            && !moved(spare, self.used.get())
+        {
+            return Some(self.used.get());
+        }
         self.used.set(spare.unwrap_or(0.));
         spare
     }
 }
 
-/// Whether the room measured is not the one the last frame handed to the dock.
-fn moved(spare: f32, used: f32) -> bool {
-    (spare - used).abs() > 0.5
+/// Whether a height measured is not the one the last frame handed out. The page's parts are
+/// drawn on whole device pixels, so a card as tall as the page makes the dock and the
+/// conversation trade a pixel from one frame to the next: within two pixels it is the same
+/// height, or the card and the page would never come to rest.
+pub(crate) fn moved(measured: f32, handed: f32) -> bool {
+    (measured - handed).abs() > 2.
 }
 
 /// A part of the page the room is measured from.
