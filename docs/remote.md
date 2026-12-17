@@ -1038,7 +1038,10 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   `led` with `machine`) is in its pilot's Agents panel, with its machine's mark, on every window,
   as a led session of the same machine is, and no row of the sidebar (#1340, #1537). The pilot's
   page of its own machine is that machine's, whose tree holds the sessions it leads there; one it
-  leads on another machine is a row of that page too, from the lists. The list's `pilot` is a session of the same list
+  leads on another machine is a row of that page too, from the lists, and the runs of its tree
+  are in that page's Runs, read on its machine (`run.list {tree}`) by the link the page keeps to
+  each launch of its tree on another machine (#1696), Stop and the drawer's output asked there
+  too; a machine that is off keeps the runs last read, said so (#1907). The list's `pilot` is a session of the same list
   only (an id of another machine there would make every machine of before refuse the whole list,
   whose fields are closed), so a runner tells its peers these pilots in a message of its own,
   `pilots`, after its sessions and whenever they change: each led session's id, its pilot's
