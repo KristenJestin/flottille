@@ -5612,6 +5612,60 @@ mod tests {
         }
     }
 
+    fn quoted(to_bot: bool) -> Command {
+        let mut command = reply_with(Vec::new());
+        if let Command::Reply {
+            to_bot: bot,
+            quotes,
+            message,
+            ..
+        } = &mut command
+        {
+            *bot = to_bot;
+            *message = "and restart it".into();
+            *quotes = vec![flottille_protocol::Quote {
+                text: "Which port?".into(),
+                answer: "8080".into(),
+                from: Some(flottille_protocol::QuoteSource {
+                    agent: "s1".into(),
+                    seq: 4,
+                }),
+            }];
+        }
+        command
+    }
+
+    /// What the window asked the daemon for `command`: its one request.
+    fn asked_for(command: Command) -> Value {
+        let (connect, asked) = recording(None);
+        let (sender, mut updates) = unbounded();
+        let actions = Actions::spawn(connect, sender);
+        actions.send(command);
+        next(&mut updates, Duration::from_secs(10)).expect("an answer");
+        let asked = asked.lock().unwrap();
+        asked.last().cloned().expect("a request")
+    }
+
+    #[test]
+    fn a_message_to_an_agent_carries_its_quotes_as_they_are() {
+        let request = asked_for(quoted(false));
+        assert_eq!(request["method"], "agent.send");
+        assert_eq!(request["params"]["message"], "and restart it");
+        assert_eq!(request["params"]["quotes"][0]["text"], "Which port?");
+        assert_eq!(request["params"]["quotes"][0]["from"]["seq"], 4);
+    }
+
+    #[test]
+    fn a_message_to_a_bot_writes_its_quotes_in_its_words() {
+        let request = asked_for(quoted(true));
+        assert_eq!(request["method"], "bot.send");
+        assert_eq!(
+            request["params"]["message"], "> Which port?\n\n8080\n\nand restart it",
+            "the same Markdown an agent reads, as `bot.send` takes no quotes"
+        );
+        assert!(request["params"].get("quotes").is_none(), "{request}");
+    }
+
     #[test]
     fn a_picture_larger_than_a_frame_goes_in_chunks_before_its_message() {
         let (connect, asked) = recording(None);

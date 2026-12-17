@@ -2037,11 +2037,17 @@ impl SessionPage {
     /// the list going to it and lighting it, its conversation first when it is another agent's,
     /// and the pages before those read until it is in them (#1933).
     pub fn show_quoted(&mut self, from: &QuoteSource, _: &mut Window, cx: &mut Context<Self>) {
-        self.quoted_wanted = Some(from.clone());
-        if from.agent != self.shown && self.tree.iter().any(|a| a.id == from.agent) {
+        if from.agent != self.shown {
+            // Written in another agent's conversation: shown first, unless it is gone.
+            if !self.tree.iter().any(|a| a.id == from.agent) {
+                self.quoted_wanted = None;
+                return toast(Toast::failure(QUOTED_GONE), cx);
+            }
+            self.quoted_wanted = Some(from.clone());
             self.select(&from.agent, cx);
             return;
         }
+        self.quoted_wanted = Some(from.clone());
         self.seek_quoted(cx);
     }
 
@@ -5472,6 +5478,11 @@ impl ConversationView {
             let text = row.read(cx).selected_text(cx);
             (!text.trim().is_empty()).then(|| (self.model.seq_of(at), text))
         })
+    }
+
+    /// Where the list is drawn, in the window: what is inside it is in sight.
+    pub fn viewport(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
     }
 
     /// The number of the event that made row `at`.

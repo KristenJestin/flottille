@@ -9216,9 +9216,11 @@ impl Render for Shell {
                     this.toggle_switcher(window, cx);
                     return;
                 }
-                // What is selected in a session's conversation goes to its composer (#1933).
+                // What is selected in a session's conversation goes to its composer (#1933),
+                // unless a dialog or a list holds the keys.
                 if event.keystroke.key == "q"
                     && event.keystroke.modifiers == QUOTE_KEYS
+                    && !keys_held(cx)
                     && let Some(page) = this.session_page.clone()
                 {
                     cx.stop_propagation();

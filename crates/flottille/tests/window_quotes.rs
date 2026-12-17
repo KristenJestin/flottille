@@ -53,9 +53,15 @@ fn script() -> Value {
         );
     }
     a_lot.push(json!({"say": "Built."}));
+    // Taller than the window: what was said before it is out of sight.
+    let long: String = (0..150)
+        .map(|n| format!("Paragraph {n} of a long answer about the preview server.\n\n"))
+        .collect();
     json!({"turns": [
         {"when": "lead the work", "do": [{"say": REPLY}]},
         {"when": "write a lot", "do": a_lot},
+        {"when": "write long", "do": [{"say": long}]},
+        {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]},
     ]})
 }
 
@@ -170,6 +176,23 @@ fn row(
             .blocks()
             .iter()
             .position(matches)
+    })
+}
+
+/// Whether the row `at` is drawn inside the conversation's list, in sight.
+fn in_sight(page: &Entity<SessionPage>, at: usize, cx: &mut VisualTestContext) -> bool {
+    let viewport = page.read_with(cx, |page, cx| page.conversation().read(cx).viewport());
+    let id = format!("row-{at}-text-region");
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .filter(|found| found.visible())
+            .is_some_and(|found| {
+                let drawn = found.bounds();
+                drawn.top() >= viewport.top() - px(1.)
+                    && drawn.top() < viewport.bottom()
+                    && drawn.bottom() > viewport.top()
+            })
     })
 }
 
@@ -448,6 +471,15 @@ fn the_sent_message_draws_its_quotes_and_a_click_shows_where_one_was_written(
 ) {
     let user = user();
     let lead = lead(&user);
+    // A long answer after the reply: the reply is out of sight once the window opens.
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "write long"}),
+    )
+    .unwrap();
+    eventually("the long answer", || {
+        prompts(&user).len() == 2 && idle(&user, &lead)
+    });
     let (shell, page, cx) = open_session(&user, &lead, cx);
     let source = row(&page, cx, is_reply).unwrap();
     select(&page, cx, is_reply);
@@ -478,6 +510,7 @@ fn the_sent_message_draws_its_quotes_and_a_click_shows_where_one_was_written(
         has(format!("row-{sent}-quote-0-answer"), cx),
         "its answer under it"
     );
+    assert!(!in_sight(&page, source, cx), "the reply is out of sight");
 
     cx.update(|window, cx| window.click(format!("row-{sent}-quote-0"), cx));
     cx.executor().advance_clock(Duration::from_millis(16));
@@ -496,6 +529,8 @@ fn the_sent_message_draws_its_quotes_and_a_click_shows_where_one_was_written(
         cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
         "the list glides and the light fades in"
     );
+    settle(cx);
+    assert!(in_sight(&page, source, cx), "the list went to the reply");
     // The light fades away by itself.
     for _ in 0..200 {
         cx.executor().advance_clock(Duration::from_millis(16));
@@ -562,6 +597,118 @@ fn a_quote_of_a_message_no_longer_loaded_opens_it(cx: &mut TestAppContext) {
             })
         })
     });
+    settle(cx);
+    let at = row(&page, cx, is_reply).unwrap();
+    assert!(in_sight(&page, at, cx), "the list went to the reply");
+}
+
+#[gpui_kit::test]
+fn a_quote_whose_agent_is_gone_says_so(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "and this", "quotes": [
+            {"text": "From a session that ended", "from": {"agent": "0123456789ab", "seq": 3}}
+        ]}),
+    )
+    .unwrap();
+    eventually("the quoted message", || {
+        prompts(&user).len() == 2 && idle(&user, &lead)
+    });
+    let (shell, cx) = window(&user, cx);
+    let is_sent =
+        |block: &Block| matches!(block, Block::Message { quotes, .. } if !quotes.is_empty());
+    open(&shell, &lead, cx, is_sent);
+    let page = page_of(&shell, cx).unwrap();
+    let sent = row(&page, cx, is_sent).unwrap();
+    cx.update(|window, cx| window.click(format!("row-{sent}-quote-0"), cx));
+    until(&shell, cx, "the toast says the message is gone", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.toasts()
+                .read(cx)
+                .toasts()
+                .any(|toast| toast.title() == flottille_window::session::QUOTED_GONE)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn ctrl_shift_q_waits_while_a_dialog_is_open(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    select(&page, cx, is_reply);
+    // The quick switcher, a dialog over the page, holds the keys.
+    cx.simulate_keystrokes("ctrl-k");
+    settle(cx);
+    quote_keys(cx);
+    let reply = reply_of(&shell, &lead, cx);
+    assert!(
+        quoted(&reply, cx).is_empty(),
+        "nothing quoted under the dialog"
+    );
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    quote_keys(cx);
+    assert_eq!(quoted(&reply, cx).len(), 1, "quoted once it is closed");
+}
+
+#[gpui_kit::test]
+fn a_waiting_message_draws_its_quotes(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    user.call("agent.send", json!({"agent": lead, "message": "hold on"}))
+        .unwrap();
+    let reply = reply_of(&shell, &lead, cx);
+    until(&shell, cx, "the turn runs", |cx| {
+        reply.read_with(cx, |r, _| r.is_running())
+    });
+    // A message made of quotes alone waits under the conversation.
+    let sent = user
+        .call(
+            "agent.send",
+            json!({"agent": lead, "message": "", "quotes": [
+                {"text": REPLY, "answer": "8080"}, {"text": MINE}
+            ]}),
+        )
+        .unwrap();
+    let delivery = sent["delivery"].as_str().unwrap().to_owned();
+    until(&shell, cx, "the message waits with its quotes", |cx| {
+        page.read_with(cx, |page, cx| {
+            page.queued()
+                .read(cx)
+                .messages()
+                .iter()
+                .any(|m| m.quotes.len() == 2)
+        })
+    });
+    settle(cx);
+    until(&shell, cx, "the waiting message shows its quotes", |cx| {
+        has(format!("queued-{delivery}-quote-1"), cx)
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find(format!("queued-{delivery}-quote-0")).label(),
+            Some(REPLY)
+        );
+        assert_eq!(
+            window
+                .find(format!("queued-{delivery}").to_string())
+                .label(),
+            Some(REPLY),
+            "the bubble says its first quote, having no words of its own"
+        );
+    });
+    assert!(has(format!("queued-{delivery}-quote-0-answer"), cx));
+    assert!(!has(format!("queued-{delivery}-quote-1-answer"), cx));
+    assert!(
+        !has(format!("queued-{delivery}-text"), cx),
+        "no empty line of text"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
 }
 
 #[gpui_kit::test]
