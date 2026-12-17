@@ -13,6 +13,7 @@ import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
 import org.flottille.core.Picture
+import org.flottille.core.Quote
 import org.flottille.core.Reply
 import org.flottille.core.StartChoices
 import org.flottille.core.Tunnel
@@ -94,7 +95,7 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override fun unfollow() = Unit
 
-    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>) = Unit
+    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) = Unit
 

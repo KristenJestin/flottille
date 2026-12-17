@@ -17,7 +17,6 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.hasClickAction
@@ -920,23 +919,6 @@ class SessionPageTest {
         assertTrue("the heading is larger", fontSize("Next steps") > fontSize("Nothing else."))
     }
 
-    @Test
-    fun copying_a_message_copies_its_markdown_source() {
-        val message = "**Done.** See `main.rs` and [the notes](https://example.org/notes)."
-        val phone = phone(page(entries = listOf(Entry(1, "user", "Fix the *login*"), Entry(2, "agent", message))))
-        start(phone)
-        open()
-
-        rule.onNodeWithTag("entry:2").performTouchInput { longClick() }
-        rule.waitForIdle()
-        assertEquals(message, clipboard())
-        assertHas("toast", "Copied")
-
-        rule.onNodeWithTag("entry:1").performTouchInput { longClick() }
-        rule.waitForIdle()
-        assertEquals("Fix the *login*", clipboard())
-    }
-
     /** The size of the type the text that reads [text] is laid out in, in sp. */
     private fun fontSize(text: String): Float {
         val out = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
@@ -947,7 +929,4 @@ class SessionPageTest {
     /** The styles of the text that reads [text]. */
     private fun spans(text: String) =
         rule.onNodeWithText(text).fetchSemanticsNode().config[SemanticsProperties.Text].flatMap { it.spanStyles }
-
-    private fun clipboard(): String? =
-        context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
 }
