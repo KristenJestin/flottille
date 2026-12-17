@@ -1,5 +1,6 @@
 package org.flottille.app
 
+import android.os.Build
 import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +32,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 /** The selection menus the page shows, recorded in place of the system's floating toolbar. */
 class RecordedMenus : MenuPresenter {
@@ -101,10 +103,20 @@ class QuotesTest {
     private fun words(seq: Long, text: String): SemanticsNodeInteraction =
         rule.onNode(hasText(text) and hasAnyAncestor(hasTestTag("entry:$seq")))
 
-    /** A long press on the first word of [text], in the message [seq]: it selects that word. */
+    /**
+     * A long press on the first word of [text], in the message [seq]: it selects that word. Compose
+     * shows the platform's magnifier during it from Android 9 on, which Robolectric cannot draw: the
+     * press is played as on Android 8.1, where the selection is the same without a magnifier.
+     */
     private fun select(seq: Long, text: String) {
-        words(seq, text).performTouchInput { longClick(Offset(1f, centerY)) }
-        rule.waitForIdle()
+        val sdk = Build.VERSION.SDK_INT
+        ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", Build.VERSION_CODES.O_MR1)
+        try {
+            words(seq, text).performTouchInput { longClick(Offset(1f, centerY)) }
+            rule.waitForIdle()
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
+        }
     }
 
     /** Selects the first word of [text] in the message [seq], and quotes it. */
