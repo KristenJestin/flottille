@@ -4019,7 +4019,8 @@ impl Render for SessionPage {
                 .as_ref()
                 .is_some_and(|reply| reply.read(cx).session() == agent)
         });
-        let older = older_tools(self.root().filter(|_| root)).map(SharedString::from);
+        let older =
+            older_tools(self.root().filter(|_| root && self.bot.is_none())).map(SharedString::from);
         let after_turn = (root && self.reloads_after_turn()).then_some(RELOADS_AFTER_TURN.into());
         let reloader = cx.entity().downgrade();
         let reloading = self.reloading;
@@ -13758,8 +13759,8 @@ impl Reply {
             .filter(|p| !(self.review && p.name == review))
             .map(|p| (p.name.clone(), p.description.clone()))
             .chain(
-                RELOAD_COMMAND
-                    .contains(&typed)
+                // A bot's tools are its settings' business, never its page's.
+                (!self.to_bot && RELOAD_COMMAND.contains(&typed))
                     .then(|| (RELOAD_COMMAND.to_owned(), RELOAD_COMMAND_LINE.to_owned())),
             )
             .chain((self.review && review.contains(&typed)).then(|| {
@@ -13903,7 +13904,9 @@ impl Reply {
         // The line break Enter put after the word goes.
         let broken = entered && after.starts_with('\n');
         let after = if broken { &after[1..] } else { after };
-        if (name == crate::extensions::review::COMMAND && self.review) || name == RELOAD_COMMAND {
+        if (name == crate::extensions::review::COMMAND && self.review)
+            || (name == RELOAD_COMMAND && !self.to_bot)
+        {
             // Done at once: its word leaves the message, and the spaces after it.
             let spaces = after.len() - after.trim_start().len();
             let end = at.end + usize::from(broken) + spaces;
@@ -14138,7 +14141,8 @@ impl Reply {
                 })
                 .collect(),
             texts: pending.texts.clone(),
-            compact: self.compact_offer(),
+            // A bot's compaction is Flottille's own, never offered on its page.
+            compact: self.compact_offer().filter(|_| !self.to_bot),
             to_bot: self.to_bot,
         };
         self.asks.send(command);
@@ -14415,11 +14419,16 @@ impl Render for Reply {
                     .pt(space::SM)
                     .px(space::XS)
                     .child(self.toolbar_measure(cx))
-                    .child(self.options.clone())
-                    .child(self.mode.clone())
+                    // A bot's mode and models are in its settings only (`docs/bots.md`).
+                    .when(!self.to_bot, |d| {
+                        d.child(self.options.clone()).child(self.mode.clone())
+                    })
                     .child(Attachments::button(cx, Self::attached_of))
                     // An optional chip goes after the fixed controls: its arrival moves none.
-                    .children(self.render_quota(squeeze, window, cx))
+                    .children(
+                        self.render_quota(squeeze, window, cx)
+                            .filter(|_| !self.to_bot),
+                    )
                     // What the root does while its turn runs, where the line above the field was.
                     .child(
                         div()
@@ -14430,7 +14439,10 @@ impl Render for Reply {
                             .pr(space::MD)
                             .child(self.status_line.clone()),
                     )
-                    .children(self.render_compact(squeeze, window, cx))
+                    .children(
+                        self.render_compact(squeeze, window, cx)
+                            .filter(|_| !self.to_bot),
+                    )
                     .child(
                         // Stop takes Send's place while Send has nothing to send: the two cross-fade
                         // in one slot.

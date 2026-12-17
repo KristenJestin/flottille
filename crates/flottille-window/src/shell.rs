@@ -10208,7 +10208,8 @@ impl Shell {
             .update(cx, |dialog, cx| dialog.open(window, cx));
     }
 
-    /// Asks the machine of a bot (`None`: the one in front) a `bot.*` method.
+    /// Asks the machine of a bot (`None`: the one in front) a `bot.*` method: another machine's
+    /// is signed by this device and carried there, as any request for it is.
     pub fn ask_bot(
         &mut self,
         method: &str,
@@ -10217,23 +10218,36 @@ impl Shell {
         machine: Option<String>,
         _: &mut Context<Self>,
     ) {
-        let asks = self
-            .actions_of(machine.as_deref())
-            .unwrap_or_else(|| self.actions.clone());
-        asks.send(Command::Ask {
-            method: method.to_owned(),
-            params,
-            then: crate::extensions::Then::Bot(then),
-        });
+        let then = crate::extensions::Then::Bot(then);
+        let method = method.to_owned();
+        match machine.filter(|machine| Some(machine) != self.front.as_ref()) {
+            None => self.actions.send(Command::Ask {
+                method,
+                params,
+                then,
+            }),
+            Some(machine) => self.actions.send(Command::Signed {
+                machine: Some(machine),
+                method,
+                params,
+                then,
+            }),
+        }
     }
 
-    pub fn open_bot_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads the bot `id` on its machine, then opens its settings with what it has there: a list
+    /// of another machine holds neither its role nor its models.
+    pub fn open_bot_settings(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
         let Some(bot) = self.snapshot.bot(id).cloned() else {
             return;
         };
-        let projects = self.project_names();
-        self.bot_settings
-            .update(cx, |settings, cx| settings.open(bot, projects, window, cx));
+        self.ask_bot(
+            "bot.show",
+            serde_json::json!({"bot": id}),
+            crate::bots::Then::Settings(id.to_owned()),
+            bot.machine,
+            cx,
+        );
     }
 
     pub fn mark_default_bot(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -10300,6 +10314,26 @@ impl Shell {
                         self.open(Selection::Project(home), window, cx);
                     }
                     self.bot_menus.remove(&id);
+                }
+            }
+            crate::bots::Then::Settings(id) => {
+                let listed = self.snapshot.bot(&id).cloned();
+                match (answer, listed) {
+                    (Ok(shown), Some(listed)) => {
+                        if let Some(mut bot) = crate::model::Bot::of(&shown["bot"]) {
+                            // Its machine as this window knows it: the bot says none of its own.
+                            bot.machine = listed.machine;
+                            let projects = self.project_names();
+                            self.bot_settings.update(cx, |settings, cx| {
+                                settings.open(bot, projects, window, cx)
+                            });
+                        }
+                    }
+                    (Err(why), _) => toast(
+                        Toast::failure("The bot's settings could not be read").detail(why),
+                        cx,
+                    ),
+                    (Ok(_), None) => {}
                 }
             }
             crate::bots::Then::Shown(id) => {

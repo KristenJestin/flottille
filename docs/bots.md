@@ -54,23 +54,32 @@ tells it.
 
 ## Machines are one
 
-A bot runs on its machine: the one it was made on (`--machine` makes it on another). Every machine
-lists every bot (`bot.list`), as a session of another machine is shown: a runner tells the
-machines it links to its bots, light (name, look, state, home, mode), never its conversation, its
-role or its picture. Its methods go to its machine, signed and carried as any request. While its
-machine is off, it is `offline` everywhere it is shown, and what wakes it waits there; it comes
-back by itself with its machine.
+A bot runs on one machine, chosen in its settings, this one by default (`docs/research/bot.md`,
+"Machines are one"). It is chosen when the bot is made: New bot offers the user's machines that run
+agents, and the command line makes it on another with `--machine`; the request goes to that
+machine, signed and carried as any request. The settings say the machine it runs on. **Moving a
+made bot to another machine is not built yet**: its conversation would have to travel with it, and
+its agent's own session, which its provider keeps on the machine it ran on, cannot.
+
+Every machine lists every bot (`bot.list`), as a session of another machine is shown: a runner
+tells the machines it links to its bots, light (name, look, state, home, mode, default), never its
+conversation, its role or its picture, which are read from its machine when they are shown. Its
+methods go to its machine. While its machine is off, it is `offline` everywhere it is shown, and
+what waits for it waits there; it comes back by itself with its machine.
 
 ## In the window
 
 - A **"Bots" section heads the sidebar**, above the projects: one row per bot, its avatar and name
   and its state (in a turn, at rest, offline); "New bot" at its end. It folds as the others do.
-- **New bot** asks a name, a look and the role, an empty field whose placeholder is `What this bot
-  may do alone, and what it asks you first`.
+- **New bot** asks a name, a look (a colour, an icon, or a picture of the user's) and the role, an
+  empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
+  the machine it runs on, when the user has more than one that runs agents.
 - **Its page is its conversation**: the header says its avatar, its name and its state; the
   messages; the composer.
-- **Its "⋯"**: Settings… (role, mode, models, home project, look), Mark as default, Remove bot…
-  (the one confirmation). No Stop, no Start.
+- **Its "⋯"**: Settings… (name, role, mode, models, home project, look, and the machine it runs
+  on), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
+  changed.
+- **Its page has no mode, model or compaction control**: they are its settings' business.
 - **The default bot opens at start**; with no bot, the window opens as it did.
 
 ## In the Usage tab

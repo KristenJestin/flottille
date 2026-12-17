@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 
 fn user() -> User {
     let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]}
+    ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -263,4 +266,366 @@ fn a_new_bots_row_unfolds_into_the_section(cx: &mut TestAppContext) {
         heights.iter().any(|height| *height < last),
         "it appeared at once: {heights:?}"
     );
+}
+
+/// The open page's conversation, as its blocks say it.
+fn conversation(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    shell.read_with(cx, |shell, cx| {
+        shell
+            .main()
+            .read(cx)
+            .session_page()
+            .map(|page| format!("{:?}", page.read(cx).conversation().read(cx).blocks()))
+            .unwrap_or_default()
+    })
+}
+
+/// Sends `text` from the composer of the page of `row`.
+fn send_from_composer(shell: &Entity<Shell>, row: &str, text: &str, cx: &mut VisualTestContext) {
+    let reply = shell
+        .read_with(cx, |shell, _| shell.reply_of(row).cloned())
+        .expect("the page's composer");
+    let field = reply.read_with(cx, |reply, _| reply.field().clone());
+    field.update_in(cx, |field, window, cx| field.set_value(text, window, cx));
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+}
+
+#[gpui_kit::test]
+fn a_message_sent_to_the_bot_appears_on_its_page_with_its_answer(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    send_from_composer(&shell, &id, "hello", cx);
+
+    until(&shell, cx, "the bot's answer on its page", |cx| {
+        let said = conversation(&shell, cx);
+        said.contains("hello") && said.contains("Hello from the bot.")
+    });
+}
+
+#[gpui_kit::test]
+fn the_bots_page_has_no_mode_model_or_compaction_control(cx: &mut TestAppContext) {
+    let user = user();
+    let session = user
+        .call("agent.run", json!({"project": "app", "message": "hi"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    for control in [
+        "reply-mode",
+        "reply-model",
+        "reply-compact-shown",
+        "reply-quota-shown",
+    ] {
+        assert!(!present(cx, control), "{control} on the bot's page");
+    }
+    assert!(!present(cx, "session-older-tools"));
+
+    // A session's page has them: the ids are the composer's.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(
+            flottille_window::shell::Selection::Session(session),
+            window,
+            cx,
+        )
+    });
+    until(&shell, cx, "the session's composer", |cx| {
+        present(cx, "reply-mode")
+    });
+    assert!(present(cx, "reply-model"));
+    let _ = id;
+}
+
+#[gpui_kit::test]
+fn a_removed_bots_row_folds_away(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", false);
+    let (shell, cx) = window(&user, cx);
+    let item = gpui_kit::ElementId::Name(format!("bot-item-{id}").into());
+    until(&shell, cx, "its row", |cx| present(cx, item.clone()));
+    settle(&shell, cx);
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find(item.clone())
+                .map_or(0., |found| f32::from(found.bounds().size.height))
+        })
+    };
+    let full = height(cx);
+    assert!(full > 0.);
+
+    user.call("bot.remove", json!({"bot": id})).unwrap();
+
+    until(&shell, cx, "the row starts to go", |cx| height(cx) < full);
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds through its height: {heights:?}"
+    );
+    assert_eq!(heights.last(), Some(&0.), "it ends folded: {heights:?}");
+}
+
+/// A PNG of `side` px square.
+fn png_file(user: &User, side: u32) -> std::path::PathBuf {
+    let picture = image::RgbImage::from_pixel(side, side, image::Rgb([20, 120, 220]));
+    let path = user.path("ada.png");
+    picture.save(&path).unwrap();
+    path
+}
+
+#[gpui_kit::test]
+fn new_bot_takes_a_picture_for_its_look(cx: &mut TestAppContext) {
+    let user = user();
+    let picture = png_file(&user, 300);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the Bots section", |cx| {
+        present(cx, flottille_window::bots::new_bot_id())
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    assert!(present(cx, "new-bot-picture"), "the look offers a picture");
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    dialog.update(cx, |dialog, cx| dialog.take_picture(&picture, cx));
+    click(&shell, cx, "new-bot-name");
+    cx.simulate_input("Ada");
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+
+    until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
+    let made = bots(&user);
+    assert_eq!(made[0]["look"], json!({"picture": true}), "{}", made[0]);
+    let shown = user
+        .call("bot.show", json!({"bot": made[0]["id"]}))
+        .unwrap();
+    assert!(shown["bot"]["picture"].is_string());
+}
+
+#[gpui_kit::test]
+fn the_settings_rename_a_bot_and_send_only_what_changed(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", true);
+    user.call("bot.set", json!({"bot": id, "role": "Merge when green."}))
+        .unwrap();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let started = |user: &User| {
+        user.received()
+            .iter()
+            .filter(|record| record["started"] == true)
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while started(&user) == 0 {
+        assert!(Instant::now() < deadline, "the bot never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&id, window, cx)
+    });
+    until(&shell, cx, "the settings", |cx| {
+        present(cx, "bot-settings-name")
+    });
+    click(&shell, cx, "bot-settings-name");
+    let field = shell.read_with(cx, |shell, cx| {
+        shell.bot_settings_dialog().read(cx).name_field().clone()
+    });
+    field.update_in(cx, |field, window, cx| field.set_value("Grace", window, cx));
+    settle(&shell, cx);
+    click(&shell, cx, "bot-settings-save");
+
+    until(&shell, cx, "the bot renamed", |_| {
+        bots(&user)[0]["name"] == "Grace"
+    });
+    assert_eq!(bots(&user)[0]["role"], "Merge when green.");
+    // Only its name changed: its process was not let go for nothing.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(started(&user), 1);
+}
+
+/// The window of `user` that signs as its device, for the requests to its other machines.
+fn window_signing<'a>(
+    machine: &crate::remote::Machine,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let user = &machine.user;
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: Connect = Arc::new(user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(
+        user.path("state/flottille/remote"),
+    ));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    // What the user's device asks another machine is signed with its key, as the binary signs it.
+    let folder = machine.folder();
+    let sign: flottille_window::link::Sign = Arc::new(move |target, request| {
+        let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = flottille_link::Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
+    });
+    shell.update(cx, |shell, _| shell.sign_with(sign));
+    (shell, cx)
+}
+
+fn add_app(user: &User) {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn another_machines_bot_keeps_its_role_and_models_when_its_settings_are_saved(
+    cx: &mut TestAppContext,
+) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "role": "Keep it short.",
+                "models": {"sessions": "fake-large", "helpers": null}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&id))
+    });
+    settle(&shell, cx);
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&id, window, cx)
+    });
+    let read = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .bot_settings_dialog()
+                .read(cx)
+                .role_field()
+                .read(cx)
+                .value()
+                == "Keep it short."
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !read(cx) {
+        assert!(
+            Instant::now() < deadline,
+            "its settings never read from its machine: {:?}",
+            toasts(&shell, cx)
+        );
+        step(&shell, cx);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    click(&shell, cx, "bot-settings-save");
+    settle(&shell, cx);
+
+    let shown = server.user.call("bot.show", json!({"bot": id})).unwrap()["bot"].clone();
+    assert_eq!(shown["role"], "Keep it short.");
+    assert_eq!(shown["models"]["sessions"], "fake-large");
+}
+
+#[gpui_kit::test]
+fn new_bot_is_made_on_the_machine_chosen(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_app(&pc.user);
+    add_app(&server.user);
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server among the machines", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell.new_bot_dialog().read(cx).machines(cx).len() == 2
+        })
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    assert!(
+        present(cx, "new-bot-machine"),
+        "the dialog offers a machine"
+    );
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    dialog.update(cx, |dialog, cx| dialog.choose_machine("server", cx));
+    click(&shell, cx, "new-bot-name");
+    cx.simulate_input("Ada");
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+
+    let made = || {
+        server.user.call("bot.list", json!({})).unwrap()["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["name"] == "Ada" && bot["machine"].is_null())
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !made() {
+        let error = dialog.read_with(cx, |dialog, _| dialog.error().map(str::to_owned));
+        assert!(
+            Instant::now() < deadline,
+            "the bot never made on the server: {error:?} {:?}",
+            toasts(&shell, cx)
+        );
+        step(&shell, cx);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        !pc.user.call("bot.list", json!({})).unwrap()["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["machine"].is_null())
+    );
+}
+
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .map(|toast| format!("{} {:?}", toast.title(), toast.second_line()))
+            .collect()
+    })
 }
