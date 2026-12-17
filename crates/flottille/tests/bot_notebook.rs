@@ -15,12 +15,35 @@ use serde_json::{Value, json};
 /// What the boundary between the shared part of the instructions and the agent's own is.
 const BOUNDARY: &str = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
 
+/// A value of the daemon's environment, which every text an agent stores is masked of.
+const SECRET: &str = "s3cr3t-notebook-value-5150";
+
+/// What the scripted compactor answers.
+const SUMMARY: &str = "## Goal\nAnswer the user.\n## Next steps\nWait for their next message.";
+
 fn user() -> User {
+    with_app(base())
+}
+
+/// A bot's fake agent: `FULL` reports a context past 70 % of its window, which
+/// Flottille's compaction takes at the end of the turn.
+fn base() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_BOT_BACK_MS", "1500");
+    // The new session after a compaction opens on the summary and the latest messages: its turn
+    // comes first, before those the latest messages would match.
     user.fake_script(json!({"turns": [
+        {"when": "earlier_conversation_summary", "do": [{"say": "Picking up."},
+            {"usage": {"used": 25_000, "size": 200_000}}]},
         {"when": "hello", "do": [{"say": "Hello from the bot."}]},
-        {"when": "again", "do": [{"say": "Here again."}]}
+        {"when": "again", "do": [{"say": "Here again."}]},
+        {"when": "FULL", "do": [{"say": "A long piece of work."},
+            {"usage": {"used": 150_000, "size": 200_000}}]}
     ]}));
+    user
+}
+
+/// `user` with a project `app` over a throwaway repository.
+fn with_app(user: User) -> User {
     let folder = user.path("work/app");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -273,4 +296,86 @@ fn only_a_bot_has_the_notebook() {
         !tools.iter().any(|tool| tool.ends_with("__notebook")),
         "{tools:?}"
     );
+}
+
+#[test]
+fn a_secret_in_the_bots_environment_written_to_its_notebook_comes_back_masked_from_bot_notebook() {
+    let user = with_app(base().with_env("NOTEBOOK_SECRET", SECRET));
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+
+    let written = mcp.call(
+        "notebook",
+        json!({"action": "write", "text": format!("The deploy key is {SECRET}.")}),
+    );
+    assert!(!written.error, "{}", written.text);
+
+    let shown = user.call("bot.notebook", json!({"bot": id})).unwrap();
+    let text = shown["text"].as_str().unwrap();
+    assert!(!text.contains(SECRET), "{text}");
+    assert!(text.contains("The deploy key is [masked]."), "{text}");
+    let read = mcp.call("notebook", json!({"action": "read"}));
+    assert!(!read.text.contains(SECRET), "{}", read.text);
+}
+
+#[test]
+fn the_size_in_a_writes_answer_is_counted_after_masking() {
+    let user = with_app(base().with_env("NOTEBOOK_SECRET", SECRET));
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let text = format!("The deploy key is {SECRET}.");
+    let kept = "The deploy key is [masked].";
+    assert_ne!(text.chars().count(), kept.chars().count());
+
+    let written = mcp.call("notebook", json!({"action": "write", "text": text}));
+
+    assert!(!written.error, "{}", written.text);
+    let counted = format!("{} of 8000 characters", kept.chars().count());
+    assert!(written.text.contains(&counted), "{}", written.text);
+    let read = mcp.call("notebook", json!({"action": "read"}));
+    assert!(read.text.contains(&counted), "{}", read.text);
+}
+
+#[test]
+fn after_a_compaction_the_bots_new_process_opens_with_its_notebook_after_the_boundary() {
+    let user = with_app(base().with_compactor(json!([{"say": SUMMARY}]), ""));
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let written = mcp.call(
+        "notebook",
+        json!({"action": "write", "text": "Remember the zebra migration."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    assert_eq!(opened(&user).len(), 1);
+
+    user.call("bot.send", json!({"bot": id, "message": "FULL"}))
+        .unwrap();
+    eventually("the compaction", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["name"] == "agent.compacted")
+    });
+    user.call("bot.send", json!({"bot": id, "message": "go on"}))
+        .unwrap();
+    eventually("its answer after the compaction", || {
+        said(&user, &id).contains("Picking up.")
+    });
+
+    let sessions = opened(&user);
+    assert_eq!(sessions.len(), 2, "{sessions:#?}");
+    let after = &sessions[1];
+    assert_eq!(after["method"], "session/new", "{after:#}");
+    let prompt = &after["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"];
+    assert!(
+        !prompt[0]
+            .as_str()
+            .unwrap()
+            .contains("Remember the zebra migration."),
+        "the shared part holds no notebook"
+    );
+    let own = own_part(after);
+    assert!(own.contains("<notebook>"), "{own}");
+    assert!(own.contains("Remember the zebra migration."), "{own}");
 }

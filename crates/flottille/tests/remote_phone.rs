@@ -473,3 +473,37 @@ fn a_report_that_rings_still_reaches_the_phone() {
     let told = phone.wait_told(1);
     assert_eq!(told[0].1.kind, NoticeKind::Report, "{told:?}");
 }
+
+#[test]
+fn a_bots_question_reaches_the_phone_with_its_kind_and_ids_only() {
+    let (_hub, server, phone) = server_and_phone();
+    let user = &server.user;
+    user.fake_script(json!({"turns": [
+        {"when": "ship it", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export now?"}}},
+            {"say": "Asked."}]}
+    ]}));
+    project(user);
+    let id = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    user.call("bot.send", json!({"bot": id, "message": "ship it"}))
+        .unwrap();
+    let row = row_titled(&server, "Asks you a question");
+    assert_eq!(row["session"], id.as_str(), "{row}");
+
+    advance(&server, 30_000);
+
+    let (_, said) = phone.wait_told(1).remove(0);
+    assert_eq!(said, notice(NoticeKind::Question, &row, &id));
+    let frame = serde_json::to_string(&said).unwrap();
+    for said in ["Ada", "Merge", "export", "app"] {
+        assert!(!frame.contains(said), "{said} in {frame}");
+    }
+}

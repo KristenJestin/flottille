@@ -170,6 +170,59 @@ fn the_window_draws_no_frame_at_rest_on_the_session_page(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "ship it", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"questions": [
+                {"question": "Merge now?", "options": [{"label": "Merge"}, {"label": "Wait"}]}
+            ]}}},
+            {"say": "Asked."}]}
+    ]}));
+    idle_session(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    user.call("bot.send", json!({"bot": bot, "message": "ship it"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let count = flottille_window::bots::bot_questions_id(&bot);
+    until(&shell, cx, "its question counted on its row", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(count.clone())
+                .and_then(|found| found.label().map(str::to_owned))
+                .as_deref()
+                == Some("1 question waiting")
+        })
+    });
+    until(&shell, cx, "its card on its page", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| page.read(cx).ask_dock().read(cx).shown().is_some())
+        })
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_pinned_session(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let id = idle_session(&user);

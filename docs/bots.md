@@ -33,6 +33,17 @@ Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md
 boundary, then where it works and the user's role text. The role starts **empty**: no template, no
 preset; an empty role adds nothing. Its name, its look and its picture are never in them.
 
+## Its questions
+
+The decisions waiting for the user are the bot's own questions: its `ask`, as any root's
+(`docs/tools.md`, "Answering an ask"). It goes to the user: `agent.asked` on the bot's record, an
+entry of the inbox, a row of the notification centre that needs the user (`notifications.list`),
+the phone told of it by its kind and ids only (`docs/remote.md`, "Notifications"). It is answered
+with `agent.answer` naming the bot's id, as any ask, and the answer is the bot's next prompt, each
+question quoted with its answer. A message the user writes to the bot answers every ask open, as
+for a session. The reminder of what is unanswered reaches it once after its delay
+(`docs/design.md` §5.2).
+
 ## Its notebook
 
 The bot's own free-text working state, for itself: what it is in the middle of, why, what it waits
@@ -49,6 +60,38 @@ for, its next steps. No types. The user can read it and never has to.
   store; the context keeps the copy it was given, so that its prompt cache holds.
 - **`bot.notebook`** reads it (`docs/protocol.md`), on the bot's machine.
 
+## Its helpers
+
+One-shot helpers of its own, for a short read: a lookup, a summary, reading many files
+(`docs/research/bot.md`, "Helpers"). A helper is **an agent of the bot's, not a session**.
+
+- **Started with `helper {brief, model?, effort?}`** (`docs/tools.md`, "The tree's tools"),
+  answered at once. Only a bot has the tool.
+- **Where and on what**: in the main checkout of the bot's home project, through the same runner
+  as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
+  given, else the bot's helper model (its settings), else the smallest of its provider when this
+  machine's provider offers it, else the provider's default; its effort the one given, else its
+  provider's default (the settings hold no effort yet).
+- **Read only, in every mode**: it has a worker's tools less `ask` (no one answers a helper), and
+  every call that writes (a file, a `run`, a commit, the forge, the tracker) is refused before
+  anything is asked, with the flag a read-only routine's session has.
+- **Counted in the home project's children cap**: above it, `helper` is refused with the cap's
+  sentence, never queued.
+- **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the
+  gate's requests, so it is never asked to.
+- **Ended by its `report`**: the report is delivered to the bot as its next message ("Your
+  helper … reported"), and the helper ends with its turn. **A turn that ends without a report
+  ends it too** (once nothing waits for it: a request held for the user, a message queued), and
+  the bot is told that it ended without a report, with its last message: a helper is never
+  reminded and never waits.
+- **No session**: it is its bot's child, in no list of sessions (`agent.list`, `agent.trees`, the
+  sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with `helper`, the
+  first words of its brief.
+- **Removing the bot ends its helpers**: they stop first, and their records go with the bot's.
+
+In the window, a running helper is a quiet line over the bot's composer, the first words of its
+brief; it unfolds and fades in as the helper starts, and folds away as it reports.
+
 ## Always on
 
 There is no stop and no start. When its process dies, or its agent fails past what a restart
@@ -64,7 +107,7 @@ tells it.
   never sent to an agent.
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
-- **Models**: of the sessions it launches, of its helpers (used by the steps that launch them).
+- **Models**: of the sessions it launches (used by the step that launches them), of its helpers.
 - **Home project**: the first registered when it is made.
 - **Default**: the bot the window opens at start; one at most.
 
@@ -96,6 +139,9 @@ what waits for it waits there; it comes back by itself with its machine.
   on), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
   changed.
+- **Its questions** are the real ask card in its conversation: its options, several questions,
+  "Something else…". The bell gathers them with every other notification, grouped under the
+  bot's avatar and name, and a click opens its page; its row in the section says how many wait.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **The default bot opens at start**; with no bot, the window opens as it did.
 

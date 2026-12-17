@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 37] = [
+const SERVED: [Definition; 38] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -946,6 +946,25 @@ const SERVED: [Definition; 37] = [
                 "action": {"type": "string", "enum": ["read", "write"]},
                 "text": {"type": "string", "description": "write: the whole text, 8,000 characters at most."}
             }, "required": ["action"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "helper",
+        title: "Start a helper",
+        description: "Starts a helper of yours for a short, one-shot read: a lookup, a summary, \
+            reading many files. It reads only (every write is refused), in your home project's \
+            main checkout, on your helper model unless you name one. Answered at once: its report \
+            comes to you as a message, and it ends with it. For anything long or that writes, \
+            launch a session instead.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "brief": {"type": "string", "description": "What to read and what to report: the helper knows nothing else."},
+                "model": {"type": "string", "description": "A model of the provider, instead of your helper model."},
+                "effort": {"type": "string", "description": "An effort of that model."}
+            }, "required": ["brief"], "additionalProperties": false})
         },
     },
     Definition {
@@ -2189,6 +2208,10 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
     // A bot has a root's tools but those it has no use of, and its notebook.
     if crate::bots::is_bot(daemon, &agent.id) {
         crate::bots::bot_tools(provider, &mut tools);
+    }
+    // A bot's helper has a worker's tools less its questions: no one answers them.
+    if crate::bots::is_helper(daemon, agent) {
+        crate::bots::helper_tools(provider, &mut tools);
     }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
@@ -4559,6 +4582,7 @@ async fn performed_once(
         crate::memory_tool::TOOL => crate::memory_tool::tool(daemon, grant, args),
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
+        crate::bots::HELPER => crate::bots::helper(daemon, grant, args),
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
@@ -4860,7 +4884,7 @@ mod tests {
             assert!(
                 matches!(
                     definition.name,
-                    "ask_user" | "ask_parent" | "routine_result" | "memory" | "notebook"
+                    "ask_user" | "ask_parent" | "routine_result" | "memory" | "notebook" | "helper"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)

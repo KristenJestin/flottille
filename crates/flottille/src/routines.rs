@@ -1309,14 +1309,26 @@ pub fn refuses(daemon: &Daemon, agent: &str, tool: &str, args: &Value) -> Option
             .flatten()
             .is_some_and(|run| run.mode == routine::READ_ONLY);
     read_only.then(|| {
-        format!(
-            "refused: this session is the run of a read-only routine: it reads, and writes \
-             nothing, in every mode ({tool} {}writes or acts)",
-            match args["action"].as_str() {
-                Some(action) => format!("{action} "),
-                None => String::new(),
-            }
-        )
+        let action = match args["action"].as_str() {
+            Some(action) => format!("{action} "),
+            None => String::new(),
+        };
+        // A bot's helper has the same flag: said as what it is.
+        let helper = daemon
+            .read(|store| store.agent(agent))
+            .ok()
+            .flatten()
+            .is_some_and(|agent| crate::bots::is_helper(daemon, &agent));
+        match helper {
+            true => format!(
+                "refused: you are a bot's helper: you read, and write nothing, in every mode \
+                 ({tool} {action}writes or acts): say in your report what should change"
+            ),
+            false => format!(
+                "refused: this session is the run of a read-only routine: it reads, and writes \
+                 nothing, in every mode ({tool} {action}writes or acts)"
+            ),
+        }
     })
 }
 

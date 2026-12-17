@@ -501,21 +501,24 @@ async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
         .collect();
     let subscriptions =
         crate::subscriptions::call(daemon, "subscription.list", json!({"tree": id})).ok()?;
-    // A tree whose runs cannot be read still has its tree and waits said.
-    let runs = crate::run_methods::call(
+    let mut view = json!({"tree": tree["agents"], "requests": requests["requests"], "asks": asks,
+        "subscriptions": subscriptions["subscriptions"]});
+    // A tree whose runs cannot be read still has its tree and waits said, its runs left out: the
+    // machine that keeps the ghost keeps the runs it last had (#1981).
+    if let Ok(listed) = crate::run_methods::call(
         daemon.clone(),
         "run.list",
         json!({"tree": id, "ended": true}),
     )
     .await
-    .map_or(Value::Array(Vec::new()), |listed| {
-        listed["commands"].clone()
-    });
-    let mut view = json!({"tree": tree["agents"], "requests": requests["requests"], "asks": asks,
-        "subscriptions": subscriptions["subscriptions"], "runs": runs});
+    {
+        view["runs"] = listed["commands"].clone();
+    }
     // The lines of each run's card are what may not fit a frame: their last lines stay.
     if view.to_string().len() > FRAME_BYTES {
-        for run in view["runs"].as_array_mut().into_iter().flatten() {
+        // Read without indexing, which would write a null where the runs are left out.
+        let runs = view.get_mut("runs").and_then(Value::as_array_mut);
+        for run in runs.into_iter().flatten() {
             run["tail"] = Value::Array(Vec::new());
         }
     }
