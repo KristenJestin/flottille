@@ -210,6 +210,17 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     override suspend fun picture(machine: String, agent: String, name: String): ByteArray =
         pictureBytes[name] ?: throw PhoneException("no picture named $name")
 
+    /** The files a message's path names, by the event that said it, and the copies written. */
+    val fileBytes = mutableMapOf<Long, ByteArray>()
+    val copied = mutableListOf<String>()
+
+    override suspend fun file(machine: String, agent: String, shown: Long, to: String) {
+        refuse("file")
+        val bytes = fileBytes[shown] ?: throw PhoneException("no file shown as $shown")
+        java.io.File(to).writeBytes(bytes)
+        copied += to
+    }
+
     override suspend fun openAddress(machine: String, run: String?, url: String, browser: Boolean): OpenedTunnel {
         refuse("openAddress")
         opened += Triple(machine, run, url)

@@ -642,6 +642,68 @@ impl Core {
             .await
     }
 
+    /// The file `agent` of `machine` wrote the path of in its message, said by the event `shown`
+    /// (`FileLink`), written whole to `to`, a file of the app's own: read with `agent.file`, a
+    /// chunk at a time, as every device reads it (`docs/remote.md`, "A file an agent showed").
+    /// A machine that is busy is asked again, half a second apart; `to` is removed when the file
+    /// does not all arrive.
+    pub async fn file(
+        &self,
+        machine: String,
+        agent: String,
+        shown: u64,
+        to: String,
+    ) -> Result<(), MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                use base64::Engine;
+                use std::io::Write as _;
+                let written = async {
+                    let mut file = std::fs::File::create(&to).map_err(|error| {
+                        MobileError::new(format!("the copy cannot be written: {error}"))
+                    })?;
+                    let mut offset = 0u64;
+                    loop {
+                        let mut tries = 0;
+                        let answer = loop {
+                            match inner
+                                .call(
+                                    &machine,
+                                    "agent.file",
+                                    json!({"agent": agent, "shown": shown, "offset": offset}),
+                                )
+                                .await
+                            {
+                                Err(why) if why.to_string().contains("busy:") && tries < 20 => {
+                                    tries += 1;
+                                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                                }
+                                answer => break answer?,
+                            }
+                        };
+                        let size = answer["size"].as_u64().unwrap_or_default();
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(answer["data"].as_str().unwrap_or_default())
+                            .map_err(|_| MobileError::new("the machine sent what is no file"))?;
+                        file.write_all(&bytes).map_err(|error| {
+                            MobileError::new(format!("the copy cannot be written: {error}"))
+                        })?;
+                        offset += bytes.len() as u64;
+                        if bytes.is_empty() || offset >= size {
+                            return Ok(());
+                        }
+                    }
+                };
+                let written: Result<(), MobileError> = written.await;
+                if written.is_err() {
+                    let _ = std::fs::remove_file(&to);
+                }
+                written
+            })
+            .await
+    }
+
     /// Opens the address `url` of `machine` through a tunnel: `run`'s own address when a run is
     /// named, else the run that serves the port a `localhost` link writes. The tunnel lives while
     /// the core stays connected, until the machine ends it (the run ended), the link goes, or

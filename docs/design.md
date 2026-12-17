@@ -1668,11 +1668,16 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   **Open the session** (read only once it ended); a skipped run has no session and says so; a
   run whose work goes on shows, read live, only what Flottille knows of its session (its state,
   its branch, its pull request with its checks, the requests that wait, the agent's last
-  message). A routine is made and edited in the kit's dialog: name, project, prompt; the agent,
-  model and effort side by side; the trigger (a schedule, or an event and the fields of its
-  kind); the mode, each with its line; where the result rings (when it has something to say, only
-  when an item is new, never); and one sentence that says the
-  next run. A project without a routine says what one is and offers **New routine**. **A run is
+  message). A routine is made and edited in the kit's dialog, from its project's tab and in it
+  (the title says the project, `New routine in app`; no field moves a routine to another
+  project, which `routine edit --project` does for scripts): name, prompt; the agent, model and
+  effort side by side; the trigger (a schedule, or an event and the fields of its kind), with
+  one line under it that says what it gives as it is typed (`Runs every weekday at 08:00
+  (Europe/Paris) · next: Mon 14 Dec 08:00`, the next run read by the daemon's own schedule code;
+  `Runs when nightly.yml fails on dev, not before 08:00, at most once a day`; or why a value
+  is none); the mode, each with its line; and where the result rings (when it has something to
+  say, only when an item is new, never). A project without a routine says what one is and
+  offers **New routine**. **A run is
   no row of the sidebar** (#1893): it lives in this tab (its history, its result page, and from
   there **Open the session**), and the quick switcher and the "Ended" group leave it out too. A
   folded **Routines** group ends the project's rows in the sidebar while one of its runs is under

@@ -57,7 +57,15 @@ data class Entry(
     /** What a `delivery` entry is (`woken by`, `report`…), said in one [summary]; [text] is its body. */
     val delivery: String = "",
     val summary: String = "",
+    /** The paths of files an `agent` entry writes that its machine said are of the session's place: links. */
+    val files: List<FileLink> = emptyList(),
 )
+
+/**
+ * A path of a file or a folder a message writes ([src], as written), which the machine of the session
+ * serves with [Phone.file], named by the event [shown] that said it; [name] is the copy's.
+ */
+data class FileLink(val src: String, val shown: Long, val name: String, val folder: Boolean)
 
 /** A command of the session that runs and reports an address: [url] opens through a tunnel. */
 data class Run(val run: String, val line: String, val url: String)
@@ -355,6 +363,9 @@ interface Phone {
 
     /** The bytes of a picture of the conversation, by name. */
     suspend fun picture(machine: String, agent: String, name: String): ByteArray
+
+    /** The file of a message's path ([FileLink.shown]), copied whole from its machine to [to], a file of the app's. */
+    suspend fun file(machine: String, agent: String, shown: Long, to: String)
 
     /**
      * Opens [url], an address of [machine] (`localhost…`), through a tunnel: [run]'s own address

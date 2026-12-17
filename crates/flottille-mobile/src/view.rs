@@ -249,6 +249,22 @@ pub struct Entry {
     /// the delivery's body, folded under `summary`, its one line. Empty for the rest.
     pub delivery: String,
     pub summary: String,
+    /// The paths of files an `agent` entry writes that the daemon said lead to a file or a folder
+    /// of the session's place (`agent.path_shown`): the page makes them links.
+    pub files: Vec<FileLink>,
+}
+
+/// A path of a file or a folder a message writes, which the machine of its session serves
+/// (`Core::file`), named by the event that said it.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FileLink {
+    /// The path as the message wrote it.
+    pub src: String,
+    /// The number of the `agent.path_shown` event: what names the file to its machine.
+    pub shown: u64,
+    /// Its name, for the copy written on the phone.
+    pub name: String,
+    pub folder: bool,
 }
 
 /// An agent of the session's tree, as `agent.tree` gives it.
@@ -1582,6 +1598,30 @@ fn entries<'a>(
             message = None;
             continue;
         }
+        // A path the daemon said is a link of the last reply that writes it.
+        if event["name"] == "agent.path_shown" {
+            let name = std::path::Path::new(data["target"].as_str().unwrap_or_default())
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            for src in data["sources"].as_array().into_iter().flatten() {
+                let src = text(src);
+                if let Some(reply) = entries
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| entry.kind == "agent" && entry.text.contains(&src))
+                {
+                    reply.files.push(FileLink {
+                        src,
+                        shown: event["seq"].as_u64().unwrap_or_default(),
+                        name: name.clone(),
+                        folder: data["kind"] == "folder",
+                    });
+                }
+            }
+            continue;
+        }
         let (kind, piece) = match event["name"].as_str().unwrap_or_default() {
             "agent.user_message" => ("user", false),
             "agent.message" => ("agent", true),
@@ -1624,6 +1664,7 @@ fn entries<'a>(
                 },
                 delivery: String::new(),
                 summary: String::new(),
+                files: Vec::new(),
             }),
         }
         message = if piece { id } else { None };
@@ -1667,6 +1708,7 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
             link: String::new(),
             delivery: delivery.to_owned(),
             summary,
+            files: Vec::new(),
         };
         out.push(match kind.as_str() {
             "" | "user" => entry("user", body, "", String::new()),
@@ -1718,6 +1760,7 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 link: String::new(),
                 delivery: String::new(),
                 summary: String::new(),
+                files: Vec::new(),
             }),
         }
     }

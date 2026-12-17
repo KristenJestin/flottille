@@ -111,6 +111,9 @@ class RealPhone(
     override suspend fun picture(machine: String, agent: String, name: String): ByteArray =
         guarded { core.image(machine, agent, name) }
 
+    override suspend fun file(machine: String, agent: String, shown: Long, to: String) =
+        guarded { core.file(machine, agent, shown.toULong(), to) }
+
     override suspend fun openAddress(machine: String, run: String?, url: String, browser: Boolean): OpenedTunnel =
         guarded { core.openAddress(machine, run, url, browser) }.let { OpenedTunnel(it.tunnel.toTunnel(), it.url) }
 
@@ -198,7 +201,12 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 child = page.child,
                 ended = page.ended,
                 more = page.more,
-                entries = page.entries.map { Entry(it.seq.toLong(), it.kind, it.text, it.images, it.link, it.delivery, it.summary) },
+                entries = page.entries.map { entry ->
+                    Entry(
+                        entry.seq.toLong(), entry.kind, entry.text, entry.images, entry.link, entry.delivery, entry.summary,
+                        entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder) },
+                    )
+                },
                 children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt()) },
                 runs = page.runs.map { Run(it.run, it.line, it.url) },
             )

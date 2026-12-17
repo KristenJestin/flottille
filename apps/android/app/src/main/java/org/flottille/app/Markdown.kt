@@ -55,6 +55,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
+import org.flottille.core.FileLink
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TableCell
@@ -107,9 +108,18 @@ private val Mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp
  * open is code until it closes, as CommonMark reads it. A long press copies the Markdown source.
  * A link is handed to [onLink], never opened here: the page opens it as it opens a link card
  * (a page of the web in the browser, the machine's own through a tunnel, any other scheme not at all).
+ * A path the machine said is a file of the session's place ([files]), in a line or a code span, is a
+ * link too, handed to [onFile].
  */
 @Composable
-fun Markdown(source: String, modifier: Modifier = Modifier, onCopied: () -> Unit = {}, onLink: (String) -> Unit = {}) {
+fun Markdown(
+    source: String,
+    modifier: Modifier = Modifier,
+    onCopied: () -> Unit = {},
+    onLink: (String) -> Unit = {},
+    files: List<FileLink> = emptyList(),
+    onFile: (FileLink) -> Unit = {},
+) {
     val palette = LocalPalette.current
     val clipboard = LocalClipboardManager.current
     val current by rememberUpdatedState(source)
@@ -155,7 +165,7 @@ fun Markdown(source: String, modifier: Modifier = Modifier, onCopied: () -> Unit
             .animateContentSize(Motion.spec(Motion.ENTER)),
         verticalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
-        MarkdownBlocks(document, palette.text, Actions(onCopied, onLink), 0)
+        MarkdownBlocks(document, palette.text, Actions(onCopied, onLink, files, onFile), 0)
     }
 }
 
@@ -331,8 +341,15 @@ private fun AnnotatedString.Builder.inline(node: Node, palette: Palette, actions
     val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = palette.card2)
     for (child in node.children()) {
         when (child) {
-            is Text -> append(child.literal)
-            is Code -> withStyle(code) { append(child.literal) }
+            is Text -> withFiles(child.literal, palette, actions) { append(it) }
+            is Code -> {
+                val file = actions.files.firstOrNull { it.src == child.literal.trim() }
+                if (file == null) {
+                    withStyle(code) { append(child.literal) }
+                } else {
+                    fileLink(file, palette, actions) { withStyle(code) { append(child.literal) } }
+                }
+            }
             is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inline(child, palette, actions) }
             is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { inline(child, palette, actions) }
             is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inline(child, palette, actions) }
@@ -354,8 +371,41 @@ private fun AnnotatedString.Builder.inline(node: Node, palette: Palette, actions
     }
 }
 
-/** What a message's blocks hand back: a copy made, a link tapped. */
-private class Actions(val onCopied: () -> Unit, val onLink: (String) -> Unit)
+/** [text], the paths of [Actions.files] it writes made links, the rest given to [plain]. */
+private fun AnnotatedString.Builder.withFiles(text: String, palette: Palette, actions: Actions, plain: AnnotatedString.Builder.(String) -> Unit) {
+    var at = 0
+    while (at < text.length) {
+        val found = actions.files
+            .mapNotNull { file -> text.indexOf(file.src, at).takeIf { it >= 0 }?.let { it to file } }
+            .minByOrNull { it.first }
+        if (found == null) {
+            plain(text.substring(at))
+            return
+        }
+        val (start, file) = found
+        plain(text.substring(at, start))
+        fileLink(file, palette, actions) { append(file.src) }
+        at = start + file.src.length
+    }
+}
+
+/** A path of the message as a link: a tap hands it to the page, which opens the copy its machine sends. */
+private fun AnnotatedString.Builder.fileLink(file: FileLink, palette: Palette, actions: Actions, content: AnnotatedString.Builder.() -> Unit) {
+    withLink(
+        LinkAnnotation.Clickable(
+            "file:${file.shown}:${file.src}",
+            TextLinkStyles(SpanStyle(color = palette.run, textDecoration = TextDecoration.Underline)),
+        ) { actions.onFile(file) },
+    ) { content() }
+}
+
+/** What a message's blocks hand back: a copy made, a link or a path tapped. */
+private class Actions(
+    val onCopied: () -> Unit,
+    val onLink: (String) -> Unit,
+    val files: List<FileLink> = emptyList(),
+    val onFile: (FileLink) -> Unit = {},
+)
 
 /** How deep quotes and lists nest before their words are drawn as text. */
 private const val MAX_DEPTH = 6
