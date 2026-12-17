@@ -58,6 +58,11 @@ pub fn bot_row_id(id: &str) -> ElementId {
 pub fn new_bot_id() -> ElementId {
     "new-bot".into()
 }
+/// The count of a bot's questions waiting, on its row.
+pub fn bot_questions_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-{id}-questions").into())
+}
+
 pub fn bot_state_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-state-{id}").into())
 }
@@ -169,6 +174,30 @@ pub fn state_mark(bot: &Bot, window: &mut Window, cx: &mut App) -> impl IntoElem
         .test_support()
 }
 
+/// How many of a bot's questions wait, on its row: the number cross-fades as it changes, and
+/// fades in from nothing with the first. Always drawn, empty at none, so that the first shows
+/// moving rather than at once.
+fn questions_mark(id: &str, waiting: usize, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let number = SharedString::from(match waiting {
+        0 => String::new(),
+        n => n.to_string(),
+    });
+    let fade = changed(&bot_questions_id(id), &number, window, cx);
+    let said = match waiting {
+        0 => String::new(),
+        1 => "1 question waiting".to_owned(),
+        n => format!("{n} questions waiting"),
+    };
+    div()
+        .id(bot_questions_id(id))
+        .opacity(fade)
+        .when(waiting > 0, |d| d.aria_label(SharedString::from(said)))
+        .text_size(px(11.5))
+        .text_color(palette(cx).acc)
+        .child(number)
+        .test_support()
+}
+
 /// The Bots section, above the projects: its heading folds it as the others do.
 pub struct BotsSection {
     shell: WeakEntity<Shell>,
@@ -177,6 +206,8 @@ pub struct BotsSection {
     list: Listing<Bot>,
     selected: Option<String>,
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
+    /// How many questions of each bot wait for the user, as the bells say them.
+    questions: HashMap<String, usize>,
 }
 
 impl BotsSection {
@@ -188,6 +219,7 @@ impl BotsSection {
             list: Listing::default(),
             selected: None,
             pictures: HashMap::new(),
+            questions: HashMap::new(),
         }
     }
 
@@ -214,6 +246,14 @@ impl BotsSection {
         }
     }
 
+    /// How many questions of each bot wait for the user.
+    pub fn set_questions(&mut self, questions: HashMap<String, usize>, cx: &mut Context<Self>) {
+        if self.questions != questions {
+            self.questions = questions;
+            cx.notify();
+        }
+    }
+
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         cx.notify();
@@ -235,7 +275,14 @@ impl Render for BotsSection {
             let picture = self.pictures.get(&bot.id).cloned();
             let opens = self.shell.clone();
             let id = bot.id.clone();
-            let mark = state_mark(&bot, window, cx).into_any_element();
+            let waiting = self.questions.get(&bot.id).copied().unwrap_or(0);
+            let mark = div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(questions_mark(&bot.id, waiting, window, cx))
+                .child(state_mark(&bot, window, cx))
+                .into_any_element();
             let line = TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
                 .leading(avatar(&bot, 16., picture, cx))
                 .trailing(mark)

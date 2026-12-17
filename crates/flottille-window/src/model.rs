@@ -134,6 +134,20 @@ impl Snapshot {
     pub fn bot(&self, id: &str) -> Option<&Bot> {
         self.bots.iter().find(|bot| bot.id == id)
     }
+
+    /// The bot whose conversation `session` is, as a bell's item names it: of this machine
+    /// (`machine` none) by its id, of another by its id there (`a1@server`).
+    pub fn bot_of_session(&self, machine: Option<&str>, session: &str) -> Option<&Bot> {
+        self.bots
+            .iter()
+            .find(|bot| match (machine, bot.machine.as_deref()) {
+                (None, None) => bot.id == session,
+                (Some(machine), Some(its)) => {
+                    machine == its && session == elsewhere_id(machine, &bot.id)
+                }
+                _ => false,
+            })
+    }
 }
 
 /// A project with no settings file that the daemon still holds something of.
