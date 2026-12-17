@@ -1963,6 +1963,27 @@ impl SessionPage {
         }
     }
 
+    /// A press in the conversation: Quote, if it stood by a selection, goes.
+    fn selection_begun(
+        &mut self,
+        _: &gpui_kit::MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quote_at.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn selection_released(
+        &mut self,
+        event: &gpui_kit::MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection_ended(event.position, cx);
+    }
+
     /// Whether Quote stands by a selection, and where.
     pub fn quote_offered(&self) -> Option<gpui_kit::Point<Pixels>> {
         self.quote_at
@@ -4273,20 +4294,8 @@ impl Render for SessionPage {
                     .min_h_0()
                     .relative()
                     // A selection that ends offers Quote by its end (#1933).
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            if this.quote_at.take().is_some() {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui_kit::MouseUpEvent, _, cx| {
-                            this.selection_ended(event.position, cx)
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_begun))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::selection_released))
                     .child(self.conversation.clone())
                     .children(self.starting.clone())
                     .child(self.room.watch(crate::ask_dock::Part::Conversation))
