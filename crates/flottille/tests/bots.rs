@@ -433,10 +433,12 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
         "report",
         "wake",
     ];
+    // And its notebook, which no root has.
     let expected: std::collections::BTreeSet<String> = root
         .iter()
         .filter(|tool| !left_out.contains(&tool.as_str()))
         .cloned()
+        .chain(["notebook".to_owned()])
         .collect();
     assert_eq!(bots, expected);
     assert!(!bots.contains("approval_answer"));
