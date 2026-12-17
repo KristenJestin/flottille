@@ -17,7 +17,9 @@ use flottille_window::conversation::Block;
 use flottille_window::device::Device;
 use flottille_window::link::Connect;
 use flottille_window::model::elsewhere_id;
-use flottille_window::tree::{session_end_id, session_id, session_machine_id};
+use flottille_window::tree::{
+    session_end_id, session_id, session_machine_id, session_pin_id, session_pinned_id,
+};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -457,6 +459,43 @@ fn closing_a_session_of_a_machine_that_is_off_is_sent_when_it_comes_back(cx: &mu
     });
     settle(&shell, cx);
     assert!(!present(cx, session_id(&row)), "it does not come back");
+}
+
+fn pinned(machine: &Machine, agent: &str) -> bool {
+    machine
+        .user
+        .call("agent.show", json!({"agent": agent}))
+        .is_ok_and(|shown| shown["agent"]["pinned"] == true)
+}
+
+/// Machines are one (#1957): another machine's session is pinned from its row here as one of this
+/// machine is, the pin sent to its own machine, and its row shows the pin.
+#[gpui_kit::test]
+fn a_session_of_another_machine_is_pinned_and_unpinned_from_its_row(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let there = session(&server, "app", "Ship the server part");
+    let row = elsewhere_id("server", &there);
+    let (shell, cx) = with_row(&pc, &row, cx);
+
+    cx.update(|window, cx| window.right_click(session_id(&row), cx));
+    settle(&shell, cx);
+    assert!(present(cx, session_pin_id(&row)), "the switch is offered");
+    cx.update(|window, cx| window.click(session_pin_id(&row), cx));
+    eventually("the session pinned on server", || pinned(&server, &there));
+    until(&shell, cx, "the row's pin", |cx| {
+        present(cx, session_pinned_id(&row))
+    });
+
+    settle(&shell, cx);
+    cx.update(|window, cx| window.right_click(session_id(&row), cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_pin_id(&row), cx));
+    eventually("the session unpinned on server", || {
+        !pinned(&server, &there)
+    });
+    until(&shell, cx, "the row's pin leaves", |cx| {
+        !present(cx, session_pinned_id(&row))
+    });
 }
 
 /// What the window drew and asked for over ten seconds of its clock: the frames drawn, the

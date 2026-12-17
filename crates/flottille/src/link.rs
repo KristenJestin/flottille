@@ -1433,7 +1433,8 @@ const MOST_FOLLOWED: usize = 100;
 /// Each session of another machine's list with what its ghost holds of its line and of what its
 /// tree follows (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
 /// `subscription.list` say them: its row there says its place, its subject, its runs, whom it
-/// waits on (`blocked`) and the last run it followed that ended (`run`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
+/// waits on (`blocked`), the last run it followed that ended (`run`) and whether the user keeps
+/// it open (`pinned`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
 /// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
 /// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
 /// between them and it, so that the window finds whose each subscription is. One with no ghost
@@ -1495,6 +1496,7 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
                 "blocked",
                 "run",
                 "browsers",
+                "pinned",
             ],
         );
         session["sub_agents"] = sub_agents

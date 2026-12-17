@@ -336,6 +336,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.ending` | read |
 | `agent.detach` | drive |
 | `agent.mode` | drive |
+| `agent.pin` | drive |
 | `agent.options` | drive |
 | `agent.list` | read |
 | `agent.show` | read |
@@ -1899,9 +1900,9 @@ was removed on 2026-11-21).
   never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`,
   `subscriptions` and `sub_agents`, a session of another machine whose ghost this machine holds:
   what its line says of its place, what it runs on, what it is about, whom it waits on and the
-  last run it followed that ended (`id`, `workspace`, `runs_on`, `subject`, `blocked`, `run`, as
-  that machine's `agent.list` gives them, `on` included; a machine of before leaves `blocked` and
-  `run` out), what its tree follows (the
+  last run it followed that ended, and whether the user keeps it open (`id`, `workspace`,
+  `runs_on`, `subject`, `blocked`, `run`, `pinned`, as that machine's `agent.list` gives them, `on`
+  included; a machine of before leaves `blocked`, `run` and `pinned` out), what its tree follows (the
   first 100 that `subscription.list {tree}` gives, each by `agent`, `source`, `target`, `events`,
   `expires_at` and `paused` alone) and the sub-agents those are of, with those between them and
   the session, each `{"id", "parent"}`; all three as its ghost last reflected them, left out while
@@ -2582,6 +2583,7 @@ there. An agent in a result:
   "quiet_turns": 0,
   "waiting_on_answer": false,
   "gate_mode": "auto",
+  "pinned": false,
   "account": "Default",
   "project": "app",
   "workspace": "login",
@@ -2642,7 +2644,8 @@ that agent's tree there, whose Agents panel holds it), `null` for any other: wit
 it waits for an answer: a child's from its parent, a led session's from its pilot, any other
 root's from the user, until that one writes to
 it (`docs/agents.md`, "The tree"). `gate_mode` is its session's mode, `ask`, `auto` or `full`
-(`agent.mode`). `subject` (in `agent.list` and the tree) is what the session is about, derived
+(`agent.mode`). `pinned` whether the user pinned the session, which the inactivity ending then
+never ends (`agent.pin`, `docs/design.md` §5.7); `false` for a child. `subject` (in `agent.list` and the tree) is what the session is about, derived
 from what it took in hand (`docs/design.md` §10, "What a session is about") and kept as its last
 `agent.updated` said it, so that a list derives nothing: `null` while it
 never held anything, else `{"kind", "key", "title", "url", "from", "last", "pull_request"}`, `kind`
@@ -2940,6 +2943,16 @@ unless set) unless the user's `agent.start` names its `gate_mode`, and a session
 `invalid-params` for another mode, `not-found` for an agent that does not exist. The user's door
 alone reaches it: no tool of an agent changes a mode.
 
+#### `agent.pin`
+
+`{"agent", "pinned"}`. Pins a root session (`pinned` `true`), or unpins it: a pinned session is
+never ended for inactivity, whatever its dates (`docs/design.md` §5.7); the user's `agent.stop`
+still ends it. The pin is the root's, kept in the store across restarts, of an ended session as
+of a live one. Answers `{"agent"}` with its `pinned`, and emits `agent.pinned` (`docs/events.md`)
+when it changed. `refused` for a child (`only a root session can be pinned`), and nothing changes;
+`invalid-params` when `pinned` is not a boolean. The user's door alone reaches it: no tool of an
+agent pins a session.
+
 #### `agent.quota_resume`
 
 `{"agent", "resume"}`: whether this session, which waits for its quota's reset, is resumed at it
@@ -2971,7 +2984,7 @@ each after its launcher's own children and followed by its own tree, at any dept
 `docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees` while
 its launcher's tree is listed there. `agent` is the agent in short
 (`id`, `provider`, `account`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `routine`, `launched_from`, `depth`, `epoch`, `state`,
-`state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `model`: the model it
+`state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `pinned`, `model`: the model it
 took at the last start of its process, else the one asked, `null` for the agent's default before it
 started; `effort`: the same for its effort; `pending`: `{"model", "effort"}` the user changed to and
 the session has not taken yet, `null` when nothing waits; `resumable`: whether `agent.resume` takes it once its last process is gone; `stopping`:

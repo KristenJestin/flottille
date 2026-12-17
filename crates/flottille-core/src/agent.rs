@@ -76,6 +76,10 @@ pub struct Agent {
     /// user sets it.
     #[serde(default)]
     pub gate_mode: GateMode,
+    /// The user pinned the root: the inactivity ending never ends it (`docs/design.md` §5.7).
+    /// Only the user sets it, on a root; a child's stays false.
+    #[serde(default)]
+    pub pinned: bool,
     /// The agent that started this root for the user (`agent_launch` with `root`); `None` for a
     /// child or a root the user started.
     #[serde(default)]

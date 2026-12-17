@@ -395,6 +395,7 @@ fn as_agent(provider: &Provider, folder: &Path) -> Agent {
         instructions: String::new(),
         tools: Vec::new(),
         gate_mode: GateMode::Ask,
+        pinned: false,
         launched_by: None,
         led: false,
         detached_from: None,

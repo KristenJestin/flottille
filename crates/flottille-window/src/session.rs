@@ -695,6 +695,16 @@ pub const RELOADED: &str = "Tools reload at its next message";
 /// The entry of the rail's menu that detaches the session from the agent that started it.
 pub const DETACH: &str = "Detach from its lead";
 
+/// The switch of the session's menus that pins it: a pinned session is never closed for
+/// inactivity (`agent.pin`).
+pub const PIN_ENTRY: &str = "Stays open: never closed for inactivity";
+
+/// What the rail and the row's pin say of a pinned session, and the toast once it is pinned.
+pub const PINNED: &str = "Stays open: never closed for inactivity";
+
+/// The toast once a session is unpinned.
+pub const UNPINNED: &str = "May close for inactivity again";
+
 /// The entry of the session's menu that compacts its conversation now, or once its turn ends.
 pub const COMPACT: &str = "Compact conversation";
 
@@ -1676,6 +1686,22 @@ impl SessionPage {
                 .update(cx, |rail, cx| rail.set_detach(by.as_deref(), cx));
             cx.notify();
         }
+    }
+
+    /// "Stays open: never closed for inactivity" in the rail's menu: the same command as the
+    /// sidebar row's, on the session's own machine.
+    pub fn pin(&mut self, cx: &mut Context<Self>) {
+        let Some(pinned) = self.root().map(|root| root.pinned) else {
+            return;
+        };
+        let session = self.opened.id.clone();
+        self.perform(
+            Command::Pin {
+                session,
+                pinned: !pinned,
+            },
+            cx,
+        );
     }
 
     /// "Detach from its lead" in the rail's menu: the same command as the sidebar row's.
@@ -3189,6 +3215,8 @@ impl SessionPage {
             let mode = self.reply.read(cx).mode.clone();
             let gate_mode = root.gate_mode.clone();
             mode.update(cx, |mode, cx| mode.set_mode(gate_mode, cx));
+            let pinned = root.pinned;
+            self.rail.update(cx, |rail, cx| rail.set_pinned(pinned, cx));
             let running = root.state == "working";
             let images = root.images;
             let queued = root.queued.clone();
@@ -9934,6 +9962,9 @@ pub struct SessionRail {
     agent_menu: Entity<Menu>,
     /// The agent that started the session, which the menu detaches it from.
     detach: Option<String>,
+    /// The user keeps the session open: the Agents panel says it once, and the menu's switch is
+    /// on.
+    pinned: bool,
     /// The commands of the session's tree.
     commands: Entity<CommandList>,
     /// What the agents of the session's tree wait for outside Flottille.
@@ -9990,7 +10021,7 @@ impl SessionRail {
         let rail = cx.entity().downgrade();
         let removable = opened.place.is_some();
         let detach = opened.started_by.clone();
-        let agent_menu = cx.new(|cx| agent_menu(&page, detach.as_deref(), cx));
+        let agent_menu = cx.new(|cx| agent_menu(&page, detach.as_deref(), false, cx));
         let menu = cx.new(|cx| workspace_menu_of(&page, &rail, removable, false, cx));
         let commands = cx.new(|_| CommandList::new(page.clone()).of_agent(root.clone()));
         let subscriptions = cx.new(|_| SubscriptionList::new(page.clone()));
@@ -10024,6 +10055,7 @@ impl SessionRail {
             removable,
             agent_menu,
             detach,
+            pinned: false,
             selected: root,
             workspace: opened.place.clone(),
             project: opened.project.clone(),
@@ -10080,7 +10112,20 @@ impl SessionRail {
         }
         self.detach = by.map(str::to_owned);
         let (page, detach) = (self.page.clone(), self.detach.clone());
-        self.agent_menu = cx.new(|cx| agent_menu(&page, detach.as_deref(), cx));
+        self.agent_menu = cx.new(|cx| agent_menu(&page, detach.as_deref(), self.pinned, cx));
+        cx.notify();
+    }
+
+    /// Whether the session is pinned, as the daemon says now: the line unfolds or folds away, and
+    /// the menu's switch, open or not, slides there.
+    pub fn set_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
+        if self.pinned == pinned {
+            return;
+        }
+        self.pinned = pinned;
+        self.agent_menu.update(cx, |menu, cx| {
+            menu.set_switch(&ElementId::Name("rail-agent-pin".into()), pinned, cx)
+        });
         cx.notify();
     }
 
@@ -11464,6 +11509,28 @@ impl Render for SessionRail {
                         rail.agents_open = open
                     })
                 })
+                // Said once, under the heading: it unfolds as the session is pinned and folds
+                // away, its words with it, as it is unpinned.
+                .child(presence_of(
+                    "rail-pinned-line",
+                    self.pinned.then(|| PINNED.into()),
+                    move |said| {
+                        div()
+                            .id("rail-pinned")
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .px(space::XS)
+                            .pb(space::XS)
+                            .text_size(px(12.))
+                            .text_color(p.faint)
+                            .aria_label(said.clone())
+                            .child(icon(glyphs::PIN).size(px(FACT_ICON)).text_color(p.faint))
+                            .child(said)
+                            .test_support()
+                            .into_any_element()
+                    },
+                ))
                 .child(
                     div()
                         .id(AGENTS_LIST)
@@ -12689,10 +12756,16 @@ fn fact_line(
 fn agent_menu(
     page: &WeakEntity<SessionPage>,
     detach: Option<&str>,
+    pinned: bool,
     cx: &mut Context<Menu>,
 ) -> Menu {
-    let (reloader, compactor, detacher, ender) =
-        (page.clone(), page.clone(), page.clone(), page.clone());
+    let (reloader, compactor, pinner, detacher, ender) = (
+        page.clone(),
+        page.clone(),
+        page.clone(),
+        page.clone(),
+        page.clone(),
+    );
     let mut menu = Menu::new("rail-agent-menu", "Session actions", cx)
         .context()
         .entry(
@@ -12709,6 +12782,15 @@ fn agent_menu(
             Some(Icon::Fold),
             move |_, cx| {
                 compactor.update(cx, |page, cx| page.compact(cx)).ok();
+            },
+        )
+        .switch(
+            "rail-agent-pin",
+            PIN_ENTRY,
+            Some(glyphs::PIN),
+            pinned,
+            move |_, cx| {
+                pinner.update(cx, |page, cx| page.pin(cx)).ok();
             },
         );
     if let Some(by) = detach {
@@ -14586,6 +14668,7 @@ mod tests {
             stopping: false,
             images: None,
             gate_mode: Some("auto".into()),
+            pinned: false,
             context: None,
             context_tokens: None,
             queued: Vec::new(),

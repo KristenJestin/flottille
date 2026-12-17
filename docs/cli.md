@@ -1515,6 +1515,30 @@ $ flottille agent rename bd7ed8152969 "Release notes"
 Renamed agent bd7ed8152969: "Release notes".
 ```
 
+### `flottille agent pin <agent>`
+
+Pins a session (`agent.pin`, `docs/protocol.md`; the window's session menus have `Stays open: never
+closed for inactivity`): it stays open, never ended by "End sessions inactive for", whatever its
+dates (`docs/design.md` §5.7). Ending it yourself still ends it. `agent show` says `pinned: stays
+open, never closed for inactivity` under its model. `--json` prints `{"agent": {...}}`, with
+`pinned`. Refused for a child, which ends with its root.
+
+```
+$ flottille agent pin bd7ed8152969
+Pinned agent bd7ed8152969: it stays open, never closed for inactivity.
+```
+
+### `flottille agent unpin <agent>`
+
+Unpins a session (`agent.pin` with `pinned` false; the same entry of the window's menus, off): it
+may be ended for inactivity again, as any session, when that is on. `--json` prints
+`{"agent": {...}}`. Refused for a child.
+
+```
+$ flottille agent unpin bd7ed8152969
+Unpinned agent bd7ed8152969: it may be closed for inactivity again.
+```
+
 ### `flottille agent detach <agent>`
 
 Takes a session an agent started (led or handed) away from that agent (`agent.detach`,

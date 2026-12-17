@@ -266,6 +266,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.ending", Read),
     ("agent.detach", Drive),
     ("agent.mode", Drive),
+    ("agent.pin", Drive),
     ("agent.options", Drive),
     ("agent.list", Read),
     ("agent.show", Read),

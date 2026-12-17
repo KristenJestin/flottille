@@ -3572,6 +3572,26 @@ impl Shell {
         cx.notify();
     }
 
+    /// "Stays open: never closed for inactivity" in a session's row: pins it, or unpins a pinned
+    /// one, on the row's machine under its id there, as `rename_of` renames it; the result is a
+    /// toast.
+    pub fn pin_of(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.snapshot.session(row).or(self.snapshot.elsewhere(row));
+        let Some(pinned) = found.map(|found| found.pinned) else {
+            return;
+        };
+        let machine = self.machine_of(&Selection::Session(row.to_owned()), cx);
+        self.ensure_pages(machine.as_deref(), window, cx);
+        self.perform_on(
+            machine.as_deref(),
+            Command::Pin {
+                session: self.agent_of(row),
+                pinned: !pinned,
+            },
+        );
+        cx.notify();
+    }
+
     /// "Resume" in an ended session's row.
     pub fn resume_of(&mut self, session: &str, cx: &mut Context<Self>) {
         self.sidebar
@@ -4768,6 +4788,19 @@ impl Shell {
                     None => gpui_design_system::Toast::success("Session renamed"),
                     Some(why) => {
                         gpui_design_system::Toast::failure("Session not renamed").detail(why)
+                    }
+                },
+                cx,
+            ),
+            Outcome::Pinned { pinned, refused } => gpui_design_system::toast(
+                match (pinned, refused) {
+                    (true, None) => gpui_design_system::Toast::success(crate::session::PINNED),
+                    (false, None) => gpui_design_system::Toast::success(crate::session::UNPINNED),
+                    (true, Some(why)) => {
+                        gpui_design_system::Toast::failure("Session not pinned").detail(why)
+                    }
+                    (false, Some(why)) => {
+                        gpui_design_system::Toast::failure("Session not unpinned").detail(why)
                     }
                 },
                 cx,
@@ -6683,6 +6716,7 @@ impl Shell {
                     session.started_by.as_deref().filter(|_| there.is_none()),
                     cx,
                 );
+                row.set_pinned(session.pinned, cx);
             });
             marks.extend(session.mark);
             shown.push(row.clone());

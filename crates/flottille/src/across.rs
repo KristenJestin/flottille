@@ -2938,6 +2938,7 @@ fn stand_in_agent(
         reopens: false,
         images: None,
         gate_mode: mode,
+        pinned: false,
         launched_by: None,
         led: false,
         detached_from: None,
