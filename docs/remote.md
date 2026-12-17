@@ -1006,8 +1006,9 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   **The ghost of a session of another machine** (#1527, [Machines are one](#machines-are-one)).
   Each machine keeps, in its store, a local ghost of every session another machine lists: its
   conversation (its last 2000 events, as that machine's `agent.show` gives them), its tree and its
-  waits (as its `agent.tree`, `approval.list` and `vault.asks` answer) and what its tree follows
-  (its `subscription.list {tree}`), what that machine shows and nothing more, its secrets masked
+  waits (as its `agent.tree`, `approval.list` and `vault.asks` answer), what its tree follows
+  (its `subscription.list {tree}`) and the runs of its tree, with their states and last lines (its
+  `run.list {tree, ended}`, #1974), what that machine shows and nothing more, its secrets masked
   there as they are for its own window. Once a link to a runner is made, this machine asks it for
   them (`ghost`, "What a machine may send"), each from after the last event it holds: a gap is
   caught up from where it stopped, not read whole again. Then that machine sends each new event of
@@ -1015,7 +1016,11 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   session reads its ghost from this machine's daemon (`remote.ghost`, `docs/protocol.md`): its
   conversation, tree and waits show at once, and the page then follows that machine live from the
   ghost's last event, on that machine's own connection, reading there what the ghost does not hold
-  (the commands, the place, the subscriptions, an earlier page). Its row says what a row of this
+  (the commands' output, the place, the subscriptions, an earlier page). A page opened while
+  that machine is off lists the runs of its tree as its ghost last held them, read-only as the
+  whole page is, and the pilot's rail of another machine lists those of a session it leads there,
+  said offline and their Stop and Restart held, until that machine is back and its live runs
+  replace them (#1974). Its row says what a row of this
   machine says (#1452): the list of this machine's daemon (`remote.sessions`) gives each session
   with its line, what its tree follows and the sub-agents that follow it, from its ghost, and the
   window reads them by the code that reads this machine's own, so that its place and what it runs
@@ -1041,7 +1046,8 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   leads on another machine is a row of that page too, from the lists, and the runs of its tree
   are in that page's Runs, read on its machine (`run.list {tree}`) by the link the page keeps to
   each launch of its tree on another machine (#1696), Stop and the drawer's output asked there
-  too; a machine that is off keeps the runs last read, said so (#1907). The list's `pilot` is a session of the same list
+  too; a machine that is off keeps the runs last read, said so (#1907), and a page opened while it
+  is off lists them from that session's ghost, their Stop and Restart held until it is back (#1974). The list's `pilot` is a session of the same list
   only (an id of another machine there would make every machine of before refuse the whole list,
   whose fields are closed), so a runner tells its peers these pilots in a message of its own,
   `pilots`, after its sessions and whenever they change: each led session's id, its pilot's
@@ -1110,7 +1116,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
-| `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list`, its tree's `vault.asks` and `subscription.list {tree}` there), and `gone` when it leaves the list. The live children the sender's agents launched on the receiver are served beside the listed sessions by their `view` alone, though no list names them (#1716): when it moves, and `gone` when they end, never an event of their conversation. The sender's root's line counts their browsers from their line there (`browsers`) as it counts those of a child of its own. Kept by the sender of the message, a ghost of 500 sessions a machine at most, a child's included. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there; one of before #1716 serves no ghost of a child, whose browsers its parent's row does not count. |
+| `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list`, its tree's `vault.asks`, `subscription.list {tree}` and `run.list {tree, ended}` there, the runs' card lines left out when they would not fit a frame), and `gone` when it leaves the list. The live children the sender's agents launched on the receiver are served beside the listed sessions by their `view` alone, though no list names them (#1716): when it moves, and `gone` when they end, never an event of their conversation. The sender's root's line counts their browsers from their line there (`browsers`) as it counts those of a child of its own. Kept by the sender of the message, a ghost of 500 sessions a machine at most, a child's included. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there; one of before #1716 serves no ghost of a child, whose browsers its parent's row does not count. |
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
 | `vault_renamed` | The user renamed a vault entry of the sender's (`vault.md`, "Renaming an entry"): `{"from", "to"}`. The receiver renames the copy of it the sender shared with it, if it holds one, through the user's own rename there, its connections following; anything else is left as it is. Kept by the sender until it is answered, sent to each runner of the user's. |
 
@@ -3706,7 +3712,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   has a key is one line higher than the others, and that line unfolds.
 
 - **What a ghost holds** (#1527): a session's last 2000 events, its tree and its waits (and what
-  its tree follows, #1452); the
+  its tree follows, #1452, and the runs of its tree, #1974); the
   page of a session of another machine still starts its live link there when it opens, in the
   background, and reads there what the ghost does not hold (the commands, the place, the
   subscriptions, the leaves, an earlier page). A sub-agent chosen in the rail is read there, as

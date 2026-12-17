@@ -58,7 +58,8 @@ pub struct GhostNews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier: Option<bool>,
     /// Its tree and its waits as that machine shows them: `{"tree": agent.tree's agents,
-    /// "requests": approval.list's requests, "asks": the vault asks of its tree}`.
+    /// "requests": approval.list's requests, "asks": the vault asks of its tree, "subscriptions":
+    /// what its tree follows, "runs": run.list's runs of its tree}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<Value>,
     /// It left that machine's list: its ghost goes.
