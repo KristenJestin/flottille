@@ -287,6 +287,18 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 Failure::new("unavailable", "the message could not be stored")
             })?;
             crate::subscriptions::user_wrote(daemon, &agent.id);
+            // A routine's run the user writes to is theirs from now on (#1893).
+            if agent.routine.is_some() {
+                daemon.write_all(|store| {
+                    Ok((
+                        (),
+                        store
+                            .claim_routine_session(&agent.id)?
+                            .into_iter()
+                            .collect(),
+                    ))
+                })?;
+            }
             wake_the_signed_out(daemon, &agent.id);
             crate::quota::user_wrote(daemon, &agent.id);
             crate::incidents::user_wrote(daemon, &agent.id);
@@ -1270,6 +1282,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         launched_by: new.launched_by,
         led: new.led,
         detached_from: None,
+        routine: None,
         titled_by: None,
         account: Some(account),
     };
@@ -1315,7 +1328,7 @@ pub fn write_new(daemon: &Arc<Daemon>, agent: &Agent) -> Result<(), Failure> {
     let data = json!({"agent": agent.id, "project": agent.project, "workspace": agent.workspace,
         "folder": agent.folder, "provider": agent.provider, "model": agent.chosen.model,
         "role": agent.role, "parent": agent.parent, "depth": agent.depth, "title": agent.title,
-        "led_by": agent.launched_by.as_ref().filter(|_| agent.led)});
+        "led_by": agent.launched_by.as_ref().filter(|_| agent.led), "routine": agent.routine});
     // The pilot's room in its machine's cap is checked in this very write: one session that makes
     // it count again, and another caller, never pass the cap together.
     let refused = daemon.write(|store| {

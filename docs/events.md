@@ -967,6 +967,7 @@ An agent was written, before its process starts.
 | `depth` | 0 for a root, its parent's plus one for a child. |
 | `title` | Its task's title, `null` for a root. |
 | `led_by` | The agent that leads it, as `agent.list` says it: `null` for a session no agent leads (a child, the user's own, one handed to the user). |
+| `routine` | The routine whose run it is, by its id (`agent.list`'s `routine`); `null` for any other agent. |
 
 #### `agent.moved`
 
@@ -1517,6 +1518,17 @@ The user detached a session from the agent that started it (`agent.detach`): `la
 |---|---|
 | `agent` | The session. |
 | `from` | The agent it was detached from. |
+
+#### `agent.claimed`
+
+The user wrote to a routine's run (`agent.send`): the session is theirs from now on, a row of their
+sessions as any they started, and `routine` is `null` on it (`docs/design.md`, "Routines"). Said
+once, with that message.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `project` | Its project. |
 
 #### `agent.answered`
 

@@ -1871,8 +1871,9 @@ was removed on 2026-11-21).
   the last delivery it sent here (`child-report`, `session-turn-ended`, `child-question`…) and
   `heard_at` when, `null` before any: what the window shows as its state as last known.
 - `remote.sessions` answers the sessions of every machine, light (`docs/remote.md`, "One list of
-  every machine"): `{"this": [session…], "projects": [project…], "machines": [{"name", "sessions":
-  [session…], "projects": [project…], "at"}]}`, `this` this machine's live root sessions,
+  every machine"): `{"this": [session…], "projects": [project…], "this_routines": [routines…],
+  "machines": [{"name", "sessions": [session…], "projects": [project…], "routines": [routines…],
+  "at"}]}`, `this` this machine's live root sessions,
   each other machine's as it last listed them over its link (`at` when), kept while it is off,
   without those whose close waits to be sent; a machine no longer among the user's is not listed.
   A project is `{"name", "remotes": [address…]}`: the projects of the machine, each by the remotes
@@ -1881,7 +1882,11 @@ was removed on 2026-11-21).
   projects are the same one when their `remotes` are equal and not empty. A machine whose list
   came before projects were listed says `null` for them. A session is `{"id", "title", "project", "state",
   "exchanged_at", "created_at", "pilot"}`, `state` `running`, `needs you`, `waiting` or `idle`,
-  `pilot` the session of the agent that leads it on that machine, or `null`;
+  `pilot` the session of the agent that leads it on that machine, or `null`; `routine` whether it
+  is a routine's run the user did not write to, as its machine said it (`routines`; `false` from
+  a machine of before); a `routines` entry is `{"name", "running", "results"}`, a project of that
+  machine whose routines have runs under way or results with something to say not opened
+  (#1893), `[]` or `null` when none or from a machine of before;
   `pilot_elsewhere` `{"machine", "agent"}` the agent of another machine that leads it, that
   machine's name and the agent's id there, as the session's machine said it (`pilots`), or
   `null`: said only of a session of that machine's own list and only naming a member machine
@@ -1899,7 +1904,7 @@ was removed on 2026-11-21).
   conversation. The event `remote.sessions {name}` says that a machine's list changed.
   Between machines of two builds: `sessions` keeps its closed shape (a field a machine of before
   does not know makes it refuse the whole list), what is new beside it travels as a message of its
-  own (`projects`, `pilots`) that a machine of before refuses alone, and a machine that receives
+  own (`projects`, `pilots`, `routines`) that a machine of before refuses alone, and a machine that receives
   none of them draws the list as before.
 - `remote.ghost {machine, session}` answers what this machine keeps of the session `session` of
   the machine `machine`, by its name (`docs/remote.md`, "One list of every machine"), read from
@@ -2567,6 +2572,7 @@ there. An agent in a result:
   "led": false,
   "led_by": null,
   "detached_from": null,
+  "routine": null,
   "reported_at": null,
   "quiet_turns": 0,
   "waiting_on_answer": false,
@@ -2619,7 +2625,10 @@ that started a root for the user (`null` for a root the user started, and for a 
 `brief` is then that agent's first message, never the user's, `led` whether that agent leads it
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent
 starts"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
-then `null`), `launched_from` (in `agent.show`, `agent.list` and the tree) the agent of another
+then `null`), `routine` the routine whose run it is, by its id, while it is the routine's: no
+client makes a row of it among the user's sessions but while it needs the user; `null` for any
+other session, and for a run the user wrote to, which is theirs from then on (`agent.claimed`,
+`docs/design.md`, "Routines"), `launched_from` (in `agent.show`, `agent.list` and the tree) the agent of another
 machine that started it here, `{"machine", "agent", "kind", "session"}` (`session` the root of
 that agent's tree there, whose Agents panel holds it), `null` for any other: with `kind`
 `child` it is that agent's child, at its depth plus one, its `parent` that agent stood in for here
@@ -2954,7 +2963,7 @@ The sessions an agent of the tree leads (`led_by`, its lasting launches) are its
 each after its launcher's own children and followed by its own tree, at any depth (#1537,
 `docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees` while
 its launcher's tree is listed there. `agent` is the agent in short
-(`id`, `provider`, `account`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `launched_from`, `depth`, `epoch`, `state`,
+(`id`, `provider`, `account`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `routine`, `launched_from`, `depth`, `epoch`, `state`,
 `state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `model`: the model it
 took at the last start of its process, else the one asked, `null` for the agent's default before it
 started; `effort`: the same for its effort; `pending`: `{"model", "effort"}` the user changed to and

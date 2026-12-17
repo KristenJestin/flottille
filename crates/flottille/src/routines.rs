@@ -578,6 +578,31 @@ pub(crate) fn running(daemon: &Daemon, routine: &Routine) -> Option<Run> {
         .find(|run| run.outcome == routine::RUNNING || run.session.as_deref().is_some_and(open))
 }
 
+/// What each project's routines hold for the user (#1893), as `routine.list` says it
+/// (`flottille_core::routine::waiting`): one whose routines hold nothing is not in it.
+pub(crate) fn waiting(daemon: &Daemon) -> std::collections::BTreeMap<String, routine::Waiting> {
+    let mut by_project = std::collections::BTreeMap::<String, routine::Waiting>::new();
+    let Ok(routines) = daemon.read(|store| store.routines(None)) else {
+        return by_project;
+    };
+    for routine in routines {
+        let running = daemon
+            .read(|store| store.routine_runs(&routine.id, 1))
+            .unwrap_or_default()
+            .first()
+            .is_some_and(|last| last.outcome == routine::RUNNING);
+        let results = daemon
+            .read(|store| store.routine_unread(&routine.id))
+            .unwrap_or_default();
+        if running || results > 0 {
+            let waiting = by_project.entry(routine.project.clone()).or_default();
+            waiting.running += u64::from(running);
+            waiting.results += results;
+        }
+    }
+    by_project
+}
+
 /// Says a run's outcome: `routine.ran`, which the notification centre reads.
 pub(crate) fn ran(daemon: &Daemon, routine: &Routine, run: &Run) {
     let _ = daemon.emit(
@@ -759,6 +784,8 @@ fn session(
         },
     )
     .map_err(|f| f.message)?;
+    // The routine's own until the user writes to it: no row of the user's sessions.
+    agent.routine = Some(routine.id.clone());
     // Only a routine's session gives a result, at the end of its tools.
     let provider = providers::of(&agent)?;
     agent.tools.push(format!("{}{TOOL}", provider.tool_prefix));

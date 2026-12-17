@@ -94,6 +94,12 @@ pub struct Agent {
     /// launcher's. `None` for an agent of before, which runs on the first account.
     #[serde(default)]
     pub account: Option<String>,
+    /// The routine whose run started this session, by its id, while the session is the
+    /// routine's: it lives in its project's Routines tab, no row of the user's sessions. `None`
+    /// for any other session, and for a run the user wrote to, which is theirs from then on
+    /// (`docs/design.md`, "Routines").
+    #[serde(default)]
+    pub routine: Option<String>,
     /// The system prompt, frozen at creation, with its cache boundary.
     pub instructions: String,
     /// The exact names of its tools, frozen at creation (the prompt cache depends on it).
