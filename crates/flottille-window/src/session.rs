@@ -2756,6 +2756,14 @@ impl SessionPage {
             self.refresh_conversation(cx);
             self.sync_browsers(cx);
             self.sync_commands(cx);
+            // The drawer of a run of a launch that left has nothing to read any more.
+            if self
+                .watching_via
+                .as_ref()
+                .is_some_and(|key| !self.watches.contains_key(key))
+            {
+                self.close_command(cx);
+            }
         }
         let missing: Vec<crate::model::RemoteAgent> = wanted
             .into_iter()

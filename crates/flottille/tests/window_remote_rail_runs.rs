@@ -476,3 +476,26 @@ fn a_run_on_another_machine_keeps_moving_while_its_session_talks(cx: &mut TestAp
         outputs.len()
     );
 }
+
+#[gpui_kit::test]
+fn the_drawer_of_a_run_closes_when_its_session_on_another_machine_leaves(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, mcp) = pilot(&pc);
+    let (led, web) = led_running(&server, &mcp, "web");
+    let (shell, cx, page) = listed(&pc, &pilot, &web, cx);
+    cx.update(|window, cx| window.click(format!("command-item-{web}"), cx));
+    until(&shell, cx, "its drawer is open", |cx| {
+        page.read_with(cx, |page, cx| {
+            page.command_panel().read(cx).run() == Some(web.as_str())
+        })
+    });
+
+    server
+        .user
+        .call("agent.stop", json!({"agent": led}))
+        .unwrap();
+    until(&shell, cx, "its drawer closed with its session", |cx| {
+        page.read_with(cx, |page, cx| page.command_panel().read(cx).run().is_none())
+    });
+    assert!(listed_running(&page, cx).is_empty(), "its runs left too");
+}
