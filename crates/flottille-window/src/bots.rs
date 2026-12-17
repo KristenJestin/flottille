@@ -31,6 +31,7 @@ pub const ROLE_PLACEHOLDER: &str = "What this bot may do alone, and what it asks
 pub const NEW_BOT: &str = "New bot";
 /// The ⋯ menu's entries of a bot's page.
 pub const SETTINGS_ENTRY: &str = "Settings…";
+pub const NOTEBOOK_ENTRY: &str = "Notebook";
 pub const MARK_DEFAULT: &str = "Mark as default";
 pub const REMOVE_BOT: &str = "Remove bot…";
 
@@ -67,6 +68,9 @@ pub fn bot_menu_id() -> ElementId {
 pub fn bot_settings_entry_id() -> ElementId {
     "bot-menu-settings".into()
 }
+pub fn bot_notebook_entry_id() -> ElementId {
+    "bot-menu-notebook".into()
+}
 pub fn bot_default_entry_id() -> ElementId {
     "bot-menu-default".into()
 }
@@ -87,6 +91,8 @@ pub enum Then {
     Shown(String),
     /// `bot.show` of this bot on its machine, read to open its settings.
     Settings(String),
+    /// `bot.notebook` of this bot on its machine, read to show it.
+    Notebook(String),
 }
 
 /// The `#rrggbb` of a colour of the swatches.
@@ -1070,7 +1076,96 @@ impl Render for BotSettings {
     }
 }
 
-/// The ⋯ menu of a bot's page: its settings, Mark as default, Remove bot…; no Stop, no Start.
+/// A bot's notebook, read only, from its page's "⋯" (`docs/bots.md`, "Its notebook"): the text
+/// the bot keeps for itself, as its machine gave it, scrolled in the kit's modal. The user reads it
+/// and never has to; nothing here writes it.
+pub struct BotNotebook {
+    /// The bot's name and its text, while it is open; what it showed last stays while it fades out.
+    shown: Option<(String, String)>,
+    open: bool,
+}
+
+impl BotNotebook {
+    pub fn new() -> Self {
+        Self {
+            shown: None,
+            open: false,
+        }
+    }
+
+    /// Opens the notebook of the bot `name`, holding `text`.
+    pub fn show(&mut self, name: &str, text: &str, cx: &mut Context<Self>) {
+        self.shown = Some((name.to_owned(), text.to_owned()));
+        self.open = true;
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        cx.notify();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
+impl Default for BotNotebook {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Render for BotNotebook {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let (name, text) = self.shown.clone().unwrap_or_default();
+        let closes = cx.entity().downgrade();
+        let empty = text.trim().is_empty();
+        let modal =
+            crate::dialogs::modal("bot-notebook", format!("{name}'s notebook"), self.open, cx)
+                .sentence(match empty {
+                    true => {
+                        "Its notebook is empty: the bot writes in it what it is in the middle of."
+                    }
+                    false => {
+                        "What the bot keeps for itself: what it is in the middle of, why, what it \
+                waits for. Read only."
+                    }
+                })
+                .large()
+                .takes_focus()
+                .on_close(move |_, cx| {
+                    closes.update(cx, |this, cx| this.close(cx)).ok();
+                });
+        if empty {
+            return modal;
+        }
+        let text = SharedString::from(text);
+        modal.child(
+            div()
+                .id("bot-notebook-text")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .py(space::SM)
+                .px(space::MD)
+                .rounded(px(8.))
+                .bg(p.field)
+                .border_1()
+                .border_color(p.line)
+                .text_size(px(13.))
+                .text_color(p.text)
+                .whitespace_normal()
+                .aria_label(text.clone())
+                .child(text)
+                .test_support(),
+        )
+    }
+}
+
+/// The ⋯ menu of a bot's page: its settings, its notebook (read only), Mark as default, Remove
+/// bot…; no Stop, no Start.
 pub fn page_menu(
     shell: WeakEntity<Shell>,
     bot: &str,
@@ -1078,8 +1173,14 @@ pub fn page_menu(
     cx: &mut App,
 ) -> Entity<Menu> {
     let _ = window;
-    let (settings, default, remove) = (shell.clone(), shell.clone(), shell);
-    let (a, b, c) = (bot.to_owned(), bot.to_owned(), bot.to_owned());
+    let (settings, notebook, default, remove) =
+        (shell.clone(), shell.clone(), shell.clone(), shell);
+    let (a, n, b, c) = (
+        bot.to_owned(),
+        bot.to_owned(),
+        bot.to_owned(),
+        bot.to_owned(),
+    );
     cx.new(|cx| {
         Menu::new(bot_menu_id(), "Bot actions", cx)
             .entry(
@@ -1089,6 +1190,16 @@ pub fn page_menu(
                 move |window, cx| {
                     settings
                         .update(cx, |shell, cx| shell.open_bot_settings(&a, window, cx))
+                        .ok();
+                },
+            )
+            .entry(
+                bot_notebook_entry_id(),
+                NOTEBOOK_ENTRY,
+                Some(Icon::File),
+                move |_, cx| {
+                    notebook
+                        .update(cx, |shell, cx| shell.open_bot_notebook(&n, cx))
                         .ok();
                 },
             )
