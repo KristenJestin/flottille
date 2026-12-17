@@ -1740,6 +1740,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "bot_notebook",
+        r#"
+    -- A bot's notebook (`docs/bots.md`, "Its notebook"): its own free-text working state, written
+    -- by the bot alone with `notebook`, at most 8,000 characters.
+    ALTER TABLE bots ADD COLUMN notebook TEXT NOT NULL DEFAULT '';
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

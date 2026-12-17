@@ -33,6 +33,22 @@ Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md
 boundary, then where it works and the user's role text. The role starts **empty**: no template, no
 preset; an empty role adds nothing. Its name, its look and its picture are never in them.
 
+## Its notebook
+
+The bot's own free-text working state, for itself: what it is in the middle of, why, what it waits
+for, its next steps. No types. The user can read it and never has to.
+
+- **One text per bot**, kept with its settings in the store, at most **8,000 characters**.
+- **Written by the bot alone**, with its tool `notebook {action: read | write, text?}`
+  (`docs/tools.md`, "The tree's tools"): `write` replaces the whole text; a text over the cap is
+  refused, saying its size and the cap, so that the bot prunes, and the text kept is unchanged. No
+  other agent has the tool, and no method writes it for the user.
+- **In its context, after the cache boundary**, at the end of its own part of its instructions,
+  never in the shared part, framed as its data (`<notebook>`). It is **given back only when its
+  process starts**: after a restart, or on the new session of a compaction. A write goes to the
+  store; the context keeps the copy it was given, so that its prompt cache holds.
+- **`bot.notebook`** reads it (`docs/protocol.md`), on the bot's machine.
+
 ## Always on
 
 There is no stop and no start. When its process dies, or its agent fails past what a restart
@@ -77,7 +93,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its page is its conversation**: the header says its avatar, its name and its state; the
   messages; the composer.
 - **Its "⋯"**: Settings… (name, role, mode, models, home project, look, and the machine it runs
-  on), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
+  on), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
+  nothing of it is on its page), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
   changed.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **The default bot opens at start**; with no bot, the window opens as it did.

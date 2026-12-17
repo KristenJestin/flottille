@@ -413,10 +413,11 @@ pub struct Shell {
     run_params: Entity<crate::run_params::RunParams>,
     /// The dialog that makes a group of projects.
     group_form: Entity<GroupName>,
-    /// The sidebar's Bots section, the dialog that makes a bot and a bot's settings.
+    /// The sidebar's Bots section, the dialog that makes a bot, a bot's settings and its notebook.
     bots_section: Entity<crate::bots::BotsSection>,
     new_bot: Entity<crate::bots::NewBot>,
     bot_settings: Entity<crate::bots::BotSettings>,
+    bot_notebook: Entity<crate::bots::BotNotebook>,
     /// Each bot's state, as its page reads it, and its picture once read.
     bot_statuses: HashMap<String, Entity<Status>>,
     bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
@@ -1225,6 +1226,7 @@ impl Shell {
             bots_section,
             new_bot,
             bot_settings,
+            bot_notebook: cx.new(|_| crate::bots::BotNotebook::new()),
             bot_statuses: HashMap::new(),
             bot_pictures: HashMap::new(),
             bot_menus: HashMap::new(),
@@ -9201,6 +9203,7 @@ impl Render for Shell {
             .child(self.group_form.clone())
             .child(self.new_bot.clone())
             .child(self.bot_settings.clone())
+            .child(self.bot_notebook.clone())
             .child(self.switcher.clone())
             .when(bell_drawn, |d| {
                 let scrim = div()
@@ -10116,6 +10119,10 @@ impl Shell {
         &self.bot_settings
     }
 
+    pub fn bot_notebook_dialog(&self) -> &Entity<crate::bots::BotNotebook> {
+        &self.bot_notebook
+    }
+
     /// The bots as the last read says them: their rows, their states, their pictures, the open
     /// page's header, and the default bot, opened as the window opens.
     fn sync_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -10308,6 +10315,20 @@ impl Shell {
         );
     }
 
+    /// Reads the notebook of the bot `id` on its machine, then shows it, read only.
+    pub fn open_bot_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        self.ask_bot(
+            "bot.notebook",
+            serde_json::json!({"bot": id}),
+            crate::bots::Then::Notebook(id.to_owned()),
+            bot.machine,
+            cx,
+        );
+    }
+
     pub fn mark_default_bot(&mut self, id: &str, cx: &mut Context<Self>) {
         let machine = self.snapshot.bot(id).and_then(|bot| bot.machine.clone());
         self.ask_bot(
@@ -10394,6 +10415,22 @@ impl Shell {
                     (Ok(_), None) => {}
                 }
             }
+            crate::bots::Then::Notebook(id) => match answer {
+                Ok(read) => {
+                    let name = self
+                        .snapshot
+                        .bot(&id)
+                        .map(|bot| bot.name.clone())
+                        .unwrap_or_default();
+                    let text = read["text"].as_str().unwrap_or_default().to_owned();
+                    self.bot_notebook
+                        .update(cx, |notebook, cx| notebook.show(&name, &text, cx));
+                }
+                Err(why) => toast(
+                    Toast::failure("The bot's notebook could not be read").detail(why),
+                    cx,
+                ),
+            },
             crate::bots::Then::Shown(id) => {
                 if let Some(picture) = answer.ok().as_ref().and_then(crate::bots::picture_of) {
                     self.bot_pictures.insert(id, picture);
