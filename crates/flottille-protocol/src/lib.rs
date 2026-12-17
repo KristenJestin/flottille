@@ -341,6 +341,32 @@ pub struct AgentSend {
     /// (false), whatever the setting; the setting decides when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<bool>,
+    /// The passages of the conversation the message quotes, each with the user's answer, in the
+    /// order they were added: the agent reads each as a block quote followed by its answer, then
+    /// the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<Quote>,
+}
+
+/// One passage a message quotes, and what the user answers to it (empty: the quote goes alone).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quote {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub answer: String,
+    /// Where it was written, for the window alone: never in the agent's prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<QuoteSource>,
+}
+
+/// Where a quoted passage was written: the event of the conversation that holds it, and the agent
+/// whose conversation it is (the session's root, or one of its agents).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteSource {
+    pub agent: String,
+    pub seq: u64,
 }
 
 /// An image sent with a message: its MIME type and its bytes in base64.

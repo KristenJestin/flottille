@@ -1584,6 +1584,12 @@ const MIGRATIONS: &[&str] = &[
     "
     -- The user pinned the root: the inactivity ending never ends it (`docs/design.md` §5.7).
     ALTER TABLE agents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+",    "
+    -- The passages a message quoted, with the user's answer to each and where each was written
+    -- (`docs/protocol.md`, `agent.send`), as JSON: the agent read them in `body`, the window
+    -- draws them from here. A composer's draft keeps its quotes the same way.
+    ALTER TABLE deliveries ADD COLUMN quotes TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE drafts ADD COLUMN quotes TEXT NOT NULL DEFAULT '[]';
 ",
 ];
 
@@ -1805,8 +1811,17 @@ const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, sta
     launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by, account, \
     routine, pinned";
 
+/// What a composer of the window holds and did not send, as the store keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptDraft {
+    pub text: String,
+    /// The names of its pictures' files.
+    pub pictures: Vec<String>,
+    pub quotes: Vec<crate::quote::Quote>,
+}
+
 const DELIVERY_COLUMNS: &str =
-    "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands";
+    "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands, quotes";
 
 /// The kind and the time of the last delivery a launch on another machine sent here.
 pub type Heard = (String, u64);
@@ -3815,7 +3830,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let stored = transaction.execute(
             "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
-             images, typed, commands) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8, ?9 WHERE \
+             images, typed, commands, quotes) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8, ?9, \
+             ?10 WHERE \
              EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND state NOT IN ('ended', 'failed'))",
             params![
                 delivery.id,
@@ -3826,7 +3842,8 @@ impl Store {
                 now_ms(),
                 serde_json::to_string(&delivery.images)?,
                 delivery.typed,
-                serde_json::to_string(&delivery.commands)?
+                serde_json::to_string(&delivery.commands)?,
+                serde_json::to_string(&delivery.quotes)?
             ],
         )?;
         if stored == 0 {
@@ -4597,52 +4614,77 @@ impl Store {
         Ok(((), event))
     }
 
-    /// The draft of the composer `key` (`session:<agent>`, `project:<name>`): its text and the
-    /// names of its pictures' files; `None` when it holds none.
-    pub fn draft(&self, key: &str) -> Result<Option<(String, Vec<String>)>> {
+    /// The draft of the composer `key` (`session:<agent>`, `project:<name>`): its text, the
+    /// names of its pictures' files and its quotes; `None` when it holds none.
+    pub fn draft(&self, key: &str) -> Result<Option<KeptDraft>> {
         let found = self
             .connection
             .query_row(
-                "SELECT text, pictures FROM drafts WHERE key = ?1",
+                "SELECT text, pictures, quotes FROM drafts WHERE key = ?1",
                 params![key],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()?;
         found
-            .map(|(text, pictures)| Ok((text, serde_json::from_str(&pictures)?)))
+            .map(|(text, pictures, quotes)| {
+                Ok(KeptDraft {
+                    text,
+                    pictures: serde_json::from_str(&pictures)?,
+                    quotes: serde_json::from_str(&quotes).unwrap_or_default(),
+                })
+            })
             .transpose()
     }
 
-    /// Keeps `text` as the draft of `key`, with the files of `pictures` (the ones it has when
-    /// there are none given), in place of the draft it had: read and written in one transaction,
-    /// so that a second window's write cannot slip between them. Text and pictures that are
-    /// nothing forget the draft. What comes back is whether a draft is kept, and the names of the
-    /// pictures the one it had held and this one does not, which the caller removes once the
-    /// transaction is over. No event: a draft is the user's own words.
+    /// Keeps `text` as the draft of `key`, with the files of `pictures` and its `quotes` (the ones
+    /// it has when none are given), in place of the draft it had: read and written in one
+    /// transaction, so that a second window's write cannot slip between them. Text, pictures and
+    /// quotes that are nothing forget the draft. What comes back is whether a draft is kept, and
+    /// the names of the pictures the one it had held and this one does not, which the caller
+    /// removes once the transaction is over. No event: a draft is the user's own words.
     pub fn set_draft(
         &mut self,
         key: &str,
         text: &str,
         pictures: Option<&[String]>,
+        quotes: Option<&[crate::quote::Quote]>,
     ) -> Result<(bool, Vec<String>)> {
         let transaction = self.connection.transaction()?;
-        let before: Vec<String> = transaction
+        let before: Option<(String, String)> = transaction
             .query_row(
-                "SELECT pictures FROM drafts WHERE key = ?1",
+                "SELECT pictures, quotes FROM drafts WHERE key = ?1",
                 params![key],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
-            .optional()?
-            .map(|names| serde_json::from_str(&names))
-            .transpose()?
-            .unwrap_or_default();
+            .optional()?;
+        let (before, quotes_before): (Vec<String>, Vec<crate::quote::Quote>) = match before {
+            Some((names, quotes)) => (
+                serde_json::from_str(&names)?,
+                serde_json::from_str(&quotes).unwrap_or_default(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
         let names = pictures.map_or_else(|| before.clone(), <[String]>::to_vec);
-        let kept = !(text.trim().is_empty() && names.is_empty());
+        let quotes = quotes.map_or(quotes_before, <[crate::quote::Quote]>::to_vec);
+        let kept = !(text.trim().is_empty() && names.is_empty() && quotes.is_empty());
         if kept {
             transaction.execute(
-                "INSERT INTO drafts (key, text, pictures, updated_at) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT (key) DO UPDATE SET text = ?2, pictures = ?3, updated_at = ?4",
-                params![key, text, serde_json::to_string(&names)?, now_ms()],
+                "INSERT INTO drafts (key, text, pictures, quotes, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (key) DO UPDATE SET text = ?2, \
+                 pictures = ?3, quotes = ?4, updated_at = ?5",
+                params![
+                    key,
+                    text,
+                    serde_json::to_string(&names)?,
+                    serde_json::to_string(&quotes)?,
+                    now_ms()
+                ],
             )?;
         } else {
             transaction.execute("DELETE FROM drafts WHERE key = ?1", params![key])?;
@@ -4657,7 +4699,7 @@ impl Store {
 
     /// Forgets the draft of `key`: the names of the pictures it had, which the caller removes.
     pub fn forget_draft(&mut self, key: &str) -> Result<Vec<String>> {
-        let before = self.draft(key)?.map(|(_, pictures)| pictures);
+        let before = self.draft(key)?.map(|draft| draft.pictures);
         self.connection
             .execute("DELETE FROM drafts WHERE key = ?1", params![key])?;
         Ok(before.unwrap_or_default())
@@ -7634,6 +7676,7 @@ fn delivery_row(row: &rusqlite::Row) -> rusqlite::Result<Delivery> {
         images: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
         typed: row.get(9)?,
         commands: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
+        quotes: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
     })
 }
 
@@ -9575,30 +9618,39 @@ mod tests {
         let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             store
-                .set_draft("session:a", "one", Some(&names(&["a.png", "b.png"])))
+                .set_draft("session:a", "one", Some(&names(&["a.png", "b.png"])), None)
                 .unwrap(),
             (true, vec![])
         );
         // No pictures given: it keeps the ones it has.
         assert_eq!(
-            store.set_draft("session:a", "two", None).unwrap(),
+            store.set_draft("session:a", "two", None, None).unwrap(),
             (true, vec![])
         );
         assert_eq!(
             store.draft("session:a").unwrap(),
-            Some(("two".into(), names(&["a.png", "b.png"])))
+            Some(KeptDraft {
+                text: "two".into(),
+                pictures: names(&["a.png", "b.png"]),
+                quotes: Vec::new()
+            })
         );
         // Others given: the ones it no longer holds are said, to be removed once this is over.
         assert_eq!(
             store
-                .set_draft("session:a", "three", Some(&names(&["b.png", "c.png"])))
+                .set_draft(
+                    "session:a",
+                    "three",
+                    Some(&names(&["b.png", "c.png"])),
+                    None
+                )
                 .unwrap(),
             (true, names(&["a.png"]))
         );
         // Nothing left to send: the draft is forgotten, with all its pictures.
         assert_eq!(
             store
-                .set_draft("session:a", "  ", Some(&names(&[])))
+                .set_draft("session:a", "  ", Some(&names(&[])), None)
                 .unwrap(),
             (false, names(&["b.png", "c.png"]))
         );
@@ -10461,6 +10513,7 @@ mod tests {
             images: Vec::new(),
             typed: None,
             commands: Vec::new(),
+            quotes: Vec::new(),
         }
     }
 
@@ -10481,6 +10534,94 @@ mod tests {
         assert_eq!(read.commands, ["ship", "deploy"]);
         let plain = store.delivery("d2").unwrap().unwrap();
         assert_eq!((plain.typed, plain.commands), (None, Vec::<String>::new()));
+    }
+
+    fn a_quote(text: &str, answer: &str, seq: Option<u64>) -> crate::quote::Quote {
+        crate::quote::Quote {
+            text: text.into(),
+            answer: answer.into(),
+            from: seq.map(|seq| crate::quote::Source {
+                agent: "0123456789ab".into(),
+                seq,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_message_keeps_its_quotes_and_where_each_was_written() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .create_agent(&an_agent(), ("agent.created", json!({})))
+            .unwrap();
+        let mut said = a_delivery("d1", "user");
+        said.body = "> q1\n\na1\n\ntext".into();
+        said.typed = Some("text".into());
+        said.quotes = vec![a_quote("q1", "a1", Some(7)), a_quote("q2", "", None)];
+        store.deliver(&said).unwrap().unwrap();
+        store.deliver(&a_delivery("d2", "user")).unwrap().unwrap();
+
+        let read = store.delivery("d1").unwrap().unwrap();
+        assert_eq!(read.quotes, said.quotes);
+        assert_eq!(read.typed.as_deref(), Some("text"));
+        assert!(store.delivery("d2").unwrap().unwrap().quotes.is_empty());
+    }
+
+    #[test]
+    fn a_message_and_a_draft_stored_before_quotes_have_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let old = Connection::open(&path).unwrap();
+        let previous = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("ADD COLUMN quotes"))
+            .unwrap();
+        for migration in &MIGRATIONS[..previous] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.pragma_update(None, "user_version", previous).unwrap();
+        old.execute_batch(
+            "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+             updated_at, instructions, tools) VALUES ('a', 'claude', 'lead', 'app', '/w', \
+             'idle', 1, 1, 'i', '[]'); \
+             INSERT INTO deliveries (id, agent, kind, body, state, created_at) VALUES \
+             ('d1', 'a', 'user', 'plain words', 'sent', 1); \
+             INSERT INTO drafts (key, text, pictures, updated_at) VALUES \
+             ('session:a', 'half a thought', '[]', 1);",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = Store::open(&path).unwrap();
+
+        assert!(store.delivery("d1").unwrap().unwrap().quotes.is_empty());
+        let draft = store.draft("session:a").unwrap().unwrap();
+        assert_eq!(
+            (draft.text.as_str(), draft.quotes.len()),
+            ("half a thought", 0)
+        );
+    }
+
+    #[test]
+    fn a_draft_keeps_its_quotes_and_one_of_quotes_alone_is_kept() {
+        let mut store = Store::open_in_memory().unwrap();
+        let quotes = vec![a_quote("q1", "a1", Some(7)), a_quote("q2", "", None)];
+        store
+            .set_draft("session:a", "text", None, Some(quotes.as_slice()))
+            .unwrap();
+        let read = store.draft("session:a").unwrap().unwrap();
+        assert_eq!((read.text.as_str(), &read.quotes), ("text", &quotes));
+        // Left out, the quotes it has stay, as its pictures do.
+        store.set_draft("session:a", "more", None, None).unwrap();
+        assert_eq!(store.draft("session:a").unwrap().unwrap().quotes, quotes);
+        // No word, but quotes: still a draft.
+        let (kept, _) = store
+            .set_draft("session:a", "", None, Some(&quotes[..1]))
+            .unwrap();
+        assert!(kept);
+        assert_eq!(store.draft("session:a").unwrap().unwrap().quotes.len(), 1);
+        let (kept, _) = store.set_draft("session:a", "", None, Some(&[])).unwrap();
+        assert!(!kept, "nothing left: forgotten");
+        assert!(store.draft("session:a").unwrap().is_none());
     }
 
     #[test]
