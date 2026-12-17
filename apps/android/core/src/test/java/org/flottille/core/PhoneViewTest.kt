@@ -30,7 +30,7 @@ class PhoneViewTest {
     private fun session(machine: String, agent: String, pilotMachine: String = "", pilot: String = "") =
         SessionView(
             machine = machine, agent = agent, title = "t", state = "idle", last = 7uL, created = 3uL,
-            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false, blocked = null,
+            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false, blocked = null, pinned = false,
         )
 
     private fun state(
@@ -169,6 +169,13 @@ class PhoneViewTest {
             listOf(Blocked(listOf("Maya", "Noor"), "review of #12", 1_700L), null),
             view.projects[0].sessions.map { it.blocked },
         )
+    }
+
+    @Test
+    fun a_pinned_session_reaches_the_screens() {
+        val pinned = session("server", "a1").copy(pinned = true)
+        val view = state(projects = listOf(ProjectView("alpha", listOf(pinned, session("server", "a2")), ""))).toPhoneView()
+        assertEquals(listOf(true, false), view.projects[0].sessions.map { it.pinned })
     }
 
     @Test

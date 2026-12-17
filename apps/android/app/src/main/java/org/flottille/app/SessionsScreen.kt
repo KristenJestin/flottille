@@ -13,9 +13,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
@@ -73,6 +75,8 @@ import java.time.ZoneId
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
+import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
@@ -581,19 +585,38 @@ private fun SessionLine(
                     size = 22.dp,
                     said = "${session.machine}, $on",
                 )
-                // The line that changes fades to the new one, its ink with it.
-                Crossfade(first, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "row words") {
-                    BasicText(
-                        it.words,
-                        Modifier.testTag("about:$id"),
-                        style = Type.Body.copy(
-                            color = if (it.faint) palette.faint else palette.text,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    // The line that changes fades to the new one, its ink with it.
+                    Crossfade(first, Modifier.weight(1f, fill = false), animationSpec = Motion.spec(Motion.HOVER), label = "row words") {
+                        BasicText(
+                            it.words,
+                            Modifier.testTag("about:$id"),
+                            style = Type.Body.copy(
+                                color = if (it.faint) palette.faint else palette.text,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    // A pinned session's pin follows its words: it unfolds and fades in, folds away
+                    // and fades out, its gap with it.
+                    AnimatedVisibility(
+                        session.pinned,
+                        enter = fadeIn(Motion.spec(Motion.PANEL)) + expandHorizontally(Motion.spec(Motion.PANEL)),
+                        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkHorizontally(Motion.spec(Motion.PANEL)),
+                    ) {
+                        Glyph(
+                            Icons.Pin,
+                            palette.faint,
+                            Modifier
+                                .padding(start = Space.Sm)
+                                .testTag("pinned:$id")
+                                .semantics { contentDescription = PINNED },
+                            size = 14.dp,
+                        )
+                    }
                 }
                 Crossfade(mark, animationSpec = Motion.spec(Motion.HOVER), label = "row mark") { shown ->
                     MarkView(shown, said = said(shown, view, session, line.leads), tag = "mark:${session.machine}:${session.agent}", ago = ago(session.last, now))

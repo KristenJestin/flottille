@@ -96,6 +96,7 @@ import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
+import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfold
@@ -196,7 +197,7 @@ private sealed interface Item {
  * its pictures shown, what Flottille delivered folded to one line; it follows its end unless the
  * user scrolled up. The composer with pictures from the gallery, the camera or the share sheet;
  * the ask card and the requests, answered in place; the mode (one control, its choices in a
- * panel), Stop, and the tree read only in a panel of the top bar. The
+ * panel), Stop, the tree read only and a root's menu (its pin) in panels of the top bar. The
  * page follows its session only while it is on screen. What the device may do is the machine's to
  * say; hiding what a `viewer` cannot do is this page's half.
  */
@@ -221,6 +222,9 @@ fun SessionPage(
     val online = machine?.state == MachineState.Online
     val page = view.conversation?.takeIf { it.machine == key.machine && it.agent == key.agent }
     val readOnly = view.role == "viewer"
+    val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
+    // A root's menu, the user's: a child ends with its root, a viewer changes nothing.
+    val menu = page != null && !readOnly && !page.child && row != null
 
     // Followed while it is on screen, and while the machine is linked; left, nothing is kept.
     LaunchedEffect(key, online) {
@@ -260,10 +264,23 @@ fun SessionPage(
     var askingFull by remember(key) { mutableStateOf(false) }
     var choosingMode by remember(key) { mutableStateOf(false) }
     var treeOpen by remember(key) { mutableStateOf(false) }
+    var menuOpen by remember(key) { mutableStateOf(false) }
     fun setMode(mode: String) {
         scope.launch {
             try {
                 phone.setMode(key.machine, key.agent, mode)
+            } catch (refused: PhoneException) {
+                onToast(refused.why)
+            }
+        }
+    }
+
+    // Said once it is done on its machine, whose event moves the switch and the row's pin.
+    fun pin(pinned: Boolean) {
+        scope.launch {
+            try {
+                phone.pin(key.machine, key.agent, pinned)
+                onToast(if (pinned) PINNED else UNPINNED)
             } catch (refused: PhoneException) {
                 onToast(refused.why)
             }
@@ -390,7 +407,6 @@ fun SessionPage(
             val childIds = page?.children?.map { it.agent }.orEmpty().toSet()
             val waitingBelow = view.requests.any { it.machine == key.machine && it.agent in childIds } ||
                 view.asks.any { it.machine == key.machine && it.agent in childIds }
-            val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
             Header(
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
@@ -404,6 +420,7 @@ fun SessionPage(
                 onMode = { choosingMode = true },
                 waitingBelow = waitingBelow,
                 onTree = if (page != null) ({ treeOpen = true }) else null,
+                onMenu = if (menu) ({ menuOpen = true }) else null,
             )
             // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
             WaitLine(row?.blocked, zone, now())
@@ -491,6 +508,9 @@ fun SessionPage(
                 view.asks.filter { it.machine == key.machine }.map { it.agent }).toSet()
             TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
         }
+        Sheet(visible = menuOpen && menu, title = "Session actions", tag = "session-menu", onClose = { menuOpen = false }) {
+            SwitchRow(PIN_ENTRY, on = row?.pinned == true, onChange = { pin(it) }, tag = "pin")
+        }
         Sheet(visible = choosingMode, title = "Mode", tag = "modes", onClose = { choosingMode = false }) {
             ModeChoices(page?.mode.orEmpty()) { mode ->
                 choosingMode = false
@@ -567,6 +587,15 @@ private fun WaitLine(blocked: Blocked?, zone: ZoneId, now: Long) {
     }
 }
 
+/** The switch of a session's menu that pins it (`agent.pin`), in the window's words. */
+const val PIN_ENTRY = "Stays open: never closed for inactivity"
+
+/** What a pinned row's pin says, and the toast once a session is pinned. */
+const val PINNED = "Stays open: never closed for inactivity"
+
+/** The toast once a session is unpinned. */
+const val UNPINNED = "May close for inactivity again"
+
 /** Why nothing can be sent to a machine that is not linked, and since when. */
 internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
     when (machine?.state) {
@@ -586,7 +615,8 @@ private fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.g
 
 /**
  * The top bar: Back, the session and where it runs, the mode's chip when the user may change it,
- * and the tree's icon, its amber dot while an agent under the session waits for the user.
+ * the tree's icon, its amber dot while an agent under the session waits for the user, and the
+ * session's menu when it has one.
  */
 @Composable
 private fun Header(
@@ -600,6 +630,7 @@ private fun Header(
     onMode: () -> Unit,
     waitingBelow: Boolean,
     onTree: (() -> Unit)?,
+    onMenu: (() -> Unit)?,
 ) {
     val palette = LocalPalette.current
     Row(
@@ -653,6 +684,13 @@ private fun Header(
                         .background(palette.wait, CircleShape),
                 )
             }
+        }
+        AnimatedVisibility(
+            visible = onMenu != null,
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + scaleIn(Motion.spec(Motion.ENTER), initialScale = 0.8f),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + scaleOut(Motion.spec(Motion.HOVER), targetScale = 0.8f),
+        ) {
+            IconButton(Icons.More, "Session actions", { onMenu?.invoke() }, modifier = Modifier.testTag("open-session-menu"))
         }
     }
 }

@@ -30,6 +30,8 @@ data class SessionRow(
     val renamed: Boolean = false,
     /** At rest, it waits on someone else, as its machine derives it; none otherwise. */
     val blocked: Blocked? = null,
+    /** The user keeps it open: never closed for inactivity (`agent.pin`); its row has the pin. */
+    val pinned: Boolean = false,
 )
 
 /**
@@ -341,6 +343,9 @@ interface Phone {
 
     /** Puts the session's tree in `ask`, `auto` or `full`. */
     suspend fun setMode(machine: String, agent: String, mode: String)
+
+    /** Pins the root session (`agent.pin`), never closed for inactivity, or unpins it; a child is refused. */
+    suspend fun pin(machine: String, agent: String, pinned: Boolean)
 
     /** What a new session in [project] of [machine] can start on, with the window's defaults. */
     suspend fun startChoices(machine: String, project: String): StartChoices

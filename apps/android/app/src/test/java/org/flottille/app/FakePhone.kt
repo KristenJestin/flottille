@@ -59,7 +59,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** What older messages `older` brings: it replaces the page. */
     val earlier = mutableMapOf<String, Conversation>()
 
-    /** The sentence the core refuses a method with (`send`, `answer`, `answerAsk`, `setMode`, `stop`). */
+    /** The sentence the core refuses a method with (`send`, `answer`, `answerAsk`, `setMode`, `pin`, `stop`). */
     val refusals = mutableMapOf<String, String>()
 
     /** The bytes of the pictures of a conversation, by name. */
@@ -157,6 +157,19 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     override suspend fun setMode(machine: String, agent: String, mode: String) {
         refuse("setMode")
         modes += Triple(machine, agent, mode)
+    }
+
+    /** Each pin asked: machine, session, pinned. The machine's event follows: the row says it. */
+    val pins = mutableListOf<Triple<String, String, Boolean>>()
+
+    override suspend fun pin(machine: String, agent: String, pinned: Boolean) {
+        refuse("pin")
+        pins += Triple(machine, agent, pinned)
+        state.value = state.value.copy(
+            projects = state.value.projects.map { project ->
+                project.copy(sessions = project.sessions.map { if (it.machine == machine && it.agent == agent) it.copy(pinned = pinned) else it })
+            },
+        )
     }
 
     override suspend fun startChoices(machine: String, project: String): StartChoices {
