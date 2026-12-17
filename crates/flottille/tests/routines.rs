@@ -1020,3 +1020,80 @@ fn a_routine_s_sessions_are_listed_as_the_window_reads_them() {
     assert_eq!(tree["agents"][0]["agent"]["title"], "Nightly", "{tree}");
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
+
+/// #1893: a run's session is its routine's, which `agent.list` says (`routine`), so that no
+/// client makes a row of it among the user's sessions; once the user writes to it, it is theirs
+/// as any session they started, and `agent.claimed` says so.
+#[test]
+fn a_run_is_its_routine_s_until_the_user_writes_to_it() {
+    let user = user();
+    project(&user);
+    let routine = add(
+        &user,
+        json!({"name": "Backlog", "prompt": HOLDING, "schedule": "every day 07:00",
+            "zone": "UTC", "mode": "auto"}),
+    );
+    move_clock_to(&user, "UTC", None, 7, 0);
+    eventually("the backlog run", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "running" && run["session"].is_string())
+    });
+    let session = runs(&user, "Backlog")[0]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(agent(&user, &session)["routine"], routine["id"]);
+    let listed = sessions(&user);
+    let line = listed.iter().find(|agent| agent["id"] == session.as_str());
+    assert_eq!(line.unwrap()["routine"], routine["id"], "{listed:?}");
+
+    let watch = user.watch(&["--after", "0"]);
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Also look at the closed ones"}),
+    )
+    .unwrap();
+    let events = watch.until(|event| event["name"] == "agent.claimed");
+    let claimed = events.last().unwrap();
+    assert_eq!(claimed["data"]["agent"], session.as_str(), "{claimed}");
+    assert_eq!(claimed["data"]["project"], "app", "{claimed}");
+    assert!(
+        agent(&user, &session)["routine"].is_null(),
+        "the user's now"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1893: a run due while the last one still runs is skipped, a newer run than the one that
+/// goes on: `routine.list` still says the routine runs, which every client counts.
+#[test]
+fn a_skip_during_a_run_leaves_the_routine_running() {
+    let user = user();
+    project(&user);
+    add(
+        &user,
+        json!({"name": "Backlog", "prompt": HOLDING, "schedule": "every day 07:00",
+            "zone": "UTC", "mode": "auto"}),
+    );
+    move_clock_to(&user, "UTC", None, 7, 0);
+    eventually("the backlog run", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "running")
+    });
+    advance(&user, DAY);
+    eventually("the next day's run is skipped", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "skipped")
+    });
+
+    let listed = user.call("routine.list", json!({})).unwrap();
+    assert_eq!(listed["routines"][0]["running"], true, "{listed}");
+    assert_eq!(
+        listed["routines"][0]["last"]["outcome"], "skipped",
+        "{listed}"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}

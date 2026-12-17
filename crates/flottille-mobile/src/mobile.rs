@@ -216,6 +216,8 @@ pub(crate) enum Note {
         requests: Value,
         /// None when the runner would not list them: its last list stays.
         projects: Option<Value>,
+        /// Its routines (`routine.list`); none from a runner of before, which has none.
+        routines: Option<Value>,
     },
     Changed,
 }
@@ -1159,11 +1161,17 @@ impl Inner {
             .call_on(machine, link, "project.list", json!({}))
             .await
             .ok();
+        // What its routines hold, which the routine events keep up from then on (#1893).
+        let routines = self
+            .call_on(machine, link, "routine.list", json!({}))
+            .await
+            .ok();
         self.note(Note::Loaded {
             machine: machine.to_owned(),
             agents,
             requests,
             projects,
+            routines,
         });
         Ok(())
     }
@@ -1675,8 +1683,12 @@ async fn pump(
                         agents,
                         requests,
                         projects,
+                        routines,
                     } => {
                         state.view.load(&machine, &agents, &requests);
+                        if let Some(routines) = &routines {
+                            state.view.routines(&machine, routines);
+                        }
                         if let Some(projects) = &projects {
                             state.view.projects(&machine, projects);
                         }

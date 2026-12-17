@@ -108,6 +108,62 @@ fn close_of(pc: &Machine, machine: &str, agent: &str) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
+/// #1893, Machines are one: a routine's run on server is the routine's on pc too: pc's list says
+/// so of its row, and says what server's routines hold, as server's own window reads them.
+#[test]
+fn a_routine_s_run_on_another_machine_is_said_so_with_what_its_routines_hold() {
+    let (_hub, pc, server) = pc_and_server();
+    server.user.fake_script(json!({"turns": [
+        {"when": "Look through the whole backlog", "do": [{"hold": "release"}]},
+    ]}));
+    server
+        .user
+        .call(
+            "routine.add",
+            json!({"name": "Backlog", "project": "app", "mode": "auto",
+                "prompt": "Look through the whole backlog", "schedule": "weekdays 08:30"}),
+        )
+        .unwrap();
+    server
+        .user
+        .call("routine.run", json!({"routine": "Backlog"}))
+        .unwrap();
+    let run = || {
+        server
+            .user
+            .call("routine.show", json!({"routine": "Backlog"}))
+            .unwrap()["runs"][0]
+            .clone()
+    };
+    eventually("the run's session", || run()["session"].is_string());
+    let session = run()["session"].as_str().unwrap().to_owned();
+
+    eventually("pc says server's run is its routine's", || {
+        kept_of(&pc, "server")
+            .iter()
+            .any(|row| row["id"] == session.as_str() && row["routine"] == true)
+    });
+    eventually("pc says what server's routines hold", || {
+        let lists = pc.user.call("remote.sessions", json!({})).unwrap();
+        lists["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|list| list["name"] == "server")
+            .is_some_and(|list| {
+                list["routines"] == json!([{"name": "app", "running": 1, "results": 0}])
+            })
+    });
+    // Server's own list says it of its own row too.
+    let own = server.user.call("remote.sessions", json!({})).unwrap();
+    assert_eq!(
+        own["this_routines"],
+        json!([{"name": "app", "running": 1, "results": 0}]),
+        "{own}"
+    );
+    std::fs::write(server.user.path("fake/release"), "").unwrap();
+}
+
 #[test]
 fn a_runner_s_sessions_are_kept_by_the_other_machine_without_their_conversation() {
     let (_hub, pc, server) = pc_and_server();
@@ -165,6 +221,7 @@ fn a_runner_s_sessions_are_kept_by_the_other_machine_without_their_conversation(
             "pilot",
             "pilot_elsewhere",
             "project",
+            "routine",
             "state",
             "title"
         ],

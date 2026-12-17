@@ -108,6 +108,14 @@ private sealed interface Line {
         override val key get() = "project:$project"
     }
 
+    /**
+     * A project's Routines group, at the bottom of its sessions while its routines run or have a
+     * result not opened (#1893): what they hold, as the window's sidebar says it.
+     */
+    data class Routines(val project: String, val said: String) : Line {
+        override val key get() = "routines:$project"
+    }
+
     /** A project's name over its ended sessions, in the folded "Ended" group. */
     data class EndedProject(val project: String) : Line {
         override val key get() = "ended-project:$project"
@@ -248,10 +256,11 @@ private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
         // wait on someone else included (#1694).
         val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedWith(newest { it.created })
         val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedWith(newest { it.last })
-        if (live.isNotEmpty()) {
+        if (live.isNotEmpty() || project.routines.isNotEmpty()) {
             val open = folds.isOpen(Folds.project(project.name), default = true)
             out += Line.ProjectHeader(project.name, live.size, open, strongest((live + live.flatMap(launches::leads)).map { it.mark() }))
             if (open) out += lay(live, launches, places, folds)
+            if (open && project.routines.isNotEmpty()) out += Line.Routines(project.name, project.routines)
         }
         if (ended.isNotEmpty()) {
             endedLines += Line.EndedProject(project.name)
@@ -345,6 +354,7 @@ private fun SessionList(
                                 onFold = { folds.toggle(Folds.lead(line.session), default = false) },
                                 modifier = move,
                             )
+                            is Line.Routines -> RoutinesGroup(line, move)
                             is Line.EndedProject, is Line.Unlisted -> {}
                         }
                     }
@@ -399,6 +409,27 @@ private fun ProjectHeader(line: Line.ProjectHeader, modifier: Modifier, onToggle
         ) {
             MarkView(line.hidden, said = line.hidden.said, tag = "${line.key}:mark", ago = "")
         }
+    }
+}
+
+/**
+ * A project's Routines group: what its routines hold, said once. Its runs live in the window's
+ * Routines tab, which the phone has not: the row reads, it opens nothing. It unfolds, folds away
+ * and slides as every line of the list.
+ */
+@Composable
+private fun RoutinesGroup(line: Line.Routines, modifier: Modifier) {
+    val palette = LocalPalette.current
+    Row(
+        modifier
+            .fillMaxWidth()
+            .testTag(line.key)
+            .semantics(mergeDescendants = true) {}
+            .padding(start = 36.dp, end = Space.Lg, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label(line.said, style = Type.Small, color = palette.mute)
     }
 }
 

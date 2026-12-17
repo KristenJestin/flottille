@@ -4480,6 +4480,7 @@ impl Shell {
                                 line: serde_json::Value::Null,
                                 subscriptions: serde_json::Value::Null,
                                 sub_agents: serde_json::Value::Null,
+                                routine: false,
                             },
                         ));
                         row
@@ -6837,6 +6838,10 @@ impl Shell {
                     if node.read(cx).commands() != commands {
                         node.update(cx, |node, cx| node.set_commands(commands, cx));
                     }
+                    let routines = snapshot.routines_said(&project.name, Some(&home.machine));
+                    if node.read(cx).routines() != routines.as_deref() {
+                        node.update(cx, |node, cx| node.set_routines(routines, cx));
+                    }
                     let homes = std::slice::from_ref(home);
                     if !node
                         .read(cx)
@@ -6916,6 +6921,10 @@ impl Shell {
                 if node.read(cx).commands() != project.commands {
                     node.update(cx, |node, cx| node.set_commands(project.commands, cx));
                 }
+                let routines = snapshot.routines_said(&project.name, None);
+                if node.read(cx).routines() != routines.as_deref() {
+                    node.update(cx, |node, cx| node.set_routines(routines, cx));
+                }
                 if !node
                     .read(cx)
                     .says(project.title(), project.apart.as_deref(), &project.homes)
@@ -6991,13 +7000,17 @@ impl Shell {
                 .update(cx, |sidebar, cx| sidebar.set_ended(group, present, cx));
         }
         self.say_unlisted(cx);
-        // What an agent launched has no row of the sidebar (#1537), but a row all the same, never
-        // drawn: its state, for its page opened from its launcher's panel, a link or the bell.
+        // What an agent launched has no row of the sidebar (#1537), nor a routine's run (#1893),
+        // but a row all the same, never drawn: its state, for its page opened from its launcher's
+        // panel, the Routines tab, a link or the bell.
         let launched: Vec<&crate::model::Session> = snapshot
             .sessions
             .iter()
             .chain(&snapshot.elsewhere)
-            .filter(|s| snapshot.launched(s) && !sessions.contains_key(&s.id))
+            .filter(|s| {
+                (snapshot.launched(s) || snapshot.kept_by_routine(s))
+                    && !sessions.contains_key(&s.id)
+            })
             .collect();
         let mut unshown = Vec::new();
         self.session_rows(
@@ -7985,6 +7998,17 @@ impl Shell {
             && page.read(cx).name() == project
         {
             page.update(cx, |page, cx| page.show_routine_result(routine, run, cx));
+        }
+        self.history.show_tab(project, Some(PageTab::Routines));
+    }
+
+    /// Opens a project's page on its Routines tab: its group in the sidebar asks it (#1893).
+    pub fn open_routines(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            page.update(cx, |page, cx| page.show_routines(cx));
         }
         self.history.show_tab(project, Some(PageTab::Routines));
     }

@@ -834,3 +834,78 @@ fn a_session_s_state_is_the_tree_s_icon_in_its_result(cx: &mut TestAppContext) {
     });
     assert!(is_open(&shell, cx));
 }
+
+/// The titles of the sessions the switcher finds for `query`, opened anew so that it reads the
+/// tree as it is now.
+fn found(shell: &Entity<Shell>, cx: &mut VisualTestContext, query: &str) -> Vec<String> {
+    if is_open(shell, cx) {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+    open_with_keys(shell, cx);
+    cx.simulate_input(query);
+    settle(cx);
+    let mut titles = titles(&said(shell, cx), "Sessions");
+    titles.sort();
+    titles
+}
+
+/// #1893: a routine's run lives in its Routines tab, so the switcher does not find it, unless it
+/// needs the user (it asks them something), or the user wrote to it, which makes it theirs.
+#[gpui_kit::test]
+fn a_routine_s_run_is_found_only_once_it_needs_the_user_or_is_written_to(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user.fake_script(json!({"turns": [
+        {"when": "Look through the whole backlog slowly", "do": [{"hold": "release"}]},
+        {"when": "Ask me which backlog to read", "do": [
+            {"mcp": {"tool": "ask_user", "arguments": {"question": "Which backlog?"}}},
+            {"hold": "release"}]},
+    ]}));
+    project(&user, "app");
+    let run = |name: &str, prompt: &str| {
+        user.call(
+            "routine.add",
+            json!({"name": name, "project": "app", "prompt": prompt, "mode": "auto",
+                "schedule": "weekdays 08:30"}),
+        )
+        .unwrap();
+        user.call("routine.run", json!({"routine": name})).unwrap();
+        let session = || {
+            user.call("routine.show", json!({"routine": name})).unwrap()["runs"][0]["session"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        eventually("the run's session", || session().is_some());
+        session().unwrap()
+    };
+    let backlog = run("Backlog sweep", "Look through the whole backlog slowly");
+    let asking = run("Backlog question", "Ask me which backlog to read");
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the run that asks is a row", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&asking)).is_some())
+    });
+    settle(cx);
+    assert_eq!(
+        found(&shell, cx, "backlog"),
+        ["Backlog question"],
+        "the run that asks the user is found, the other is not"
+    );
+
+    user.call(
+        "agent.send",
+        json!({"agent": backlog, "message": "Also look at the closed ones"}),
+    )
+    .unwrap();
+    until(&shell, cx, "the run written to is a row", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&backlog)).is_some())
+    });
+    settle(cx);
+    assert_eq!(
+        found(&shell, cx, "backlog"),
+        ["Backlog question", "Backlog sweep"],
+        "written to, it is the user's"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}

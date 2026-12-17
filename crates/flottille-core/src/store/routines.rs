@@ -529,4 +529,30 @@ impl Store {
             .optional()?
             .unwrap_or(false))
     }
+
+    /// The user wrote to a routine's run: the session is theirs from now on, a row of their
+    /// sessions as any they started (#1893). `agent.claimed` says it, once: none for a session
+    /// that was no routine's, or that the user already wrote to.
+    pub fn claim_routine_session(&mut self, agent: &str) -> Result<Option<crate::protocol::Event>> {
+        let transaction = self.connection.transaction()?;
+        let project: Option<String> = transaction
+            .query_row(
+                "UPDATE agents SET routine = NULL WHERE id = ?1 AND routine IS NOT NULL \
+                 RETURNING project",
+                params![agent],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(project) = project else {
+            return Ok(None);
+        };
+        let event = super::append_agent_event(
+            &transaction,
+            agent,
+            "agent.claimed",
+            serde_json::json!({"agent": agent, "project": project}),
+        )?;
+        transaction.commit()?;
+        Ok(Some(event))
+    }
 }
