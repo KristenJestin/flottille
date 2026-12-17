@@ -532,6 +532,8 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             "refused: write takes the whole text the notebook holds from now on".into(),
         ),
         (NotebookAction::Write, Some(text)) => {
+            // Counted as it is kept: masked, a secret's place is not its length.
+            let text = crate::mcp::masked(&text, &grant.place);
             let count = text.chars().count();
             if count > NOTEBOOK_CHARS {
                 return Outcome::Invalid(format!(
@@ -540,7 +542,6 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
                      again. Your notebook is unchanged."
                 ));
             }
-            let text = crate::mcp::masked(&text, &grant.place);
             match daemon.write(|store| {
                 store.set_bot_notebook(&grant.agent, &text)?;
                 Ok(((), None::<flottille_core::protocol::Event>))
