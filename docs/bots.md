@@ -90,7 +90,10 @@ launch names a model or a provider.
   report, a question or a message of the bot's starts it again.
 - **It never ends with the bot**: "The pilot ends" (`docs/tools.md`) does not apply, a bot never
   stops, and **removing the bot leaves its sessions as they are**, at rest: nothing is said to
-  them, they record no bot any more, and a question still open to it goes to the user.
+  them, they record no bot and no launcher any more (plain sessions of the user's: no reminder,
+  nothing refused for a bot), and a question still open to it goes to the user. A session it led
+  on another machine is released there by the same code, once that machine is told (kept for it
+  while it is off).
 - **No detach**: `agent.detach` refuses a bot's session, which is the user's already; the relation
   is only who hears of its end.
 - **What stays**: the user writes to it directly, as to any session; "no chain without the user"

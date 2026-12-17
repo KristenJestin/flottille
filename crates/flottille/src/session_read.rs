@@ -497,6 +497,15 @@ fn writer_named(daemon: &Daemon, writer: &str, reader: &Agent) -> String {
             escaped(&bot.name)
         );
     }
+    // A bot of another machine, stood in for here: named as its machine lists it.
+    if let Some((name, machine)) = crate::link::bot_stood_in(daemon, writer) {
+        let id = writer.split_once('@').map_or(writer, |(id, _)| id);
+        return format!(
+            "the bot {} (agent {id} of {}), with session_send",
+            escaped(&name),
+            escaped(&machine)
+        );
+    }
     let named = match daemon.read(|store| store.agent(writer)) {
         Ok(Some(agent)) => named(&agent),
         _ => format!("agent {writer}"),

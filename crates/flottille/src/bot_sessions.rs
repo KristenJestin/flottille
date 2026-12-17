@@ -208,20 +208,28 @@ pub fn counts_through(daemon: &Daemon, session: &Agent, kind: &str) -> bool {
     kind == "user" && led_by_bot(daemon, session)
 }
 
-/// The bot `bot` is removed: the sessions it leads stay as they are, the user's, at rest. Its
-/// following of them goes with it; their questions still open to it go to the user, and a machine
-/// that runs one of them is told it is no longer followed. Nothing is said to the sessions.
+/// The bot `bot` is removed: the sessions it leads stay as they are, the user's, at rest. Each of
+/// this machine is released here, and each machine that runs one releases it there by the same
+/// code (`release`): nothing is said to them.
 pub fn bot_removed(daemon: &Arc<Daemon>, bot: &str) {
-    for following in crate::subscriptions::following(daemon, bot, None) {
-        let Some(session) = following.target["session"].as_str() else {
-            continue;
-        };
-        if following.target["machine"].is_string() {
-            crate::across::following(daemon, bot, session, "ended");
-            continue;
-        }
-        if let Ok(Some(session)) = daemon.read(|store| store.agent(session)) {
-            crate::tree::questions_to_user(daemon, &session, bot, None);
-        }
+    let led: Vec<Agent> = daemon
+        .read(|store| store.agents())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|agent| agent.led && agent.launched_by.as_deref() == Some(bot))
+        .collect();
+    for session in &led {
+        release(daemon, session, bot);
     }
+    crate::across::bot_removed(daemon, bot);
+}
+
+/// The session `session`, which the bot `bot` (of this machine or of another) led, is released
+/// as the bot is removed, on the machine it runs on: its questions still open to the bot go to the
+/// user, it records no bot and no launcher any more, a plain session of the user's, and nothing
+/// is delivered to it.
+pub fn release(daemon: &Arc<Daemon>, session: &Agent, bot: &str) {
+    crate::tree::questions_to_user(daemon, session, bot, None);
+    crate::across::released(daemon, session);
+    let _ = daemon.write(|store| store.release_session(&session.id).map(|()| ((), None)));
 }

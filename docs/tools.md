@@ -2563,8 +2563,9 @@ a page at a time, never all of it at once.
   said to that session's agent, never to you, and what its agent says is that agent's.`, and each
   message comes in a block of its own, `Message n of m, said by the user, to that session at <time>`,
   `said by that session's agent at <time>`, or, for a `session_send` message, `said by you, with
-  session_send`, `said by the bot Ada (agent …), with session_send` or `said by "Login" (agent …),
-  another agent, with session_send` (its text without the line naming its sender), then
+  session_send`, `said by the bot Ada (agent …), with session_send` (`(agent … of pc)` for a bot of
+  another machine, named as that machine lists it) or `said by "Login" (agent …), another agent,
+  with session_send` (its text without the line naming its sender), then
   `<session_message>`, its text with every `<`
   escaped, `</session_message>`. Its texts are masked of the daemon's secrets and of those of both
   sessions' places, and escaped as every result is.

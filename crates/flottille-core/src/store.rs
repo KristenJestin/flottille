@@ -5033,6 +5033,28 @@ impl Store {
         Ok(())
     }
 
+    /// The session `id` was launched by a bot that is removed: it records no launcher any more, a
+    /// plain session of the user's (`docs/bots.md`, "The sessions it launches").
+    pub fn release_session(&mut self, id: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET launched_by = NULL, led = 0 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// The bot of another machine that led the session of the launch `launch` was removed: the
+    /// launch no longer leads it nor says a bot, as one the user took is.
+    pub fn release_launch(&mut self, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET kind = 'handed', asked = json_set(json_remove(asked, \
+             '$.asked.bot'), '$.detached', json('true')) WHERE way = 'in' AND machine = ?1 AND \
+             launch = ?2 AND kind = 'led'",
+            params![machine, launch],
+        )?;
+        Ok(())
+    }
+
     /// Whether the pilot of another machine of the led session of the launch `launch` still
     /// follows it here: `on`, `paused` or `ended`, as that pilot's machine said it.
     pub fn follow_launch(&mut self, machine: &str, launch: &str, following: &str) -> Result<()> {

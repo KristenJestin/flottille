@@ -49,6 +49,12 @@ fn wakes(machine: &Machine, agent: &str) -> Vec<String> {
 /// The bot of `pc` launches a session on the server, led by it, started with `brief`: the bot's
 /// id and the session's id there.
 fn launched_by_bot(pc: &Machine, server: &Machine, brief: &str) -> (String, String) {
+    let (bot, session, _) = launched_by_bot_with(pc, server, brief);
+    (bot, session)
+}
+
+/// [`launched_by_bot`], with the bot's MCP session.
+fn launched_by_bot_with(pc: &Machine, server: &Machine, brief: &str) -> (String, String, Mcp) {
     pc.wait_for_offer("server", 12);
     let (bot, mcp) = bot(pc);
     let answer = launched(
@@ -57,7 +63,7 @@ fn launched_by_bot(pc: &Machine, server: &Machine, brief: &str) -> (String, Stri
     );
     let session = id_in(done(&answer));
     prompted(server, brief);
-    (bot, session)
+    (bot, session, mcp)
 }
 
 #[test]
@@ -99,4 +105,95 @@ fn a_plain_turn_of_a_bot_s_session_on_another_machine_does_not_wake_it() {
     });
     a_while();
     assert!(wakes(&pc, &bot).is_empty(), "{:?}", wakes(&pc, &bot));
+}
+
+#[test]
+fn a_bot_removed_its_session_on_another_machine_is_released_there_as_on_its_own() {
+    let (_hub, pc, server) = pc_and_server(
+        server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1"),
+        Some(""),
+    );
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    assert_eq!(server.agent(&session)["bot"], bot.as_str());
+
+    pc.user.call("bot.remove", json!({"bot": bot})).unwrap();
+
+    eventually("the server releases it", || {
+        server.agent(&session)["bot"].is_null()
+    });
+    let there = server.agent(&session);
+    assert!(there["led_by"].is_null(), "{there}");
+    assert!(there["launched_by"].is_null(), "{there}");
+    assert_eq!(there["state"], "idle", "{there}");
+    let delivered = |kind: &str| {
+        Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries(&session, 64)
+            .unwrap()
+            .into_iter()
+            .filter(|delivery| delivery.kind == kind)
+            .count()
+    };
+    assert_eq!(delivered("unfollowed"), 0);
+    // No reminder: no bot leads it any more.
+    server
+        .user
+        .call("test.advance", json!({"ms": 11 * 60 * 1000}))
+        .unwrap();
+    a_while();
+    assert_eq!(delivered("reminder"), 0);
+    // A plain session of the user's: nothing refuses it for a bot.
+    let detached = server.user.call("agent.detach", json!({"agent": session}));
+    if let Err((_, why)) = detached {
+        assert!(!why.contains("bot"), "{why}");
+    }
+}
+
+#[test]
+fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    let (ada, session, ada_mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    // Bea, a bot of the server, reads the session Ada of pc wrote to.
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Bea", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "full"}),
+        )
+        .unwrap();
+    let bea = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": bea, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    eventually("Bea's answer", || server.agent(&bea)["state"] == "idle");
+    let bea_mcp = Mcp::initialize(&url, &authorization);
+    // Ada writes to it, from pc, as its pilot.
+    done(&ada_mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Keep the CSV header."}),
+    ));
+
+    eventually("Bea reads Ada's message framed as hers", || {
+        let read = bea_mcp.call("session_read", json!({"session": session}));
+        read.text.contains(&format!(
+            "said by the bot Ada (agent {ada} of pc), with session_send"
+        ))
+    });
 }
