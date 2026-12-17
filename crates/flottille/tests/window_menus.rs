@@ -274,8 +274,9 @@ fn a_right_click_on_the_agents_panel_s_row_opens_its_menu_at_the_pointer(cx: &mu
     let list = cx.update(|window, _| window.find("rail-agent-menu-menu").bounds());
     let pointer = origin + at;
     // A list too wide for the room right of the pointer opens to its left, its right edge there:
-    // the rail's menu does, its longest entry being "Stays open: never closed for inactivity". The
-    // kit's flipped list then sits its gap (4 px) lower.
+    // the rail's menu does, its longest entry being "Stays open: never closed for inactivity".
+    // The flipped list then sits its gap (4 px) below the pointer, which is a bug of the kit,
+    // KristenJestin/gpui-design-system#115: the 4 px allowed here goes once it is fixed.
     let (corner, below) = match (list.right() - pointer.x).abs() <= px(1.) {
         true => (true, px(4.)),
         false => ((list.left() - pointer.x).abs() <= px(1.), px(0.)),
