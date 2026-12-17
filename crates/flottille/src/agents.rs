@@ -1874,6 +1874,9 @@ async fn process(
     // them.
     let refreshed = mcp::refresh(daemon, agent);
     let agent = refreshed.as_ref().unwrap_or(agent);
+    // A bot's notebook is given back as its process starts, and only then.
+    let noted = crate::bots::with_notebook(daemon, agent);
+    let agent = noted.as_ref().unwrap_or(agent);
     let launch = providers::launch(provider, &daemon.paths, agent)?;
     // A token of this process's own, which revokes the last one.
     let grant = mcp::grant_of(daemon, agent)?;

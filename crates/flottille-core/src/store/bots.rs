@@ -171,6 +171,27 @@ impl Store {
             .flatten())
     }
 
+    /// The bot's notebook: its text, empty when it wrote none; `None` when there is no such bot.
+    pub fn bot_notebook(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT notebook FROM bots WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Replaces the bot's notebook with `text`. Whether there was such a bot.
+    pub fn set_bot_notebook(&mut self, id: &str, text: &str) -> Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE bots SET notebook = ?2 WHERE id = ?1",
+            params![id, text],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Removes the bot, its settings, its agent record and everything kept of it, its
     /// conversation included, in one transaction. Whether there was one.
     pub fn remove_bot(&mut self, id: &str) -> Result<bool> {
@@ -272,6 +293,23 @@ mod tests {
         store.add_bot(&bot("b1", false), None).unwrap();
         assert_eq!(store.bot("b1").unwrap(), Some(bot("b1", false)));
         assert_eq!(store.bots().unwrap(), vec![bot("b1", false)]);
+    }
+
+    #[test]
+    fn a_bots_notebook_starts_empty_and_a_change_of_its_settings_keeps_it() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        assert_eq!(store.bot_notebook("b1").unwrap().as_deref(), Some(""));
+
+        assert!(store.set_bot_notebook("b1", "Next: the export.").unwrap());
+        store.update_bot(&bot("b1", true), None).unwrap();
+
+        assert_eq!(
+            store.bot_notebook("b1").unwrap().as_deref(),
+            Some("Next: the export.")
+        );
+        assert_eq!(store.bot_notebook("b2").unwrap(), None);
+        assert!(!store.set_bot_notebook("b2", "x").unwrap());
     }
 
     #[test]
