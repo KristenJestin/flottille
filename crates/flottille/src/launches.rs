@@ -220,6 +220,7 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         copied: crate::travelled::copied(&project, &repositories),
         tools: crate::across::carried(daemon, caller),
         account: caller.account.clone(),
+        bot: crate::bots::carried(daemon, &caller.id),
     };
     let judged = remote
         .send(

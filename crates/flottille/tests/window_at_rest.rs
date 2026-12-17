@@ -223,6 +223,65 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_bots_session_with_its_avatar_on_its_row(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || {
+        user.call("agent.show", json!({"agent": bot})).unwrap()["agent"]["state"] == "idle"
+    });
+    let launched = Mcp::initialize(&url, &authorization).call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let id = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn ends", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's avatar on its row", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(flottille_window::tree::session_bot_id(&id))
+                .is_some()
+        })
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_pinned_session(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let id = idle_session(&user);

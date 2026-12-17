@@ -463,7 +463,8 @@ fn a_gate_request_of_a_session_stays_the_users_the_bot_has_no_approval_answer() 
     assert!(!mcp.names().iter().any(|name| name == "approval_answer"));
     assert!(mcp.names().iter().any(|name| name == "sessions"));
     assert!(mcp.names().iter().any(|name| name == "agent_stop"));
-    assert!(!mcp.names().iter().any(|name| name == "agent_launch"));
+    // It launches sessions, the user's (`bot_sessions`), never a child.
+    assert!(mcp.names().iter().any(|name| name == "agent_launch"));
     let answered = mcp.call(
         "approval_answer",
         json!({"request_id": 1, "decision": "deny", "why": "No."}),

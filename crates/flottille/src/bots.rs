@@ -26,11 +26,10 @@ use crate::roles;
 
 type Answer = Result<Value, Failure>;
 
-/// The tools of a root a bot has not: it launches no agent of its own yet, answers no request of
-/// the gate's (they stay the user's), titles no session and reports to nobody. It ends a session
-/// of its scope with `agent_stop`.
-const LEFT_OUT: [&str; 7] = [
-    "agent_launch",
+/// The tools of a root a bot has not: it has no child (`agent_launch` starts sessions only, its
+/// helpers are its short reads), answers no request of the gate's (they stay the user's), titles
+/// no session and reports to nobody. It ends a session of its scope with `agent_stop`.
+const LEFT_OUT: [&str; 6] = [
     "agent_send",
     "agent_status",
     "approval_answer",
@@ -157,6 +156,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "bot.remove" => {
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
+            crate::bot_sessions::bot_removed(daemon, &bot.id);
             stop_helpers(daemon, &bot.id);
             crate::agents::tell(daemon, &bot.id, crate::agents::Order::Stop);
             // Its process and its helpers' go before what they had: a write of their last words
@@ -474,6 +474,11 @@ pub fn forget_stand_ins(daemon: &Daemon) {
     }
 }
 
+/// What a bot's launch of a child is refused with.
+const NO_CHILD: &str = "refused: a bot is the parent of no session: agent_launch starts a session \
+    for the user, {\"kind\": \"led\"} that wakes you when it reports, asks, ends or fails; for a \
+    short read of your own, use helper";
+
 /// The refusal of a call outside the scope.
 fn outside((home, scope): &(String, Scope), project: &str) -> String {
     let said = match scope {
@@ -490,7 +495,9 @@ fn outside((home, scope): &(String, Scope), project: &str) -> String {
 /// (`in_project`, `project` being the tracker's there) names, as given.
 fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     let key = match tool {
-        "forge" | "workspace" | "sessions" | "session_read" | "session_send" => "project",
+        "forge" | "workspace" | "sessions" | "session_read" | "session_send" | "agent_launch" => {
+            "project"
+        }
         "tickets" => "in_project",
         _ => return None,
     };
@@ -527,6 +534,10 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         });
     };
     let (home, scope) = &bot;
+    // A bot is the parent of no session: what it starts is a session for the user.
+    if tool == "agent_launch" && !crate::tree::starts_session(args) && !args["kind"].is_null() {
+        return Some(NO_CHILD.to_owned());
+    }
     if let Some(project) = project_named(tool, args)
         && !scope.covers(home, project)
     {

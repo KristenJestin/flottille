@@ -1,0 +1,242 @@
+//! The sessions a bot launches, in the window (`docs/bots.md`, "The sessions it launches"): a
+//! real session with the same page as any, in the sidebar, its only mark the bot's avatar on its
+//! row, which comes with the row and folds away if the bot goes. Nothing in its header says who
+//! leads it, and its menu has no Detach. On GPUI's test platform in front of a real daemon whose
+//! agents are the fake ACP agent, with a throwaway user. No window opens on a screen.
+
+use crate::common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use flottille_window::Shell;
+use flottille_window::tree::{session_bot_id, session_detach_id, session_id, session_pin_id};
+use gpui_kit::test::{ClickOptions, TestWindowExt};
+use gpui_kit::{Entity, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use serde_json::json;
+
+fn user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The bot Ada, at home in `app`, in Full, once it answered its first message: its id and its MCP
+/// session.
+fn bot(user: &User) -> (String, Mcp) {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+/// The session "Login" the bot launches and leads, its first turn ended: its id.
+fn launched(user: &User, mcp: &Mcp) -> String {
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let id = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    id
+}
+
+fn window<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let env = gpui_design_system::omarchy::Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(user.connector());
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    (shell, cx)
+}
+
+fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+fn until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        step(shell, cx);
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..40 {
+        step(shell, cx);
+    }
+}
+
+fn present(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> bool {
+    let id = id.into();
+    cx.update(|window, _| window.try_find(id).is_some())
+}
+
+fn width(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32 {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .map_or(0., |found| f32::from(found.bounds().size.width))
+    })
+}
+
+fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+#[gpui_kit::test]
+fn a_bot_s_session_sits_in_the_sidebar_with_the_bot_s_avatar_on_its_row(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    let (_, mcp) = bot(&user);
+
+    let session = launched(&user, &mcp);
+
+    until(&shell, cx, "its row with the bot's avatar", |cx| {
+        present(cx, session_id(&session)) && present(cx, session_bot_id(&session))
+    });
+    settle(&shell, cx);
+    assert_eq!(label(cx, session_bot_id(&session)).as_deref(), Some("Ada"));
+    assert!(width(cx, session_bot_id(&session)) > 0.0);
+}
+
+#[gpui_kit::test]
+fn a_bot_s_session_page_says_nothing_of_who_leads_it_and_its_menu_has_no_detach(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let session = launched(&user, &mcp);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| {
+        present(cx, session_id(&session))
+    });
+    settle(&shell, cx);
+
+    cx.update(|window, cx| window.click(session_id(&session), cx));
+    until(&shell, cx, "its page", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| page.read(cx).id() == session)
+        })
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "session-led-by"));
+    assert!(!present(cx, "session-started-by"));
+    assert!(!present(cx, "session-led-note"));
+
+    cx.update(|window, cx| {
+        window.click_with_options(
+            session_id(&session),
+            ClickOptions::new()
+                .with_button(MouseButton::Right)
+                .with_offset(point(px(40.), px(10.))),
+            cx,
+        )
+    });
+    settle(&shell, cx);
+    assert!(present(cx, session_pin_id(&session)), "the menu is open");
+    assert!(!present(cx, session_detach_id(&session)));
+}
+
+#[gpui_kit::test]
+fn the_bot_s_avatar_folds_away_from_the_row_when_the_bot_is_removed(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let session = launched(&user, &mcp);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the avatar", |cx| {
+        present(cx, session_bot_id(&session))
+    });
+    settle(&shell, cx);
+    let full = width(cx, session_bot_id(&session));
+    assert!(full > 0.0);
+
+    user.call("bot.remove", json!({"bot": bot})).unwrap();
+
+    until(&shell, cx, "the avatar starts to go", |cx| {
+        width(cx, session_bot_id(&session)) < full
+    });
+    let mut widths = Vec::new();
+    for _ in 0..40 {
+        widths.push(width(cx, session_bot_id(&session)));
+        step(&shell, cx);
+    }
+    assert!(
+        widths.iter().any(|w| *w > 0. && *w < full),
+        "it folds through its width: {widths:?}"
+    );
+    assert_eq!(widths.last(), Some(&0.), "it ends folded: {widths:?}");
+    // The session's row stays: it is the user's.
+    assert!(present(cx, session_id(&session)));
+}

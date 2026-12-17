@@ -308,8 +308,8 @@ its end. What changes:
   session the bot launched starts one of its own only as base); the fifty-message pause between it
   and the bot without the user.
 
-**A real session** (decision 30): its page is any session's page. Its only marks are the bot's
-avatar on its sidebar row and `launched by <bot>` in its header.
+**A real session** (decision 30): its page is any session's page. Its only mark is the bot's
+avatar on its sidebar row; nothing changes in its header.
 
 **Two bots on one session** (decision 8): no lock. Each writes when it wants, the messages queue as
 any message does, each delivered between the session's turns under a line naming its sender, and
@@ -542,8 +542,8 @@ Small tickets, in this order, each usable on its own, each with its tests on the
    `session_send` and `agent_stop` across the scope with no leave of its own; launches and closes
    judged; refused outside.
 4. **Sessions it launches** (P9, P10): `led` with a bot as pilot, the wakes on report, end, failure
-   and question, the idle reminder, no end with the bot, the avatar on the row and `launched by` in
-   the header; two bots on one session.
+   and question, the idle reminder, no end with the bot, the avatar on the row; two bots on one
+   session.
 5. **Its questions**: the bot's `ask` as the real ask card in its conversation, gathered by the
    bell, notified on the phone.
 6. **Tasks** (decisions 35, 37; P6, P7, P8): `bot_task`, sessions attached, the five states, the task card posted when
