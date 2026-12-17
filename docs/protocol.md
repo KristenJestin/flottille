@@ -1628,7 +1628,7 @@ log holds one, and no agent is ever given one. `draft.*` is answered by a task o
 pictures decoded and written off the runtime's threads.
 
 - `draft.get {kind, target, machine?}` answers `{"draft": null}` or `{"draft": {"text", "images": [{"mime",
-  "data"}]}}` (the pictures in base64): `kind` is `session` (`target` is the agent's id, a
+  "data"}], "quotes"}}` (the pictures in base64, the quotes as `agent.send` takes them): `kind` is `session` (`target` is the agent's id, a
   session's composer) or `project` (`target` is the project's name, the first message of a new
   session). `not-found` when the agent or the project does not exist, when the session was
   forgotten (it ended and cannot be resumed, or its kept week is over) or its project is gone:
@@ -1638,10 +1638,12 @@ pictures decoded and written off the runtime's threads.
   that machine's name, and never sent to it; this daemon knows nothing of the session or the
   project there, so it checks nothing of them (no `not-found`), and a draft of this machine's own
   (no `machine`) is never the same as one of another machine's of the same name.
-- `draft.set {kind, target, machine?, text, images?}` keeps the draft, in place of the one there was, and
+- `draft.set {kind, target, machine?, text, images?, quotes?}` keeps the draft, in place of the one there was, and
   answers `{"kept"}`. `images` replaces the pictures (the composer's limits hold: 20, 5 MiB each,
-  png, jpeg, gif or webp); left out, those the draft has stay. A draft with no text beyond
-  blanks and no picture is forgotten (`{"kept": false}`), which is how emptying a composer is
+  png, jpeg, gif or webp); left out, those the draft has stay. `quotes` replaces the passages the
+  composer quotes, each with its answer and where it was written (as `agent.send` takes them, with
+  its bounds); left out, those the draft has stay. A draft with no text beyond
+  blanks, no picture and no quote is forgotten (`{"kept": false}`), which is how emptying a composer is
   said. The text is 1 MiB at most. What it replaces is read and written in one transaction of the
   store (a second window's write cannot slip between them), and the pictures the old draft held
   and this one does not are removed once it commits. The same `not-found` as `draft.get` for a
@@ -2716,7 +2718,7 @@ A message `/name rest`, where name is one of the project's commands, is sent as 
 
 #### `agent.send`
 
-`{"agent", "message", "images"?, "texts"?, "compact"?}`. Gives the agent a message (a `user` delivery), played after the turn that
+`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?}`. Gives the agent a message (a `user` delivery), played after the turn that
 runs if one does, starting its process again when it was released: `{"agent", "after",
 "delivery"}`. `delivery` is the id of the delivery stored for the message: its `delivery.queued`
 event (numbered after `after`), then `delivery.sent` when a prompt takes it (`docs/events.md`), name
@@ -2725,6 +2727,18 @@ agent at the same time.
 `refused` when the agent is in a final state, the message is empty, or the agent is a child: only
 its parent writes to it, and the sentence names its root. A question it asks its parent the user
 answers with `agent.answer` (#1537).
+
+`quotes` are the passages of the conversation the user quoted to answer them (#1933), in the order
+they were added, each `{"text", "answer"?, "from"?}`: the passage, the user's answer to it, and
+where it was written, `{"agent", "seq"}` (the agent whose conversation holds it and the number of
+the event that made its row). The agent reads plain Markdown: each quote as a block quote (each line
+of the passage after `> `), its answer under it when it has one, in that order, then the message's
+own text, a blank line between each (`> q1\n\na1\n\n> q2\n\ntext`); `from` is never in its
+prompt, nor anything else of the window. The delivery keeps the quotes and the user's own text
+beside what the agent read (`typed` of `agent.prompted`), and the window draws each quote as a
+block quote above that text, a click on it showing where it was written. With quotes, the message
+may be empty. `refused` for more than 20 quotes, an empty passage, a passage or an answer over 64
+KiB, or a `from` with no agent; `invalid-params` for another field.
 
 `compact` is the composer's **Compact** chip (compact before sending): when the agent's prompt cache expired
 (`agent.cache_expired`), `true` compacts it before the turn the message starts and `false` sends it
@@ -2816,9 +2830,10 @@ on no answer, or for an agent in a final state. A child's ask to its parent, whi
 #### `agent.unqueue`
 
 `{"agent", "delivery", "images"?}`. Takes back a message the user wrote to a root that still waits
-for the root to read it (`queued` of `agent.tree`): `{"agent", "delivery", "text", "images"}`. The
+for the root to read it (`queued` of `agent.tree`): `{"agent", "delivery", "text", "images", "quotes"?}`. The
 root never reads it, and `delivery.withdrawn` is its event (`docs/events.md`). `text` is the
-message as it is stored (masked), as the user typed it for one that used commands; `images` are its pictures, `{"mime", "data"}` as `agent.send`
+message as it is stored (masked), as the user typed it for one that used commands or quoted
+passages, whose quotes are `quotes` (as `agent.send` took them, masked); `images` are its pictures, `{"mime", "data"}` as `agent.send`
 takes them, when the request says `"images": true`, else empty (the picture files are deleted
 either way). The check and the withdrawal are one transaction: `refused` with "already read by
 the agent" when the root took the message first (nothing changes), "that message was withdrawn
@@ -3024,7 +3039,8 @@ on the ask's card, is not one of them), the oldest first, each
 it and their names, which `agent.image` reads back, when it was written), empty for a child. For a
 message that used commands (`docs/commands.md`), `text` is what the user typed, `commands` the
 names of the commands, in the order of their first use, and `received` what the agent will receive
-for it. `extensions` is what the extensions active in its project say of it, each under its name
+for it; one that quoted passages has its `quotes` too (as `agent.send` took them, masked), `text`
+being the user's own words and `received` what the agent will receive. `extensions` is what the extensions active in its project say of it, each under its name
 (`docs/extensions.md`, "Data"), `{}` when none does: Specs' is `{"spec", "title", "status",
 "work"}`, the spec a session it started writes (`work` `writing`) or develops (`developing`).
 `attention` is the most urgent mark of the agent and of everything under it, `null` when none has

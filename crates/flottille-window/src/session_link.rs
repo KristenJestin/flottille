@@ -146,6 +146,8 @@ pub struct Queued {
     pub images: usize,
     /// Their names, which `agent.image` reads back.
     pub pictures: Vec<String>,
+    /// The passages it quotes, each with its answer (#1933).
+    pub quotes: Vec<flottille_protocol::Quote>,
     pub at: u64,
 }
 
@@ -201,6 +203,7 @@ impl TreeAgent {
                         .flatten()
                         .filter_map(|name| name.as_str().map(str::to_owned))
                         .collect(),
+                    quotes: serde_json::from_value(queued["quotes"].clone()).unwrap_or_default(),
                     at: queued["at"].as_u64().unwrap_or(0),
                 })
                 .collect(),

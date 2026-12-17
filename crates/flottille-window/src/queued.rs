@@ -16,6 +16,7 @@ use std::sync::Arc;
 use gpui_design_system::{
     Button, Icon, Item, Listing, Placement, changing, icon, palette, presence, space, tipped,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, TestSupportExt as _,
@@ -247,9 +248,45 @@ impl Render for QueuedMessages {
         let items: Vec<AnyElement> = listed
             .into_iter()
             .map(|(key, entry, placement)| {
-                let (text, commands) = match &entry {
-                    Entry::Waiting(m) => (m.text.clone(), m.commands.clone()),
-                    Entry::Sending(p) => (p.text.clone(), Vec::new()),
+                let (text, commands, quotes) = match &entry {
+                    Entry::Waiting(m) => (m.text.clone(), m.commands.clone(), m.quotes.clone()),
+                    Entry::Sending(p) => (p.text.clone(), Vec::new(), p.quotes.clone()),
+                };
+                // The passages it quotes, each with its answer, above its own words (#1933).
+                let quoted: Vec<AnyElement> = quotes
+                    .iter()
+                    .enumerate()
+                    .map(|(n, quote)| {
+                        div()
+                            .id(ElementId::Name(
+                                format!("queued-{key}-quote-{n}-said").into(),
+                            ))
+                            .flex()
+                            .flex_col()
+                            .child(gpui_design_system::QuoteBlock::new(
+                                ElementId::Name(format!("queued-{key}-quote-{n}").into()),
+                                quote.text.clone(),
+                            ))
+                            .when(!quote.answer.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id(ElementId::Name(
+                                            format!("queued-{key}-quote-{n}-answer").into(),
+                                        ))
+                                        .pt(space::XS)
+                                        .text_size(px(13.5))
+                                        .text_color(p.mute)
+                                        .child(quote.answer.clone())
+                                        .test_support(),
+                                )
+                            })
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .collect();
+                let said_whole = match quotes.first() {
+                    Some(first) if text.trim().is_empty() => first.text.clone(),
+                    _ => text.clone(),
                 };
                 let text = SharedString::from(text);
                 let pictures: Vec<Option<Arc<gpui_kit::Image>>> = match &entry {
@@ -393,18 +430,21 @@ impl Render for QueuedMessages {
                     .rounded_br(px(4.))
                     .px(space::MD)
                     .py(space::SM)
-                    .aria_label(text.clone())
+                    .aria_label(SharedString::from(said_whole))
                     .children(thumbs)
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("queued-{key}-text").into()))
-                            .max_h(px(60.))
-                            .overflow_hidden()
-                            .text_size(px(13.5))
-                            .text_color(p.mute)
-                            .child(shown)
-                            .test_support(),
-                    )
+                    .children(quoted)
+                    .when(!text.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id(ElementId::Name(format!("queued-{key}-text").into()))
+                                .max_h(px(60.))
+                                .overflow_hidden()
+                                .text_size(px(13.5))
+                                .text_color(p.mute)
+                                .child(shown)
+                                .test_support(),
+                        )
+                    })
                     .child(line)
                     .test_support();
                 let buttons: Vec<AnyElement> = match &entry {

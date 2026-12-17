@@ -61,6 +61,8 @@ mod window_pilot_leads;
 mod window_pinned_session;
 #[path = "../window_questions.rs"]
 mod window_questions;
+#[path = "../window_quotes.rs"]
+mod window_quotes;
 #[path = "../window_rail_runs.rs"]
 mod window_rail_runs;
 #[path = "../window_remote_browser.rs"]

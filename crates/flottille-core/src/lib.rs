@@ -33,6 +33,7 @@ pub mod prompt;
 pub mod protocol;
 pub mod provider;
 pub mod question;
+pub mod quote;
 pub mod registry;
 pub mod remote_key;
 pub mod routine;

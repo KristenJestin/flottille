@@ -75,6 +75,8 @@ mod remote_phone;
 mod remote_project_needs;
 #[path = "../remote_project_travels.rs"]
 mod remote_project_travels;
+#[path = "../remote_quotes.rs"]
+mod remote_quotes;
 #[path = "../remote_relay.rs"]
 mod remote_relay;
 #[path = "../remote_removal.rs"]

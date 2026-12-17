@@ -320,7 +320,12 @@ impl Composer {
 
     fn draft_now(&self, cx: &App) -> Draft {
         let (text, pictures) = self.attached.draft(cx);
-        Draft { text, pictures }
+        // A new session has no conversation to quote from.
+        Draft {
+            text,
+            pictures,
+            quotes: Vec::new(),
+        }
     }
 
     /// The draft changed: it is written 500 ms after the last change.
@@ -359,7 +364,7 @@ impl Composer {
         let typed = !self.draft_now(cx).is_empty();
         self.keeping.answered(found.clone());
         match found {
-            Some(Draft { text, pictures }) if !typed => {
+            Some(Draft { text, pictures, .. }) if !typed => {
                 let restored = self.attached.restore_with(&text, pictures, Vec::new(), cx);
                 self.tokens
                     .update(cx, |field, cx| field.set_value(restored, window, cx).ok());

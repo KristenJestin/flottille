@@ -37,6 +37,16 @@ const NOT_CONTROLS: &[(&str, &str, &str)] = &[
         "begins a text selection on a message: the text view over it sets the I-beam",
     ),
     (
+        "src/session.rs",
+        ".on_mouse_down(MouseButton::Left, cx.listener(Self::selection_begun)) .on_mouse_up(MouseButton::Left, cx.listener(Self::selection_released))",
+        "notes where a selection of the conversation begins, for Quote: the text views under it set the I-beam",
+    ),
+    (
+        "src/session.rs",
+        ".on_mouse_up(MouseButton::Left, cx.listener(Self::selection_released)) .child(self.conversation.clone())",
+        "notes where a selection of the conversation ends, for Quote: the text views under it set the I-beam",
+    ),
+    (
         "src/extensions/connections.rs",
         ".on_mouse_down(MouseButton::Left, move |_, window, cx| { window.focus(&clicked, cx);",
         "puts the focus in the review's list so that Ctrl+A is the list's: the rows and buttons in it set their own hand",

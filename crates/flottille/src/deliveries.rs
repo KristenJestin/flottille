@@ -361,6 +361,15 @@ fn delivery_of(
             .as_deref()
             .map(|typed| secrets::mask(typed, &env)),
         commands: message.commands.clone(),
+        quotes: message
+            .quotes
+            .iter()
+            .map(|quote| flottille_core::quote::Quote {
+                text: secrets::mask(&quote.text, &env),
+                answer: secrets::mask(&quote.answer, &env),
+                from: quote.from.clone(),
+            })
+            .collect(),
         urgency: urgency.to_owned(),
         state: "queued".into(),
         created_at: 0,
@@ -487,9 +496,14 @@ pub fn withdraw(daemon: &Daemon, agent: &str, id: &str, images: bool) -> Result<
     if !images {
         discard_pasted(&daemon.paths, agent, &delivery.body);
     }
-    // What the user wrote comes back, not the commands' text it was sent with.
+    // What the user wrote comes back, not the commands' text it was sent with, and the passages
+    // it quoted apart from it.
     let text = delivery.typed.unwrap_or(delivery.body);
-    Ok(json!({"agent": agent, "delivery": id, "text": text, "images": pictures}))
+    let mut taken = json!({"agent": agent, "delivery": id, "text": text, "images": pictures});
+    if !delivery.quotes.is_empty() {
+        taken["quotes"] = json!(delivery.quotes);
+    }
+    Ok(taken)
 }
 
 /// Removes the files of the pasted texts `text` names (#848): only those the daemon wrote for it,
@@ -533,8 +547,9 @@ pub struct Prompt {
     /// For each image, the byte of `text` its block goes after: the end of its marker
     /// (`[Image 1: photo.png]`), where it was put in its message.
     pub places: Vec<usize>,
-    /// For each delivery taken, in order, what was typed and the commands it used (`null` for one
-    /// sent as written); `null` when none used a command. The window shows the typed text.
+    /// For each delivery taken, in order, what was typed, the commands it used and the passages it
+    /// quoted (`null` for one sent as written); `null` when none used a command or quoted. The
+    /// window shows the typed text, and the quotes above it.
     pub typed: Value,
     /// The ids of the deliveries taken, in order: the window knows a message it sent by its own.
     pub deliveries: Vec<String>,
@@ -599,7 +614,10 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
         taken
             .iter()
             .map(|d| match &d.typed {
-                Some(typed) => json!({"text": typed, "commands": d.commands}),
+                Some(typed) if d.quotes.is_empty() => {
+                    json!({"text": typed, "commands": d.commands})
+                }
+                Some(typed) => json!({"text": typed, "commands": d.commands, "quotes": d.quotes}),
                 None => Value::Null,
             })
             .collect()
@@ -810,6 +828,7 @@ mod tests {
             images: Vec::new(),
             typed: None,
             commands: Vec::new(),
+            quotes: Vec::new(),
         }
     }
 

@@ -2025,6 +2025,7 @@ fn a_message_arriving_appends_without_rebuilding_other_rows(cx: &mut TestAppCont
             text: "and the changelog".into(),
             images: Vec::new(),
             commands: None,
+            quotes: Vec::new(),
         }
     );
     assert_eq!(renders(cx), before, "no row already there is drawn again");
@@ -2072,6 +2073,7 @@ fn replying_delivers_to_the_lead(cx: &mut TestAppContext) {
             text: "Use the staging database\nand say when done".into(),
             images: Vec::new(),
             commands: None,
+            quotes: Vec::new(),
         })
     });
 }
@@ -3648,6 +3650,7 @@ fn a_long_conversation_shows_its_last_page_and_earlier_ones_as_the_user_scrolls_
             text: "lead the work".into(),
             images: Vec::new(),
             commands: None,
+            quotes: Vec::new(),
         }),
         "the first message is on an earlier page"
     );
@@ -3680,6 +3683,7 @@ fn a_long_conversation_shows_its_last_page_and_earlier_ones_as_the_user_scrolls_
                 text: "lead the work".into(),
                 images: Vec::new(),
                 commands: None,
+                quotes: Vec::new(),
             }
     });
     settle(cx);
@@ -6269,6 +6273,7 @@ fn a_user_message_has_no_you_label(cx: &mut TestAppContext) {
             text: "lead the work".into(),
             images: Vec::new(),
             commands: None,
+            quotes: Vec::new(),
         }
     );
     assert_eq!(
@@ -9085,7 +9090,7 @@ fn a_message_put_back_in_the_field_shows_its_command_chips_before_a_slash_is_typ
 
     let reply = reply_open(&shell, cx);
     reply.update_in(cx, |r, window, cx| {
-        r.restore("then /close it", Vec::new(), window, cx)
+        r.restore("then /close it", Vec::new(), Vec::new(), window, cx)
     });
     settle(cx);
 
@@ -9108,7 +9113,7 @@ fn a_message_put_back_ending_with_a_command_opens_no_list_and_enter_sends_it(
 
     let reply = reply_open(&shell, cx);
     reply.update_in(cx, |r, window, cx| {
-        r.restore("fix it, then /close", Vec::new(), window, cx)
+        r.restore("fix it, then /close", Vec::new(), Vec::new(), window, cx)
     });
     settle(cx);
     assert!(slash_offered(&shell, cx).is_empty(), "no list opens");

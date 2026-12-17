@@ -3882,6 +3882,9 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
                         "text": delivery.typed.as_deref().unwrap_or(&delivery.body),
                         "images": delivery.images.len(), "pictures": delivery.images,
                         "at": delivery.created_at});
+                    if !delivery.quotes.is_empty() {
+                        queued["quotes"] = json!(delivery.quotes);
+                    }
                     if delivery.typed.is_some() {
                         queued["commands"] = json!(delivery.commands);
                         queued["received"] = delivery.body.into();
