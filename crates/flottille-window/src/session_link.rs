@@ -66,6 +66,8 @@ pub struct TreeAgent {
     pub images: Option<bool>,
     /// `ask` or `auto`: how the gate answers the calls to judge of the agent.
     pub gate_mode: Option<String>,
+    /// The user keeps the session open: it is never closed for inactivity (`agent.pin`).
+    pub pinned: bool,
     /// How much of its context it used at its last report, in percent.
     pub context: Option<u64>,
     /// The tokens its context holds at that report: known before the window's size is.
@@ -174,6 +176,7 @@ impl TreeAgent {
             stopping: agent["stopping"] == true,
             images: agent["images"].as_bool(),
             gate_mode: text(&agent["gate_mode"]),
+            pinned: agent["pinned"] == true,
             context: entry["context"].as_u64(),
             context_tokens: entry["context_tokens"].as_u64(),
             queued: entry["queued"]
@@ -684,6 +687,8 @@ const TREE_EVENTS: &[&str] = &[
     "agent.ended",
     "agent.resumed",
     "agent.gate_mode_changed",
+    // The rail says once that the session stays open, and its menu's switch follows.
+    "agent.pinned",
     // The model and the effort the composer's pickers say, and the mark of a change waiting.
     "agent.options_pending",
     "agent.options_taken",

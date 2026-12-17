@@ -1913,6 +1913,7 @@ pub(crate) mod tests {
             reopens: false,
             images: None,
             gate_mode: GateMode::Auto,
+            pinned: false,
             launched_by: None,
             led: false,
             detached_from: None,

@@ -544,6 +544,8 @@ pub struct Session {
     pub live: usize,
     /// Its root can be started again on its own session (`agent.resume`).
     pub resumable: bool,
+    /// The user keeps it open: it is never closed for inactivity (`agent.pin`).
+    pub pinned: bool,
     /// Its root ended or failed: the left tree lists it in its project's "Ended" group.
     pub ended: bool,
     /// The last sign of activity of its tree, in milliseconds since the Unix epoch.
@@ -1766,6 +1768,7 @@ impl Snapshot {
                     agents: size.max(1),
                     live,
                     resumable: agent["resumable"] == true,
+                    pinned: agent["pinned"] == true,
                     ended: ended(agent),
                     active_at,
                     exchanged_at: agent["exchanged_at"]
@@ -2130,6 +2133,7 @@ impl Snapshot {
                 agents: 1,
                 live: 1,
                 resumable: false,
+                pinned: listed.is_some_and(|listed| listed.line["pinned"] == true),
                 ended: false,
                 active_at: launched.heard_at.unwrap_or(launched.at),
                 exchanged_at: launched.at,
@@ -2258,6 +2262,7 @@ impl Snapshot {
                     agents: 1,
                     live: 1,
                     resumable: false,
+                    pinned: session.line["pinned"] == true,
                     ended: false,
                     active_at: session.exchanged_at,
                     exchanged_at: session.exchanged_at,

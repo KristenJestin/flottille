@@ -781,6 +781,11 @@ pub enum Command {
         session: String,
         title: String,
     },
+    /// Pins a session (`pinned`), so that it is never closed for inactivity, or unpins it.
+    Pin {
+        session: String,
+        pinned: bool,
+    },
     /// Detaches a session from the agent that started it, named `from`.
     Detach {
         session: String,
@@ -1722,6 +1727,11 @@ pub enum Outcome {
     },
     /// The session was renamed, or the daemon refused with why.
     Renamed {
+        refused: Option<String>,
+    },
+    /// The session was pinned (`pinned`) or unpinned, or the daemon refused with why.
+    Pinned {
+        pinned: bool,
         refused: Option<String>,
     },
     /// The session was detached from `from`, or the daemon refused with why.
@@ -4712,6 +4722,18 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::Renamed { refused }
+        }
+        Command::Pin { session, pinned } => {
+            let refused = match ask_alone(
+                connect,
+                "agent.pin",
+                json!({"agent": session, "pinned": pinned}),
+                bounds.quick,
+            ) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::Pinned { pinned, refused }
         }
         Command::Detach { session, from } => {
             let refused = match ask_alone(
