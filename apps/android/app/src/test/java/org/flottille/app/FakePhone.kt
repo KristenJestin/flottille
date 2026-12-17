@@ -11,6 +11,7 @@ import org.flottille.core.TunnelEnd
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.Picture
+import org.flottille.core.Quote
 import org.flottille.core.PhoneView
 import org.flottille.core.Project
 import org.flottille.core.Reply
@@ -40,7 +41,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     var leaves = 0
 
     /** What the session page asked of the core, in order. */
-    data class Sent(val machine: String, val agent: String, val text: String, val pictures: List<Picture>)
+    data class Sent(val machine: String, val agent: String, val text: String, val pictures: List<Picture>, val quotes: List<Quote> = emptyList())
 
     data class AskAnswered(val machine: String, val agent: String, val asked: Long, val replies: List<Reply>)
 
@@ -139,9 +140,9 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         state.value = state.value.copy(conversation = null)
     }
 
-    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>) {
+    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) {
         refuse("send")
-        sent += Sent(machine, agent, text, pictures)
+        sent += Sent(machine, agent, text, pictures, quotes)
     }
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) {

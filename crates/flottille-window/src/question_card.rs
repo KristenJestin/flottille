@@ -222,7 +222,7 @@ impl QuestionCard {
             .map(|room| (area + room).max(LEAST));
         self.room = room.unwrap_or(0.);
         let moved = match (self.free, free) {
-            (Some(a), Some(b)) => (a - b).abs() > 0.5,
+            (Some(a), Some(b)) => crate::ask_dock::moved(b, a),
             (a, b) => a != b,
         };
         if moved {
@@ -252,7 +252,8 @@ impl QuestionCard {
             move |bounds: Bounds<Pixels>, window, _| {
                 let height = f32::from(bounds.size.height);
                 seen.set(height);
-                if used.get() > 0. && ((height + room).max(LEAST) - used.get()).abs() > 0.5 {
+                if used.get() > 0. && crate::ask_dock::moved((height + room).max(LEAST), used.get())
+                {
                     window.request_animation_frame();
                 }
             },

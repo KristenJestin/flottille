@@ -74,8 +74,16 @@ class RealPhone(
 
     override fun unfollow() = core.unfollow()
 
-    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>) =
-        guarded { core.send(machine, agent, text, pictures.map { org.flottille.core.ffi.Picture(it.mime, it.bytes) }) }
+    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
+        guarded {
+            core.send(
+                machine,
+                agent,
+                text,
+                pictures.map { org.flottille.core.ffi.Picture(it.mime, it.bytes) },
+                quotes.map { org.flottille.core.ffi.Quote(it.text, it.answer, it.agent, it.seq.toULong()) },
+            )
+        }
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         guarded { core.answerAsk(machine, agent, asked, replies.map { org.flottille.core.ffi.Reply(it.choices, it.text) }) }
