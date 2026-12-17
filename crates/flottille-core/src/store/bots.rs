@@ -242,6 +242,7 @@ mod tests {
             detached_from: None,
             account: None,
             routine: None,
+            pinned: false,
             instructions: String::new(),
             tools: Vec::new(),
         }
