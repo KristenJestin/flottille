@@ -199,6 +199,9 @@ pub struct Remote {
     pilots: tokio::sync::watch::Sender<Option<flottille_link::PilotList>>,
     /// This machine's bots, light, while its member is a runner (`docs/bots.md`).
     bots: tokio::sync::watch::Sender<Option<flottille_link::BotList>>,
+    /// What this machine's routines hold for the user, while its member is a runner: sent as a
+    /// message of its own, as the projects are (#1893).
+    routines: tokio::sync::watch::Sender<Option<flottille_link::RoutineList>>,
     /// What is proper to each of this machine's projects that a global entry may not name, while
     /// its member is a runner: sent as a message of its own, as the projects are.
     words: tokio::sync::watch::Sender<Option<flottille_link::WordList>>,
@@ -397,6 +400,7 @@ impl Remote {
             projects: tokio::sync::watch::Sender::new(None),
             pilots: tokio::sync::watch::Sender::new(None),
             bots: tokio::sync::watch::Sender::new(None),
+            routines: tokio::sync::watch::Sender::new(None),
             words: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
             tunnels: crate::tunnel::Tunnels::default(),
@@ -766,6 +770,15 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.routines.subscribe(),
+            MachineMessage::Routines,
+            Some((
+                name.to_owned(),
+                "what this machine's routines hold: its runs stay rows of its sessions",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.words.subscribe(),
             MachineMessage::Words,
             Some((
@@ -983,7 +996,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, words, bots) =
+        let (offers, sessions, projects, pilots, routines, words, bots) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1001,11 +1014,18 @@ impl Remote {
                         .zip(remote.daemon())
                         .map(|(sessions, daemon)| pilots_of(&daemon, sessions))
                 });
+                let routines = sessions.as_ref().map(|sessions| {
+                    sessions
+                        .as_ref()
+                        .zip(remote.daemon())
+                        .map(|(sessions, daemon)| routines_of(&daemon, sessions))
+                });
                 (
                     remote.offers_here(listed.as_ref()),
                     sessions,
                     remote.projects_here(listed.as_ref()),
                     pilots,
+                    routines,
                     remote.words_here(listed.as_ref()),
                     remote.daemon().and_then(|daemon| bots_of(&daemon)),
                 )
@@ -1033,6 +1053,13 @@ impl Remote {
             self.pilots.send_if_modified(|current| {
                 let changed = *current != pilots;
                 *current = pilots;
+                changed
+            });
+        }
+        if let Some(routines) = routines {
+            self.routines.send_if_modified(|current| {
+                let changed = *current != routines;
+                *current = routines;
                 changed
             });
         }
@@ -1200,6 +1227,8 @@ fn moves_offer(name: &str) -> bool {
         || name.starts_with("bot.")
         || name.starts_with("project.")
         || name.starts_with("provider.")
+        // A run that starts, ends or is opened changes what the routines hold.
+        || name.starts_with("routine.")
         // A project's private words, and its workspaces' branches, are in `words`.
         || matches!(
             name,
@@ -1678,6 +1707,52 @@ pub(crate) fn pilots_of(
     flottille_link::PilotList { pilots }
 }
 
+/// What this machine's routines hold for the user (#1893): the sessions of `list` that are
+/// routines' runs the user did not write to, and each project's runs under way and results not
+/// opened, as `routine.list` says them to a window of this machine.
+pub(crate) fn routines_of(
+    daemon: &Daemon,
+    list: &flottille_link::SessionList,
+) -> flottille_link::RoutineList {
+    let ids: Vec<String> = list
+        .sessions
+        .iter()
+        .map(|session| session.id.clone())
+        .collect();
+    let sessions = daemon
+        .read(|store| store.agents_of(&ids))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|agent| agent.routine.is_some())
+        .map(|agent| agent.id)
+        .collect();
+    let projects = crate::routines::waiting(daemon)
+        .into_iter()
+        .map(|(name, waiting)| flottille_link::LightRoutines {
+            name,
+            running: waiting.running,
+            results: waiting.results,
+        })
+        .collect();
+    let list = flottille_link::RoutineList { sessions, projects };
+    // A list the other machine would refuse is not sent: its runs stay rows there.
+    match list.check() {
+        Ok(()) => list,
+        Err(_) => flottille_link::RoutineList::default(),
+    }
+}
+
+/// Says on each session of a list whether it is a routine's run the user did not write to
+/// (`routine`), which no window makes a row of their sessions.
+fn with_runs(sessions: &mut [Value], runs: &[String]) {
+    for session in sessions {
+        let run = session["id"]
+            .as_str()
+            .is_some_and(|id| runs.iter().any(|run| run == id));
+        session["routine"] = json!(run);
+    }
+}
+
 /// Says beside each session of the list of the machine `name` its pilot of another machine, as
 /// that machine said it (`pilot_elsewhere`, `{machine, agent}`, or `null`): a pilot is said only
 /// of a session of that same list, and only on a member machine other than `name`. Where it
@@ -2013,6 +2088,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Routines(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_routines(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the routines could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the routines {name} lists were not kept: {why}");
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Words(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
                 let answer = crate::timings::spawn_blocking(move || {
@@ -2318,6 +2405,47 @@ impl Remote {
         Ok(json!({}))
     }
 
+    /// What the routines of the machine of key `key` hold, said over its link: kept beside its
+    /// sessions under the same conditions as them (`took_sessions`). `remote.sessions` says it
+    /// on each session and each project of that machine, never anywhere else.
+    fn took_routines(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::RoutineList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists routines",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let machine = hex_of(key);
+        let routines = serde_json::to_value(&list).map_err(|error| error.to_string())?;
+        daemon
+            .write(|store| {
+                store
+                    .keep_machine_part(&machine, &member.name, "routines", &routines, now())
+                    .map(|()| ((), None))
+            })
+            .map_err(|error| error.to_string())?;
+        self.kept_for(key);
+        (self.emit)("remote.sessions", json!({"name": member.name}));
+        Ok(json!({}))
+    }
+
     /// The user's close of a session of this machine, kept by the machine of `from` while this one
     /// was off (`docs/remote.md`, "One list of every machine"): checked (`kept_close`), then
     /// served as that device's `agent.stop`, once: a close sent again, or played by a member that
@@ -2529,6 +2657,8 @@ impl Remote {
             .map(|(machine, name, mut list, at)| {
                 let pilots: Vec<flottille_link::LightPilot> =
                     serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
+                let routines: flottille_link::RoutineList =
+                    serde_json::from_value(list["routines"].clone()).unwrap_or_default();
                 let views = daemon
                     .read(|store| store.ghost_views(&machine))
                     .unwrap_or_default();
@@ -2541,11 +2671,13 @@ impl Remote {
                     });
                     with_pilots(sessions, &pilots, &name, &members);
                     with_ghosts(sessions, &views);
+                    with_runs(sessions, &routines.sessions);
                 }
                 json!({
                     "name": name,
                     "sessions": list["sessions"],
                     "projects": list["projects"],
+                    "routines": routines.projects,
                     "at": at,
                 })
             })
@@ -2560,13 +2692,20 @@ impl Remote {
         });
         let listed = sessions_among(daemon, names.as_ref()).unwrap_or_default();
         let mut this = serde_json::to_value(&listed.sessions).map_err(|error| error.to_string())?;
-        if let (Some(sessions), Ok((_, own))) = (this.as_array_mut(), self.listed()) {
-            with_pilots(sessions, &pilots_of(daemon, &listed).pilots, &own, &members);
+        let routines = routines_of(daemon, &listed);
+        if let Some(sessions) = this.as_array_mut() {
+            if let Ok((_, own)) = self.listed() {
+                with_pilots(sessions, &pilots_of(daemon, &listed).pilots, &own, &members);
+            }
+            with_runs(sessions, &routines.sessions);
         }
         let projects =
             serde_json::to_value(projects_of(usable.unwrap_or_default(), &self.addresses).projects)
                 .map_err(|error| error.to_string())?;
-        Ok(json!({"this": this, "projects": projects, "machines": machines}))
+        Ok(
+            json!({"this": this, "projects": projects, "this_routines": routines.projects,
+            "machines": machines}),
+        )
     }
 
     /// `remote.close`: keeps the user's close of a session of another machine (`agent.stop`,

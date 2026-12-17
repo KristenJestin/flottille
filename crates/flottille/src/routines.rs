@@ -21,12 +21,10 @@ use std::sync::atomic::Ordering;
 use flottille_core::address;
 use flottille_core::agent::{AgentState, GateMode, new_id};
 use flottille_core::approval;
-use flottille_core::routine::{self, Left, ResultItem, Routine, Run};
+use flottille_core::routine::{self, Left, ResultItem, Routine, Run, Schedule};
 use flottille_core::secrets;
 use flottille_core::store::{Listed, NewRun, Store, now_ms};
-use jiff::civil::{Time, Weekday};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -46,108 +44,6 @@ const SUMMARY_CHARS: usize = 300;
 const REMINDER: &str = "routine-reminder";
 
 // The schedule.
-
-/// When a routine runs: days of the week and a time of day, never a cron line.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Schedule {
-    /// Monday first.
-    days: [bool; 7],
-    time: Time,
-}
-
-const DAYS: [(&str, Weekday); 7] = [
-    ("monday", Weekday::Monday),
-    ("tuesday", Weekday::Tuesday),
-    ("wednesday", Weekday::Wednesday),
-    ("thursday", Weekday::Thursday),
-    ("friday", Weekday::Friday),
-    ("saturday", Weekday::Saturday),
-    ("sunday", Weekday::Sunday),
-];
-
-const SCHEDULE_SAID: &str = "a schedule is the days and an hour: `every day 07:00`, \
-    `weekdays 08:30`, `mondays 09:00`";
-
-impl Schedule {
-    /// `every day 07:00`, `weekdays 08:30`, `weekends 10:00`, `mondays 09:00` (`monday` too).
-    pub fn parse(text: &str) -> Result<Schedule, String> {
-        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-        let (days, time) = match words.as_slice() {
-            [every, day, time] if every == "every" && day == "day" => ([true; 7], time),
-            [days, time] => {
-                let days = match days.as_str() {
-                    "daily" => [true; 7],
-                    "weekdays" => [true, true, true, true, true, false, false],
-                    "weekends" => [false, false, false, false, false, true, true],
-                    day => {
-                        let day = day.strip_suffix('s').unwrap_or(day);
-                        let at = DAYS
-                            .iter()
-                            .position(|(name, _)| *name == day)
-                            .ok_or_else(|| format!("{text}: {SCHEDULE_SAID}"))?;
-                        let mut days = [false; 7];
-                        days[at] = true;
-                        days
-                    }
-                };
-                (days, time)
-            }
-            _ => return Err(format!("{text}: {SCHEDULE_SAID}")),
-        };
-        let time = time
-            .split_once(':')
-            .filter(|(_, minute)| minute.len() == 2)
-            .and_then(|(hour, minute)| {
-                Time::new(hour.parse().ok()?, minute.parse().ok()?, 0, 0).ok()
-            })
-            .ok_or_else(|| format!("{text}: the hour is HH:MM, as 08:30 ({SCHEDULE_SAID})"))?;
-        Ok(Schedule { days, time })
-    }
-
-    /// The first time after `after` it names, in `zone`.
-    pub fn next_after(&self, zone: &TimeZone, after: u64) -> Option<u64> {
-        let here = Timestamp::from_millisecond(i64::try_from(after).ok()?)
-            .ok()?
-            .to_zoned(zone.clone());
-        let mut date = here.date();
-        for _ in 0..8 {
-            let day = DAYS
-                .iter()
-                .position(|(_, weekday)| *weekday == date.weekday())?;
-            if self.days[day] {
-                let at: Zoned = date.to_datetime(self.time).to_zoned(zone.clone()).ok()?;
-                if at.timestamp() > here.timestamp() {
-                    return u64::try_from(at.timestamp().as_millisecond()).ok();
-                }
-            }
-            date = date.tomorrow().ok()?;
-        }
-        None
-    }
-}
-
-impl Schedule {
-    /// The last time at or before `now` it names, in `zone`.
-    pub fn last_at_or_before(&self, zone: &TimeZone, now: u64) -> Option<u64> {
-        let here = Timestamp::from_millisecond(i64::try_from(now).ok()?)
-            .ok()?
-            .to_zoned(zone.clone());
-        let mut date = here.date();
-        for _ in 0..8 {
-            let day = DAYS
-                .iter()
-                .position(|(_, weekday)| *weekday == date.weekday())?;
-            if self.days[day] {
-                let at: Zoned = date.to_datetime(self.time).to_zoned(zone.clone()).ok()?;
-                if at.timestamp() <= here.timestamp() {
-                    return u64::try_from(at.timestamp().as_millisecond()).ok();
-                }
-            }
-            date = date.yesterday().ok()?;
-        }
-        None
-    }
-}
 
 /// The routine's time zone: its own, else the machine's.
 pub(crate) fn zone_of(routine: &Routine) -> TimeZone {
@@ -231,23 +127,16 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                 Value::Null => List::default(),
                 params => serde_json::from_value(params)?,
             };
-            let routines = daemon.read(|store| store.routines(asked.project.as_deref()))?;
-            let mut listed = Vec::new();
-            for routine in routines {
-                let last = daemon.read(|store| store.routine_runs(&routine.id, 1))?;
-                let mut shown = shown(daemon, &routine);
-                shown["last"] = last.first().map_or(Value::Null, Run::to_json);
-                shown["unread"] = json!(daemon.read(|store| store.routine_unread(&routine.id))?);
-                listed.push(shown);
-            }
-            json!({"routines": listed})
+            let mut listed = list(daemon, asked.project.as_deref())?;
+            // The zone a routine without its own runs in, which the window says (`zone_of`).
+            listed["zone"] = json!(TimeZone::system().iana_name());
+            listed
         }
         "routine.show" => {
             let asked: Named = serde_json::from_value(params)?;
             let routine = find(daemon, &asked.routine)?;
             let runs = daemon.read(|store| store.routine_runs(&routine.id, HISTORY))?;
-            let mut shown = shown(daemon, &routine);
-            shown["unread"] = json!(daemon.read(|store| store.routine_unread(&routine.id))?);
+            let shown = shown(daemon, &routine);
             json!({"routine": shown,
                 "runs": runs.iter().map(Run::to_json).collect::<Vec<_>>()})
         }
@@ -259,11 +148,13 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             let routine = daemon
                 .read(|store| store.routine(&run.routine))?
                 .ok_or_else(|| Failure::new("not-found", "the run's routine is gone"))?;
+            let held = shown(daemon, &routine);
             daemon
                 .emit(
                     "routine.opened",
-                    json!({"routine": {"id": routine.id, "name": routine.name}, "run": run.to_json(),
-                        "project": routine.project}),
+                    json!({"routine": {"id": routine.id, "name": routine.name,
+                        "running": held["running"], "unread": held["unread"]},
+                        "run": run.to_json(), "project": routine.project}),
                 )
                 .map_err(|error| Failure::new("unavailable", error.to_string()))?;
             json!({"run": run.to_json()})
@@ -438,6 +329,14 @@ pub(crate) fn add(daemon: &Daemon, params: Value, made_by: Option<&str>) -> Resu
 /// last edited it, read now: a session is named after it starts.
 pub(crate) fn shown(daemon: &Daemon, routine: &Routine) -> Value {
     let mut shown = routine.to_json();
+    // What it holds for the user, which every client counts as it is (#1893): a run under way,
+    // whatever came after it (a skip), and its results with something to say not opened.
+    shown["running"] = json!(running(daemon, routine).is_some());
+    shown["unread"] = json!(
+        daemon
+            .read(|store| store.routine_unread(&routine.id))
+            .unwrap_or_default()
+    );
     for (key, by) in [
         ("made_by", &routine.made_by),
         ("edited_by", &routine.edited_by),
@@ -578,11 +477,34 @@ pub(crate) fn running(daemon: &Daemon, routine: &Routine) -> Option<Run> {
         .find(|run| run.outcome == routine::RUNNING || run.session.as_deref().is_some_and(open))
 }
 
+/// The routines, of `project` or of every project, each with its last run, as `routine.list`
+/// answers them.
+fn list(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
+    let routines = daemon.read(|store| store.routines(project))?;
+    let mut listed = Vec::new();
+    for routine in routines {
+        let last = daemon.read(|store| store.routine_runs(&routine.id, 1))?;
+        let mut shown = shown(daemon, &routine);
+        shown["last"] = last.first().map_or(Value::Null, Run::to_json);
+        listed.push(shown);
+    }
+    Ok(json!({"routines": listed}))
+}
+
+/// What each project's routines hold for the user (#1893), counted from `routine.list`'s answer
+/// as every client counts it (`flottille_core::routine::waiting`): one whose routines hold
+/// nothing is not in it.
+pub(crate) fn waiting(daemon: &Daemon) -> std::collections::BTreeMap<String, routine::Waiting> {
+    list(daemon, None)
+        .map(|listed| routine::waiting(&listed))
+        .unwrap_or_default()
+}
+
 /// Says a run's outcome: `routine.ran`, which the notification centre reads.
 pub(crate) fn ran(daemon: &Daemon, routine: &Routine, run: &Run) {
     let _ = daemon.emit(
         "routine.ran",
-        json!({"routine": routine.to_json(), "run": run.to_json(), "project": routine.project}),
+        json!({"routine": shown(daemon, routine), "run": run.to_json(), "project": routine.project}),
     );
 }
 
@@ -692,7 +614,7 @@ pub(crate) fn start(
             run.session = Some(session);
             let _ = daemon.emit(
                 "routine.changed",
-                json!({"routine": routine.to_json(), "run": run.to_json(),
+                json!({"routine": shown(daemon, routine), "run": run.to_json(),
                     "project": routine.project}),
             );
             Ok(run)
@@ -759,6 +681,8 @@ fn session(
         },
     )
     .map_err(|f| f.message)?;
+    // The routine's own until the user writes to it: no row of the user's sessions.
+    agent.routine = Some(routine.id.clone());
     // Only a routine's session gives a result, at the end of its tools.
     let provider = providers::of(&agent)?;
     agent.tools.push(format!("{}{TOOL}", provider.tool_prefix));
@@ -836,7 +760,7 @@ fn due_now(daemon: &Arc<Daemon>, routine: &Routine, at: u64, now: u64) {
             delayed.delayed = Some(why);
             let _ = daemon.emit(
                 "routine.changed",
-                json!({"routine": delayed.to_json(), "project": routine.project}),
+                json!({"routine": shown(daemon, &delayed), "project": routine.project}),
             );
         }
         return;
@@ -1399,6 +1323,7 @@ pub fn refuses(daemon: &Daemon, agent: &str, tool: &str, args: &Value) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::Timestamp;
 
     /// Monday 9 November 2026, 10:00 UTC.
     const MONDAY: u64 = 1_794_218_400_000;

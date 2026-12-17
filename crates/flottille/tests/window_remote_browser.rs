@@ -280,6 +280,95 @@ fn browser_runs(server: &Machine) -> bool {
         .any(|row| row["name"] == "browser" && row["running"] == true)
 }
 
+/// A session the user starts on `server` itself, in its project `site`, in Full: its id and its
+/// MCP session.
+fn local_session(server: &Machine) -> (String, Mcp) {
+    // A project of the server's own, `site`.
+    let repo = server.user.path("work/site");
+    server.user.git_init(&repo);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    server.user.git(&repo, &["add", "."]);
+    server
+        .user
+        .git(&repo, &["commit", "--quiet", "-m", "first"]);
+    server
+        .user
+        .call("project.add", json!({"folder": repo, "name": "site"}))
+        .unwrap();
+    let opened = server.user.received_requests("session/new").len();
+    let started = server
+        .user
+        .call("agent.run", json!({"project": "site", "message": "hello"}))
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(&server.user, opened);
+    server
+        .user
+        .call("agent.mode", json!({"agent": id, "mode": "full"}))
+        .unwrap();
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+/// The addresses of the tabs of `server`'s browser the session of the root `root` there sees.
+fn tabs_seen(server: &Machine, root: &str) -> Vec<String> {
+    server
+        .user
+        .call("connection.browsers", json!({"tree": root}))
+        .unwrap()["browsers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|card| card["name"] == "browser")
+        .flat_map(|card| card["tabs"].as_array().cloned().unwrap_or_default())
+        .map(|tab| tab["url"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_agent_launched_from_another_machine_acts_in_its_own_tab_and_not_in_another_session_s() {
+    let (_hub, pc, server) = pc_and_server();
+    // A session of the server's own works in its browser first.
+    let (local, local_mcp) = local_session(&server);
+    act(
+        &local_mcp,
+        "browser_navigate",
+        json!({"url": "https://shop.example.com/"}),
+    );
+    eventually("the local session's tab", || {
+        tabs_seen(&server, &local) == ["https://shop.example.com/products"]
+    });
+    // pc's root launches a child on the server, which acts in the same browser (#1937).
+    let (_id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    act(
+        &child,
+        "browser_navigate",
+        json!({"url": "https://shop.example.com/help"}),
+    );
+    // It got a tab of its own: the local session's keeps its page, and sees it alone.
+    assert!(
+        browser_logged(&server, "call")
+            .iter()
+            .any(|line| { line["tool"] == "browser_tabs" && line["arguments"]["action"] == "new" }),
+        "no tab was opened for the child"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        tabs_seen(&server, &local),
+        ["https://shop.example.com/products"]
+    );
+    // The local session's tab is not the child's to select or close, as on one machine.
+    for asked in ["select", "close"] {
+        let refused = child.call(
+            "conn_browser",
+            json!({"action": "browser_tabs", "arguments": {"action": asked, "index": 0}}),
+        );
+        assert!(refused.error, "{asked}: {}", refused.text);
+        assert!(refused.text.contains("another session"), "{}", refused.text);
+        assert!(refused.text.contains(&local), "{}", refused.text);
+    }
+}
+
 #[test]
 fn a_child_s_tab_on_another_machine_closes_when_its_root_is_stopped() {
     let (_hub, pc, server) = pc_and_server();
@@ -679,4 +768,107 @@ fn a_session_on_another_machine_shows_the_same_tab_cards(cx: &mut TestAppContext
         label(cx, format!("browser-name-{}", card.browser_key())).unwrap(),
         "browser"
     );
+}
+
+// ── A tab's address (#1937) ──────────────────────────────────────────────────────────────────
+
+#[gpui_kit::test]
+fn a_local_address_of_another_machine_s_tab_opens_through_a_tunnel_to_that_machine(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    // The child's page is its own machine's server.
+    act(
+        &child,
+        "browser_navigate",
+        json!({"url": "http://localhost:4173/"}),
+    );
+    let (shell, cx) = window(&pc, cx);
+    let opened: Arc<std::sync::Mutex<Vec<PathBuf>>> = Default::default();
+    let given = opened.clone();
+    shell.update(cx, |s, _| {
+        // It signs as pc's window does: a tunnel is asked of the other machine, signed.
+        s.sign_with(signing(&pc));
+        s.set_opener(Arc::new(move |path: &Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    until(&shell, cx, "the root is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the root's page shows", |cx| {
+        page(&shell, cx).is_some_and(|page| page.read_with(cx, |page, _| page.id() == id))
+    });
+    let shown = page(&shell, cx).unwrap();
+    until(&shell, cx, "the child's tab at its address", |cx| {
+        cards(&shown, cx)
+            .iter()
+            .flat_map(BrowserCard::pages)
+            .any(|card| card.via.is_some() && card.url.starts_with("http://localhost:4173"))
+    });
+    settle(cx);
+    let tab = cards(&shown, cx)
+        .iter()
+        .flat_map(BrowserCard::pages)
+        .find(|card| card.url.starts_with("http://localhost:4173"))
+        .unwrap();
+    let machine = tab.machine.clone().expect("the child's machine");
+    let key = tab.key();
+    let tip = label(cx, format!("browser-address-{key}")).unwrap();
+    assert_eq!(tip, format!("http://localhost:4173/ · on {machine}"));
+    // Tall enough for the rail to draw the address, which a click needs.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    settle(cx);
+
+    // A click asks the child's machine for the run that serves that port, to open a tunnel to it,
+    // as a link an agent shows there does: none runs, and the toast names that machine.
+    cx.update(|window, cx| window.click(format!("browser-link-{key}"), cx));
+    let said = format!("Not opened: no run of {machine} serves port 4173");
+    let deadline = Instant::now() + WAIT;
+    while !toasts(&shell, cx).contains(&said) {
+        assert!(
+            Instant::now() < deadline,
+            "never said {said:?}: {:?}",
+            toasts(&shell, cx)
+        );
+        until(&shell, cx, "a step", |_| true);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Never this machine's own localhost, which is another server.
+    assert!(opened.lock().unwrap().is_empty(), "{:?}", opened.lock());
+    // Its heading is the child's.
+    assert!(tab.group.is_some());
+}
+
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .map(|toast| toast.title().to_owned())
+            .collect()
+    })
+}
+
+/// Signs with the device key the clients of `machine` keep, as the binary's window does.
+fn signing(machine: &Machine) -> flottille_window::link::Sign {
+    let folder = machine.folder();
+    Arc::new(move |target, request| {
+        let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = flottille_link::Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
+    })
 }

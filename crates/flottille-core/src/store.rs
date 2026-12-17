@@ -1695,6 +1695,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "routine_session",
+        r#"
+    -- The routine whose run started a session, while the session is the routine's (#1893): it
+    -- is no row of the user's sessions. Cleared when the user writes to it.
+    ALTER TABLE agents ADD COLUMN routine TEXT;
+"#,
+    ),
+    (
         "notification_held",
         r#"
     -- How many notifications the quiet hours or Do not disturb held since the last that rang
@@ -1782,7 +1790,8 @@ const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, sta
     created_at, updated_at, active_at, ended_at, chosen_model, chosen_effort, chosen_mode, \
     taken_model, taken_effort, taken_mode, native_id, agent_version, instructions, tools, parent, \
     depth, epoch, title, brief, reported_at, quiet_turns, waiting_on_answer, reopens, images, gate_mode, \
-    launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by, account";
+    launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by, account, \
+    routine";
 
 const DELIVERY_COLUMNS: &str =
     "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands";
@@ -2379,7 +2388,7 @@ impl Store {
                 "INSERT INTO agents ({AGENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, \
                  ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, \
-                 ?41)"
+                 ?41, ?42)"
             ),
             params![
                 agent.id,
@@ -2423,6 +2432,7 @@ impl Store {
                 agent.detached_from,
                 agent.titled_by,
                 agent.account,
+                agent.routine,
             ],
         )?;
         // A child of a session that may write nothing may write nothing either, whatever becomes
@@ -5006,7 +5016,7 @@ impl Store {
             .optional()?;
         // What the machine says beside its sessions stays until it says it again.
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots", "words"] {
+        for part in ["projects", "pilots", "routines", "words"] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);
@@ -7668,6 +7678,7 @@ fn agent_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Agent>> {
         detached_from: text(38)?,
         titled_by: text(39)?,
         account: text(40)?,
+        routine: text(41)?,
     }))
 }
 
@@ -9195,6 +9206,7 @@ mod tests {
             launched_by: None,
             led: false,
             detached_from: None,
+            routine: None,
             titled_by: None,
             account: None,
         }

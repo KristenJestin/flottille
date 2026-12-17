@@ -290,6 +290,8 @@ pub struct Listed {
     pub line: Value,
     pub subscriptions: Value,
     pub sub_agents: Value,
+    /// It is a routine's run the user did not write to (#1893): no row of theirs.
+    pub routine: bool,
 }
 
 impl Listed {
@@ -309,6 +311,7 @@ impl Listed {
             line: value["line"].clone(),
             subscriptions: value["subscriptions"].clone(),
             sub_agents: value["sub_agents"].clone(),
+            routine: value["routine"] == true,
         }
     }
 
@@ -334,6 +337,27 @@ pub struct Lists {
     /// The projects of each other machine as it last listed them, kept while it is off; a machine
     /// whose list came before projects were listed has none.
     pub projects: Vec<(String, Vec<MachineProject>)>,
+    /// What this machine's routines hold, by project (#1893).
+    pub this_routines: Vec<(String, flottille_core::routine::Waiting)>,
+    /// What each other machine's routines hold as it last said it, by its name, then by project.
+    pub routines: Vec<(String, Vec<(String, flottille_core::routine::Waiting)>)>,
+}
+
+/// What a list says the routines of a machine hold (`remote.sessions`'s `routines`), by project.
+fn routines_held(value: &Value) -> Vec<(String, flottille_core::routine::Waiting)> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|held| {
+            let waiting = flottille_core::routine::Waiting {
+                running: held["running"].as_u64().unwrap_or_default(),
+                results: held["results"].as_u64().unwrap_or_default(),
+            };
+            let name = held["name"].as_str()?;
+            (!waiting.is_empty()).then(|| (name.to_owned(), waiting))
+        })
+        .collect()
 }
 
 /// A project of a machine, as its list says it (`remote.sessions`): its name there and its
@@ -1021,6 +1045,13 @@ fn read(conn: &mut Conn) -> Result<Machines> {
                 .into_iter()
                 .flatten()
                 .map(|list| (text(&list["name"]), MachineProject::all(&list["projects"])))
+                .collect(),
+            this_routines: routines_held(&lists["this_routines"]),
+            routines: lists["machines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|list| (text(&list["name"]), routines_held(&list["routines"])))
                 .collect(),
         };
     }
@@ -1878,6 +1909,7 @@ mod tests {
             line: Value::Null,
             subscriptions: Value::Null,
             sub_agents: Value::Null,
+            routine: false,
         }
     }
 

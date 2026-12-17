@@ -249,6 +249,10 @@ impl RoutinesTab {
                     return;
                 }
                 self.applied = asked;
+                if let Ok(answer) = &answer {
+                    let zone = answer["zone"].as_str().map(str::to_owned);
+                    self.form.update(cx, |form, _| form.machine_zone(zone));
+                }
                 let read = answer.map(|answer| {
                     answer["routines"]
                         .as_array()
@@ -365,6 +369,15 @@ impl RoutinesTab {
             (None, Some(id)) => self.open_routine(&id, cx),
             (None, None) => {}
         }
+    }
+
+    /// Shows the list of the project's routines, read again: the project's group in the sidebar
+    /// opens it (#1893).
+    pub fn show_list(&mut self, cx: &mut Context<Self>) {
+        self.at = Where::List;
+        self.status = None;
+        self.read(cx);
+        cx.notify();
     }
 
     /// Opens a run's result: it is read by the user from now on, which the daemon is told.

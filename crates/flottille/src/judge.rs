@@ -1340,6 +1340,7 @@ fn as_agent(folder: &Path, instructions: &str) -> Agent {
         launched_by: None,
         led: false,
         detached_from: None,
+        routine: None,
         titled_by: None,
         // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts").
         account: crate::accounts::active_name(),

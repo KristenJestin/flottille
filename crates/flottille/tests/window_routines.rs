@@ -22,6 +22,7 @@ const LIST_REVIEWS: &str = "List the tickets waiting for my review";
 const NIGHTLY: &str = "Read the nightly run of the tests";
 const BRANCH: &str = "Open a branch for the fix";
 const HOLDING: &str = "Look through the whole backlog slowly";
+const ASKING: &str = "Ask me which backlog to read";
 
 fn script() -> Value {
     json!({"turns": [
@@ -36,13 +37,31 @@ fn script() -> Value {
             {"mcp": {"tool": "routine_result", "arguments":
                 {"summary": "fix/7 opened, tests run", "goes_on": true}}}]},
         {"when": HOLDING, "do": [{"hold": "release"}]},
+        {"when": ASKING, "do": [
+            {"mcp": {"tool": "ask_user", "arguments": {"question": "Which backlog?"}}},
+            {"hold": "release"}]},
     ]})
 }
 
 fn user() -> User {
-    let user = User::with_fake_agent()
-        .with_fake_gh()
-        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    set_up(
+        User::with_fake_agent()
+            .with_fake_gh()
+            .with_env("FLOTTILLE_TEST_CLOCK", "1"),
+    )
+}
+
+/// The user of `user()`, whose daemon's machine is in `zone`: the window's stays the test's.
+fn user_in_zone(zone: &str) -> User {
+    set_up(
+        User::with_fake_agent()
+            .with_fake_gh()
+            .with_env("FLOTTILLE_TEST_CLOCK", "1")
+            .with_env("TZ", zone),
+    )
+}
+
+fn set_up(user: User) -> User {
     user.fake_script(script());
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -673,12 +692,12 @@ fn the_form_offers_the_efforts_of_the_model(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn the_form_says_the_next_run(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = open_form(&user, cx);
-
-    let hour = shell.read_with(cx, |s, cx| {
+/// The hour field of the form of `app`'s Routines tab.
+fn hour_field(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Entity<gpui_kit::base::input::InputState> {
+    shell.read_with(cx, |s, cx| {
         s.main()
             .read(cx)
             .project_page()
@@ -690,27 +709,213 @@ fn the_form_says_the_next_run(cx: &mut TestAppContext) {
             .read(cx)
             .hour_field()
             .clone()
-    });
+    })
+}
+
+#[gpui_kit::test]
+fn the_summary_says_a_weekday_schedule_and_its_next_run(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = open_form(&user, cx);
+
+    let hour = hour_field(&shell, cx);
     cx.update(|window, cx| hour.update(cx, |field, cx| field.set_value("08:30", window, cx)));
     click(cx, "routine-days");
     click(cx, "routine-days-weekdays");
     settle(cx);
-    let next = label(cx, "routine-next").expect("the form says the next run");
+    // The zone and the day of the next run are the machine's and today's: the words around them
+    // are fixed (the next run on a fixed clock is `routines::tests`).
+    let said = label(cx, "routine-summary").expect("the form says what it schedules");
     assert!(
-        next.starts_with("Next: ") && next.ends_with("08:30"),
-        "the next run: {next}"
+        said.starts_with("Runs every weekday at 08:30 (") && said.contains(") · next: "),
+        "the summary: {said}"
+    );
+    assert!(said.ends_with(" 08:30"), "the next run's hour: {said}");
+    assert!(
+        !present(cx, "routine-hour-hint"),
+        "no format example under the hour"
     );
 
+    // It follows the fields as they change.
+    click(cx, "routine-days");
+    click(cx, "routine-days-mondays");
+    settle(cx);
+    let said = label(cx, "routine-summary").unwrap();
+    assert!(
+        said.starts_with("Runs every Monday at 08:30 (") && said.contains(" · next: Mon "),
+        "the summary follows the days: {said}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_summary_says_the_zone_and_next_run_of_the_daemons_machine(cx: &mut TestAppContext) {
+    // A zone no machine running the tests is in: the window's is another.
+    const ZONE: &str = "Pacific/Chatham";
+    let user = user_in_zone(ZONE);
+    let (shell, cx) = open_form(&user, cx);
+
+    let hour = hour_field(&shell, cx);
+    cx.update(|window, cx| hour.update(cx, |field, cx| field.set_value("08:30", window, cx)));
+    click(cx, "routine-days");
+    click(cx, "routine-days-weekdays");
+    settle(cx);
+    let zone = jiff::tz::TimeZone::get(ZONE).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let next = flottille_core::routine::Schedule::parse("weekdays 08:30")
+        .unwrap()
+        .next_after(&zone, now)
+        .unwrap();
+    let next = jiff::Timestamp::from_millisecond(next as i64)
+        .unwrap()
+        .to_zoned(zone)
+        .strftime("%a %-d %b %H:%M")
+        .to_string();
+    assert_eq!(
+        label(cx, "routine-summary").as_deref(),
+        Some(format!("Runs every weekday at 08:30 ({ZONE}) · next: {next}").as_str()),
+        "the routine runs in the zone of the daemon that owns it"
+    );
+}
+
+#[gpui_kit::test]
+fn the_summary_says_why_an_invalid_time_does_not_parse(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = open_form(&user, cx);
+
+    let hour = hour_field(&shell, cx);
     cx.update(|window, cx| hour.update(cx, |field, cx| field.set_value("25:99", window, cx)));
     settle(cx);
+    let said = label(cx, "routine-summary").expect("the line says why");
+    assert_eq!(said, "25:99 is not an hour of the day.");
     assert!(
-        label(cx, "routine-hour-error").is_some(),
-        "an hour that is none is said under its field"
+        !present(cx, "routine-hour-error"),
+        "the reason is said once, in the summary's line"
     );
+    assert!(!said.contains("as 08:30"), "never a format example: {said}");
+}
+
+#[gpui_kit::test]
+fn the_summary_says_an_event_trigger_in_words(cx: &mut TestAppContext) {
+    let user = user();
+    add(
+        &user,
+        "Nightly fix",
+        NIGHTLY,
+        json!({"schedule": null, "event": {"kind": "workflow_run", "workflow": "nightly.yml",
+            "branch": "dev", "outcome": "failed", "not_before": "08:00",
+            "at_most_once": "day"}}),
+    );
+
+    let (shell, cx) = open_routine(&user, "Nightly fix", cx);
+    click(cx, "routine-more");
+    click(cx, "routine-edit");
+    until(&shell, cx, "the form opens", |cx| {
+        present(cx, "routine-form")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "routine-summary").as_deref(),
+        Some("Runs when nightly.yml fails on dev, not before 08:00, at most once a day")
+    );
+}
+
+#[gpui_kit::test]
+fn the_dialog_of_a_projects_tab_has_no_project_field_and_makes_its_routine(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let other = user.path("work/web");
+    user.git_init(&other);
+    std::fs::write(other.join("README.md"), "web\n").unwrap();
+    user.git(&other, &["add", "."]);
+    user.git(&other, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": other, "name": "web"}))
+        .unwrap();
+
+    let (shell, cx) = open_form(&user, cx);
     assert!(
-        label(cx, "routine-next").is_none_or(|next| !next.ends_with("25:99")),
-        "and no next run is said for it"
+        !present(cx, "routine-project-field") && !present(cx, "routine-project"),
+        "no Project field"
     );
+    assert_eq!(
+        label(cx, "routine-form-title").as_deref(),
+        Some("New routine in app"),
+        "the project is said once, in the title"
+    );
+
+    let form = shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .project_page()
+            .unwrap()
+            .read(cx)
+            .routines()
+            .read(cx)
+            .form()
+            .clone()
+    });
+    cx.update(|window, cx| {
+        form.update(cx, |form, cx| {
+            form.name_field()
+                .clone()
+                .update(cx, |f, cx| f.set_value("Tickets to review", window, cx));
+            form.prompt_field()
+                .clone()
+                .update(cx, |f, cx| f.set_value(LIST_REVIEWS, window, cx));
+        })
+    });
+    settle(cx);
+    click(cx, "routine-save");
+    until(&shell, cx, "the routine is kept", |_| {
+        user.call("routine.list", json!({"project": "app"}))
+            .unwrap()["routines"]
+            .as_array()
+            .is_some_and(|all| all.len() == 1)
+    });
+    let kept = user
+        .call("routine.list", json!({"project": "app"}))
+        .unwrap()["routines"][0]
+        .clone();
+    assert_eq!(kept["project"], "app", "{kept}");
+}
+
+#[gpui_kit::test]
+fn editing_a_routine_shows_no_project_field(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Nightly", NIGHTLY, json!({}));
+
+    let (shell, cx) = open_routine(&user, "Nightly", cx);
+    click(cx, "routine-more");
+    click(cx, "routine-edit");
+    until(&shell, cx, "the form opens", |cx| {
+        present(cx, "routine-form")
+    });
+    settle(cx);
+    assert!(
+        !present(cx, "routine-project-field") && !present(cx, "routine-project"),
+        "no Project field: a routine does not move"
+    );
+    assert_eq!(
+        label(cx, "routine-form-title").as_deref(),
+        Some("Edit routine in app")
+    );
+    let said = label(cx, "routine-summary").expect("the Edit dialog says what it schedules");
+    assert!(
+        said.starts_with("Runs every weekday at 08:30 ("),
+        "the summary: {said}"
+    );
+
+    click(cx, "routine-save");
+    until(&shell, cx, "the form closes", |cx| {
+        !present(cx, "routine-form")
+    });
+    let kept = user
+        .call("routine.list", json!({"project": "app"}))
+        .unwrap()["routines"][0]
+        .clone();
+    assert_eq!(kept["project"], "app", "{kept}");
 }
 
 #[gpui_kit::test]
@@ -1270,4 +1475,174 @@ fn a_routine_never_shows_the_editor_of_the_one_before(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
+}
+
+/// The routine's run under way, once its session is known.
+fn run_started(user: &User, name: &str) -> String {
+    user.call("routine.run", json!({"routine": name})).unwrap();
+    eventually("the run's session", || {
+        runs(user, name)
+            .first()
+            .is_some_and(|run| run["outcome"] == "running" && run["session"].is_string())
+    });
+    runs(user, name)[0]["session"].as_str().unwrap().to_owned()
+}
+
+/// #1893: a run under way is no row of the sidebar; the project's Routines group says it runs.
+#[gpui_kit::test]
+fn a_run_under_way_is_no_row_and_the_group_says_it_runs(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Backlog", HOLDING, json!({"mode": "auto"}));
+    let session = run_started(&user, "Backlog");
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        present(cx, "project-routines-app")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "project-routines-app").as_deref(),
+        Some("Routines")
+    );
+    assert_eq!(
+        label(cx, "project-routines-counts-app").as_deref(),
+        Some("1 running")
+    );
+    assert!(!present(cx, &format!("session-{session}")), "no row of it");
+    let found = shell.read_with(cx, |s, _| {
+        let snapshot = s.snapshot();
+        snapshot.live_sessions_of("app").len()
+    });
+    assert_eq!(found, 0, "not among the project's sessions");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// Moves the daemon's clock past the next 07:00 UTC.
+fn past_seven(user: &User) {
+    const DAY: u64 = 86_400_000;
+    let now = user.call("test.advance", json!({"ms": 0})).unwrap()["now"]
+        .as_u64()
+        .unwrap();
+    let mut seven = now / DAY * DAY + 7 * 3_600_000;
+    if seven <= now {
+        seven += DAY;
+    }
+    user.call("test.advance", json!({"ms": seven - now + 1_000}))
+        .unwrap();
+}
+
+/// #1893: a run due while the last one still goes is skipped, which writes a newer run: the run
+/// that goes on is still counted, and still no row.
+#[gpui_kit::test]
+fn a_skip_during_a_run_leaves_the_group_saying_it_runs(cx: &mut TestAppContext) {
+    let user = user();
+    add(
+        &user,
+        "Backlog",
+        HOLDING,
+        json!({"mode": "auto", "schedule": "every day 07:00", "zone": "UTC"}),
+    );
+    let session = run_started(&user, "Backlog");
+    past_seven(&user);
+    eventually("the run due is skipped", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "skipped")
+    });
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        present(cx, "project-routines-app")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "project-routines-counts-app").as_deref(),
+        Some("1 running")
+    );
+    assert!(!present(cx, &format!("session-{session}")), "no row of it");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1893: a run that ended with a result not opened is no row, live or ended; the group says the
+/// result and opens the Routines tab; once the result is opened, the group is gone.
+#[gpui_kit::test]
+fn an_unopened_result_is_counted_and_the_group_goes_once_it_is_opened(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Tickets to review", LIST_REVIEWS, json!({}));
+    let run = run_now(&user, "Tickets to review");
+    let session = run["session"].as_str().unwrap().to_owned();
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        label(cx, "project-routines-counts-app").as_deref() == Some("1 result")
+    });
+    assert!(!present(cx, &format!("session-{session}")), "no row of it");
+    let ended = shell.read_with(cx, |s, _| {
+        s.snapshot()
+            .ended_sessions()
+            .iter()
+            .any(|ended| ended.id == session)
+    });
+    assert!(!ended, "not in Ended either");
+
+    click(cx, "project-routines-app");
+    until(&shell, cx, "the Routines tab shows", |cx| {
+        present(cx, "routine-Tickets to review")
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(flottille_window::shell::Selection::Project(
+            "app".to_owned()
+        ))
+    );
+
+    user.call("routine.open", json!({"run": run["id"]}))
+        .unwrap();
+    until(&shell, cx, "the group is gone", |cx| {
+        !present(cx, "project-routines-app")
+    });
+}
+
+/// #1893: a run that asks the user something is a row while it does, as any session that needs
+/// them.
+#[gpui_kit::test]
+fn a_run_that_asks_the_user_is_a_row(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Which backlog", ASKING, json!({"mode": "auto"}));
+    let session = run_started(&user, "Which backlog");
+
+    let (shell, cx) = window(&user, cx);
+    let row = format!("session-{session}");
+    until(&shell, cx, "its row shows", |cx| present(cx, &row));
+    let needs = shell.read_with(cx, |s, _| {
+        s.snapshot().session(&session).map(|session| session.mark)
+    });
+    assert_eq!(
+        needs,
+        Some(Some(flottille_window::state::AgentState::NeedsYou))
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1893: a run the user writes to is theirs: a row of the sidebar from then on.
+#[gpui_kit::test]
+fn a_run_the_user_writes_to_becomes_a_row(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Backlog", HOLDING, json!({"mode": "auto"}));
+    let session = run_started(&user, "Backlog");
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        present(cx, "project-routines-app")
+    });
+    let row = format!("session-{session}");
+    assert!(!present(cx, &row));
+
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Also look at the closed ones"}),
+    )
+    .unwrap();
+    until(&shell, cx, "its row shows", |cx| present(cx, &row));
+    std::fs::write(user.path("fake/release"), "").unwrap();
 }

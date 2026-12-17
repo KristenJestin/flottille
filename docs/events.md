@@ -696,7 +696,7 @@ The user opened a run's result (`routine.open`): its routine has one result less
 
 | Field | |
 |---|---|
-| `routine` | `{"id", "name"}`. |
+| `routine` | `{"id", "name", "running", "unread"}`: what it holds once this result is opened (`routine.list`). |
 | `run` | The run, with `opened` true. |
 | `project` | The routine's project. |
 
@@ -985,6 +985,7 @@ An agent was written, before its process starts.
 | `depth` | 0 for a root, its parent's plus one for a child. |
 | `title` | Its task's title, `null` for a root. |
 | `led_by` | The agent that leads it, as `agent.list` says it: `null` for a session no agent leads (a child, the user's own, one handed to the user). |
+| `routine` | The routine whose run it is, by its id (`agent.list`'s `routine`); `null` for any other agent. |
 
 #### `agent.moved`
 
@@ -1200,6 +1201,23 @@ the event but where it is.
 | `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`, when it is shown; `dev` and `ino` are read from the file opened for the checks. |
 | `size`, `width`, `height` | Its size in bytes and in pixels, when it is shown. |
 | `refused` | Why it is not shown (outside the place, a program, too large, no picture, an address); no `target` then. |
+
+#### `agent.path_shown`
+
+A path of a file or a folder the agent wrote in its message (`docs/tools.md`, "A path in the
+message"), checked once the message ended and said before the turn's end, one event per file or
+folder of the session's place. A path that is not one says nothing. Every client makes its
+sources links; a file is read with `agent.file`, and nothing of it is in the event but where it is.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `src` | The first source that leads to it, as the message wrote it (`file:///w/out/report.html`, `~/app/src/main.rs:12`). |
+| `sources` | Every source of the message that leads to it, `src` first. |
+| `kind` | `file` or `folder`. |
+| `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`; `dev` and `ino` are read from the file opened for the checks. |
+| `size` | A file's size in bytes. |
+| `line` | The line `src` names (`:12`), or `null`. |
 
 #### `agent.tools_changed`
 
@@ -1535,6 +1553,17 @@ The user detached a session from the agent that started it (`agent.detach`): `la
 |---|---|
 | `agent` | The session. |
 | `from` | The agent it was detached from. |
+
+#### `agent.claimed`
+
+The user wrote to a routine's run (`agent.send`): the session is theirs from now on, a row of their
+sessions as any they started, and `routine` is `null` on it (`docs/design.md`, "Routines"). Said
+once, with that message.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `project` | Its project. |
 
 #### `agent.answered`
 

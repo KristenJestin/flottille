@@ -1201,7 +1201,10 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   for a command.
 - `connection.browsers {tree?}` lists the browsers the agents drive that are open (#1691,
   `docs/extensions.md`, "The browser in the window"), those of the session of the root `tree` alone
-  when it is given: `{"browsers": [{name, session, title, url, shown, picture, width, height,
+  when it is given, each with that session's own tabs alone (#1937: a tab an agent of its tree
+  acted in; a browser where it has none is left out; the card's `title`, `url` and `picture` are
+  its tab where an agent of it acts, `current`), each tab's `agents` the agents of that tree
+  that acted in it (every one, with no `tree`), agent-browser's card its `owners` instead: `{"browsers": [{name, session, title, url, shown, picture, width, height,
   changed_at, why, lost, live, tabs, agents, roots}]}`, one per browser of a connection that is open (`session`
   `default` for its first, else the session an agent named, `docs/extensions.md`, "Several
   browsers"; for agent-browser's adapter, one per session of agent-browser's open in its one
@@ -1209,7 +1212,7 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   through the server (`null` until one is),
   `why` what it followed (`after click`), `lost` what the last switch between shown and headless
   did not carry across. `tabs` (#1801) are its tabs in the browser's order, `[{id, title, url,
-  current, picture, width, height, changed_at, why}]`, `id` the daemon's own, kept while the tab
+  current, picture, width, height, changed_at, why, agents}]`, `id` the daemon's own, kept while the tab
   is open, `current` the one the agent acts in; the card's own `title`, `url` and `picture` are
   the current tab's. Agent-browser's cards list none (`[]`), as a machine of before: the card is
   its one page. Each root's line of `agent.list` says how many are open for its session
@@ -1218,11 +1221,13 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   changes, this machine says `connection.browser {agent, open, listed: true, roots, agents}` for
   the root, as for a browser of its own, `agent` the child that drives it. A machine of before serves no ghost of a child: its
   browsers are not counted on the root's row.
-- `connection.show_browser {name, session?, shown}` shows a browser of the connection (`session`,
+- `connection.show_browser {name, session?, shown, tab?}` shows a browser of the connection (`session`,
   its first when left out) on the screen of
   the machine it runs on (`shown: true`) or hides it: it is started again in that mode, as the
   agent's `headed` does, this visit's session cookies and storage carried across by the daemon
-  alone and the page it was on opened again; its agents are told. That browser alone: the
+  alone and the page it was on opened again, the tab `tab` of its card's when given (#1937: the
+  window gives the session's own, never the browser's current one when that is another
+  session's); its agents are told. That browser alone: the
   connection's others stay as they are. `refused` when the connection has no browser open, when
   its browser was closed meanwhile (it is ended, nothing started) or cannot be told to run
   (nothing changed), when it cannot be shown there (no display: the browser runs on as it was), or
@@ -1877,8 +1882,9 @@ was removed on 2026-11-21).
   the last delivery it sent here (`child-report`, `session-turn-ended`, `child-question`…) and
   `heard_at` when, `null` before any: what the window shows as its state as last known.
 - `remote.sessions` answers the sessions of every machine, light (`docs/remote.md`, "One list of
-  every machine"): `{"this": [session…], "projects": [project…], "machines": [{"name", "sessions":
-  [session…], "projects": [project…], "at"}]}`, `this` this machine's live root sessions,
+  every machine"): `{"this": [session…], "projects": [project…], "this_routines": [routines…],
+  "machines": [{"name", "sessions": [session…], "projects": [project…], "routines": [routines…],
+  "at"}]}`, `this` this machine's live root sessions,
   each other machine's as it last listed them over its link (`at` when), kept while it is off,
   without those whose close waits to be sent; a machine no longer among the user's is not listed.
   A project is `{"name", "remotes": [address…]}`: the projects of the machine, each by the remotes
@@ -1887,7 +1893,11 @@ was removed on 2026-11-21).
   projects are the same one when their `remotes` are equal and not empty. A machine whose list
   came before projects were listed says `null` for them. A session is `{"id", "title", "project", "state",
   "exchanged_at", "created_at", "pilot"}`, `state` `running`, `needs you`, `waiting` or `idle`,
-  `pilot` the session of the agent that leads it on that machine, or `null`;
+  `pilot` the session of the agent that leads it on that machine, or `null`; `routine` whether it
+  is a routine's run the user did not write to, as its machine said it (`routines`; `false` from
+  a machine of before); a `routines` entry is `{"name", "running", "results"}`, a project of that
+  machine whose routines have runs under way or results with something to say not opened
+  (#1893), `[]` or `null` when none or from a machine of before;
   `pilot_elsewhere` `{"machine", "agent"}` the agent of another machine that leads it, that
   machine's name and the agent's id there, as the session's machine said it (`pilots`), or
   `null`: said only of a session of that machine's own list and only naming a member machine
@@ -1905,7 +1915,7 @@ was removed on 2026-11-21).
   conversation. The event `remote.sessions {name}` says that a machine's list changed.
   Between machines of two builds: `sessions` keeps its closed shape (a field a machine of before
   does not know makes it refuse the whole list), what is new beside it travels as a message of its
-  own (`projects`, `pilots`) that a machine of before refuses alone, and a machine that receives
+  own (`projects`, `pilots`, `routines`) that a machine of before refuses alone, and a machine that receives
   none of them draws the list as before.
 - `remote.ghost {machine, session}` answers what this machine keeps of the session `session` of
   the machine `machine`, by its name (`docs/remote.md`, "One list of every machine"), read from
@@ -2573,6 +2583,7 @@ there. An agent in a result:
   "led": false,
   "led_by": null,
   "detached_from": null,
+  "routine": null,
   "reported_at": null,
   "quiet_turns": 0,
   "waiting_on_answer": false,
@@ -2625,7 +2636,10 @@ that started a root for the user (`null` for a root the user started, and for a 
 `brief` is then that agent's first message, never the user's, `led` whether that agent leads it
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent
 starts"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
-then `null`), `launched_from` (in `agent.show`, `agent.list` and the tree) the agent of another
+then `null`), `routine` the routine whose run it is, by its id, while it is the routine's: no
+client makes a row of it among the user's sessions but while it needs the user; `null` for any
+other session, and for a run the user wrote to, which is theirs from then on (`agent.claimed`,
+`docs/design.md`, "Routines"), `launched_from` (in `agent.show`, `agent.list` and the tree) the agent of another
 machine that started it here, `{"machine", "agent", "kind", "session"}` (`session` the root of
 that agent's tree there, whose Agents panel holds it), `null` for any other: with `kind`
 `child` it is that agent's child, at its depth plus one, its `parent` that agent stood in for here
@@ -2817,13 +2831,15 @@ same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 #### `agent.file`
 
 `{"agent", "shown", "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
-(`web` `show_link`, or a picture written in its message), named by `shown`, the number of the
-`agent.link_shown` or `agent.picture_shown` event that showed it,
+(`web` `show_link`, or a picture written in its message), or of a file of its place whose path it
+wrote in its message, named by `shown`, the number of the `agent.link_shown`,
+`agent.picture_shown` or `agent.path_shown` event that showed it,
 never by a path (`docs/remote.md`, "A file an agent showed"): `{"mime", "size", "offset", "data"}`,
 `data` at most 512 KiB (`length`, 512 KiB by default and at most, so that a chunk in base64 fits a
 link's frame) of the file from `offset` (0 by
 default), in base64; nothing past its end. `not-found` when `shown` is no file the agent showed;
-`refused` when the file is no picture or video (by its extension), is larger than 2 GiB, or is no
+`refused` when the file is no picture or video (by its extension; any document for a path written
+in a message, whose `mime` is then `application/octet-stream` unless it is one), is larger than 2 GiB, or is no
 longer the file shown (a link, a folder made a link, another file at its path, a file with
 several hard links, a program). The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
@@ -2960,7 +2976,7 @@ The sessions an agent of the tree leads (`led_by`, its lasting launches) are its
 each after its launcher's own children and followed by its own tree, at any depth (#1537,
 `docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees` while
 its launcher's tree is listed there. `agent` is the agent in short
-(`id`, `provider`, `account`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `launched_from`, `depth`, `epoch`, `state`,
+(`id`, `provider`, `account`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `routine`, `launched_from`, `depth`, `epoch`, `state`,
 `state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `model`: the model it
 took at the last start of its process, else the one asked, `null` for the agent's default before it
 started; `effort`: the same for its effort; `pending`: `{"model", "effort"}` the user changed to and
@@ -3819,8 +3835,13 @@ for a run with no list. The texts are masked and have no control character.
 
 #### `routine.list`
 
-`{"project"?}`: `{"routines": [...]}`, by name, each with `last`, its last run, null before the
-first.
+`{"project"?}`: `{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
+the first, `running` whether a run of it is under way (one running, or one whose work goes on in
+a session still open), whatever came after it (a run due meanwhile is skipped and is then the
+last), and `unread` its results with something to say not opened: what a project's Routines group
+counts (#1893). `routine.show` and the routine of `routine.changed`, `routine.ran` and
+`routine.opened` say both too; `zone` is the IANA name of the time zone of the daemon's machine, which a routine
+without its own runs in, null when the machine's has none.
 
 #### `routine.show`
 

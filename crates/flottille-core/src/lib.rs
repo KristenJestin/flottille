@@ -48,5 +48,6 @@ pub mod usage;
 pub mod variables;
 pub mod vault;
 pub mod workspace;
+pub mod written_paths;
 
 pub use error::{Error, Result};

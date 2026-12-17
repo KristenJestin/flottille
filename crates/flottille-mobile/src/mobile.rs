@@ -216,6 +216,8 @@ pub(crate) enum Note {
         requests: Value,
         /// None when the runner would not list them: its last list stays.
         projects: Option<Value>,
+        /// Its routines (`routine.list`); none from a runner of before, which has none.
+        routines: Option<Value>,
     },
     Changed,
 }
@@ -636,6 +638,68 @@ impl Core {
                     .map_err(|error| {
                         MobileError::new(format!("the picture is not readable: {error}"))
                     })
+            })
+            .await
+    }
+
+    /// The file `agent` of `machine` wrote the path of in its message, said by the event `shown`
+    /// (`FileLink`), written whole to `to`, a file of the app's own: read with `agent.file`, a
+    /// chunk at a time, as every device reads it (`docs/remote.md`, "A file an agent showed").
+    /// A machine that is busy is asked again, half a second apart; `to` is removed when the file
+    /// does not all arrive.
+    pub async fn file(
+        &self,
+        machine: String,
+        agent: String,
+        shown: u64,
+        to: String,
+    ) -> Result<(), MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                use base64::Engine;
+                use std::io::Write as _;
+                let written = async {
+                    let mut file = std::fs::File::create(&to).map_err(|error| {
+                        MobileError::new(format!("the copy cannot be written: {error}"))
+                    })?;
+                    let mut offset = 0u64;
+                    loop {
+                        let mut tries = 0;
+                        let answer = loop {
+                            match inner
+                                .call(
+                                    &machine,
+                                    "agent.file",
+                                    json!({"agent": agent, "shown": shown, "offset": offset}),
+                                )
+                                .await
+                            {
+                                Err(why) if why.to_string().contains("busy:") && tries < 20 => {
+                                    tries += 1;
+                                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                                }
+                                answer => break answer?,
+                            }
+                        };
+                        let size = answer["size"].as_u64().unwrap_or_default();
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(answer["data"].as_str().unwrap_or_default())
+                            .map_err(|_| MobileError::new("the machine sent what is no file"))?;
+                        file.write_all(&bytes).map_err(|error| {
+                            MobileError::new(format!("the copy cannot be written: {error}"))
+                        })?;
+                        offset += bytes.len() as u64;
+                        if bytes.is_empty() || offset >= size {
+                            return Ok(());
+                        }
+                    }
+                };
+                let written: Result<(), MobileError> = written.await;
+                if written.is_err() {
+                    let _ = std::fs::remove_file(&to);
+                }
+                written
             })
             .await
     }
@@ -1097,11 +1161,17 @@ impl Inner {
             .call_on(machine, link, "project.list", json!({}))
             .await
             .ok();
+        // What its routines hold, which the routine events keep up from then on (#1893).
+        let routines = self
+            .call_on(machine, link, "routine.list", json!({}))
+            .await
+            .ok();
         self.note(Note::Loaded {
             machine: machine.to_owned(),
             agents,
             requests,
             projects,
+            routines,
         });
         Ok(())
     }
@@ -1613,8 +1683,12 @@ async fn pump(
                         agents,
                         requests,
                         projects,
+                        routines,
                     } => {
                         state.view.load(&machine, &agents, &requests);
+                        if let Some(routines) = &routines {
+                            state.view.routines(&machine, routines);
+                        }
                         if let Some(projects) = &projects {
                             state.view.projects(&machine, projects);
                         }

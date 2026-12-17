@@ -119,7 +119,7 @@ class PhoneViewTest {
     fun a_session_with_a_request_or_a_question_open_waits_for_the_user() {
         val view = state(
             projects = listOf(
-                ProjectView("alpha", listOf(session("server", "a1"), session("server", "a2"), session("laptop", "a1"))),
+                ProjectView("alpha", listOf(session("server", "a1"), session("server", "a2"), session("laptop", "a1")), ""),
             ),
             requests = listOf(
                 RequestView(
@@ -144,7 +144,7 @@ class PhoneViewTest {
     fun a_session_s_subject_reaches_the_screens() {
         val said = session("server", "a1").copy(subject = SubjectView("ticket", "SHOP-60", "Refunds in the export"), renamed = true)
         val free = session("server", "a2").copy(subject = SubjectView("free", "", "Free · nothing in hand"))
-        val view = state(projects = listOf(ProjectView("alpha", listOf(said, free, session("server", "a3"))))).toPhoneView()
+        val view = state(projects = listOf(ProjectView("alpha", listOf(said, free, session("server", "a3")), ""))).toPhoneView()
         assertEquals(
             listOf(
                 Subject("SHOP-60", "Refunds in the export") to true,
@@ -156,9 +156,15 @@ class PhoneViewTest {
     }
 
     @Test
+    fun a_project_s_routines_reach_the_screens() {
+        val view = state(projects = listOf(ProjectView("alpha", listOf(session("server", "a1")), "Routines · 1 running"))).toPhoneView()
+        assertEquals("Routines · 1 running", view.projects[0].routines)
+    }
+
+    @Test
     fun a_session_s_wait_on_someone_else_reaches_the_screens() {
         val blocked = session("server", "a1").copy(blocked = BlockedView(listOf("Maya", "Noor"), "review of #12", 1_700uL))
-        val view = state(projects = listOf(ProjectView("alpha", listOf(blocked, session("server", "a2"))))).toPhoneView()
+        val view = state(projects = listOf(ProjectView("alpha", listOf(blocked, session("server", "a2")), ""))).toPhoneView()
         assertEquals(
             listOf(Blocked(listOf("Maya", "Noor"), "review of #12", 1_700L), null),
             view.projects[0].sessions.map { it.blocked },
@@ -168,7 +174,7 @@ class PhoneViewTest {
     @Test
     fun a_session_s_pilot_and_its_machine_reach_the_screens() {
         val led = session("server", "s1", pilotMachine = "laptop", pilot = "r1")
-        val view = state(projects = listOf(ProjectView("alpha", listOf(led, session("server", "u1"))))).toPhoneView()
+        val view = state(projects = listOf(ProjectView("alpha", listOf(led, session("server", "u1")), ""))).toPhoneView()
         assertEquals(
             listOf(("laptop" to "r1"), ("" to "")),
             view.projects[0].sessions.map { it.pilotMachine to it.pilot },
@@ -190,9 +196,9 @@ class PhoneViewTest {
                 machine = "server", agent = "a1", title = "Fix the login", mode = "full", state = "working", working = true,
                 child = false, ended = false, more = true,
                 entries = listOf(
-                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = ""),
-                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = ""),
-                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass"),
+                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList()),
+                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = "", files = emptyList()),
+                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList()),
                 ),
                 children = listOf(
                     org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u),
@@ -231,7 +237,7 @@ class PhoneViewTest {
         )
         assertEquals(Entry(3, "user", "look [Image 1: shot.png]", listOf("shot.png")), page.entries.first())
         assertEquals(Entry(4, "link", "The app", emptyList(), "http://localhost:5173/"), page.entries[1])
-        assertEquals(Entry(5, "delivery", "Done.", delivery = "report", summary = "Report from docs-pass"), page.entries.last())
+        assertEquals(Entry(5, "delivery", "Done.", delivery = "report", summary = "Report from docs-pass", files = emptyList()), page.entries.last())
         assertEquals(Child("c1", "Check", "running", "worker", 1), page.children.single())
         assertEquals(
             Request(

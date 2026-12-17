@@ -44,6 +44,18 @@ pub struct Snapshot {
     /// The bots of every machine, as `bot.list` gives them (`docs/bots.md`): the sidebar's Bots
     /// section.
     pub bots: Vec<Bot>,
+    /// What each project's routines hold for the user (#1893), by machine: `None` for the one
+    /// this was read from. A project's group in the sidebar says it.
+    pub routines: Vec<Routines>,
+}
+
+/// What a project's routines hold on one machine: its runs under way, its results not opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Routines {
+    /// `None` for the machine the snapshot was read from.
+    pub machine: Option<String>,
+    pub project: String,
+    pub waiting: flottille_core::routine::Waiting,
 }
 
 /// A bot, as its row and its page draw it.
@@ -589,6 +601,9 @@ pub struct Session {
     /// For a child an agent of another machine launched here: that agent, whose Agents panel
     /// holds it once its row is known (#1537).
     pub launcher: Option<Launcher>,
+    /// It is a routine's run the user did not write to (#1893): it lives in its project's
+    /// Routines tab, no row of theirs unless it needs them (`Snapshot::kept_by_routine`).
+    pub routine: bool,
 }
 
 /// The agent of another machine that launched a child here.
@@ -1791,6 +1806,7 @@ impl Snapshot {
                     held: held.remove(id.as_str()).unwrap_or_default(),
                     own_mark: None,
                     launcher: launcher_of(agent),
+                    routine: flottille_core::routine::is_run(agent),
                     id,
                 }
             })
@@ -1868,6 +1884,7 @@ impl Snapshot {
             homes: Vec::new(),
             this_machine: None,
             bots: Vec::new(),
+            routines: Vec::new(),
         };
         snapshot.carry_launched();
         snapshot
@@ -1881,6 +1898,40 @@ impl Snapshot {
             .collect();
         let unread = |key: &str| number(&answer["unread"], key) as usize;
         self.unread = (unread("needs_you"), unread("new"));
+    }
+
+    /// Takes what the routines of the machine read hold, as `routine.list` answered it.
+    pub fn set_routines(&mut self, answer: &Value) {
+        self.routines = flottille_core::routine::waiting(answer)
+            .into_iter()
+            .map(|(project, waiting)| Routines {
+                machine: None,
+                project,
+                waiting,
+            })
+            .collect();
+    }
+
+    /// What the routines of `project` hold, on the machine `machine` or on every machine: the
+    /// words of its group in the sidebar, none when nothing runs and every result was opened.
+    pub fn routines_said(&self, project: &str, machine: Option<&str>) -> Option<String> {
+        let mut waiting = flottille_core::routine::Waiting::default();
+        let read = self.this_machine.as_deref().unwrap_or_default();
+        for held in self.routines.iter().filter(|held| held.project == project) {
+            let on = held.machine.as_deref().unwrap_or(read);
+            if machine.is_none_or(|machine| machine == on) {
+                waiting.running += held.waiting.running;
+                waiting.results += held.waiting.results;
+            }
+        }
+        waiting.said()
+    }
+
+    /// Whether `session` is a routine's run the user did not write to, which lives in its
+    /// project's Routines tab (#1893): no row of the sidebar, its "Ended" group or the quick
+    /// switcher. One that needs the user is a row as any session that does.
+    pub fn kept_by_routine(&self, session: &Session) -> bool {
+        session.routine && session.mark != Some(AgentState::NeedsYou)
     }
 
     /// The session an agent belongs to: its tree's root, itself when it is not known.
@@ -1910,7 +1961,9 @@ impl Snapshot {
             .sessions
             .iter()
             .chain(&self.elsewhere)
-            .filter(|s| s.project == project && !s.ended && !self.launched(s))
+            .filter(|s| {
+                s.project == project && !s.ended && !self.launched(s) && !self.kept_by_routine(s)
+            })
             .collect();
         live.sort_by(|a, b| {
             (b.exchanged_at, b.created_at)
@@ -1950,7 +2003,7 @@ impl Snapshot {
             .sessions
             .iter()
             .chain(&self.elsewhere)
-            .filter(|s| s.ended && !self.launched(s))
+            .filter(|s| s.ended && !self.launched(s) && !self.kept_by_routine(s))
             .collect();
         ended.sort_by(|a, b| b.ended_at.cmp(&a.ended_at).then(a.id.cmp(&b.id)));
         ended
@@ -2114,6 +2167,7 @@ impl Snapshot {
                 held: 0,
                 own_mark: None,
                 launcher: None,
+                routine: false,
             });
         }
         self.elsewhere = added;
@@ -2259,6 +2313,7 @@ impl Snapshot {
                     held: 0,
                     own_mark: None,
                     launcher: None,
+                    routine: session.routine,
                 });
                 if !self
                     .projects
@@ -2283,6 +2338,26 @@ impl Snapshot {
             }
         }
         self.elsewhere.extend(added);
+        // What the routines of every other machine hold, as their lists say it: this machine's
+        // own too while another is in front.
+        let this =
+            std::iter::once((None, &machines.lists.this_routines)).filter(|_| front.is_some());
+        let others = machines
+            .lists
+            .routines
+            .iter()
+            .filter(|(name, _)| Some(name.as_str()) != front)
+            .map(|(name, held)| (Some(name.as_str()), held));
+        for (machine, held) in this.chain(others) {
+            let name =
+                machine.unwrap_or_else(|| machines.this.as_deref().unwrap_or("this-machine"));
+            self.routines
+                .extend(held.iter().map(|(project, waiting)| Routines {
+                    machine: Some(name.to_owned()),
+                    project: project.clone(),
+                    waiting: *waiting,
+                }));
+        }
         self.arrange(machines, front);
         self.drop_pilot_loops();
         self.tie_across();
@@ -2678,6 +2753,7 @@ mod tests {
             line: Value::Null,
             subscriptions: Value::Null,
             sub_agents: Value::Null,
+            routine: false,
         }
     }
 
@@ -4319,6 +4395,67 @@ mod tests {
             .collect();
         ids.sort();
         ids
+    }
+
+    /// #1893: a routine's run lives in its project's Routines tab: no row of the sidebar, live
+    /// or ended, unless it needs the user; one the user wrote to (`routine` null) is theirs.
+    #[test]
+    fn a_routine_s_run_is_no_row_of_the_sidebar_unless_it_needs_the_user() {
+        let mut running = agent("r2", None, "running", None);
+        running["routine"] = json!("rt1");
+        let mut ended = agent("r3", None, "ended", None);
+        ended["routine"] = json!("rt1");
+        let mut asks = agent("r4", None, "idle", None);
+        asks["routine"] = json!("rt2");
+        // Written to by the user: theirs.
+        let claimed = agent("r5", None, "idle", None);
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None), running, ended, asks, claimed]}),
+            json!({"requests": []}),
+            &["r4"],
+        );
+
+        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r4", "r5"]);
+        // Still known, for its page opened from the Routines tab or a notification.
+        assert!(snapshot.session("r2").is_some());
+    }
+
+    /// #1893: a run of another machine is no row on this one either (Machines are one), and
+    /// what each machine's routines hold makes one group of the project.
+    #[test]
+    fn a_routine_s_run_of_another_machine_is_no_row_and_its_routines_are_counted() {
+        let mut machines = two_machines("online");
+        machines.lists.machines[0].1[0].routine = true;
+        machines.lists.routines = vec![(
+            "server".to_owned(),
+            vec![(
+                "app".to_owned(),
+                flottille_core::routine::Waiting {
+                    running: 1,
+                    results: 0,
+                },
+            )],
+        )];
+        let mut snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None)]}),
+            json!({"requests": []}),
+            &[],
+        );
+        snapshot.set_routines(&json!({"routines": [
+            {"project": "app", "unread": 1, "last": {"outcome": "something"}}]}));
+        let snapshot = snapshot.with_lists(&machines, None);
+
+        assert_eq!(in_the_sidebar(&snapshot), ["r1"]);
+        assert_eq!(
+            snapshot.routines_said("app", None).as_deref(),
+            Some("Routines · 1 running · 1 result")
+        );
+        assert_eq!(
+            snapshot.routines_said("app", Some("server")).as_deref(),
+            Some("Routines · 1 running"),
+            "a machine's section says its own"
+        );
+        assert_eq!(snapshot.routines_said("site", None), None, "no group");
     }
 
     #[test]

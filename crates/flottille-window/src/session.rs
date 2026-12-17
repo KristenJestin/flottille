@@ -78,7 +78,9 @@ use crate::project::removal_refused;
 use crate::project_settings::Reveal as ProjectReveal;
 use crate::providers::Providers;
 use crate::queued::QueuedMessages;
-use crate::runs::{self, CommandList, CommandPanel, EndedFold, rail_fold, rail_section};
+use crate::runs::{
+    self, CommandList, CommandPanel, CommandRow, EndedFold, rail_fold, rail_section,
+};
 use crate::session_link::{
     self, ForgeFacts, PlaceFacts, PullRequest, Quota, RepositoryFacts, Request, SessionLink,
     SessionUpdate, TicketFacts, TreeAgent, Where,
@@ -476,6 +478,10 @@ struct Watch {
     child: bool,
     /// The browsers its tree drives there that are open.
     browsers: Vec<crate::browsers::BrowserCard>,
+    /// The agent of the page's tree that launched it: the runs of its tree are listed under it.
+    caller: String,
+    /// The runs of its tree there, as its link last read them: kept while its machine is off.
+    commands: Vec<CommandRow>,
 }
 
 /// Where a request was asked: on the machine of the page, or on another one (`None`: this one),
@@ -576,6 +582,12 @@ pub struct SessionPage {
     run_drawer: Entity<Drawer>,
     /// The command whose output the link reads, when its panel is open.
     watching: Option<String>,
+    /// The launch of another machine of the tree whose link reads that output, by its row's
+    /// key, for a run of its tree (#1907); none for the page's own link.
+    watching_via: Option<String>,
+    /// The runs the page's own link read: the rail lists them with those of its launches on
+    /// other machines.
+    own_commands: Vec<CommandRow>,
     requests: HashMap<u64, Request>,
     /// The requests for a vault entry that wait for the user, those an agent of the session
     /// asked, the oldest first: their cards are in the rail's "Waiting for you".
@@ -823,6 +835,8 @@ impl SessionPage {
             command_panel,
             run_drawer,
             watching: None,
+            watching_via: None,
+            own_commands: Vec::new(),
             requests: HashMap::new(),
             vault_asks: Vec::new(),
             decisions: HashMap::new(),
@@ -1873,16 +1887,18 @@ impl SessionPage {
             self.follow.ghost.clone(),
         ));
         if let Some(link) = &self.link {
-            link.watch(self.watching.clone());
+            link.watch(
+                self.watching
+                    .clone()
+                    .filter(|_| self.watching_via.is_none()),
+            );
         }
     }
 
     /// Opens a run's detail in its drawer, its output followed live.
     pub fn open_command(&mut self, run: &str, cx: &mut Context<Self>) {
-        self.watching = Some(run.to_owned());
-        if let Some(link) = &self.link {
-            link.watch(Some(run.to_owned()));
-        }
+        let via = self.via_of(run);
+        self.watch_output(Some(run), via);
         let rows = self.commands(cx).read(cx).rows().to_vec();
         self.command_panel.update(cx, |panel, cx| {
             panel.open(run, cx);
@@ -1894,10 +1910,7 @@ impl SessionPage {
 
     /// Closes the drawer: the output is read no more.
     pub fn close_command(&mut self, cx: &mut Context<Self>) {
-        self.watching = None;
-        if let Some(link) = &self.link {
-            link.watch(None);
-        }
+        self.watch_output(None, None);
         self.command_panel.update(cx, |panel, cx| panel.close(cx));
         self.run_drawer.update(cx, |drawer, cx| drawer.close(cx));
     }
@@ -1913,14 +1926,7 @@ impl SessionPage {
     pub fn stop_command(&mut self, run: &str, cx: &mut Context<Self>) {
         let list = self.commands(cx);
         list.update(cx, |list, cx| list.failed(None, cx));
-        self.perform(
-            Command::Run {
-                session: self.opened.id.clone(),
-                run: run.to_owned(),
-                act: RunAct::Stop,
-            },
-            cx,
-        );
+        self.perform_run(run, RunAct::Stop, cx);
     }
 
     /// The user runs a command again, in the same place: the daemon stops it if it runs, and
@@ -1928,14 +1934,48 @@ impl SessionPage {
     pub fn restart_command(&mut self, run: &str, cx: &mut Context<Self>) {
         let list = self.commands(cx);
         list.update(cx, |list, cx| list.failed(None, cx));
-        self.perform(
-            Command::Run {
-                session: self.opened.id.clone(),
-                run: run.to_owned(),
-                act: RunAct::Restart,
-            },
-            cx,
-        );
+        self.perform_run(run, RunAct::Restart, cx);
+    }
+
+    /// `act` asked of the machine of `run`: the page's own, or that of the launch of the tree it
+    /// is listed from (#1907).
+    fn perform_run(&self, run: &str, act: RunAct, cx: &mut Context<Self>) {
+        let command = Command::Run {
+            session: self.opened.id.clone(),
+            run: run.to_owned(),
+            act,
+        };
+        match self.via_of(run).and_then(|key| self.watches.get(&key)) {
+            Some(watch) => watch.asks.send(command),
+            None => self.perform(command, cx),
+        }
+    }
+
+    /// The launch of another machine of the tree whose runs list `run`, by its row's key; none
+    /// for a run of the page's own machine.
+    fn via_of(&self, run: &str) -> Option<String> {
+        self.watches
+            .iter()
+            .find(|(_, watch)| watch.commands.iter().any(|row| row.run == run))
+            .map(|(key, _)| key.clone())
+    }
+
+    /// Reads the output of `run` (none: no more) on the link of its machine, `via` the launch it
+    /// is listed from, none for the page's own; every other link reads none.
+    fn watch_output(&mut self, run: Option<&str>, via: Option<String>) {
+        self.watching = run.map(str::to_owned);
+        self.watching_via = via;
+        if let Some(link) = &self.link {
+            link.watch(
+                self.watching
+                    .clone()
+                    .filter(|_| self.watching_via.is_none()),
+            );
+        }
+        for (key, watch) in &self.watches {
+            let read = self.watching_via.as_ref() == Some(key);
+            watch.link.watch(self.watching.clone().filter(|_| read));
+        }
     }
 
     /// The user shows a browser of the session's agents, or hides it: the daemon of its machine
@@ -1948,6 +1988,7 @@ impl SessionPage {
             name: card.name.clone(),
             browser: card.session.clone(),
             shown,
+            tab: card.own_tab(),
         };
         self.perform_for(card, command, cx);
     }
@@ -2108,10 +2149,9 @@ impl SessionPage {
     /// The new run of a restart replaces the open command, its row and its output staying drawn
     /// until its own arrive.
     fn follow_command(&mut self, run: &str, cx: &mut Context<Self>) {
-        self.watching = Some(run.to_owned());
-        if let Some(link) = &self.link {
-            link.watch(Some(run.to_owned()));
-        }
+        // The new run is of the machine of the one restarted, before its list says it.
+        let via = self.via_of(run).or_else(|| self.watching_via.clone());
+        self.watch_output(Some(run), via);
         let rows = self.commands(cx).read(cx).rows().to_vec();
         self.command_panel.update(cx, |panel, cx| {
             panel.follow(run, cx);
@@ -2575,11 +2615,8 @@ impl SessionPage {
                 self.rail.update(cx, |rail, cx| rail.set_ticket(ticket, cx));
             }
             SessionUpdate::Commands(rows) => {
-                self.command_panel
-                    .update(cx, |panel, cx| panel.set_rows(&rows, cx));
-                let list = self.commands(cx);
-                list.update(cx, |list, cx| list.set(rows, cx));
-                self.sync_command_cards(cx);
+                self.own_commands = rows;
+                self.sync_commands(cx);
             }
             SessionUpdate::Subscriptions(rows) => {
                 let list = self.subscriptions(cx);
@@ -2631,21 +2668,138 @@ impl SessionPage {
                 self.sync_browsers(cx);
                 return;
             }
+            // A task the user ran in its place there is no run of the page's tree: the page lists
+            // the user's of its own place.
+            SessionUpdate::Commands(rows) => {
+                watch.commands = rows.into_iter().filter(|r| !r.agent.is_empty()).collect();
+                self.sync_commands(cx);
+                return;
+            }
+            SessionUpdate::CommandOutput(output) => {
+                if self.watching_via.as_deref() == Some(key) {
+                    self.command_panel
+                        .update(cx, |panel, cx| panel.set(*output, cx));
+                }
+                return;
+            }
             _ => return,
         }
         self.refresh_conversation(cx);
+        self.sync_run_names(cx);
+    }
+
+    /// The rail's Runs and the drawer: the runs the page's own link read, then those of the
+    /// launches of other machines of its tree, read there (#1907, "Machines are one").
+    fn sync_commands(&mut self, cx: &mut Context<Self>) {
+        let mut rows = self.own_commands.clone();
+        let mut machines = runs::Machines::new();
+        let mut watched: Vec<(&String, &Watch)> = self.watches.iter().collect();
+        watched.sort_by_key(|(key, _)| key.as_str());
+        for (_, watch) in watched {
+            rows.extend(watch.commands.iter().cloned());
+            // Its address is of its machine, not of the one the page shows.
+            machines.extend(
+                (watch.commands.iter()).map(|row| (row.run.clone(), watch.machine.clone())),
+            );
+        }
+        self.command_panel.update(cx, |panel, cx| {
+            panel.set_rows(&rows, cx);
+            panel.set_machines(machines.clone(), cx);
+        });
+        let list = self.commands(cx);
+        list.update(cx, |list, cx| {
+            list.set(rows, cx);
+            list.set_machines(machines, cx);
+        });
+        self.sync_command_cards(cx);
+        self.sync_run_names(cx);
+    }
+
+    /// How the runs and their drawer say who started each, and under whom each agent is, as the
+    /// rail does: the root is the conversation, a launch of another machine of the tree is said
+    /// by its title, its machine's state after it while that machine is off, and is under the
+    /// agent of the tree that launched it (#1887, #1907).
+    fn sync_run_names(&mut self, cx: &mut Context<Self>) {
+        let mut said: HashMap<String, String> = self
+            .tree
+            .iter()
+            .map(|a| match a.parent {
+                None => (a.id.clone(), THE_CONVERSATION.to_owned()),
+                Some(_) => (a.id.clone(), name_of(a)),
+            })
+            .collect();
+        let mut parents: HashMap<String, String> = self
+            .tree
+            .iter()
+            .filter_map(|a| Some((a.id.clone(), a.parent.clone()?)))
+            .collect();
+        let remote = self.remote(cx);
+        for (key, watch) in &self.watches {
+            let off = remote
+                .iter()
+                .find(|remote| &remote.key == key && remote.offline)
+                .map(|remote| format!(" · {} · {}", remote.machine, remote.state));
+            let off = off.as_deref().unwrap_or_default();
+            said.insert(watch.agent.clone(), format!("{}{off}", watch.title));
+            parents.insert(watch.agent.clone(), watch.caller.clone());
+            for agent in watch.tree.iter().filter(|a| a.id != watch.agent) {
+                said.insert(agent.id.clone(), format!("{}{off}", name_of(agent)));
+                if let Some(parent) = &agent.parent {
+                    parents.insert(agent.id.clone(), parent.clone());
+                }
+            }
+        }
+        let list = self.commands(cx);
+        list.update(cx, |list, cx| {
+            list.set_names(said.clone(), cx);
+            list.set_parents(parents, cx);
+        });
+        let session = Some(self.opened.title.clone());
+        self.command_panel
+            .update(cx, |panel, cx| panel.set_names(said, session, cx));
     }
 
     /// The rail's Browser section: the browsers of the page's own machine, and those the children
     /// of its tree on other machines drive there, each marked with where it is asked (`via`).
     fn sync_browsers(&mut self, cx: &mut Context<Self>) {
-        let mut cards = self.own_browsers.clone();
+        // A tab no agent of the root's own acted in is a child's, under its name (#1937).
+        let root = self.opened.id.clone();
+        let tree = self.tree.clone();
+        let child_of = |agents: &[String]| -> Option<String> {
+            if agents.is_empty() || agents.contains(&root) {
+                return None;
+            }
+            let named = agents
+                .iter()
+                .find_map(|id| tree.iter().find(|agent| &agent.id == id));
+            Some(match named {
+                Some(agent) => name_of(agent),
+                None => format!("agent {}", agents[0]),
+            })
+        };
+        let mut cards: Vec<_> = self
+            .own_browsers
+            .iter()
+            .cloned()
+            .map(|mut card| {
+                card.machine = self.machine.clone();
+                card.grouped(child_of);
+                card
+            })
+            .collect();
         let mut watched: Vec<(&String, &Watch)> =
             self.watches.iter().filter(|(_, w)| w.child).collect();
         watched.sort_by_key(|(key, _)| key.as_str());
         for (key, watch) in watched {
+            // The child launched there, whose tree drives them: its heading.
+            let title = match watch.title.trim() {
+                "" => format!("agent {}", watch.agent),
+                title => title.to_owned(),
+            };
             cards.extend(watch.browsers.iter().cloned().map(|mut card| {
                 card.via = Some(key.clone());
+                card.machine = watch.machine.clone();
+                card.grouped(|_| Some(title.clone()));
                 card
             }));
         }
@@ -2664,6 +2818,15 @@ impl SessionPage {
         if self.watches.len() != before {
             self.refresh_conversation(cx);
             self.sync_browsers(cx);
+            self.sync_commands(cx);
+            // The drawer of a run of a launch that left has nothing to read any more.
+            if self
+                .watching_via
+                .as_ref()
+                .is_some_and(|key| !self.watches.contains_key(key))
+            {
+                self.close_command(cx);
+            }
         }
         let missing: Vec<crate::model::RemoteAgent> = wanted
             .into_iter()
@@ -2706,6 +2869,8 @@ impl SessionPage {
                     decisions: HashMap::new(),
                     child: remote.kind == "child",
                     browsers: Vec::new(),
+                    caller: remote.caller.clone(),
+                    commands: Vec::new(),
                 };
                 this.watches.insert(remote.key.clone(), watch);
             }
@@ -3108,28 +3273,6 @@ impl SessionPage {
             })
             .collect();
         self.rail.update(cx, |rail, cx| rail.set_agents(rows, cx));
-        // The runs and their drawer say who started each as the rail does: the root is the
-        // conversation.
-        let said: HashMap<String, String> = tree
-            .iter()
-            .map(|a| match a.parent {
-                None => (a.id.clone(), THE_CONVERSATION.to_owned()),
-                Some(_) => (a.id.clone(), name_of(a)),
-            })
-            .collect();
-        // The runs of the agents under the one shown are listed with its own (#1887).
-        let parents: HashMap<String, String> = tree
-            .iter()
-            .filter_map(|a| Some((a.id.clone(), a.parent.clone()?)))
-            .collect();
-        let list = self.commands(cx);
-        list.update(cx, |list, cx| {
-            list.set_names(said.clone(), cx);
-            list.set_parents(parents, cx);
-        });
-        let session = Some(self.opened.title.clone());
-        self.command_panel
-            .update(cx, |panel, cx| panel.set_names(said, session, cx));
         let changed = self.tree != tree;
         let ended = |tree: &[TreeAgent]| {
             tree.iter()
@@ -3147,7 +3290,13 @@ impl SessionPage {
         };
         let asked_changed = questions(&self.tree) != questions(&tree);
         let was_waiting = self.reloads_after_turn();
+        let names_changed = self.tree.iter().map(name_of).ne(tree.iter().map(name_of));
         self.tree = tree;
+        self.sync_run_names(cx);
+        // A child's tabs are under its name, which the tree gives (#1937).
+        if names_changed && !self.own_browsers.is_empty() {
+            self.sync_browsers(cx);
+        }
         // The line of a reload that waits for the turn comes and goes with the daemon's word.
         if older_changed || was_waiting != self.reloads_after_turn() {
             cx.notify();
@@ -3661,6 +3810,8 @@ impl Render for SessionPage {
         if self.remote_launched != launched {
             self.remote_launched = launched;
             self.refresh_conversation(cx);
+            // A launch's machine that goes off or comes back: its runs say so.
+            self.sync_run_names(cx);
         }
         self.ask_launched_reply(window, cx);
         self.sync_watches(window, cx);
@@ -4475,6 +4626,8 @@ pub struct ConversationView {
     loading: Entity<ConversationLoading>,
     /// The pictures written in its replies, read from the machine of the session.
     pictures: Pictures,
+    /// The paths of files written in its replies that the daemon said: drawn as links.
+    paths: crate::inline_paths::Paths,
     renders: usize,
 }
 
@@ -4606,6 +4759,7 @@ impl ConversationView {
             writing: None,
             loading,
             pictures: Pictures::default(),
+            paths: crate::inline_paths::Paths::default(),
             renders: 0,
         };
         this.watch(cx);
@@ -5502,6 +5656,7 @@ impl ConversationView {
         let me = self.model.me().to_owned();
         let root = self.id == page.id();
         let pictures = Some(self.pictures.clone());
+        let paths = Some(self.paths.clone());
         let row = Row::view(
             at,
             block,
@@ -5511,6 +5666,7 @@ impl ConversationView {
             page,
             self.page.clone(),
             pictures,
+            paths,
             cx,
         );
         self.rows.push(row);
@@ -5642,6 +5798,15 @@ impl ConversationView {
         let (said, to_read) = self.pictures.said(self.model.pictures());
         for src in &said {
             self.picture_changed(src, cx);
+        }
+        // A path the daemon said is a link from now on, in every reply that writes it.
+        for src in self.paths.said(self.model.paths()) {
+            for row in &self.rows {
+                if row.read(cx).writes(&src) {
+                    row.update(cx, |row, cx| row.paths_changed(cx));
+                }
+            }
+            cx.notify();
         }
         let connect = crate::shown_files::connect(cx);
         for crate::inline_pictures::ToRead { src, link, mime } in to_read {
@@ -6381,6 +6546,8 @@ pub struct Row {
     links: LinksCard,
     /// The pictures of the conversation, which its reply draws where it wrote them.
     pictures: Option<Pictures>,
+    /// The paths of files the daemon said, which its reply draws as links where it wrote them.
+    paths: Option<crate::inline_paths::Paths>,
     /// It shows a reply of the agent: the pictures written in it are drawn.
     pictured: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
@@ -6421,6 +6588,7 @@ impl Row {
         page: &SessionPage,
         weak: WeakEntity<SessionPage>,
         pictures: Option<Pictures>,
+        paths: Option<crate::inline_paths::Paths>,
         cx: &mut gpui_kit::App,
     ) -> Entity<Row> {
         let sub_agents = match block {
@@ -6462,6 +6630,7 @@ impl Row {
                 sent: None,
                 links: LinksCard::default(),
                 pictures,
+                paths,
                 pictured: false,
                 memory_open: HashSet::new(),
                 renders: 0,
@@ -6495,6 +6664,7 @@ impl Row {
             root,
             page,
             weak,
+            None,
             None,
             cx,
         );
@@ -6803,7 +6973,15 @@ impl Row {
                 true => crate::stream_markdown::arriving(piece),
                 false => piece.into(),
             };
-            let piece: &str = &piece;
+            // The paths of a reply the daemon said are written as links, which only a piece
+            // given their plugin parses: the others keep the view's own parser.
+            let linked = self
+                .paths
+                .as_ref()
+                .filter(|_| self.pictured && !arriving)
+                .and_then(|paths| paths.linked(&piece));
+            let paths = linked.as_ref().and(self.paths.clone());
+            let piece: &str = linked.as_deref().unwrap_or(&piece);
             // Only a piece that writes a picture is given the parser of pictures: another parser
             // configuration than the view's own parses the piece again, whole and at once.
             let pictures = self
@@ -6830,6 +7008,10 @@ impl Row {
                             markdown.pictures = pictures;
                             cx.notify();
                         }
+                        if markdown.paths.is_none() && paths.is_some() {
+                            markdown.paths = paths;
+                            cx.notify();
+                        }
                         let grew = markdown.bytes != piece.len();
                         markdown.bytes = piece.len();
                         (markdown.state.clone(), grew)
@@ -6854,6 +7036,7 @@ impl Row {
                         draws: crate::drawn_blocks::may_draw(piece),
                         bytes: piece.len(),
                         pictures,
+                        paths,
                         renders: 0,
                     }));
                 }
@@ -7025,6 +7208,15 @@ impl Row {
     /// Whether it shows a reply of the agent whose text holds `written`.
     fn writes(&self, written: &str) -> bool {
         matches!(&*self.block, Block::Text { text } if text.contains(written))
+    }
+
+    /// A path it writes was said: its text is drawn again, the path a link.
+    fn paths_changed(&mut self, cx: &mut Context<Self>) {
+        if let Block::Text { text } = &*self.block {
+            let text = text.clone();
+            self.set_markdown(&text, false, false, cx);
+            cx.notify();
+        }
     }
 
     /// A picture it writes was said, read or no longer awaited: its pieces draw it again.
@@ -7234,6 +7426,7 @@ impl MarkdownText {
                     draws: false,
                     bytes: piece.len(),
                     pictures: None,
+                    paths: None,
                     renders: 0,
                 })
             })
@@ -7297,6 +7490,9 @@ pub struct MarkdownPiece {
     /// The pictures of the conversation, when it is a piece of the agent's reply: a paragraph
     /// made of one picture is drawn as it (`crate::inline_pictures`).
     pictures: Option<Pictures>,
+    /// The paths of the conversation the daemon said, when its text writes one as a link: drawn
+    /// by their plugin (`crate::inline_paths`).
+    paths: Option<crate::inline_paths::Paths>,
     /// How many times it was drawn.
     renders: usize,
 }
@@ -7305,6 +7501,12 @@ impl MarkdownPiece {
     /// Whether it is given the parser of pictures: only a piece of a reply that writes one.
     pub fn draws_pictures(&self) -> bool {
         self.pictures.is_some()
+    }
+
+    /// Whether it is given the plugin of paths: only a piece of a reply that writes one the
+    /// daemon said.
+    pub fn draws_paths(&self) -> bool {
+        self.paths.is_some()
     }
 
     /// Its highlighter, made again only when the colours, the highlights made or its text while
@@ -7360,11 +7562,23 @@ impl Render for MarkdownPiece {
                 // Each plugin behind its own gate: a piece of the conversation holding a mermaid
                 // fence draws it, a piece of a reply writing a picture shows it. A piece given
                 // neither is never parsed again for them.
-                if let (true, Some(page)) = (self.draws, self.page.clone()) {
-                    view = view.markdown_extensions(crate::drawn_blocks::DrawnBlocks::extensions(
+                let drawn = match (self.draws, self.page.clone()) {
+                    (true, Some(page)) => Some(crate::drawn_blocks::DrawnBlocks::extensions(
                         self.arriving,
                         page,
-                    ));
+                    )),
+                    _ => None,
+                };
+                let drawn = match (drawn, self.paths.clone()) {
+                    (drawn, Some(paths)) => Some(
+                        drawn
+                            .unwrap_or_default()
+                            .plugin(crate::inline_paths::PathLinks(paths)),
+                    ),
+                    (drawn, None) => drawn,
+                };
+                if let Some(drawn) = drawn {
+                    view = view.markdown_extensions(drawn);
                 }
                 let view = view
                     .image_source(no_image)

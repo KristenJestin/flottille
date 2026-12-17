@@ -45,6 +45,8 @@ mod window_launched_requests;
 mod window_memory_steps;
 #[path = "../window_message_checks.rs"]
 mod window_message_checks;
+#[path = "../window_message_paths.rs"]
+mod window_message_paths;
 #[path = "../window_models.rs"]
 mod window_models;
 #[path = "../window_new_session_page.rs"]
@@ -57,6 +59,8 @@ mod window_questions;
 mod window_rail_runs;
 #[path = "../window_remote_browser.rs"]
 mod window_remote_browser;
+#[path = "../window_remote_rail_runs.rs"]
+mod window_remote_rail_runs;
 #[path = "../window_runs_on.rs"]
 mod window_runs_on;
 #[path = "../window_session_options.rs"]

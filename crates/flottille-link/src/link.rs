@@ -145,6 +145,11 @@ pub enum MachineMessage {
     /// with its own and says them `offline` while the sender is off. A message of its own for the
     /// reason of `projects`. Answered `{}`, or refused.
     Bots(crate::BotList),
+    /// What the sender's routines hold for the user: the sessions of its list that are routines'
+    /// runs, and each project's runs under way and results not opened (#1893). Sent by a runner
+    /// after its sessions and again when they change, kept by the receiver beside them. A message
+    /// of its own for the reason of `projects`. Answered `{}`, or refused.
+    Routines(crate::RoutineList),
     /// What is proper to each of the sender's projects that a global entry of the memory may not
     /// name: its private words, its tracker's keys, its workspaces' branches (`docs/memory.md`,
     /// "Global or project"). Sent by a runner after its projects and again when they change, kept

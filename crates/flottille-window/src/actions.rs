@@ -831,6 +831,8 @@ pub enum Command {
         name: String,
         browser: String,
         shown: bool,
+        /// The session's own tab, which the browser started again opens (#1937).
+        tab: Option<u64>,
     },
     /// Has the daemon look at the browser `browser` of the connection `name` again
     /// (`connection.refresh_browser`): its view is open, and it is no live one (agent-browser's).
@@ -4801,11 +4803,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             name,
             browser,
             shown,
+            tab,
         } => {
             let refused = match ask_alone(
                 connect,
                 "connection.show_browser",
-                json!({"name": name, "session": browser, "shown": shown}),
+                json!({"name": name, "session": browser, "shown": shown, "tab": tab}),
                 bounds.quick,
             ) {
                 Ok(Ok(_)) => None,

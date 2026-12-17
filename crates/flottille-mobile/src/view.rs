@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::prompt::{is_replay, sections};
+use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
 
 use crate::tunnel::{TunnelEnd, TunnelView};
@@ -135,6 +136,10 @@ pub struct ListedProjectView {
 pub struct ProjectView {
     pub name: String,
     pub sessions: Vec<SessionView>,
+    /// What its routines hold on every machine, `Routines · 1 running · 1 result`, as the
+    /// window's sidebar says it (#1893): its group at the bottom of its sessions, empty when
+    /// nothing runs and every result was opened. A routine's run is no row of `sessions`.
+    pub routines: String,
 }
 
 /// A root session of a runner, tagged with that machine.
@@ -244,6 +249,22 @@ pub struct Entry {
     /// the delivery's body, folded under `summary`, its one line. Empty for the rest.
     pub delivery: String,
     pub summary: String,
+    /// The paths of files an `agent` entry writes that the daemon said lead to a file or a folder
+    /// of the session's place (`agent.path_shown`): the page makes them links.
+    pub files: Vec<FileLink>,
+}
+
+/// A path of a file or a folder a message writes, which the machine of its session serves
+/// (`Core::file`), named by the event that said it.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FileLink {
+    /// The path as the message wrote it.
+    pub src: String,
+    /// The number of the `agent.path_shown` event: what names the file to its machine.
+    pub shown: u64,
+    /// Its name, for the copy written on the phone.
+    pub name: String,
+    pub folder: bool,
 }
 
 /// An agent of the session's tree, as `agent.tree` gives it.
@@ -380,6 +401,9 @@ pub(crate) struct View {
     members: Vec<MemberView>,
     /// The sessions by machine and agent.
     sessions: BTreeMap<(String, String), Session>,
+    /// Each routine of each machine, by machine and routine id: what it holds for the user, as
+    /// `routine.list` and the routine events say it (#1893).
+    routines: BTreeMap<(String, String), RoutineHeld>,
     /// The projects of each machine by name, each as `project.list` gave it (null for one an
     /// event added), as `project.list` and its events say.
     listed: BTreeMap<String, BTreeMap<String, Value>>,
@@ -433,6 +457,14 @@ struct Held {
     forwards: Vec<(String, String)>,
 }
 
+/// What a routine holds for the user: its project, a run under way, its results not opened.
+#[derive(Clone, Debug, Default)]
+struct RoutineHeld {
+    project: String,
+    running: bool,
+    results: u64,
+}
+
 /// What a session says of the launch it came from.
 struct Launch {
     machine: String,
@@ -456,6 +488,8 @@ struct Session {
     /// The user named it (`titled_by`).
     renamed: bool,
     blocked: Option<BlockedView>,
+    /// A routine's run the user did not write to (#1893): no row of theirs unless it needs them.
+    routine: bool,
 }
 
 /// A session's `launched_from`: none for a session no agent of another machine launched.
@@ -721,6 +755,7 @@ impl View {
                     subject: subject_view(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
                     blocked: blocked_view(&agent["blocked"]),
+                    routine: is_run(agent),
                 },
             );
         }
@@ -913,6 +948,7 @@ impl View {
                         subject: None,
                         renamed: false,
                         blocked: None,
+                        routine: is_run(data),
                     },
                 );
             }
@@ -928,6 +964,14 @@ impl View {
                 if let Some(session) = self.sessions.get_mut(&key) {
                     session.blocked = blocked_view(&data["blocked"]);
                 }
+            }
+            "agent.claimed" => {
+                if let Some(session) = self.sessions.get_mut(&key) {
+                    session.routine = false;
+                }
+            }
+            "routine.changed" | "routine.ran" | "routine.opened" => {
+                self.routine_event(machine, name, data);
             }
             "agent.detached" => {
                 if let Some(session) = self.sessions.get_mut(&key) {
@@ -1278,6 +1322,10 @@ impl View {
         let mut projects: BTreeMap<&str, Vec<SessionView>> = BTreeMap::new();
         let mut pilots = self.pilots();
         for ((machine, agent), session) in &self.sessions {
+            // A routine's run lives in its routine's history, unless it needs the user (#1893).
+            if session.routine && !self.needs_user(machine, agent) {
+                continue;
+            }
             let (pilot_machine, pilot) = pilots
                 .remove(&(machine.clone(), agent.clone()))
                 .unwrap_or_default();
@@ -1298,6 +1346,18 @@ impl View {
                     blocked: session.blocked.clone(),
                 });
         }
+        let mut waiting: BTreeMap<&str, Waiting> = BTreeMap::new();
+        for held in self.routines.values() {
+            let project = waiting.entry(&held.project).or_default();
+            project.running += u64::from(held.running);
+            project.results += held.results;
+        }
+        // A project whose routines hold something shows its group, sessions or none.
+        for (project, held) in &waiting {
+            if !held.is_empty() {
+                projects.entry(project).or_default();
+            }
+        }
         let projects = projects
             .into_iter()
             .map(|(name, mut sessions)| {
@@ -1305,6 +1365,10 @@ impl View {
                 ProjectView {
                     name: name.to_owned(),
                     sessions,
+                    routines: waiting
+                        .get(name)
+                        .and_then(Waiting::said)
+                        .unwrap_or_default(),
                 }
             })
             .collect();
@@ -1453,7 +1517,63 @@ impl View {
                 subject: None,
                 renamed: false,
                 blocked: None,
+                routine: false,
             });
+    }
+
+    /// What the routines of `machine` hold, as its `routine.list` answered (`{"routines"}`): in
+    /// place of what was known of them.
+    pub(crate) fn routines(&mut self, machine: &str, list: &Value) {
+        self.routines.retain(|(of, _), _| of != machine);
+        for routine in list["routines"].as_array().into_iter().flatten() {
+            let Some(id) = routine["id"].as_str() else {
+                continue;
+            };
+            self.routines.insert(
+                (machine.to_owned(), id.to_owned()),
+                RoutineHeld {
+                    project: text(&routine["project"]),
+                    running: routine["running"] == true,
+                    results: routine["unread"].as_u64().unwrap_or_default(),
+                },
+            );
+        }
+    }
+
+    /// A routine event of `machine`: a routine changed or a run started (`routine.changed`), a
+    /// run ended (`routine.ran`), a result was opened (`routine.opened`).
+    fn routine_event(&mut self, machine: &str, name: &str, data: &Value) {
+        let Some(id) = data["routine"]["id"].as_str() else {
+            return;
+        };
+        let key = (machine.to_owned(), id.to_owned());
+        if name == "routine.changed" && data["removed"] == true {
+            self.routines.remove(&key);
+            return;
+        }
+        let held = self.routines.entry(key).or_default();
+        if let Some(project) = data["project"].as_str() {
+            project.clone_into(&mut held.project);
+        }
+        // What the routine holds now, as its machine counts it: a skip during a run says the run
+        // still goes. A machine of before says neither: what was known stays.
+        if let Some(running) = data["routine"]["running"].as_bool() {
+            held.running = running;
+        }
+        if let Some(unread) = data["routine"]["unread"].as_u64() {
+            held.results = unread;
+        }
+    }
+
+    /// Whether the session `agent` of `machine` needs the user: a request of its tree, or a
+    /// question it asked them.
+    fn needs_user(&self, machine: &str, agent: &str) -> bool {
+        self.requests
+            .iter()
+            .any(|((of, _), held)| of == machine && self.session_of(machine, &held.agent) == agent)
+            || self.asks.iter().any(|((of, _), ask)| {
+                of == machine && self.session_of(machine, &ask.agent) == agent
+            })
     }
 }
 
@@ -1472,6 +1592,30 @@ fn entries<'a>(
         if event["name"] == "agent.prompted" {
             entries.extend(delivered(event, child, children));
             message = None;
+            continue;
+        }
+        // A path the daemon said is a link of the last reply that writes it.
+        if event["name"] == "agent.path_shown" {
+            let name = std::path::Path::new(data["target"].as_str().unwrap_or_default())
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            for src in data["sources"].as_array().into_iter().flatten() {
+                let src = text(src);
+                if let Some(reply) = entries
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| entry.kind == "agent" && entry.text.contains(&src))
+                {
+                    reply.files.push(FileLink {
+                        src,
+                        shown: event["seq"].as_u64().unwrap_or_default(),
+                        name: name.clone(),
+                        folder: data["kind"] == "folder",
+                    });
+                }
+            }
             continue;
         }
         let (kind, piece) = match event["name"].as_str().unwrap_or_default() {
@@ -1516,6 +1660,7 @@ fn entries<'a>(
                 },
                 delivery: String::new(),
                 summary: String::new(),
+                files: Vec::new(),
             }),
         }
         message = if piece { id } else { None };
@@ -1559,6 +1704,7 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
             link: String::new(),
             delivery: delivery.to_owned(),
             summary,
+            files: Vec::new(),
         };
         out.push(match kind.as_str() {
             "" | "user" => entry("user", body, "", String::new()),
@@ -1610,6 +1756,7 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 link: String::new(),
                 delivery: String::new(),
                 summary: String::new(),
+                files: Vec::new(),
             }),
         }
     }
@@ -1823,6 +1970,107 @@ mod tests {
         );
         let listed: Vec<&str> = view.sessions.keys().map(|(_, id)| id.as_str()).collect();
         assert_eq!(listed, vec!["a1"]);
+    }
+
+    /// The phone's projects as the Sessions tab draws them: each one's sessions and its group.
+    fn sessions_tab(view: &View) -> Vec<(String, Vec<String>, String)> {
+        view.state()
+            .projects
+            .into_iter()
+            .map(|project| {
+                let sessions = project.sessions.into_iter().map(|s| s.agent).collect();
+                (project.name, sessions, project.routines)
+            })
+            .collect()
+    }
+
+    /// #1893: a routine's run is no session row on the phone, as in the window's sidebar, unless
+    /// it needs the user; written to by the user, it is theirs.
+    #[test]
+    fn a_routine_s_run_is_no_session_row_on_the_phone_unless_it_needs_the_user() {
+        let mut view = View::default();
+        let agents = serde_json::json!({"agents": [
+            {"id": "a1", "parent": null, "depth": 0, "title": "Export", "project": "app"},
+            {"id": "a2", "parent": null, "depth": 0, "title": "Nightly", "project": "app",
+                "routine": "rt1"},
+            {"id": "a3", "parent": null, "depth": 0, "title": "Tickets", "project": "app",
+                "routine": "rt2"},
+        ]});
+        let requests = serde_json::json!({"requests": [{"number": 4, "agent": "a3",
+            "tool": "run", "call": {"line": "make"}, "created_at": 1}]});
+        view.load("server", &agents, &requests);
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.created", "at": 2, "data": {"agent": "a4",
+                "parent": null, "depth": 0, "title": "Backlog", "project": "app",
+                "routine": "rt3"}}),
+        );
+        assert_eq!(
+            sessions_tab(&view)[0].1,
+            ["a1", "a3"],
+            "the one that waits for the user is a row"
+        );
+
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.claimed", "at": 3,
+                "data": {"agent": "a2", "project": "app"}}),
+        );
+        let mut rows = sessions_tab(&view)[0].1.clone();
+        rows.sort();
+        assert_eq!(rows, ["a1", "a2", "a3"], "the user wrote to it: theirs");
+    }
+
+    /// #1893: the phone says what a project's routines hold as the window's sidebar does, kept up
+    /// by the routine events, and the group is gone once nothing runs and every result was opened.
+    #[test]
+    fn the_phone_says_a_project_s_routines_as_the_sidebar_does() {
+        let mut view = View::default();
+        let agents = serde_json::json!({"agents": [
+            {"id": "a1", "parent": null, "depth": 0, "title": "Export", "project": "app"},
+        ]});
+        view.load("server", &agents, &serde_json::json!({"requests": []}));
+        view.routines(
+            "server",
+            &serde_json::json!({"routines": [
+                {"id": "rt1", "project": "app", "unread": 0, "running": false,
+                    "last": {"outcome": "nothing"}},
+                {"id": "rt2", "project": "site", "unread": 1, "running": false,
+                    "last": {"outcome": "something"}},
+            ]}),
+        );
+        let group = |view: &View, project: &str| {
+            sessions_tab(view)
+                .into_iter()
+                .find(|(name, _, _)| name == project)
+                .map(|(_, _, said)| said)
+        };
+        assert_eq!(group(&view, "app").as_deref(), Some(""), "nothing held");
+        assert_eq!(
+            group(&view, "site").as_deref(),
+            Some("Routines · 1 result"),
+            "a project with no session shows its group"
+        );
+
+        // Each event says what the routine holds now, as its machine counts it.
+        let event = |name: &str, outcome: &str, running: bool, unread: u64| {
+            serde_json::json!({"name": name, "at": 5, "data": {"routine": {"id": "rt1",
+                "running": running, "unread": unread},
+                "run": {"outcome": outcome, "opened": false}, "project": "app"}})
+        };
+        view.apply("server", &event("routine.changed", "running", true, 0));
+        assert_eq!(group(&view, "app").as_deref(), Some("Routines · 1 running"));
+        // A run due while it still runs is skipped: the run goes on, and so does the count.
+        view.apply("server", &event("routine.ran", "skipped", true, 0));
+        assert_eq!(
+            group(&view, "app").as_deref(),
+            Some("Routines · 1 running"),
+            "a skip during a run"
+        );
+        view.apply("server", &event("routine.ran", "something", false, 1));
+        assert_eq!(group(&view, "app").as_deref(), Some("Routines · 1 result"));
+        view.apply("server", &event("routine.opened", "something", false, 0));
+        assert_eq!(group(&view, "app").as_deref(), Some(""), "gone once opened");
     }
 
     fn prompted(seq: u64, data: Value) -> Value {
