@@ -1,0 +1,226 @@
+package org.flottille.app
+
+import android.view.View
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import java.time.Instant
+import java.time.ZoneOffset
+import org.flottille.core.Conversation
+import org.flottille.core.Entry
+import org.flottille.core.Machine
+import org.flottille.core.MachineState
+import org.flottille.core.PhoneView
+import org.flottille.core.Project
+import org.flottille.core.Quote
+import org.flottille.core.SessionRow
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The selection menus the page shows, recorded in place of the system's floating toolbar. */
+class RecordedMenus : MenuPresenter {
+    var shown: List<MenuEntry>? = null
+
+    override fun show(view: View, rect: Rect, entries: List<MenuEntry>, onHidden: () -> Unit): () -> Unit {
+        shown = entries
+        return {
+            if (shown === entries) shown = null
+            onHidden()
+        }
+    }
+
+    val titles: List<String> get() = shown?.map { it.title }.orEmpty()
+
+    fun choose(title: String) = (shown ?: error("no menu is shown")).single { it.title == title }.action()
+}
+
+/**
+ * Quoting a passage of a message on the phone and answering it in the composer (#1988), as the
+ * window does (#1933): a message is a real selection whose menu offers Copy, Quote and Select all,
+ * a Quote is a chip above the composer, and the core is asked to send each quote with its answer
+ * and where it was written. One test for each scenario of the issue, named after it.
+ */
+// Native graphics: text is laid out as on a phone, so that a long press lands on a word.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h900dp-night-xhdpi", application = android.app.Application::class)
+class QuotesTest {
+    @get:Rule
+    val rule = createComposeRule()
+
+    private val menus = RecordedMenus()
+    private lateinit var context: android.content.Context
+
+    private fun phone(role: String = "controller", entries: List<Entry> = messages()): FakePhone {
+        val phone = FakePhone(
+            PhoneView(
+                role = role,
+                name = "pixel",
+                machines = listOf(Machine("server", MachineState.Online, Instant.parse("2026-11-21T22:14:00Z").toEpochMilli())),
+                projects = listOf(Project("app", listOf(SessionRow("server", "a1", "Fix the login", "idle", 5)))),
+            ),
+        )
+        phone.pages["a1"] = Conversation("server", "a1", "Fix the login", "auto", false, false, false, false, entries, emptyList())
+        return phone
+    }
+
+    private fun messages() = listOf(
+        Entry(1, "user", "Fix the login"),
+        Entry(2, "agent", "Migrations"),
+        Entry(3, "agent", "Tests"),
+    )
+
+    private fun start(phone: FakePhone) {
+        rule.setContent {
+            context = androidx.compose.ui.platform.LocalContext.current
+            CompositionLocalProvider(LocalMenuPresenter provides menus) {
+                FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, pictures = FakePictures(), shared = emptyList())
+            }
+        }
+        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.onNodeWithTag("session:server:a1").performClick()
+        rule.waitForIdle()
+    }
+
+    /** The words [text] of the message [seq]. */
+    private fun words(seq: Long, text: String): SemanticsNodeInteraction =
+        rule.onNode(hasText(text) and hasAnyAncestor(hasTestTag("entry:$seq")))
+
+    /** A long press on the first word of [text], in the message [seq]: it selects that word. */
+    private fun select(seq: Long, text: String) {
+        words(seq, text).performTouchInput { longClick(Offset(4f, centerY)) }
+        rule.waitForIdle()
+    }
+
+    /** Selects the first word of [text] in the message [seq], and quotes it. */
+    private fun quote(seq: Long, text: String) {
+        select(seq, text)
+        menus.choose(QUOTE)
+        rule.waitForIdle()
+    }
+
+    private fun answer(id: Int, words: String) {
+        rule.onNodeWithTag("quote:$id:line").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("quote:$id:answer").performTextInput(words)
+    }
+
+    private fun send() {
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun a_passage_selected_in_an_agent_message_is_quoted_from_the_selection_menu() {
+        val phone = phone(entries = listOf(Entry(1, "user", "Fix the login"), Entry(2, "agent", "Migrations first, then the tests.")))
+        start(phone)
+
+        select(2, "Migrations first, then the tests.")
+        assertEquals(listOf(COPY, QUOTE, SELECT_ALL), menus.titles)
+        menus.choose(QUOTE)
+        rule.waitForIdle()
+
+        // A chip above the composer, with the passage: the word the long press selected.
+        rule.onNodeWithTag("quote:0").assertExists()
+        rule.onNode(hasText("Migrations") and hasAnyAncestor(hasTestTag("quote:0"))).assertExists()
+        // Nothing is sent before Send.
+        assertEquals(0, phone.sent.size)
+    }
+
+    @Test
+    fun two_quotes_with_answers_and_a_text_are_sent_in_order_with_the_text() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        // The user's own message is quoted as the agent's is.
+        quote(1, "Fix the login")
+        answer(0, "done")
+        answer(1, "still broken")
+        rule.onNodeWithTag("composer").performTextInput("and ship it")
+        send()
+
+        assertEquals(1, phone.sent.size)
+        assertEquals("and ship it", phone.sent[0].text)
+        assertEquals(
+            listOf(Quote("Migrations", "done", "a1", 2), Quote("Fix", "still broken", "a1", 1)),
+            phone.sent[0].quotes,
+        )
+        // The composer is empty again: the chips folded away.
+        rule.onNodeWithTag("quote:0").assertDoesNotExist()
+        rule.onNodeWithTag("quote:1").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_cross_of_a_chip_removes_it() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        quote(3, "Tests")
+        rule.onNodeWithTag("quote:0:remove").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("quote:0").assertDoesNotExist()
+        rule.onNodeWithTag("quote:1").assertExists()
+
+        send()
+        assertEquals(listOf(Quote("Tests", "", "a1", 3)), phone.sent.single().quotes)
+    }
+
+    @Test
+    fun a_quote_with_an_empty_answer_is_sent_alone() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        // Its answer opened, left blank: the quote goes alone, and is a message by itself.
+        answer(0, "   ")
+        send()
+
+        val sent = phone.sent.single()
+        assertEquals("", sent.text)
+        assertEquals(listOf(Quote("Migrations", "", "a1", 2)), sent.quotes)
+    }
+
+    @Test
+    fun a_page_without_a_composer_offers_no_quote() {
+        start(phone(role = "viewer", entries = listOf(Entry(1, "user", "Fix the login"), Entry(2, "agent", "Migrations first, then the tests."))))
+
+        select(2, "Migrations first, then the tests.")
+        assertEquals(listOf(COPY, SELECT_ALL), menus.titles)
+    }
+
+    @Test
+    fun the_whole_message_is_copied_by_select_all_then_copy() {
+        val phone = phone(entries = listOf(Entry(1, "user", "Fix the login"), Entry(2, "agent", "**Done.** See `main.rs` and the notes.")))
+        start(phone)
+
+        select(2, "Done. See main.rs and the notes.")
+        menus.choose(SELECT_ALL)
+        rule.waitForIdle()
+        menus.choose(COPY)
+        rule.waitForIdle()
+
+        assertEquals("Done. See main.rs and the notes.", clipboard())
+        rule.onNode(hasTestTag("toast") and (hasText(COPIED, substring = true) or hasAnyDescendant(hasText(COPIED, substring = true)))).assertExists()
+    }
+
+    private fun clipboard(): String? =
+        context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
+}
