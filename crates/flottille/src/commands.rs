@@ -274,6 +274,9 @@ pub struct Message {
     pub text: String,
     pub typed: Option<String>,
     pub commands: Vec<String>,
+    /// The passages it quotes: `text` holds them as the agent reads them, `typed` the user's own
+    /// text.
+    pub quotes: Vec<flottille_core::quote::Quote>,
 }
 
 impl Message {
@@ -375,6 +378,7 @@ pub fn message_for(
         text: message,
         typed: Some(text.to_owned()),
         commands: names,
+        quotes: Vec::new(),
     })
 }
 

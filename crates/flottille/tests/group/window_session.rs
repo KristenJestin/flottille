@@ -57,6 +57,8 @@ mod window_new_session_page;
 mod window_pilot_leads;
 #[path = "../window_questions.rs"]
 mod window_questions;
+#[path = "../window_quotes.rs"]
+mod window_quotes;
 #[path = "../window_rail_runs.rs"]
 mod window_rail_runs;
 #[path = "../window_remote_browser.rs"]

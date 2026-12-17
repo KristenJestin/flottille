@@ -321,6 +321,8 @@ pub enum Command {
         key: DraftKey,
         text: String,
         pictures: Option<Vec<Picture>>,
+        /// All of its quotes: a few lines, always written whole.
+        quotes: Vec<flottille_protocol::Quote>,
         after_read: bool,
     },
     /// Keeps one value of the window's own state (`window.set`).
@@ -729,6 +731,8 @@ pub enum Command {
         texts: Vec<Pasted>,
         /// The composer's Compact before sending, while it shows: the agent's cache expired.
         compact: Option<bool>,
+        /// The passages it quotes, each with its answer, in the order they were added.
+        quotes: Vec<flottille_protocol::Quote>,
     },
     /// The user's answers from the card of the ask of `seq` the session's root asked, one per
     /// question (`agent.answer`): it answers that ask alone.
@@ -1687,7 +1691,8 @@ pub enum Outcome {
         session: String,
         delivery: String,
         edit: bool,
-        taken: Result<(String, Vec<Picture>), String>,
+        /// Its text, its pictures and its quotes.
+        taken: Result<(String, Vec<Picture>, Vec<flottille_protocol::Quote>), String>,
     },
     /// A waiting message was handed to the root now, or the daemon refused with why.
     SentNow {
@@ -2142,6 +2147,7 @@ fn keep(connect: Connect, asked: Receiver<Keep>, updates: Updates, bounds: Bound
                 key,
                 text,
                 pictures,
+                quotes,
                 after_read,
             } => {
                 let params = draft_params(&key);
@@ -2159,6 +2165,7 @@ fn keep(connect: Connect, asked: Receiver<Keep>, updates: Updates, bounds: Bound
                 let result = if readable {
                     let mut params = params;
                     params["text"] = json!(text);
+                    params["quotes"] = json!(quotes);
                     if let Some(pictures) = pictures {
                         params["images"] = pictures.iter().map(Picture::to_json).collect();
                     }
@@ -2268,7 +2275,12 @@ fn draft_of(found: &Value) -> Option<Draft> {
         .as_array()
         .map(|images| images.iter().filter_map(Picture::of).collect())
         .unwrap_or_default();
-    Some(Draft { text, pictures })
+    let quotes = serde_json::from_value(found["quotes"].clone()).unwrap_or_default();
+    Some(Draft {
+        text,
+        pictures,
+        quotes,
+    })
 }
 
 fn read_details(connect: Connect, asked: Receiver<String>, updates: Updates, bounds: Bounds) {
@@ -4557,10 +4569,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             images,
             texts,
             compact,
+            quotes,
         } => {
             let mut params = json!({"agent": session, "message": message});
             if let Some(compact) = compact {
                 params["compact"] = json!(compact);
+            }
+            if !quotes.is_empty() {
+                params["quotes"] = json!(quotes);
             }
             let answer = match ask_with_files(
                 connect,
@@ -4600,6 +4616,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                         .flatten()
                         .filter_map(Picture::of)
                         .collect(),
+                    serde_json::from_value(found["quotes"].clone()).unwrap_or_default(),
                 )),
                 Ok(Err(why)) | Err(why) => Err(why),
             };
@@ -5553,6 +5570,7 @@ mod tests {
             images,
             texts: Vec::new(),
             compact: None,
+            quotes: Vec::new(),
         }
     }
 
@@ -5561,6 +5579,45 @@ mod tests {
             mime: "image/jpeg".into(),
             bytes: (0..size).map(|n| (n % 251) as u8).collect(),
         }
+    }
+
+    fn quoted() -> Command {
+        let mut command = reply_with(Vec::new());
+        if let Command::Reply {
+            quotes, message, ..
+        } = &mut command
+        {
+            *message = "and restart it".into();
+            *quotes = vec![flottille_protocol::Quote {
+                text: "Which port?".into(),
+                answer: "8080".into(),
+                from: Some(flottille_protocol::QuoteSource {
+                    agent: "s1".into(),
+                    seq: 4,
+                }),
+            }];
+        }
+        command
+    }
+
+    /// What the window asked the daemon for `command`: its one request.
+    fn asked_for(command: Command) -> Value {
+        let (connect, asked) = recording(None);
+        let (sender, mut updates) = unbounded();
+        let actions = Actions::spawn(connect, sender);
+        actions.send(command);
+        next(&mut updates, Duration::from_secs(10)).expect("an answer");
+        let asked = asked.lock().unwrap();
+        asked.last().cloned().expect("a request")
+    }
+
+    #[test]
+    fn a_message_to_an_agent_carries_its_quotes_as_they_are() {
+        let request = asked_for(quoted());
+        assert_eq!(request["method"], "agent.send");
+        assert_eq!(request["params"]["message"], "and restart it");
+        assert_eq!(request["params"]["quotes"][0]["text"], "Which port?");
+        assert_eq!(request["params"]["quotes"][0]["from"]["seq"], 4);
     }
 
     #[test]

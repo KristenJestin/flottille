@@ -47,6 +47,8 @@ mod pilot;
 mod pilot_wakes;
 #[path = "../questions.rs"]
 mod questions;
+#[path = "../quotes.rs"]
+mod quotes;
 #[path = "../restart.rs"]
 mod restart;
 #[path = "../review.rs"]

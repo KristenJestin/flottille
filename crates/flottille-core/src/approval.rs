@@ -272,6 +272,10 @@ pub struct Delivery {
     /// text.
     #[serde(default)]
     pub commands: Vec<String>,
+    /// The passages the message quoted, each with the user's answer and where it was written:
+    /// `body` holds them as the agent read them, and `typed` the user's own text.
+    #[serde(default)]
+    pub quotes: Vec<crate::quote::Quote>,
 }
 
 pub const BETWEEN_TURNS: &str = "between-turns";

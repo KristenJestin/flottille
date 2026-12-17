@@ -960,7 +960,7 @@ fn a_message_taken_back_keeps_twenty_pictures_at_most(cx: &mut TestAppContext) {
         .collect();
 
     reply.update_in(cx, |reply, window, cx| {
-        reply.restore("taken back", pictures, window, cx)
+        reply.restore("taken back", pictures, Vec::new(), window, cx)
     });
     settle(cx);
     assert_eq!(

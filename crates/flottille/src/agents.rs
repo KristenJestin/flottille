@@ -224,9 +224,13 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             refuse_final(&agent)?;
             let upload = asked.upload.take();
             take_upload(daemon, (&mut asked.images, &mut asked.texts), upload).await?;
+            if let Some(why) = flottille_core::quote::refusal(&asked.quotes) {
+                return Err(Failure::refused(why));
+            }
             // `/<word>` of an active extension is Flottille's to run, never the agent's to read.
             if asked.images.is_empty()
                 && asked.texts.is_empty()
+                && asked.quotes.is_empty()
                 && let Some(running) =
                     crate::extensions::typed(daemon, &agent, &asked.message).await
             {
@@ -237,7 +241,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     "command": done}),
                 );
             }
-            if asked.images.is_empty() && asked.texts.is_empty() {
+            if asked.images.is_empty() && asked.texts.is_empty() && asked.quotes.is_empty() {
                 refuse_empty(&asked.message)?;
             }
             let after = daemon.read(Store::last_seq)?;
@@ -268,6 +272,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 .map_err(|e| Failure::new("unavailable", format!("images not kept: {e}")))??
             };
             say_where(&mut message, &written);
+            quote(&mut message, asked.quotes);
             // Before the delivery wakes the agent: the turn it starts takes the choice.
             if let Some(compact) = asked.compact {
                 crate::compaction::choose(daemon, &agent.id, compact);
@@ -870,6 +875,19 @@ fn say_where(message: &mut crate::commands::Message, written: &[pasted::Written]
         .typed
         .take()
         .map(|typed| pasted::place(&typed, written));
+}
+
+/// The passages the message quotes go before its text, each followed by its answer: the agent
+/// reads them so, and the user's own text is kept as what they typed (`docs/protocol.md`,
+/// `agent.send`).
+fn quote(message: &mut crate::commands::Message, quotes: Vec<flottille_core::quote::Quote>) {
+    if quotes.is_empty() {
+        return;
+    }
+    let typed = message.typed.take().unwrap_or_else(|| message.text.clone());
+    message.text = flottille_core::quote::prompt(&quotes, &message.text);
+    message.typed = Some(typed);
+    message.quotes = quotes;
 }
 
 fn refuse_empty(message: &str) -> Result<(), Failure> {

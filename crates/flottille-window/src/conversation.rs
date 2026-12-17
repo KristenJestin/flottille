@@ -43,6 +43,9 @@ pub enum Block {
         images: Vec<String>,
         /// For a message that used commands: `text` is what was typed, and this what it used.
         commands: Option<Commanded>,
+        /// The passages of the conversation it quoted, each with the user's answer and where it
+        /// was written, drawn above `text`, which is then the user's own words (#1933).
+        quotes: Vec<flottille_protocol::Quote>,
     },
     /// A message between two sessions (`session_send`): one `peer` wrote to this agent, or one
     /// this agent `sent` to `peer`. An agent's words, never the user's. `agent` is the peer's id
@@ -1520,20 +1523,28 @@ impl Conversation {
                     }
                     // A message that used commands shows what was typed. The daemon says which, one
                     // entry per delivery.
+                    // One that quoted passages shows them above its own words.
                     let entry = &data["typed"][at];
                     if changes.len() > said
                         && let Some(typed) = entry["text"].as_str()
-                        && let Some(Block::Message { text, commands, .. }) = self.blocks.last_mut()
+                        && let Some(Block::Message {
+                            text,
+                            commands,
+                            quotes,
+                            ..
+                        }) = self.blocks.last_mut()
                     {
                         *text = typed.to_owned();
-                        *commands = Some(Commanded {
-                            names: entry["commands"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|name| name.as_str().map(str::to_owned))
-                                .collect(),
-                        });
+                        let names: Vec<String> = entry["commands"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|name| name.as_str().map(str::to_owned))
+                            .collect();
+                        *commands = (!names.is_empty() || entry["quotes"].is_null())
+                            .then_some(Commanded { names });
+                        *quotes =
+                            serde_json::from_value(entry["quotes"].clone()).unwrap_or_default();
                     }
                 }
                 if !names.is_empty() {
@@ -1550,6 +1561,7 @@ impl Conversation {
                                 text: String::new(),
                                 images: names,
                                 commands: None,
+                                quotes: Vec::new(),
                             }));
                             if let Some(last) = self.deliveries.last_mut() {
                                 *last = alone;
@@ -2373,6 +2385,7 @@ impl Conversation {
                 text: body,
                 images: Vec::new(),
                 commands: None,
+                quotes: Vec::new(),
             },
             // Another session wrote to this one: that agent's words, never the user's.
             ("session", _) => {
@@ -2405,6 +2418,7 @@ impl Conversation {
                     text: text.to_owned(),
                     images: Vec::new(),
                     commands: None,
+                    quotes: Vec::new(),
                 }
             }
             ("brief" | "parent", Some(parent)) => Block::Message {
@@ -2412,6 +2426,7 @@ impl Conversation {
                 text: body,
                 images: Vec::new(),
                 commands: None,
+                quotes: Vec::new(),
             },
             ("child-report", _) => Block::Report {
                 from: self.child_named_in(&body),
@@ -3198,6 +3213,7 @@ mod tests {
                     text: "Fix it".into(),
                     images: Vec::new(),
                     commands: None,
+                    quotes: Vec::new(),
                 },
                 Block::Text {
                     text: "On it.".into()
@@ -3625,12 +3641,14 @@ mod tests {
                     text: "Fix the timer".into(),
                     images: Vec::new(),
                     commands: None,
+                    quotes: Vec::new(),
                 },
                 Block::Message {
                     from: "lead → web-form".into(),
                     text: "Also the docs".into(),
                     images: Vec::new(),
                     commands: None,
+                    quotes: Vec::new(),
                 }
             ]
         );
@@ -3652,6 +3670,7 @@ mod tests {
                 text: "Fix the timer".into(),
                 images: Vec::new(),
                 commands: None,
+                quotes: Vec::new(),
             }]
         );
     }
@@ -4601,6 +4620,7 @@ mod tests {
                 text: "and a footer".into(),
                 images: vec!["kept.png".into()],
                 commands: None,
+                quotes: Vec::new(),
             }]
         );
         // A prompt that is only the replay adds nothing, a root's first message stored as a
@@ -4631,6 +4651,7 @@ mod tests {
                 text: String::new(),
                 images: vec!["a-0.png".into()],
                 commands: None,
+                quotes: Vec::new(),
             }]
         );
     }
@@ -4650,6 +4671,7 @@ mod tests {
                 text: "look".into(),
                 images: vec!["b-0.png".into()],
                 commands: None,
+                quotes: Vec::new(),
             }],
             "one block: the bubble draws the picture above its text"
         );
@@ -5952,5 +5974,46 @@ mod tests {
         assert_eq!(calls[0].state, CallState::Failed, "nothing is hidden");
         assert_eq!(calls[0].reason.as_deref(), Some(TWO_WORDS));
         assert_eq!(calls[1].reason, None);
+    }
+
+    #[test]
+    fn a_message_that_quoted_shows_its_quotes_above_its_own_words() {
+        let mut c = root();
+        let quotes = json!([
+            {"text": "q1", "answer": "a1", "from": {"agent": "lead", "seq": 4}},
+            {"text": "q2"}
+        ]);
+        c.apply(&event(
+            9,
+            "agent.prompted",
+            json!({"text": "> q1\n\na1\n\n> q2\n\ntext", "deliveries": ["user-1"],
+                "typed": [{"text": "text", "commands": [], "quotes": quotes}]}),
+        ));
+        assert_eq!(
+            c.blocks(),
+            [Block::Message {
+                from: USER.into(),
+                text: "text".into(),
+                images: Vec::new(),
+                commands: None,
+                quotes: serde_json::from_value(quotes).unwrap(),
+            }],
+            "the quotes apart, the user's words alone, no command"
+        );
+    }
+
+    #[test]
+    fn a_message_of_quotes_alone_has_no_words_of_its_own() {
+        let mut c = root();
+        c.apply(&event(
+            9,
+            "agent.prompted",
+            json!({"text": "> q1", "deliveries": ["user-1"],
+                "typed": [{"text": "", "commands": [], "quotes": [{"text": "q1"}]}]}),
+        ));
+        let [Block::Message { text, quotes, .. }] = c.blocks() else {
+            panic!("{:?}", c.blocks());
+        };
+        assert_eq!((text.as_str(), quotes.len()), ("", 1));
     }
 }

@@ -65,6 +65,7 @@ pub mod project_settings;
 pub mod providers;
 pub mod question_card;
 pub mod queued;
+pub mod quotes;
 pub mod rename;
 pub mod repositories;
 pub mod routines;
