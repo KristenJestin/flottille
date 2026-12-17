@@ -1928,7 +1928,8 @@ was removed on 2026-11-21).
   machine's `agent.tree` (`agents`), `approval.list {tree}` (`requests`), `vault.asks` (its tree's
   `asks`), `subscription.list {tree}` (`subscriptions`) and `run.list {tree, ended}` (`commands`,
   as `runs`: the runs of its tree with their states and last lines, #1974; absent from a ghost a
-  machine of before sent) last answered, `last` the number of its
+  machine of before sent; a view whose runs that machine could not read leaves them out, and those
+  kept stay, #1981) last answered, `last` the number of its
   last event, from which that machine's `events.watch {after}` follows it. `not-found` when this
   machine keeps none of it. It is read only: nothing of it is written by a client.
 - `remote.close {request}` keeps the user's close of a session of another machine: `request` is

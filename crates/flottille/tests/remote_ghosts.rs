@@ -275,6 +275,60 @@ fn the_ghost_keeps_the_runs_of_its_tree() {
     assert_eq!(ghost_runs(&pc, &agent), *there.as_array().unwrap());
 }
 
+/// Makes `run.list` fail on `machine`, its other methods answering: its store loses the table of
+/// runs, renamed under the daemon that holds it.
+fn runs_unreadable(machine: &Machine) {
+    let store =
+        rusqlite::Connection::open(machine.user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .busy_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    store
+        .execute_batch("ALTER TABLE runs RENAME TO runs_unreadable")
+        .unwrap();
+}
+
+#[test]
+fn a_run_list_that_fails_leaves_the_ghost_s_runs_as_they_were() {
+    let server = User::with_fake_agent();
+    server.fake_script(script());
+    let server = server.with_judge(json!([
+        {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
+    ]));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(User::with_fake_agent()), server);
+    add_app(&pc.user);
+    add_app(&server.user);
+    add_build(&server);
+    let agent = session(&server, "Write the release notes");
+    send(&server, &agent, "BUILD the pages");
+    holds(&server, &agent, "Built.");
+    let there = server
+        .user
+        .call("run.list", json!({"tree": agent, "ended": true}))
+        .unwrap()["commands"]
+        .clone();
+    eventually("the ghost holds the run of its tree", || {
+        ghost_runs(&pc, &agent) == *there.as_array().unwrap()
+    });
+
+    // Its runs cannot be read there any more; its tree and its conversation go on.
+    runs_unreadable(&server);
+    assert!(
+        server
+            .user
+            .call("run.list", json!({"tree": agent, "ended": true}))
+            .is_err(),
+        "run.list fails on the server"
+    );
+    send(&server, &agent, "ASK which branch");
+    eventually(
+        "the ghost's view says the session waits for the user",
+        || ghost_root(&pc, &agent)["needs_user"] == true,
+    );
+    // The view sent since leaves its runs as they were.
+    assert_eq!(ghost_runs(&pc, &agent), *there.as_array().unwrap());
+}
+
 #[test]
 fn a_ghost_catches_up_after_a_gap_without_reloading_everything() {
     let (_hub, pc, server) = pc_and_server();

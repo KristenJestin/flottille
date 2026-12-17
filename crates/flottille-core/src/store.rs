@@ -5124,7 +5124,9 @@ impl Store {
     }
 
     /// Keeps what the machine of key `machine` sent of its session's ghost (`part`), at `at`:
-    /// its events after those kept (the last `most_events` kept), its view, or its end. A ghost
+    /// its events after those kept (the last `most_events` kept), its view, or its end. A view
+    /// that leaves its runs out, which that machine could not read, keeps the runs kept (#1981).
+    /// A ghost
     /// it holds no row of yet is made only while that machine has fewer than `most_sessions`:
     /// whether it was kept.
     pub fn keep_ghost(
@@ -5161,7 +5163,11 @@ impl Store {
         }
         transaction.execute(
             "INSERT INTO ghosts (machine, session, view, earlier, at) VALUES (?1, ?2, ?3, ?4, ?5) \
-             ON CONFLICT (machine, session) DO UPDATE SET view = coalesce(?3, view), \
+             ON CONFLICT (machine, session) DO UPDATE SET view = CASE \
+             WHEN ?3 IS NULL THEN view \
+             WHEN json_type(?3, '$.runs') IS NULL AND json_type(view, '$.runs') IS NOT NULL \
+             THEN json_set(?3, '$.runs', json(json_extract(view, '$.runs'))) \
+             ELSE ?3 END, \
              earlier = coalesce(?6, earlier), at = ?5",
             params![
                 machine,
@@ -13068,6 +13074,32 @@ mod tests {
             [("s1".to_owned(), view.clone())]
         );
         assert!(store.ghost_views("cc").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_view_without_its_runs_keeps_the_runs_kept() {
+        let mut store = Store::open_in_memory().unwrap();
+        let runs = json!([{"run": "r1", "name": "build", "state": "exited"}]);
+        let keep = |store: &mut Store, view: &Value| {
+            let part = GhostPart {
+                session: "s1",
+                view: Some(view),
+                ..GhostPart::default()
+            };
+            store.keep_ghost("aa", &part, 1, 10, 10).unwrap();
+        };
+        keep(&mut store, &json!({"tree": [], "runs": runs}));
+        // Its runs could not be read there: the rest of the view is new, the runs as they were.
+        keep(&mut store, &json!({"tree": [{"agent": {"id": "s1"}}]}));
+        let view = store.ghost("aa", "s1").unwrap().unwrap().view.unwrap();
+        assert_eq!(
+            view,
+            json!({"tree": [{"agent": {"id": "s1"}}], "runs": runs})
+        );
+        // Read again, they are replaced, none included.
+        keep(&mut store, &json!({"tree": [], "runs": []}));
+        let view = store.ghost("aa", "s1").unwrap().unwrap().view.unwrap();
+        assert_eq!(view, json!({"tree": [], "runs": []}));
     }
 
     #[test]
