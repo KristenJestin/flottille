@@ -3723,9 +3723,13 @@ result:
 
 ```json
 {"id": "3f9a1c2b7d04", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"},
- "mode": "ask", "models": {"sessions": null, "helpers": null}, "home": "app", "machine": null,
- "default": false, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
+ "mode": "ask", "models": {"sessions": null, "helpers": null}, "home": "app",
+ "scope": ["app", "site"], "machine": null, "default": false, "state": "at_rest",
+ "created_at": 1794900000000, "updated_at": 1794900000000}
 ```
+
+- `scope`: the projects the bot covers, its leave (`docs/bots.md`, "Its scope"): `"all"`, which
+  follows the projects as they are registered, or their names, its home always among them.
 
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": "<name>"}` (an icon of the window's set) or
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
@@ -3743,9 +3747,10 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 
 #### `bot.create`
 
-`{"name", "look", "role"?, "picture"?, "mode"?, "home"?, "models"?, "default"?}` → `{"bot"}`.
-`picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty when none is
-given; its home project the first registered, its mode the one new sessions start in. Its agent
+`{"name", "look", "role"?, "picture"?, "mode"?, "home"?, "models"?, "scope"?, "default"?}` →
+`{"bot"}`. `picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty
+when none is given; its home project the first registered, its scope all projects, its mode the
+one new sessions start in. Its agent
 record is made at once, at rest: no process runs until it has something to answer.
 
 #### `bot.list`
@@ -3770,9 +3775,13 @@ message, delivered as a session's is; its process starts in its home project's m
 
 #### `bot.set`
 
-`{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "home"?, "default"?}` →
-`{"bot"}`. Only what is given changes. `default: true` unmarks the bot that was. A new role or home
-is taken by its next process, on the same conversation.
+`{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "home"?, "scope"?,
+"default"?}` → `{"bot"}`. Only what is given changes. `default: true` unmarks the bot that was. A
+new role or home is taken by its next process, on the same conversation; a new home joins the
+scope. `scope` is `"all"` or a list of projects registered on one of the user's machines (one that is not
+is `not-found`), its
+home added when it is not in it; the tools it brings (the forge or the tracker of a project it
+covers) are given to its live process at once.
 
 #### `bot.remove`
 

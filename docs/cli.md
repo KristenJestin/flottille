@@ -1639,7 +1639,8 @@ $ flottille bot list
 
 ### `flottille bot show <bot>`
 
-Its line, then its mode, the models of what it launches, and its role (`(empty)` until written).
+Its line, then its mode, its scope (the projects it covers, or `all projects`), the models of
+what it launches, and its role (`(empty)` until written).
 
 ### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file>] [--role <text>]`
 
@@ -1652,11 +1653,13 @@ first registered, its mode the one new sessions start in: `bot set` changes them
 Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
 its answer, which is its conversation.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--home <project>] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--home <project>] [--scope all|<project>,…] [--default | --not-default]`
 
 Changes what is given and nothing else. `--default` marks the bot the window opens at start and
 unmarks the one that was. A new role or home project is taken by its next process, on its same
-conversation.
+conversation. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
+`all`, which follows the projects as they are registered, or their names, comma-separated; its
+home project is always in it, and a project that is not registered is refused.
 
 ### `flottille bot remove <bot>`
 

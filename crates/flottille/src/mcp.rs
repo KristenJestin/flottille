@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 38] = [
+const SERVED: [Definition; 39] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -370,6 +370,7 @@ const SERVED: [Definition; 38] = [
             json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["list", "show", "people", "subscribe", "unsubscribe", "create", "comment", "reply", "resolve", "edit", "merge", "checks", "close", "reopen", "review", "pipelines", "runs", "run_view", "run_logs", "run", "follow_run", "stop", "step"]},
                 "workspace": {"type": "string", "description": "Yours when left out; in main, name it."},
+                "project": {"type": "string", "description": "A bot's: another project of its scope, acted on as in its main checkout."},
                 "repository": {"type": "string", "description": "A repository of the project, by its path (\".\" is the project folder itself), never a folder inside one; all of the place's when left out (list, show); the only one is taken without being named."},
                 "number": {"type": "integer", "minimum": 1, "description": "show, comment, reply, resolve, review, edit, subscribe, unsubscribe: a pull request. subscribe and unsubscribe take it with repository, without workspace, for one that is not your workspace's branch's."},
                 "state": {"type": "string", "enum": ["open", "closed", "merged", "all"]},
@@ -443,6 +444,7 @@ const SERVED: [Definition; 38] = [
                 "started": {"type": "string", "description": "log_time: when the work started, RFC 3339 with its offset (2026-11-06T09:00:00+01:00); the duration before now when left out. worklog_edit: the new start."},
                 "worklog": {"type": "string", "description": "worklog_edit, worklog_delete (Jira): the id of a worklog of the user's own account on that ticket, as worklogs gives it (worklog 10234); another author's is refused. worklog_edit needs one of duration, started, comment."},
                 "workspace": {"type": "string"},
+                "in_project": {"type": "string", "description": "A bot's: another project of its scope, whose tracker it acts on (project is the tracker's own)."},
                 "query": {"type": "string", "description": "search: words. people: lists who can be assigned or mentioned and gives each one's account id, for a mention (on Jira assignee takes an account id or e-mail, a display name only for the newest work items' assignees); these words narrow it, and on Jira are searched on the site too (with ticket: only among who can see it)."},
                 "updated_within": {"type": "integer", "minimum": 1, "maximum": 365, "description": "list, search: updated in the last that many days."},
                 "in_comments": {"type": "string", "description": "search on Jira: words of the comments (not by author). Not for list."},
@@ -666,6 +668,7 @@ const SERVED: [Definition; 38] = [
             json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["list", "show", "create", "prepare", "link_ticket", "rename_branch", "remove"]},
                 "name": {"type": "string"},
+                "project": {"type": "string", "description": "A bot's: another project of its scope, whose workspaces it acts on."},
                 "repositories": {"type": "array", "items": {"type": "string"}, "description": "create: by path."},
                 "branch": {"type": "string", "description": "create: give it when the repository has a naming convention (its AGENTS.md, CONTRIBUTING, or the branches it already has to read), with the ticket's key when the workspace has a ticket (fix/ABC-12-login). Left out, <branch prefix>/<name> is the fallback (the name alone when the project has no prefix). An existing branch is checked out. rename_branch: the new name. A branch the workspace starts or renames to must match the project's branch format when it has one (project settings says it): the refusal names the pattern."},
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "create: the branch it starts from in place of the base rule, on the remote: one for every repository, or {path: branch}. Its pull requests target it."},
@@ -1092,6 +1095,23 @@ const SERVED: [Definition; 38] = [
                 "since": {"type": "string", "description": "A date, 2026-10-31T14:05:00Z or 2026-10-31: the messages from it on."},
                 "until": {"type": "string", "description": "With since: the messages before it."},
                 "cursor": {"type": "string", "description": "As a previous page gave it, alone: reads on."}
+            }, "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: crate::bots::SESSIONS,
+        title: "The sessions of your scope",
+        description: "A bot's: the open root sessions of the projects of your scope, whoever \
+            opened them, a line each: its title, its id, its project, its place, its state, its \
+            ticket and its pull request. session_read, session_send and agent_stop reach any of \
+            them, named by its id, with no leave of the user's to ask; a project out of your \
+            scope is refused. {\"project\": \"site\"} lists one project's.",
+        read_only: true,
+        idempotent: true,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "project": {"type": "string", "description": "One project of your scope; all of them when left out."}
             }, "additionalProperties": false})
         },
     },
@@ -2205,9 +2225,9 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         crate::extensions::launched(daemon, &agent.id)
             .map(|(extension, kind)| (extension.name, kind)),
     );
-    // A bot has a root's tools but those it has no use of, and its notebook.
-    if crate::bots::is_bot(daemon, &agent.id) {
-        crate::bots::bot_tools(provider, &mut tools);
+    // A bot has a root's tools but those it has no use of, and those of its scope.
+    if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
+        crate::bots::bot_tools(daemon, provider, &bot, &mut tools);
     }
     // A bot's helper has a worker's tools less its questions: no one answers them.
     if crate::bots::is_helper(daemon, agent) {
@@ -2462,8 +2482,20 @@ pub fn project_changed(daemon: &Daemon, project: &Project) {
         }
     };
     for agent in agents {
-        if agent.project == project.name && !agent.state.is_final() {
-            with_tools_now(daemon, &agent, project);
+        // A bot whose scope covers it may gain or lose its forge or its tracker.
+        let covered =
+            agent.project != project.name && crate::bots::covers(daemon, &agent.id, &project.name);
+        if (agent.project == project.name || covered) && !agent.state.is_final() {
+            match covered {
+                false => with_tools_now(daemon, &agent, project),
+                // Its home read from its file: the projects' lock is held.
+                true => match flottille_core::registry::Registry::new(&daemon.paths)
+                    .load(&agent.project)
+                {
+                    Ok(Some(home)) => with_tools_now(daemon, &agent, &home),
+                    _ => None,
+                },
+            };
         }
     }
 }
@@ -3081,6 +3113,23 @@ async fn played_whole(
     let removed = crate::workspaces::being_removed(daemon, &grant.agent, tool);
     // An exception asked for rides on the call it is for: the tool never sees it.
     let (args, asking) = crate::exceptions::split(args);
+    // A bot's call out of its scope is refused before anything is read, listed or asked; one that
+    // names another project of its scope acts in that project's main checkout, as its sessions'
+    // calls do there (`docs/bots.md`, "Its scope").
+    let scoped_out = grant
+        .tools
+        .contains(&tool)
+        .then(|| crate::bots::refusal(daemon, &grant.agent, tool, &args))
+        .flatten();
+    let (placed, args) = match scoped_out
+        .is_none()
+        .then(|| crate::bots::placed(daemon, grant, tool, &args))
+        .flatten()
+    {
+        Some((placed, args)) => (Some(Arc::new(placed)), args),
+        None => (None, args),
+    };
+    let grant = placed.as_ref().unwrap_or(grant);
     // A line that only prints part of a file is the read it is, served and recorded as such, once
     // nothing refuses the call as the run it was sent as.
     let read = if replaced || removed.is_some() || !matches!(asking, Ok(None)) {
@@ -3113,6 +3162,7 @@ async fn played_whole(
     let (args, unnamed, away) = if grant.tools.contains(&tool)
         && !replaced
         && removed.is_none()
+        && scoped_out.is_none()
         && crate::across::aimed(daemon, &grant.agent, tool, &args).is_none()
     {
         match crate::session_name::resolve(daemon, grant, tool, args.clone()) {
@@ -3158,6 +3208,9 @@ async fn played_whole(
         Outcome::Refused(REPLACED.into())
     } else if let Some(why) = removed {
         Outcome::Refused(format!("refused: {why}"))
+    } else if let Some(why) = scoped_out {
+        verdict = Some("deny");
+        Outcome::Refused(why)
     } else if let Some(refused) = unnamed {
         refused
     } else if let Some(why) = branch_refused {
@@ -3674,6 +3727,9 @@ fn verdict_of(
     }
     if tool == "agent_stop" && crate::tree::ends_session(daemon, grant, args) {
         return gate::end_session();
+    }
+    if tool == "agent_stop" && crate::tree::ends_in_scope(daemon, grant, args) {
+        return gate::end_in_scope();
     }
     if tool == "agent_stop" && crate::tree::ends_led(daemon, grant, args) {
         return gate::end_led();
@@ -4578,6 +4634,7 @@ async fn performed_once(
         "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args).await,
         "tickets" => crate::tickets::tickets(daemon, &grant.agent, &grant.place, args).await,
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
+        crate::bots::SESSIONS => crate::bots::sessions(daemon, grant, args),
         "session_title" => crate::titles::session_title(daemon, grant, args),
         crate::memory_tool::TOOL => crate::memory_tool::tool(daemon, grant, args),
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
@@ -4880,11 +4937,18 @@ mod tests {
             let name = format!("mcp__flottille__{}", definition.name);
             // The old names of ask are answered, never listed to a new agent; a routine's
             // session alone gets its result's tool; the memory's is given while it is on in the
-            // project (`agents::tools_of`).
+            // project (`agents::tools_of`); a bot alone lists the sessions of its scope
+            // (`bots::bot_tools`).
             assert!(
                 matches!(
                     definition.name,
-                    "ask_user" | "ask_parent" | "routine_result" | "memory" | "notebook" | "helper"
+                    "ask_user"
+                        | "ask_parent"
+                        | "routine_result"
+                        | "memory"
+                        | "sessions"
+                        | "notebook"
+                        | "helper"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)

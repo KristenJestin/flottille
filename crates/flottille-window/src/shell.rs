@@ -10517,8 +10517,12 @@ impl Shell {
                         .filter(|name| !self.is_hidden(name))
                         .map(str::to_owned)
                         .collect();
-                    self.bot_settings
-                        .update(cx, |settings, cx| settings.open(*bot, projects, window, cx));
+                    // Its scope may name a project of any machine of the user's.
+                    let everywhere = self.project_names();
+                    self.bot_settings.update(cx, |settings, cx| {
+                        settings.open(*bot, projects, window, cx);
+                        settings.offer_in_scope(everywhere);
+                    });
                 }
                 Err(why) => toast(
                     Toast::failure("The bot's settings could not be read").detail(why),

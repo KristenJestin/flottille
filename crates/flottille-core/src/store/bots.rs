@@ -6,10 +6,10 @@ use rusqlite::{OptionalExtension, params};
 use super::{Store, now_ms};
 use crate::Result;
 use crate::agent::GateMode;
-use crate::bot::{Bot, Look, Models};
+use crate::bot::{Bot, Look, Models, Scope};
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, home, machine, \
-    is_default, created_at, updated_at";
+    is_default, created_at, updated_at, scope";
 
 /// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
 /// sessions: a bot is in no project's tree.
@@ -33,6 +33,7 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         default: row.get(9)?,
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+        scope: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or(Scope::All),
     })
 }
 
@@ -47,7 +48,7 @@ impl Store {
         transaction.execute(
             &format!(
                 "INSERT INTO bots ({BOT}, picture) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13)"
+                 ?10, ?11, ?12, ?13, ?14)"
             ),
             params![
                 bot.id,
@@ -62,6 +63,7 @@ impl Store {
                 bot.default,
                 bot.created_at,
                 bot.updated_at,
+                serde_json::to_string(&bot.scope)?,
                 picture,
             ],
         )?;
@@ -81,8 +83,8 @@ impl Store {
         }
         transaction.execute(
             "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
-             helper_model = ?7, home = ?8, machine = ?9, is_default = ?10, updated_at = ?11 \
-             WHERE id = ?1",
+             helper_model = ?7, home = ?8, machine = ?9, is_default = ?10, updated_at = ?11, \
+             scope = ?12 WHERE id = ?1",
             params![
                 bot.id,
                 bot.name,
@@ -95,6 +97,7 @@ impl Store {
                 bot.machine,
                 bot.default,
                 now_ms(),
+                serde_json::to_string(&bot.scope)?,
             ],
         )?;
         if let Some(picture) = picture {
@@ -234,6 +237,7 @@ mod tests {
             mode: GateMode::Ask,
             models: Models::default(),
             home: "app".to_owned(),
+            scope: Scope::Projects(vec!["app".to_owned(), "site".to_owned()]),
             machine: None,
             default,
             created_at: 1,
@@ -297,6 +301,18 @@ mod tests {
         store.add_bot(&bot("b1", false), None).unwrap();
         assert_eq!(store.bot("b1").unwrap(), Some(bot("b1", false)));
         assert_eq!(store.bots().unwrap(), vec![bot("b1", false)]);
+    }
+
+    #[test]
+    fn a_bots_scope_is_kept_as_it_is_set() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        let all = Bot {
+            scope: Scope::All,
+            ..bot("b1", false)
+        };
+        store.update_bot(&all, None).unwrap();
+        assert_eq!(store.bot("b1").unwrap().unwrap().scope, Scope::All);
     }
 
     #[test]

@@ -75,6 +75,9 @@ pub enum BotAction {
         /// The project whose main checkout it works in
         #[arg(long)]
         home: Option<String>,
+        /// The projects it covers, comma-separated, or `all`: its home is always among them
+        #[arg(long)]
+        scope: Option<String>,
         /// The bot the window opens at start
         #[arg(long, conflicts_with = "not_default")]
         default: bool,
@@ -170,6 +173,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             sessions_model,
             helpers_model,
             home,
+            scope,
             default,
             not_default,
             json,
@@ -203,6 +207,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     }),
                 );
             }
+            if let Some(scope) = scope {
+                params.insert("scope".into(), scope_of(&scope));
+            }
             if default || not_default {
                 params.insert("default".into(), json!(default));
             }
@@ -215,6 +222,20 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The scope as `bot.set` takes it: `all`, or the list of the projects named.
+fn scope_of(given: &str) -> Value {
+    if given.trim() == "all" {
+        return json!("all");
+    }
+    json!(
+        given
+            .split(',')
+            .map(str::trim)
+            .filter(|project| !project.is_empty())
+            .collect::<Vec<_>>()
+    )
 }
 
 fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {
@@ -259,8 +280,17 @@ fn shown_text(bot: &Value) -> String {
             .unwrap_or("the provider's default")
             .to_owned()
     };
+    let scope = match &bot["scope"] {
+        Value::String(all) if all == "all" => "all projects".to_owned(),
+        Value::Array(projects) => projects
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => bot["home"].as_str().unwrap_or_default().to_owned(),
+    };
     format!(
-        "{}\nMode: {}\nSessions on: {}\nHelpers on: {}\nRole: {}",
+        "{}\nMode: {}\nScope: {scope}\nSessions on: {}\nHelpers on: {}\nRole: {}",
         line(bot),
         bot["mode"].as_str().unwrap_or_default(),
         model("sessions"),
