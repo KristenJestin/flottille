@@ -124,8 +124,8 @@ fn a_runner_s_sessions_are_kept_by_the_other_machine_without_their_conversation(
     assert!(row["state"].is_string(), "{row}");
     // Light: what the row says, never the conversation. What its ghost holds of its line, once
     // it has one, is what a row says of its place, model and subject (#1452) and whom it waits on
-    // (#1578), the last run it followed that ended (#1494), what its tree follows, and how many
-    // browsers its session has open (#1691).
+    // (#1578), the last run it followed that ended (#1494), what its tree follows, how many
+    // browsers its session has open (#1691), and whether the user keeps it open (#1957).
     if !row["line"].is_null() {
         let mut said: Vec<&str> = row["line"]
             .as_object()
@@ -140,6 +140,7 @@ fn a_runner_s_sessions_are_kept_by_the_other_machine_without_their_conversation(
                 "blocked",
                 "browsers",
                 "id",
+                "pinned",
                 "run",
                 "runs_on",
                 "subject",

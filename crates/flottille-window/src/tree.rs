@@ -2417,17 +2417,19 @@ impl SessionRow {
                             },
                         );
                     }
-                    // Pinned on its own machine, as it is renamed there.
-                    if renamed {
+                    // Any machine's session: the pin is sent to its own machine.
+                    {
                         let (shell, id) = (shell.clone(), id.clone());
                         menu = menu.switch(
                             session_pin_id(&id),
                             crate::session::PIN_ENTRY,
                             Some(glyphs::PIN),
                             pinned,
-                            move |_, cx| {
+                            move |window, cx| {
                                 let id = id.clone();
-                                shell.update(cx, |shell, cx| shell.pin_of(&id, cx)).ok();
+                                shell
+                                    .update(cx, |shell, cx| shell.pin_of(&id, window, cx))
+                                    .ok();
                             },
                         );
                     }
