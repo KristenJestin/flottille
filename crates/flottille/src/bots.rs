@@ -633,16 +633,9 @@ pub fn helper_tools(provider: &crate::providers::Provider, tools: &mut Vec<Strin
     });
 }
 
-/// What the bot's page says of a running helper: the first words of its brief.
-pub fn helper_line(daemon: &Daemon, agent: &Agent) -> Option<String> {
-    if agent.depth != 1 || !is_helper(daemon, agent) {
-        return None;
-    }
-    Some(first_words(agent.brief.as_deref().unwrap_or_default()))
-}
-
-/// The first words of a brief, on one line: six at most, cut with an ellipsis.
-fn first_words(brief: &str) -> String {
+/// The first words of a brief, on one line: six at most, cut with an ellipsis: what the bot's
+/// page says of a running helper.
+pub fn first_words(brief: &str) -> String {
     const WORDS: usize = 6;
     let words: Vec<&str> = brief.split_whitespace().collect();
     let mut line = words
