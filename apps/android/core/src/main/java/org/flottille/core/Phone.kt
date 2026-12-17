@@ -161,8 +161,12 @@ class Picture(val mime: String, val bytes: ByteArray, val name: String = "")
 /** What the user answered to one question: the options chosen and the words written. */
 data class Reply(val choices: List<String>, val text: String)
 
-/** The sessions of every machine under a project's name: one group, whichever machine runs them. */
-data class Project(val name: String, val sessions: List<SessionRow>)
+/**
+ * The sessions of every machine under a project's name: one group, whichever machine runs them.
+ * [routines] says what its routines hold (`Routines · 1 running · 1 result`), empty when nothing
+ * runs and every result was opened: a routine's run is no row of [sessions] (#1893).
+ */
+data class Project(val name: String, val sessions: List<SessionRow>, val routines: String = "")
 
 /**
  * A project of a machine, where a new session can start: [last] is when its latest session there

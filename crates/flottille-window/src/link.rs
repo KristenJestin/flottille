@@ -1010,6 +1010,8 @@ pub(crate) fn matters(event: &Event) -> bool {
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
+        // A run that starts, ends or whose result is opened: its project's Routines group.
+        Some("routine") => true,
         // The notification centre: a notification came, was read or was answered, in any client.
         // (What rings, or when, is a setting the settings views follow, not a notification.)
         Some("notifications") => name != "notifications.settings_changed",
@@ -1056,6 +1058,8 @@ pub(crate) fn matters(event: &Event) -> bool {
                 | "agent.options_taken"
                 // Blocked by someone else, or no longer: its mark, its row's place, its banner.
                 | "agent.blocked"
+                // A routine's run the user wrote to: a row of theirs now.
+                | "agent.claimed"
         ),
         _ => false,
     }
@@ -1154,6 +1158,10 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
         subscriptions: &subscriptions,
     });
     snapshot.set_notifications(&notifications);
+    // A daemon of before has no routines: no group says any.
+    if let Ok(routines) = conn.ask("routine.list", json!({}))? {
+        snapshot.set_routines(&routines);
+    }
     // A daemon that does not know the method says nothing of it: the machine shown may be older.
     snapshot.desktop_why = conn
         .ask("notifications.status", json!({}))?

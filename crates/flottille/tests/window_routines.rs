@@ -22,6 +22,7 @@ const LIST_REVIEWS: &str = "List the tickets waiting for my review";
 const NIGHTLY: &str = "Read the nightly run of the tests";
 const BRANCH: &str = "Open a branch for the fix";
 const HOLDING: &str = "Look through the whole backlog slowly";
+const ASKING: &str = "Ask me which backlog to read";
 
 fn script() -> Value {
     json!({"turns": [
@@ -36,6 +37,9 @@ fn script() -> Value {
             {"mcp": {"tool": "routine_result", "arguments":
                 {"summary": "fix/7 opened, tests run", "goes_on": true}}}]},
         {"when": HOLDING, "do": [{"hold": "release"}]},
+        {"when": ASKING, "do": [
+            {"mcp": {"tool": "ask_user", "arguments": {"question": "Which backlog?"}}},
+            {"hold": "release"}]},
     ]})
 }
 
@@ -1471,4 +1475,174 @@ fn a_routine_never_shows_the_editor_of_the_one_before(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
+}
+
+/// The routine's run under way, once its session is known.
+fn run_started(user: &User, name: &str) -> String {
+    user.call("routine.run", json!({"routine": name})).unwrap();
+    eventually("the run's session", || {
+        runs(user, name)
+            .first()
+            .is_some_and(|run| run["outcome"] == "running" && run["session"].is_string())
+    });
+    runs(user, name)[0]["session"].as_str().unwrap().to_owned()
+}
+
+/// #1893: a run under way is no row of the sidebar; the project's Routines group says it runs.
+#[gpui_kit::test]
+fn a_run_under_way_is_no_row_and_the_group_says_it_runs(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Backlog", HOLDING, json!({"mode": "auto"}));
+    let session = run_started(&user, "Backlog");
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        present(cx, "project-routines-app")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "project-routines-app").as_deref(),
+        Some("Routines")
+    );
+    assert_eq!(
+        label(cx, "project-routines-counts-app").as_deref(),
+        Some("1 running")
+    );
+    assert!(!present(cx, &format!("session-{session}")), "no row of it");
+    let found = shell.read_with(cx, |s, _| {
+        let snapshot = s.snapshot();
+        snapshot.live_sessions_of("app").len()
+    });
+    assert_eq!(found, 0, "not among the project's sessions");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// Moves the daemon's clock past the next 07:00 UTC.
+fn past_seven(user: &User) {
+    const DAY: u64 = 86_400_000;
+    let now = user.call("test.advance", json!({"ms": 0})).unwrap()["now"]
+        .as_u64()
+        .unwrap();
+    let mut seven = now / DAY * DAY + 7 * 3_600_000;
+    if seven <= now {
+        seven += DAY;
+    }
+    user.call("test.advance", json!({"ms": seven - now + 1_000}))
+        .unwrap();
+}
+
+/// #1893: a run due while the last one still goes is skipped, which writes a newer run: the run
+/// that goes on is still counted, and still no row.
+#[gpui_kit::test]
+fn a_skip_during_a_run_leaves_the_group_saying_it_runs(cx: &mut TestAppContext) {
+    let user = user();
+    add(
+        &user,
+        "Backlog",
+        HOLDING,
+        json!({"mode": "auto", "schedule": "every day 07:00", "zone": "UTC"}),
+    );
+    let session = run_started(&user, "Backlog");
+    past_seven(&user);
+    eventually("the run due is skipped", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "skipped")
+    });
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        present(cx, "project-routines-app")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "project-routines-counts-app").as_deref(),
+        Some("1 running")
+    );
+    assert!(!present(cx, &format!("session-{session}")), "no row of it");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1893: a run that ended with a result not opened is no row, live or ended; the group says the
+/// result and opens the Routines tab; once the result is opened, the group is gone.
+#[gpui_kit::test]
+fn an_unopened_result_is_counted_and_the_group_goes_once_it_is_opened(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Tickets to review", LIST_REVIEWS, json!({}));
+    let run = run_now(&user, "Tickets to review");
+    let session = run["session"].as_str().unwrap().to_owned();
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        label(cx, "project-routines-counts-app").as_deref() == Some("1 result")
+    });
+    assert!(!present(cx, &format!("session-{session}")), "no row of it");
+    let ended = shell.read_with(cx, |s, _| {
+        s.snapshot()
+            .ended_sessions()
+            .iter()
+            .any(|ended| ended.id == session)
+    });
+    assert!(!ended, "not in Ended either");
+
+    click(cx, "project-routines-app");
+    until(&shell, cx, "the Routines tab shows", |cx| {
+        present(cx, "routine-Tickets to review")
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(flottille_window::shell::Selection::Project(
+            "app".to_owned()
+        ))
+    );
+
+    user.call("routine.open", json!({"run": run["id"]}))
+        .unwrap();
+    until(&shell, cx, "the group is gone", |cx| {
+        !present(cx, "project-routines-app")
+    });
+}
+
+/// #1893: a run that asks the user something is a row while it does, as any session that needs
+/// them.
+#[gpui_kit::test]
+fn a_run_that_asks_the_user_is_a_row(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Which backlog", ASKING, json!({"mode": "auto"}));
+    let session = run_started(&user, "Which backlog");
+
+    let (shell, cx) = window(&user, cx);
+    let row = format!("session-{session}");
+    until(&shell, cx, "its row shows", |cx| present(cx, &row));
+    let needs = shell.read_with(cx, |s, _| {
+        s.snapshot().session(&session).map(|session| session.mark)
+    });
+    assert_eq!(
+        needs,
+        Some(Some(flottille_window::state::AgentState::NeedsYou))
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1893: a run the user writes to is theirs: a row of the sidebar from then on.
+#[gpui_kit::test]
+fn a_run_the_user_writes_to_becomes_a_row(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "Backlog", HOLDING, json!({"mode": "auto"}));
+    let session = run_started(&user, "Backlog");
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        present(cx, "project-routines-app")
+    });
+    let row = format!("session-{session}");
+    assert!(!present(cx, &row));
+
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Also look at the closed ones"}),
+    )
+    .unwrap();
+    until(&shell, cx, "its row shows", |cx| present(cx, &row));
+    std::fs::write(user.path("fake/release"), "").unwrap();
 }

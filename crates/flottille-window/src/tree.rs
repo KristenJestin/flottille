@@ -334,6 +334,15 @@ pub fn session_key_beside_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-key-beside-{id}").into())
 }
 
+/// The element id of a project's Routines group, at the bottom of its rows, while its routines
+/// run or have a result the user did not open (#1893). `key` is its node's.
+pub fn project_routines_id(key: &str) -> ElementId {
+    ElementId::Name(format!("project-routines-{key}").into())
+}
+
+/// The title of a project's Routines group; what it counts follows it.
+const ROUTINES: &str = "Routines";
+
 /// The element id of the icon that says a command runs in a project.
 pub fn project_commands_id(name: &str) -> ElementId {
     ElementId::Name(format!("commands-project-{name}").into())
@@ -1224,6 +1233,9 @@ pub struct ProjectNode {
     held: Option<AgentState>,
     /// How many commands its agents run now.
     commands: usize,
+    /// What its routines hold, `Routines · 1 running · 1 result`, while they run or have a result
+    /// not opened: its group at the bottom of its rows, which opens its Routines tab (#1893).
+    routines: Option<SharedString>,
     /// Its settings file is gone, and the daemon still holds sessions or workspaces of it: the
     /// row says so, and its menu offers Remove, with the confirmation (`docs/projects.md`,
     /// "Removing a project").
@@ -1297,6 +1309,7 @@ impl ProjectNode {
             mark: Mark::new(cx),
             held: None,
             commands: 0,
+            routines: None,
             unconfigured: false,
             removal: None,
             menu: Some((menu, watch)),
@@ -1435,6 +1448,19 @@ impl ProjectNode {
     pub fn set_commands(&mut self, commands: usize, cx: &mut Context<Self>) {
         if self.commands != commands {
             self.commands = commands;
+            cx.notify();
+        }
+    }
+
+    /// What its Routines group says, while it has one.
+    pub fn routines(&self) -> Option<&str> {
+        self.routines.as_deref()
+    }
+
+    pub fn set_routines(&mut self, said: Option<String>, cx: &mut Context<Self>) {
+        let said = said.map(SharedString::from);
+        if self.routines != said {
+            self.routines = said;
             cx.notify();
         }
     }
@@ -1621,7 +1647,7 @@ impl Render for ProjectNode {
         let toggled = cx.entity().downgrade();
         // A project with nothing under it has nothing to fold: the kit fades its chevron out where
         // it stands, so its title starts where the others' do, and back in when something comes.
-        let holds = !self.sessions.read(cx).rows.is_empty();
+        let holds = !self.sessions.read(cx).rows.is_empty() || self.routines.is_some();
         let row = TreeLevel::Project
             .row(id, self.title.clone())
             .expanded(self.open)
@@ -1686,6 +1712,46 @@ impl Render for ProjectNode {
                 .child(SharedString::from(MISSING))
                 .test_support(),
         );
+        // Its routines' runs live in its Routines tab: a folded group at the bottom of its rows
+        // says what they hold while one runs or has a result not opened, and opens the tab. It
+        // unfolds and folds away with its gap, with the project's rows as they fold.
+        // Its title stays; what it counts fades from one count to the next.
+        let routines = {
+            let (shell, project, key) = (self.shell.clone(), self.name.clone(), key.clone());
+            presence_of(
+                ElementId::Name(format!("project-routines-fade-{key}").into()),
+                self.routines.clone().filter(|_| self.open),
+                move |said| {
+                    let counts = said
+                        .strip_prefix(ROUTINES)
+                        .and_then(|counts| counts.strip_prefix(" · "))
+                        .unwrap_or_default()
+                        .to_owned();
+                    let id = format!("project-routines-counts-{key}");
+                    let counts = changing(format!("{id}-fade"), counts, move |counts| {
+                        div()
+                            .id(ElementId::Name(id.into()))
+                            .text_size(px(12.))
+                            .text_color(p.faint)
+                            .aria_label(counts.clone())
+                            .child(counts)
+                            .test_support()
+                            .into_any_element()
+                    });
+                    TreeLevel::Session
+                        .row(project_routines_id(&key), ROUTINES)
+                        .trailing(counts)
+                        .expanded(false)
+                        .on_click(move |_, window, cx| {
+                            let project = project.clone();
+                            shell
+                                .update(cx, |shell, cx| shell.open_routines(&project, window, cx))
+                                .ok();
+                        })
+                        .into_any_element()
+                },
+            )
+        };
         div()
             .flex()
             .flex_col()
@@ -1705,7 +1771,8 @@ impl Render for ProjectNode {
             .child(
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.fold.clone()),
+                    .child(self.fold.clone())
+                    .child(routines),
             )
     }
 }

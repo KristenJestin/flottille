@@ -702,7 +702,9 @@ of the project, and never with a mode above its own session's; a write that leav
 edited says so on its page (`Made by`, `Edited by` and the session's title).
 
 - **Each run is a new root session** of the project, in its folder, started by the daemon as a
-  click would start it, the prompt its first message and the routine's name its title. It is
+  click would start it, the prompt its first message and the routine's name its title. It is the
+  routine's (`routine` on its agent), not one of the user's sessions, until the user writes to it
+  (§10, "Routines"). It is
   one-shot: it ends with its result, the tool `routine_result` that only a routine's session has
   (`docs/tools.md`), and the session ends with that turn. A run whose work goes on (an Ask or Auto
   routine that opened a branch) says `goes_on`: its session stays open as any session, and the
@@ -1683,8 +1685,21 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   `Runs when nightly.yml fails on dev, not before 08:00, at most once a day`; or why a value
   is none); the mode, each with its line; and where the result rings (when it has something to
   say, only when an item is new, never). A project without a routine says what one is and
-  offers **New routine**. No entry in the sidebar: a run whose session goes on shows there as
-  any session. Creating a workspace shows the preparation's progress and failure output, removing one asks first.
+  offers **New routine**. **A run is
+  no row of the sidebar** (#1893): it lives in this tab (its history, its result page, and from
+  there **Open the session**), and the quick switcher and the "Ended" group leave it out too. A
+  folded **Routines** group ends the project's rows in the sidebar while one of its runs is under
+  way or has a result with something to say not opened, `Routines · 1 running · 1 result`, the
+  parts with a zero left out; a click opens this tab. When nothing runs and every result was
+  opened, the group folds away with its gap and is gone, never empty, never a "0". It counts the
+  runs of every machine that has the project (Machines are one), each machine's in its section
+  when the projects are shown by machine; the phone's Sessions tab says the same words, from the
+  same function (`flottille_protocol::routines`). Two exceptions: a run that asks the user
+  something or holds a request for them is a row while it does, as any session that needs them
+  (its notification opens it), and a run the user writes to becomes theirs (`agent.claimed`): a
+  row of the sidebar from then on, as any session they started. Its notifications stay as they
+  are: a run rings only when it has something to say, and the notification opens its result. Creating a
+  workspace shows the preparation's progress and failure output, removing one asks first.
   **Work** is one column of the project's places: `main` first, then the workspaces from the
   newest to the oldest, in an order nothing changes (activity orders the sidebar, never this
   page). Each place is a block. Its row: a folder icon and `main`, or a branch icon and the
@@ -2162,7 +2177,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the **task** runs of the agent shown (the root by default, the child once the user opens it from
   the Agents list; a run belongs to the agent that started it), then those of the agents under it,
   its children and the sessions it leads at any depth, each row naming whose it is (the child's or
-  the led session's title, #1887), and the tasks the user ran in the
+  the led session's title, #1887), on any machine: those of a session it leads or a child it
+  launched on another machine are read there, as that session's own page reads them, with the
+  same rows and drawer (its Stop and Restart asked of that machine), and a machine that is off
+  keeps its last known runs, their row saying `server · offline since 22:14` after the title
+  (#1907); and the tasks the user ran in the
   session's place, whichever agent is shown (it is not called "Commands", which
   are the project's `/name` instructions), running first, each with its line, who started it (the
   agent, and the task), how long, its last output line and Stop, then the last five that ended,

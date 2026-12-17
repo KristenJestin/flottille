@@ -184,6 +184,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         blocked = it.blocked?.let { wait -> Blocked(wait.by, wait.why, wait.since.toLong()) },
                     )
                 },
+                routines = project.routines,
             )
         },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },

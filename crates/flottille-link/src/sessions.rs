@@ -47,6 +47,31 @@ pub struct PilotList {
     pub pilots: Vec<LightPilot>,
 }
 
+/// What a runner's routines hold for the user (#1893, `docs/remote.md`, "One list of every
+/// machine"): which sessions of its list are a routine's runs the user did not write to, which
+/// no client makes a row of the user's, and what each project's routines hold, its runs under way
+/// and its results not opened, which its group in the sidebar says. A message of its own, as
+/// [`ProjectList`] is, for the same reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineList {
+    /// The ids of the sessions, of the sender's list, that are routines' runs.
+    pub sessions: Vec<String>,
+    /// The projects whose routines hold something, each once.
+    pub projects: Vec<LightRoutines>,
+}
+
+/// One project of a [`RoutineList`], by its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightRoutines {
+    pub name: String,
+    /// Its routines' runs under way.
+    pub running: u64,
+    /// Its routines' results with something to say that the user did not open.
+    pub results: u64,
+}
+
 /// A session of the sender's list led from another machine: that machine by its name among the
 /// members, and the pilot by its id there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +245,33 @@ impl ProjectList {
                 return Err(format!(
                     "a project names {MOST_REMOTES} remotes at most, of {REMOTE_LIMIT} characters \
                      at most"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RoutineList {
+    /// Whether another machine's routines are ones to keep: within the bounds, every id one of
+    /// the sender's, every name one a client may show as it is.
+    pub fn check(&self) -> Result<(), String> {
+        if self.sessions.len() > MOST_SESSIONS {
+            return Err(format!("a list names {MOST_SESSIONS} sessions at most"));
+        }
+        if !self.sessions.iter().all(|id| an_id(id)) {
+            return Err(
+                "an id of a list is 1 to 64 letters, digits, dashes or underscores".to_owned(),
+            );
+        }
+        if self.projects.len() > MOST_PROJECTS {
+            return Err(format!("a list names {MOST_PROJECTS} projects at most"));
+        }
+        for project in &self.projects {
+            if project.name.is_empty() || !showable(&project.name, NAME_LIMIT) {
+                return Err(format!(
+                    "a project of a list is 1 to {NAME_LIMIT} characters, none of them a control \
+                     or an invisible one"
                 ));
             }
         }
@@ -541,6 +593,48 @@ mod tests {
                 serde_json::from_value(serde_json::to_value(&message).unwrap()).unwrap();
             assert_eq!(back, message);
         }
+    }
+
+    #[test]
+    fn a_machine_of_before_refuses_the_routines_alone() {
+        use crate::link::{MachineMessage, Message};
+        let routines = Message::Machine(MachineMessage::Routines(RoutineList {
+            sessions: vec!["a1".to_owned()],
+            projects: vec![LightRoutines {
+                name: "app".to_owned(),
+                running: 1,
+                results: 2,
+            }],
+        }));
+        let machine = serde_json::to_value(&routines).unwrap()["machine"].clone();
+        assert!(serde_json::from_value::<Before>(machine).is_err());
+        let back: Message =
+            serde_json::from_value(serde_json::to_value(&routines).unwrap()).unwrap();
+        assert_eq!(back, routines);
+    }
+
+    #[test]
+    fn routines_within_their_bounds_are_kept_and_others_refused() {
+        let project = |name: &str| LightRoutines {
+            name: name.to_owned(),
+            running: 0,
+            results: 1,
+        };
+        let list = RoutineList {
+            sessions: vec!["a1".to_owned()],
+            projects: vec![project("app")],
+        };
+        assert_eq!(list.check(), Ok(()));
+        let odd = RoutineList {
+            sessions: vec!["../x".to_owned()],
+            projects: Vec::new(),
+        };
+        assert!(odd.check().is_err());
+        let hidden = RoutineList {
+            sessions: Vec::new(),
+            projects: vec![project("a\u{202e}b")],
+        };
+        assert!(hidden.check().is_err());
     }
 
     /// What a machine of before knows of this link's messages: its list of sessions as this one

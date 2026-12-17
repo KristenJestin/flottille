@@ -3295,6 +3295,8 @@ pub(crate) fn summary_known(
         "led_by": agent.launched_by.as_ref().filter(|_| agent.led),
         // The agent the user detached it from, kept for the record (`docs/tools.md`, "Detach").
         "detached_from": agent.detached_from,
+        // The routine whose run it is, while the user did not write to it: no row of theirs.
+        "routine": agent.routine,
         // The agent of another machine that started it here (`launches::launched_from_shown`).
         "launched_from": crate::launches::launched_from_of(known.launches.get(&agent.id)),
         "depth": agent.depth,
