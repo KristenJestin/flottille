@@ -68,6 +68,9 @@ struct Set {
     /// The pictures that go with the text, all of them; left out, those it has are kept.
     #[serde(default)]
     images: Option<Vec<ImageUpload>>,
+    /// The passages it quotes, all of them; left out, those it has are kept.
+    #[serde(default)]
+    quotes: Option<Vec<flottille_core::quote::Quote>>,
 }
 
 #[derive(Deserialize)]
@@ -306,10 +309,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             } = serde_json::from_value(params)?;
             let key = key_of(daemon, &kind, &target, machine.as_deref())?;
             let found = daemon.read(|store| store.draft(&key))?;
-            let Some((text, names)) = found else {
+            let Some(draft) = found else {
                 return Ok(json!({"draft": null}));
             };
-            Ok(json!({"draft": {"text": text, "images": pictures_of(daemon, &key, &names)}}))
+            Ok(json!({"draft": {"text": draft.text,
+                "images": pictures_of(daemon, &key, &draft.pictures), "quotes": draft.quotes}}))
         }
         "draft.set" => {
             let Set {
@@ -318,7 +322,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 machine,
                 text,
                 images,
+                quotes,
             } = serde_json::from_value(params)?;
+            if let Some(why) = quotes.as_deref().and_then(flottille_core::quote::refusal) {
+                return Err(Failure::refused(why));
+            }
             if text.len() > MAX_TEXT_BYTES {
                 return Err(Failure::refused(format!(
                     "a draft's text is {} MiB at most",
@@ -339,7 +347,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 {
                     return Ok((None, None::<flottille_core::protocol::Event>));
                 }
-                let set = store.set_draft(&key, &text, written.as_deref())?;
+                let set = store.set_draft(&key, &text, written.as_deref(), quotes.as_deref())?;
                 Ok((Some(set), None))
             });
             match done {

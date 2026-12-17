@@ -1,0 +1,785 @@
+//! The scenarios of #1933, quoting a passage of a conversation and answering it: a selection in a
+//! message offers Quote by its end, which puts the passage in the composer as a chip (and so does
+//! `Ctrl+Shift+Q`); each chip opens a field for its answer and × takes it away; the agent receives
+//! each quote as a block quote with its answer, then the text; the message sent draws its quotes,
+//! and a click on one shows where it was written, reading earlier pages when it is no longer
+//! loaded; a draft keeps its chips. On GPUI's test platform in front of a real daemon whose agent
+//! is the fake ACP agent, with a throwaway user. No window opens on a screen.
+
+use crate::common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::User;
+use flottille_window::Shell;
+use flottille_window::conversation::Block;
+use flottille_window::link::Connect;
+use flottille_window::session::{QUOTE_ID, Reply, SessionPage};
+use flottille_window::tree::session_id;
+use gpui_design_system::motion::PANEL;
+use gpui_design_system::omarchy::Environment;
+use gpui_design_system::seen::seen;
+use gpui_kit::base::Root;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, point, px, size,
+};
+use serde_json::{Value, json};
+
+/// What the agent answers the first message: plain words, so that what is selected reads as it
+/// is written.
+const REPLY: &str = "Which port should the preview server listen on, the default one is taken";
+
+/// The user's first message.
+const MINE: &str = "lead the work and start the preview server for the review";
+
+fn script() -> Value {
+    let output: String = (0..2000)
+        .map(|n| format!("line {n}: the build compiled the module and its tests passed\n"))
+        .collect();
+    let mut a_lot = Vec::new();
+    for n in 0..12 {
+        let call = format!("c{n}");
+        a_lot.push(
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": call,
+                "title": "mcp__flottille__fs_read", "kind": "other", "status": "in_progress",
+                "rawInput": {"path": "build.log"}}}),
+        );
+        a_lot.push(
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": call,
+                "status": "completed", "rawOutput": {"text": output}}}),
+        );
+    }
+    a_lot.push(json!({"say": "Built."}));
+    // Taller than the window: what was said before it is out of sight.
+    let long: String = (0..150)
+        .map(|n| format!("Paragraph {n} of a long answer about the preview server.\n\n"))
+        .collect();
+    json!({"turns": [
+        {"when": "lead the work", "do": [{"say": REPLY}]},
+        {"when": "write a lot", "do": a_lot},
+        {"when": "write long", "do": [{"say": long}]},
+        {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]},
+    ]})
+}
+
+fn user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(script());
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn idle(user: &User, id: &str) -> bool {
+    user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+}
+
+/// A session the user started in a throwaway project, its first turn ended.
+fn lead(user: &User) -> String {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": MINE}))
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("the lead's first turn", || idle(user, &id));
+    id
+}
+
+fn window<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: Connect = Arc::new(user.connector());
+    // Under the kit's root, which holds the window's text selection, as the real window is.
+    let mut built = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new_polled(connect, window, cx));
+        built = Some(shell.clone());
+        Root::new(shell, window, cx)
+    });
+    let shell = built.unwrap();
+    cx.simulate_resize(size(px(1440.), px(800.)));
+    (shell, cx)
+}
+
+fn until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..40 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
+
+fn has(id: impl Into<gpui_kit::ElementId>, cx: &mut VisualTestContext) -> bool {
+    let id = id.into();
+    cx.update(|window, _| window.try_find(id).is_some_and(|found| found.visible()))
+}
+
+fn page_of(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<Entity<SessionPage>> {
+    shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+}
+
+fn reply_of(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Entity<Reply> {
+    shell.read_with(cx, |s, _| s.reply_of(id).cloned().expect("a composer"))
+}
+
+/// The row of the first block that matches, in the conversation shown.
+fn row(
+    page: &Entity<SessionPage>,
+    cx: &mut VisualTestContext,
+    matches: impl Fn(&Block) -> bool,
+) -> Option<usize> {
+    page.read_with(cx, |page, cx| {
+        page.conversation()
+            .read(cx)
+            .blocks()
+            .iter()
+            .position(matches)
+    })
+}
+
+/// Whether the row `at` is drawn inside the conversation's list, in sight.
+fn in_sight(page: &Entity<SessionPage>, at: usize, cx: &mut VisualTestContext) -> bool {
+    let viewport = page.read_with(cx, |page, cx| page.conversation().read(cx).viewport());
+    let id = format!("row-{at}-text-region");
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .filter(|found| found.visible())
+            .is_some_and(|found| {
+                let drawn = found.bounds();
+                drawn.top() >= viewport.top() - px(1.)
+                    && drawn.top() < viewport.bottom()
+                    && drawn.bottom() > viewport.top()
+            })
+    })
+}
+
+fn is_reply(block: &Block) -> bool {
+    matches!(block, Block::Text { text } if text == REPLY)
+}
+
+fn is_mine(block: &Block) -> bool {
+    matches!(block, Block::Message { text, .. } if text == MINE)
+}
+
+/// Opens the session from its row and waits for its reply.
+fn open_session<'a>(
+    user: &User,
+    agent: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    Entity<SessionPage>,
+    &'a mut VisualTestContext,
+) {
+    let (shell, cx) = window(user, cx);
+    open(&shell, agent, cx, is_reply);
+    let page = page_of(&shell, cx).unwrap();
+    (shell, page, cx)
+}
+
+fn open(shell: &Entity<Shell>, agent: &str, cx: &mut VisualTestContext, shows: fn(&Block) -> bool) {
+    until(shell, cx, "the session is in the tree", |cx| {
+        has(session_id(agent), cx)
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(session_id(agent), cx));
+    until(
+        shell,
+        cx,
+        "the session's page shows its conversation",
+        |cx| {
+            page_of(shell, cx).is_some_and(|page| {
+                page.read_with(cx, |page, _| page.id() == agent)
+                    && row(&page, cx, shows).is_some()
+                    && page.read_with(cx, |page, _| page.reply().is_some())
+            }) && shell.read_with(cx, |s, _| s.reply_of(agent).is_some())
+        },
+    );
+    settle(cx);
+}
+
+/// Selects the whole text of the row the block `matches` is, as `Ctrl+A` over it does.
+fn select(page: &Entity<SessionPage>, cx: &mut VisualTestContext, matches: fn(&Block) -> bool) {
+    let at = row(page, cx, matches).expect("the row is shown");
+    let row = page.read_with(cx, |page, cx| {
+        page.conversation().read(cx).rows()[at].clone()
+    });
+    row.update(cx, |row, cx| row.select_all(cx));
+    settle(cx);
+}
+
+/// `Ctrl+Shift+Q`, with the caret where it is.
+fn quote_keys(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("ctrl-shift-q");
+    settle(cx);
+}
+
+fn quoted(reply: &Entity<Reply>, cx: &mut VisualTestContext) -> Vec<flottille_protocol::Quote> {
+    reply.read_with(cx, |reply, cx| reply.quoted(cx))
+}
+
+/// Opens the answer of the chip `key` and types `text` in it.
+fn answer(key: u64, text: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.click(format!("quote-{key}-line"), cx));
+    settle(cx);
+    cx.simulate_input(text);
+    settle(cx);
+}
+
+/// The texts of the prompts the fake agent received, in order.
+fn prompts(user: &User) -> Vec<String> {
+    user.received_requests("session/prompt")
+        .iter()
+        .filter_map(|p| p["params"]["prompt"][0]["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn selecting_a_passage_of_an_agent_message_offers_quote_and_makes_a_chip(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    let at = row(&page, cx, is_reply).unwrap();
+    let region = cx.update(|window, _| window.find(format!("row-{at}-text-region")).bounds());
+    assert!(!has(QUOTE_ID, cx), "nothing selected, no Quote");
+
+    // A drag along the reply's line selects a part of it; Quote stands where it ended.
+    let none = Modifiers::default();
+    let pressed = point(region.origin.x + px(20.), region.origin.y + px(8.));
+    let released = point(region.origin.x + px(260.), pressed.y);
+    cx.simulate_mouse_move(pressed, None, none);
+    settle(cx);
+    cx.simulate_mouse_down(pressed, MouseButton::Left, none);
+    for step in 1..=10 {
+        let to = pressed + (released - pressed) * (step as f32 / 10.);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        settle(cx);
+    }
+    cx.simulate_mouse_up(released, MouseButton::Left, none);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let fading = seen(QUOTE_ID).expect("Quote shows by the selection");
+    assert!(fading < 1.0, "it fades in: {fading}");
+    settle(cx);
+    assert_eq!(seen(QUOTE_ID), Some(1.0));
+    let button = cx.update(|window, _| window.find(QUOTE_ID).bounds());
+    assert!(
+        button.bottom() <= released.y,
+        "above where the selection ended: {button:?}"
+    );
+    assert!(
+        (button.center().x - released.x).abs() < px(2.),
+        "centred on it: {button:?}"
+    );
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "at rest"
+    );
+
+    cx.update(|window, cx| window.click(format!("{QUOTE_ID}-button"), cx));
+    settle(cx);
+    let reply = reply_of(&shell, &lead, cx);
+    let quotes = quoted(&reply, cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
+    assert!(
+        !quotes[0].text.is_empty() && REPLY.contains(&quotes[0].text),
+        "the passage selected: {:?}",
+        quotes[0].text
+    );
+    let source = page.read_with(cx, |page, cx| page.conversation().read(cx).seq_of(at));
+    assert_eq!(
+        quotes[0]
+            .from
+            .as_ref()
+            .map(|from| (from.agent.as_str(), from.seq)),
+        Some((lead.as_str(), source)),
+        "where it was written, for the window alone"
+    );
+    assert!(has("quote-0", cx), "its chip is drawn above the field");
+    assert!(has("quote-0-line", cx));
+    assert!(
+        !has("quote-0-answer", cx),
+        "its answer folded until it is opened"
+    );
+    let selected = page.read_with(cx, |page, cx| {
+        page.conversation().read(cx).selected_passage(cx)
+    });
+    assert_eq!(selected, None, "the selection is cleared");
+    let focused = reply.read_with(cx, |reply, cx| reply.field().read(cx).focus_handle(cx));
+    assert!(
+        cx.update(|window, _| focused.is_focused(window)),
+        "the field keeps the caret"
+    );
+    settle(cx);
+    assert!(!has(QUOTE_ID, cx), "Quote went with the selection");
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "at rest"
+    );
+}
+
+#[gpui_kit::test]
+fn ctrl_shift_q_quotes_the_selection(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    quote_keys(cx);
+    let reply = reply_of(&shell, &lead, cx);
+    assert!(
+        quoted(&reply, cx).is_empty(),
+        "nothing selected, nothing quoted"
+    );
+    select(&page, cx, is_reply);
+    quote_keys(cx);
+    let quotes = quoted(&reply, cx);
+    assert_eq!(
+        quotes.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(),
+        [REPLY]
+    );
+}
+
+#[gpui_kit::test]
+fn two_quotes_with_their_answers_and_a_text_reach_the_agent(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    select(&page, cx, is_reply);
+    quote_keys(cx);
+    select(&page, cx, is_mine);
+    quote_keys(cx);
+    let reply = reply_of(&shell, &lead, cx);
+    let keys = reply.read_with(cx, |reply, _| reply.quote_keys());
+    assert_eq!(keys.len(), 2, "two chips, in the order they were added");
+
+    // Each chip opens its field, which unfolds under it.
+    cx.update(|window, cx| window.click(format!("quote-{}-line", keys[0]), cx));
+    cx.executor().advance_clock(PANEL / 3);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let unfolding = cx.update(|window, _| window.find(format!("quote-{}-slot", keys[0])).bounds());
+    settle(cx);
+    let open = cx.update(|window, _| window.find(format!("quote-{}-slot", keys[0])).bounds());
+    assert!(
+        unfolding.size.height < open.size.height,
+        "{unfolding:?} then {open:?}"
+    );
+    cx.simulate_input("8080");
+    settle(cx);
+    answer(keys[1], "yes, and the review", cx);
+    cx.update(|window, cx| window.click("reply-field", cx));
+    cx.simulate_input("then restart it");
+    settle(cx);
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+
+    let expected = format!(
+        "[flottille:user]\n> {REPLY}\n\n8080\n\n> {MINE}\n\nyes, and the review\n\nthen restart it"
+    );
+    eventually("the quoted message reaches the agent", || {
+        prompts(&user).contains(&expected)
+    });
+    until(&shell, cx, "the composer is empty again", |cx| {
+        reply.read_with(cx, |reply, cx| {
+            !reply.is_sending() && reply.quoted(cx).is_empty()
+        })
+    });
+    settle(cx);
+    assert!(
+        !has(format!("quote-{}", keys[0]), cx),
+        "its chips folded away"
+    );
+}
+
+#[gpui_kit::test]
+fn the_remove_button_takes_a_chip_away_and_an_empty_answer_sends_the_quote_alone(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    select(&page, cx, is_reply);
+    quote_keys(cx);
+    select(&page, cx, is_mine);
+    quote_keys(cx);
+    let reply = reply_of(&shell, &lead, cx);
+    let keys = reply.read_with(cx, |reply, _| reply.quote_keys());
+
+    cx.update(|window, cx| window.click(format!("quote-{}-remove", keys[1]), cx));
+    cx.executor().advance_clock(PANEL / 3);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(
+        has(format!("quote-{}", keys[1]), cx),
+        "drawn while it folds away"
+    );
+    settle(cx);
+    assert!(!has(format!("quote-{}", keys[1]), cx), "gone once folded");
+    assert_eq!(quoted(&reply, cx).len(), 1);
+
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    let expected = format!("[flottille:user]\n> {REPLY}");
+    eventually("the quote alone reaches the agent", || {
+        prompts(&user).contains(&expected)
+    });
+}
+
+#[gpui_kit::test]
+fn the_sent_message_draws_its_quotes_and_a_click_shows_where_one_was_written(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let lead = lead(&user);
+    // A long answer after the reply: the reply is out of sight once the window opens.
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "write long"}),
+    )
+    .unwrap();
+    eventually("the long answer", || {
+        prompts(&user).len() == 2 && idle(&user, &lead)
+    });
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    let source = row(&page, cx, is_reply).unwrap();
+    select(&page, cx, is_reply);
+    quote_keys(cx);
+    answer(0, "8080", cx);
+    cx.update(|window, cx| window.click("reply-field", cx));
+    cx.simulate_input("and restart it");
+    settle(cx);
+    let reply = reply_of(&shell, &lead, cx);
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    let is_sent = |block: &Block| {
+        matches!(block, Block::Message { text, quotes, .. }
+            if text == "and restart it" && quotes.len() == 1)
+    };
+    until(&shell, cx, "the message is recorded with its quote", |cx| {
+        row(&page, cx, is_sent).is_some()
+    });
+    settle(cx);
+    let sent = row(&page, cx, is_sent).unwrap();
+    cx.update(|window, _| {
+        let quote = window.find(format!("row-{sent}-quote-0"));
+        assert_eq!(
+            quote.label(),
+            Some(format!("Show where it was written: {REPLY}").as_str())
+        );
+    });
+    assert!(
+        has(format!("row-{sent}-quote-0-answer"), cx),
+        "its answer under it"
+    );
+    assert!(!in_sight(&page, source, cx), "the reply is out of sight");
+
+    cx.update(|window, cx| window.click(format!("row-{sent}-quote-0"), cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let lit = format!("row-{source}-lit");
+    assert!(has(lit.clone(), cx), "the source lights up");
+    let is_lit = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, cx| {
+            page.conversation().read(cx).rows()[source]
+                .read(cx)
+                .is_lit()
+        })
+    };
+    assert!(is_lit(cx));
+    assert!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "the list glides and the light fades in"
+    );
+    settle(cx);
+    assert!(in_sight(&page, source, cx), "the list went to the reply");
+    // The light fades away by itself.
+    for _ in 0..200 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    assert!(!is_lit(cx));
+    assert!(!has(lit.clone(), cx), "the light faded away");
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "at rest"
+    );
+}
+
+#[gpui_kit::test]
+fn a_quote_of_a_message_no_longer_loaded_opens_it(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    // The reply's event, before more than a page of events.
+    let events = user.call("agent.show", json!({"agent": lead})).unwrap()["events"].clone();
+    let seq = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e.to_string().contains("Which port should"))
+        .and_then(|e| e["seq"].as_u64())
+        .expect("the reply's event");
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "write a lot"}),
+    )
+    .unwrap();
+    eventually("the long turn", || {
+        prompts(&user).len() == 2 && idle(&user, &lead)
+    });
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "and this", "quotes": [
+            {"text": REPLY, "answer": "8080", "from": {"agent": lead, "seq": seq}}
+        ]}),
+    )
+    .unwrap();
+    eventually("the quoted message", || {
+        prompts(&user).len() == 3 && idle(&user, &lead)
+    });
+
+    let (shell, cx) = window(&user, cx);
+    let is_sent =
+        |block: &Block| matches!(block, Block::Message { quotes, .. } if !quotes.is_empty());
+    open(&shell, &lead, cx, is_sent);
+    let page = page_of(&shell, cx).unwrap();
+    assert_eq!(
+        row(&page, cx, is_reply),
+        None,
+        "the reply is on an earlier page"
+    );
+    let sent = row(&page, cx, is_sent).unwrap();
+    cx.update(|window, cx| window.click(format!("row-{sent}-quote-0"), cx));
+    until(&shell, cx, "the reply is read and lit", |cx| {
+        row(&page, cx, is_reply).is_some_and(|at| {
+            page.read_with(cx, |page, cx| {
+                page.conversation().read(cx).rows()[at].read(cx).is_lit()
+            })
+        })
+    });
+    settle(cx);
+    let at = row(&page, cx, is_reply).unwrap();
+    assert!(in_sight(&page, at, cx), "the list went to the reply");
+}
+
+#[gpui_kit::test]
+fn a_quote_whose_agent_is_gone_says_so(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "and this", "quotes": [
+            {"text": "From a session that ended", "from": {"agent": "0123456789ab", "seq": 3}}
+        ]}),
+    )
+    .unwrap();
+    eventually("the quoted message", || {
+        prompts(&user).len() == 2 && idle(&user, &lead)
+    });
+    let (shell, cx) = window(&user, cx);
+    let is_sent =
+        |block: &Block| matches!(block, Block::Message { quotes, .. } if !quotes.is_empty());
+    open(&shell, &lead, cx, is_sent);
+    let page = page_of(&shell, cx).unwrap();
+    let sent = row(&page, cx, is_sent).unwrap();
+    cx.update(|window, cx| window.click(format!("row-{sent}-quote-0"), cx));
+    until(&shell, cx, "the toast says the message is gone", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.toasts()
+                .read(cx)
+                .toasts()
+                .any(|toast| toast.title() == flottille_window::session::QUOTED_GONE)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn ctrl_shift_q_waits_while_a_dialog_is_open(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    select(&page, cx, is_reply);
+    // The quick switcher, a dialog over the page, holds the keys.
+    cx.simulate_keystrokes("ctrl-k");
+    settle(cx);
+    quote_keys(cx);
+    let reply = reply_of(&shell, &lead, cx);
+    assert!(
+        quoted(&reply, cx).is_empty(),
+        "nothing quoted under the dialog"
+    );
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    quote_keys(cx);
+    assert_eq!(quoted(&reply, cx).len(), 1, "quoted once it is closed");
+}
+
+#[gpui_kit::test]
+fn a_waiting_message_draws_its_quotes(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    user.call("agent.send", json!({"agent": lead, "message": "hold on"}))
+        .unwrap();
+    let reply = reply_of(&shell, &lead, cx);
+    until(&shell, cx, "the turn runs", |cx| {
+        reply.read_with(cx, |r, _| r.is_running())
+    });
+    // A message made of quotes alone waits under the conversation.
+    let sent = user
+        .call(
+            "agent.send",
+            json!({"agent": lead, "message": "", "quotes": [
+                {"text": REPLY, "answer": "8080"}, {"text": MINE}
+            ]}),
+        )
+        .unwrap();
+    let delivery = sent["delivery"].as_str().unwrap().to_owned();
+    until(&shell, cx, "the message waits with its quotes", |cx| {
+        page.read_with(cx, |page, cx| {
+            page.queued()
+                .read(cx)
+                .messages()
+                .iter()
+                .any(|m| m.quotes.len() == 2)
+        })
+    });
+    settle(cx);
+    until(&shell, cx, "the waiting message shows its quotes", |cx| {
+        has(format!("queued-{delivery}-quote-1"), cx)
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find(format!("queued-{delivery}-quote-0")).label(),
+            Some(REPLY)
+        );
+        assert_eq!(
+            window
+                .find(format!("queued-{delivery}").to_string())
+                .label(),
+            Some(REPLY),
+            "the bubble says its first quote, having no words of its own"
+        );
+    });
+    assert!(has(format!("queued-{delivery}-quote-0-answer"), cx));
+    assert!(!has(format!("queued-{delivery}-quote-1-answer"), cx));
+    assert!(
+        !has(format!("queued-{delivery}-text"), cx),
+        "no empty line of text"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+#[gpui_kit::test]
+fn a_draft_with_chips_survives_leaving_and_coming_back(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let other = user
+        .call("agent.run", json!({"project": "app", "message": "another"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the other session's turn", || idle(&user, &other));
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    select(&page, cx, is_reply);
+    quote_keys(cx);
+    answer(0, "8080", cx);
+    let reply = reply_of(&shell, &lead, cx);
+    let kept = quoted(&reply, cx);
+
+    // Another session, and back: the chip and its answer are where they were.
+    open(&shell, &other, cx, |_| true);
+    open(&shell, &lead, cx, is_reply);
+    assert_eq!(quoted(&reply_of(&shell, &lead, cx), cx), kept);
+    assert!(has("quote-0", cx));
+    until(&shell, cx, "the draft is written", |cx| {
+        reply_of(&shell, &lead, cx).read_with(cx, |reply, _| reply.drafts_unanswered() == 0)
+            && reply_of(&shell, &lead, cx).read_with(cx, |reply, _| reply.drafts_sent() > 0)
+    });
+    let draft = user
+        .call("draft.get", json!({"kind": "session", "target": lead}))
+        .unwrap();
+    assert_eq!(draft["draft"]["quotes"][0]["answer"], "8080", "{draft}");
+    assert_eq!(draft["draft"]["quotes"][0]["text"], REPLY, "{draft}");
+}
+
+#[gpui_kit::test]
+fn a_window_opened_again_finds_the_chips_of_its_draft(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    user.call(
+        "draft.set",
+        json!({"kind": "session", "target": lead, "text": "half a thought", "quotes": [
+            {"text": REPLY, "answer": "8080", "from": {"agent": lead, "seq": 3}},
+            {"text": MINE}
+        ]}),
+    )
+    .unwrap();
+    let (shell, _, cx) = open_session(&user, &lead, cx);
+    let reply = reply_of(&shell, &lead, cx);
+    until(&shell, cx, "the draft is read", |cx| {
+        reply.read_with(cx, |reply, cx| reply.quoted(cx).len() == 2)
+    });
+    settle(cx);
+    let quotes = quoted(&reply, cx);
+    assert_eq!(
+        (quotes[0].answer.as_str(), quotes[1].answer.as_str()),
+        ("8080", "")
+    );
+    assert!(
+        has("quote-0-answer", cx),
+        "an answered quote shows its answer"
+    );
+    assert!(!has("quote-1-answer", cx));
+    assert_eq!(
+        reply.read_with(cx, |reply, cx| reply.field().read(cx).value().to_string()),
+        "half a thought"
+    );
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "at rest"
+    );
+}

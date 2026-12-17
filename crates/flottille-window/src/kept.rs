@@ -61,12 +61,14 @@ impl DraftKey {
 pub struct Draft {
     pub text: String,
     pub pictures: Vec<Picture>,
+    /// The passages it quotes, each with its answer, in the order they were added.
+    pub quotes: Vec<flottille_protocol::Quote>,
 }
 
 impl Draft {
-    /// Nothing worth keeping: no word and no picture.
+    /// Nothing worth keeping: no word, no picture and no quote.
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.pictures.is_empty()
+        self.text.trim().is_empty() && self.pictures.is_empty() && self.quotes.is_empty()
     }
 }
 
@@ -222,6 +224,7 @@ impl Keeping {
             key: self.key.clone(),
             text: now.text.clone(),
             pictures,
+            quotes: now.quotes.clone(),
             after_read,
         };
         self.sent += 1;

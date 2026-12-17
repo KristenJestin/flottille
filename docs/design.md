@@ -2077,7 +2077,19 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   folder and the message names the file where the chip was (`[Pasted text 1: pasted-text.txt · N
   bytes · read it at <path>]`), so that the agent reads it with its own read tool; the message in
   the conversation shows the chip, and a click opens the text in the large modal, read-only. The
-  same holds in the project page's composer. A click on a picture, in a message or in the
+  same holds in the project page's composer. A passage of a message of the conversation (the
+  agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
+  **Quote** button by the end of the selection, fading in and away (`Ctrl+Shift+Q` does the
+  same), and Quote puts it above the field as a chip (its first words, a × that removes it), the
+  selection cleared and the caret left in the field. Each chip opens into a small field for its
+  answer, which may stay empty; several passages, of one message or several, can be quoted
+  before sending, and the message's own text stays free. The agent receives plain Markdown, each
+  quote as a block quote followed by its answer, in the order they were added, then the text,
+  and nothing of the window (`docs/protocol.md`, `agent.send`). The message sent shows each quote
+  as a block quote with its answer under it; a click on one glides the conversation to the
+  message it was written in and lights it briefly, reading the pages before when it is no longer
+  loaded. A draft keeps its quotes and their answers, and a message taken back brings them back.
+  A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
   up (a diagram sized by its view box), with the arrows (keys and buttons, "2 of 3") through the
   message's pictures. Its header says the scale (`38 %`); `+` and `−` (buttons and keys) step it

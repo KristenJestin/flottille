@@ -251,6 +251,63 @@ fn the_window_draws_no_frame_at_rest_on_a_pinned_session(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_session_page_with_quotes_and_a_quoted_message(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    let id = idle_session(&user);
+    // A message sent with a quote, and a draft that quotes twice, one answer open.
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "and restart it", "quotes": [
+            {"text": "hello", "answer": "8080", "from": {"agent": id, "seq": 1}}
+        ]}),
+    )
+    .unwrap();
+    eventually("the quoted message's turn ends", || {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["state"] == "idle"
+            && shown["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["name"] == "agent.turn_ended")
+                .count()
+                == 2
+    });
+    user.call(
+        "draft.set",
+        json!({"kind": "session", "target": id, "text": "half a thought", "quotes": [
+            {"text": "hello", "answer": "yes"}, {"text": "and restart it"}
+        ]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the composer holds the draft's quotes", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.reply_of(&id)
+                .is_some_and(|reply| reply.read(cx).quoted(cx).len() == 2)
+        })
+    });
+    settle(&shell, cx);
+    assert!(
+        cx.update(|window, _| window.try_find("quote-0-answer").is_some()),
+        "the answered quote is open"
+    );
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_the_project_page(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
@@ -2507,7 +2564,7 @@ fn the_window_draws_no_frame_at_rest_with_chips_in_the_composer_and_a_message(
         reply.read_with(cx, |r, _| r.knows_commands())
     });
     reply.update_in(cx, |reply, window, cx| {
-        reply.restore("/ship ", Vec::new(), window, cx)
+        reply.restore("/ship ", Vec::new(), Vec::new(), window, cx)
     });
     reply.update_in(cx, |reply, _, cx| {
         reply.attach(

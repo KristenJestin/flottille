@@ -233,6 +233,15 @@ fn page_named(name: &str) -> Option<(Selection, Option<usize>)> {
 /// machine's section.
 type GoneKey = (String, Option<String>);
 
+/// What quotes the selection of a conversation with `q`: `Ctrl+Shift+Q`.
+const QUOTE_KEYS: Modifiers = Modifiers {
+    control: true,
+    alt: false,
+    shift: true,
+    platform: false,
+    function: false,
+};
+
 pub struct Shell {
     /// What the window tells the daemon of itself: focused or not, and the session it shows.
     presence: crate::presence::Presence,
@@ -4764,11 +4773,12 @@ impl Shell {
                     queued.update(cx, |list, cx| list.answered(&delivery, left, cx));
                 }
                 match taken {
-                    Ok((text, pictures)) if edit => {
+                    Ok((text, pictures, quotes)) if edit => {
                         if let Some(reply) = self.replies.get(&self.row_answered(&session)).cloned()
                         {
-                            reply
-                                .update(cx, |reply, cx| reply.restore(&text, pictures, window, cx));
+                            reply.update(cx, |reply, cx| {
+                                reply.restore(&text, pictures, quotes, window, cx)
+                            });
                         }
                     }
                     Ok(_) => {}
@@ -9204,6 +9214,17 @@ impl Render for Shell {
                 if event.keystroke.key == "k" && event.keystroke.modifiers == Modifiers::control() {
                     cx.stop_propagation();
                     this.toggle_switcher(window, cx);
+                    return;
+                }
+                // What is selected in a session's conversation goes to its composer (#1933),
+                // unless a dialog or a list holds the keys.
+                if event.keystroke.key == "q"
+                    && event.keystroke.modifiers == QUOTE_KEYS
+                    && !keys_held(cx)
+                    && let Some(page) = this.session_page.clone()
+                {
+                    cx.stop_propagation();
+                    page.update(cx, |page, cx| page.quote_selection(window, cx));
                     return;
                 }
                 // A key no field of an open dialog took: Escape closes the one on top, whichever

@@ -454,6 +454,7 @@ pub(super) fn send_while_reading(store: Store, path: &Path, messages: usize) -> 
             images: Vec::new(),
             typed: None,
             commands: Vec::new(),
+            quotes: Vec::new(),
         };
         held.deliver(&delivery).unwrap().unwrap();
         drop(held);
