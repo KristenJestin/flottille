@@ -1921,11 +1921,13 @@ was removed on 2026-11-21).
 - `remote.ghost {machine, session}` answers what this machine keeps of the session `session` of
   the machine `machine`, by its name (`docs/remote.md`, "One list of every machine"), read from
   this machine's store alone, that machine on or off: `{"events": [event…], "more", "view":
-  {"tree", "requests", "asks", "subscriptions"} | null, "last": seq | null}`, `events` its last
-  ones (2000 at most, oldest first) as that machine's `agent.show` gives them, numbered there,
-  `more` whether it has earlier ones (read there by `agent.show {before}`), `view` what that
+  {"tree", "requests", "asks", "subscriptions", "runs"} | null, "last": seq | null}`, `events` its
+  last ones (2000 at most, oldest first) as that machine's `agent.show` gives them, numbered
+  there, `more` whether it has earlier ones (read there by `agent.show {before}`), `view` what that
   machine's `agent.tree` (`agents`), `approval.list {tree}` (`requests`), `vault.asks` (its tree's
-  `asks`) and `subscription.list {tree}` (`subscriptions`) last answered, `last` the number of its
+  `asks`), `subscription.list {tree}` (`subscriptions`) and `run.list {tree, ended}` (`commands`,
+  as `runs`: the runs of its tree with their states and last lines, #1974; absent from a ghost a
+  machine of before sent) last answered, `last` the number of its
   last event, from which that machine's `events.watch {after}` follows it. `not-found` when this
   machine keeps none of it. It is read only: nothing of it is written by a client.
 - `remote.close {request}` keeps the user's close of a session of another machine: `request` is
