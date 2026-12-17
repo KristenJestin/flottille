@@ -465,6 +465,8 @@ pub struct Shell {
     key_reading: Option<Task<()>>,
     /// Whether the device key could not be read for the bells, which was said once.
     key_failed: bool,
+    /// Whether the device key could not be read for a page's link: not read again for it.
+    key_refused: bool,
     /// The sessions that ended on each other machine, as it last answered (#1280).
     ended_there: HashMap<String, Vec<crate::model::Session>>,
     /// Why a machine's ended sessions are not listed, by machine: "Ended" says it once.
@@ -1245,6 +1247,7 @@ impl Shell {
             bells: HashMap::new(),
             key_reading: None,
             key_failed: false,
+            key_refused: false,
             ended_there: HashMap::new(),
             unlisted: std::collections::BTreeMap::new(),
             marked_there: HashSet::new(),
@@ -2327,8 +2330,46 @@ impl Shell {
             return reach.clone();
         }
         let reach = self.connections_to(machine.as_deref());
-        self.reaches.insert(machine, reach.clone());
+        // Another machine is reached signed with the device key, its ghost read beside it: one
+        // made before the key is read reaches this machine alone, and is not kept.
+        if machine.is_none() || self.key.is_some() {
+            self.reaches.insert(machine, reach.clone());
+        }
         reach
+    }
+
+    /// Whether `machine` (`None`: this one) can be reached now: another machine once the device
+    /// key is read. Until then the key is read, off the UI thread, and the pages kept are drawn
+    /// again once it is, so that they make their links then (#1974): with every other machine
+    /// off, nothing else reads it. A key that cannot be read is not read again here, which would
+    /// draw the pages again and again.
+    pub(crate) fn can_reach(&mut self, machine: Option<&str>, cx: &mut Context<Self>) -> bool {
+        if machine.is_none() || self.key.is_some() {
+            return true;
+        }
+        if self.key_reading.is_none() && !self.key_refused {
+            let remote = self.remote.clone();
+            self.key_reading = Some(cx.spawn(async move |this, cx| {
+                let key = cx.background_spawn(async move { remote.key() }).await;
+                this.update(cx, |shell, cx| {
+                    shell.key_reading = None;
+                    let Ok(key) = key else {
+                        shell.key_refused = true;
+                        return;
+                    };
+                    shell.key.get_or_insert(Arc::new(key));
+                    let pages: Vec<_> = (shell.session_page.iter())
+                        .chain(shell.kept_pages.values())
+                        .cloned()
+                        .collect();
+                    for page in pages {
+                        page.update(cx, |_, cx| cx.notify());
+                    }
+                })
+                .ok();
+            }));
+        }
+        false
     }
 
     /// The machine (`None`: this one) and the id there of the session of the row `row`.

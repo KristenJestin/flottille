@@ -1105,6 +1105,13 @@ impl CommandList {
         self.held.contains(run)
     }
 
+    /// Who started `run`, as its row says it: `task web · Write the docs · server · offline
+    /// since 22:14`.
+    pub fn said_by(&self, run: &str) -> Option<String> {
+        let row = self.rows.iter().find(|row| row.run == run)?;
+        who(row, &self.names)
+    }
+
     /// The daemon refused what was asked of a command, and why; none clears it.
     pub fn failed(&mut self, why: Option<String>, cx: &mut Context<Self>) {
         self.error = why.map(Into::into);
@@ -1167,12 +1174,16 @@ impl CommandList {
             )
         };
         let tunnels = self.tunnels.of_run(&row.run, p);
+        // A run of a machine that is off takes no Stop: faded until it is back.
+        let held = self.held.contains(&row.run);
         let stop = (!ended).then(|| {
             let (page, run) = (self.page.clone(), run.clone());
-            Button::icon(id("stop"), glyphs::STOP, "Stop").on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                page.stop(&run, cx);
-            })
+            Button::icon(id("stop"), glyphs::STOP, "Stop")
+                .disabled(held)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    page.stop(&run, cx);
+                })
         });
         let card = div()
             .id(ElementId::Name(format!("command-{}", row.run).into()))
@@ -2060,8 +2071,9 @@ impl Render for CommandPanel {
         );
         // Stop and Restart, in the drawer's header and in the modal's: a step of a setup is the
         // daemon's, nobody runs it again from here.
-        // They wait, faded, while a restart is on its way.
-        let waiting = self.restarting.is_some();
+        // They wait, faded, while a restart is on its way, and while the run's machine is off,
+        // its last known state read-only (#1974).
+        let waiting = self.restarting.is_some() || self.held.contains(&row.run);
         let panel = cx.entity().downgrade();
         let actions = |prefix: &str| {
             let restart = (!row.step).then(|| {
