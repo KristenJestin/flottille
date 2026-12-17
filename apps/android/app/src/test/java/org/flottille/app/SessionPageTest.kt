@@ -4,6 +4,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
@@ -614,6 +616,56 @@ class SessionPageTest {
         rule.waitForIdle()
         assertEquals(listOf(Triple("server", "a1", "ask")), phone.modes)
         rule.onNodeWithTag("mode:ask").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_switch_pins_and_unpins_a_root_session_through_agent_pin() {
+        val phone = phone(page())
+        start(phone)
+        open()
+        // The session's menu, from the top bar: its switch, off.
+        rule.onNodeWithTag("session-menu").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Session actions").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("session-menu").assertIsDisplayed()
+        rule.onNodeWithTag("pin").assertTextContains("Stays open: never closed for inactivity").assertIsOff()
+        // On: pinned on its machine, said in a toast; the switch follows the machine.
+        rule.onNodeWithTag("pin").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(Triple("server", "a1", true)), phone.pins)
+        rule.onNodeWithTag("pin").assertIsOn()
+        assertHas("toast", "Stays open: never closed for inactivity")
+        // Off again: unpinned.
+        rule.onNodeWithTag("pin").performClick()
+        rule.waitForIdle()
+        assertEquals(Triple("server", "a1", false), phone.pins.last())
+        rule.onNodeWithTag("pin").assertIsOff()
+        assertHas("toast", "May close for inactivity again")
+        // A refusal is said, and the switch stays where the machine has it.
+        phone.refusals["pin"] = "the link to server ended"
+        rule.onNodeWithTag("pin").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("pin").assertIsOff()
+        assertHas("toast", "the link to server ended")
+    }
+
+    @Test
+    fun a_child_session_offers_no_switch() {
+        val phone = phone(page(child = true))
+        start(phone)
+        open()
+        rule.onNodeWithTag("page").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Session actions").assertDoesNotExist()
+        rule.onNodeWithTag("pin").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_viewer_offers_no_switch() {
+        val phone = phone(page(), role = "viewer")
+        start(phone)
+        open()
+        rule.onNodeWithTag("page").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Session actions").assertDoesNotExist()
     }
 
     @Test

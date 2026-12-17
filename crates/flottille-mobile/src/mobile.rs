@@ -615,6 +615,29 @@ impl Core {
             .await
     }
 
+    /// Pins the root session `agent` (`pinned`), never closed for inactivity, or unpins it
+    /// (`agent.pin`): its machine refuses a child.
+    pub async fn pin(
+        &self,
+        machine: String,
+        agent: String,
+        pinned: bool,
+    ) -> Result<(), MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                inner
+                    .call(
+                        &machine,
+                        "agent.pin",
+                        json!({"agent": agent, "pinned": pinned}),
+                    )
+                    .await
+                    .map(drop)
+            })
+            .await
+    }
+
     /// The bytes of a picture of the conversation of `agent`, by the name its message gave.
     pub async fn image(
         &self,

@@ -125,6 +125,9 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** The session's mode: `ask`, `auto` or `full`. */
     suspend fun setMode(machine: String, agent: String, mode: String) = core.setMode(machine, agent, mode)
 
+    /** Pins the root session, never closed for inactivity, or unpins it. */
+    suspend fun pin(machine: String, agent: String, pinned: Boolean) = core.pin(machine, agent, pinned)
+
     /** The bytes of a picture of the conversation. */
     suspend fun image(machine: String, agent: String, name: String): ByteArray = core.image(machine, agent, name)
 

@@ -104,6 +104,8 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun setMode(machine: String, agent: String, mode: String) = Unit
 
+    override suspend fun pin(machine: String, agent: String, pinned: Boolean) = Unit
+
     override suspend fun startChoices(machine: String, project: String): StartChoices =
         throw PhoneException("no session starts on the played phone")
 
