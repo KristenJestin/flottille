@@ -7,9 +7,10 @@
 //! Throwaway repositories. No window opens on a screen.
 
 use crate::common;
-use crate::remote::{Machine, TestHub, pc_and_server_on};
+use crate::remote::{Machine, Phone, TestHub, pair, pc_and_server_on};
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::User;
@@ -208,8 +209,45 @@ fn on(machine: &Machine) {
     machine.user.status();
 }
 
+/// A keyring the test locks and unlocks: locked, it refuses every read, as a locked Secret
+/// Service does; unlocked, it holds nothing, and the key is the file of the device's folder.
+struct Lockable(Arc<AtomicBool>);
+
+impl flottille_link::Keyring for Lockable {
+    fn read(
+        &self,
+        _attributes: &[(&str, &str)],
+    ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, flottille_link::KeyringError> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(flottille_link::KeyringError::Failed(
+                "the keyring is locked".to_owned(),
+            ));
+        }
+        Err(flottille_link::KeyringError::Absent)
+    }
+
+    fn store(
+        &self,
+        _label: &str,
+        _attributes: &[(&str, &str)],
+        _secret: &[u8],
+    ) -> Result<(), flottille_link::KeyringError> {
+        Err(flottille_link::KeyringError::Absent)
+    }
+}
+
 fn window<'a>(
     machine: &Machine,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let device = Device::in_folder(machine.user.path("state/flottille/remote"));
+    window_with(machine, device, cx)
+}
+
+/// The window of `machine`, its device key read through `device`.
+fn window_with<'a>(
+    machine: &Machine,
+    device: Device,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let env = Environment {
@@ -218,9 +256,7 @@ fn window<'a>(
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: Connect = Arc::new(machine.user.connector());
-    let device = Some(Device::in_folder(
-        machine.user.path("state/flottille/remote"),
-    ));
+    let device = Some(device);
     let (shell, cx) =
         cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
     cx.simulate_resize(size(px(1440.), px(800.)));
@@ -310,7 +346,22 @@ fn open_pilot<'a>(
     &'a mut VisualTestContext,
     Entity<SessionPage>,
 ) {
-    let (shell, cx) = window(pc, cx);
+    let device = Device::in_folder(pc.user.path("state/flottille/remote"));
+    open_pilot_with(pc, pilot, device, cx)
+}
+
+/// [`open_pilot`], the device key read through `device`.
+fn open_pilot_with<'a>(
+    pc: &Machine,
+    pilot: &str,
+    device: Device,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    &'a mut VisualTestContext,
+    Entity<SessionPage>,
+) {
+    let (shell, cx) = window_with(pc, device, cx);
     let id = pilot.to_owned();
     until(&shell, cx, "the pilot known", |cx| {
         common::known(&shell, &id, cx)
@@ -436,4 +487,81 @@ fn when_the_machine_is_back_the_rows_become_live(cx: &mut TestAppContext) {
     until(&shell, cx, "the dismissed run leaves the rail", |cx| {
         row(&page, &build, cx).is_none()
     });
+}
+
+/// The device of `pc`, its keyring locked until the test unlocks it: the window cannot read its
+/// key until then.
+fn locked_device(pc: &Machine) -> (Device, Arc<AtomicBool>) {
+    let locked = Arc::new(AtomicBool::new(true));
+    let device = Device::new(
+        Arc::new(Lockable(locked.clone())),
+        pc.user.path("state/flottille/remote"),
+    );
+    (device, locked)
+}
+
+#[gpui_kit::test]
+fn the_bells_read_the_key_then_the_pilot_s_page_makes_its_link_at_once(cx: &mut TestAppContext) {
+    let (hub, pc, server) = pc_and_server();
+    // A third machine of the user's, a runner, off when the window opens.
+    let laptop = Machine::of(runner());
+    pair(&hub, &laptop, "laptop", "runner");
+    pc.wait_for("laptop", "online");
+    off(&laptop);
+    pc.wait_for("laptop", "offline");
+    let (pilot, mcp) = pilot(&pc);
+    let (led, build) = led_built(&server, &mcp);
+    ghost_holds_run(&pc, &led, &build);
+    off(&server);
+    pc.wait_for("server", "offline");
+
+    // The keyring is locked: the page cannot make its link to the launch on the server.
+    let (device, locked) = locked_device(&pc);
+    let (shell, cx, page) = open_pilot_with(&pc, &pilot, device, cx);
+    settle(&shell, cx);
+    assert!(row(&page, &build, cx).is_none(), "no link without the key");
+
+    // Unlocked, the laptop comes back: its bell reads the key, and the page makes its link then.
+    locked.store(false, Ordering::SeqCst);
+    on(&laptop);
+    pc.wait_for("laptop", "online");
+    until(
+        &shell,
+        cx,
+        "the pilot's rail lists the led session's run",
+        |cx| row(&page, &build, cx).is_some(),
+    );
+    assert!(held(&page, &build, cx), "read-only while the server is off");
+}
+
+#[gpui_kit::test]
+fn a_page_whose_key_was_refused_makes_its_link_once_the_keyring_is_unlocked(
+    cx: &mut TestAppContext,
+) {
+    let (hub, pc, server) = pc_and_server();
+    let (pilot, mcp) = pilot(&pc);
+    let (led, build) = led_built(&server, &mcp);
+    ghost_holds_run(&pc, &led, &build);
+    off(&server);
+    pc.wait_for("server", "offline");
+
+    let (device, locked) = locked_device(&pc);
+    let (shell, cx, page) = open_pilot_with(&pc, &pilot, device, cx);
+    settle(&shell, cx);
+    assert!(row(&page, &build, cx).is_none(), "no link without the key");
+
+    // Unlocked, with no other machine on to ring a bell: the next news of the machines, a phone
+    // paired, reads the key again for the page.
+    locked.store(false, Ordering::SeqCst);
+    let _phone = Phone::pair(&hub, "pixel");
+    pc.wait_until("the phone is listed", |remote| {
+        remote["machines"].to_string().contains("pixel")
+    });
+    until(
+        &shell,
+        cx,
+        "the pilot's rail lists the led session's run",
+        |cx| row(&page, &build, cx).is_some(),
+    );
+    assert!(held(&page, &build, cx), "read-only while the server is off");
 }
