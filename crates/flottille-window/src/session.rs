@@ -1927,6 +1927,7 @@ impl SessionPage {
             name: card.name.clone(),
             browser: card.session.clone(),
             shown,
+            tab: card.own_tab(),
         };
         self.perform_for(card, command, cx);
     }
@@ -2618,13 +2619,44 @@ impl SessionPage {
     /// The rail's Browser section: the browsers of the page's own machine, and those the children
     /// of its tree on other machines drive there, each marked with where it is asked (`via`).
     fn sync_browsers(&mut self, cx: &mut Context<Self>) {
-        let mut cards = self.own_browsers.clone();
+        // A tab no agent of the root's own acted in is a child's, under its name (#1937).
+        let root = self.opened.id.clone();
+        let tree = self.tree.clone();
+        let child_of = |agents: &[String]| -> Option<String> {
+            if agents.is_empty() || agents.contains(&root) {
+                return None;
+            }
+            let named = agents
+                .iter()
+                .find_map(|id| tree.iter().find(|agent| &agent.id == id));
+            Some(match named {
+                Some(agent) => name_of(agent),
+                None => format!("agent {}", agents[0]),
+            })
+        };
+        let mut cards: Vec<_> = self
+            .own_browsers
+            .iter()
+            .cloned()
+            .map(|mut card| {
+                card.machine = self.machine.clone();
+                card.grouped(child_of);
+                card
+            })
+            .collect();
         let mut watched: Vec<(&String, &Watch)> =
             self.watches.iter().filter(|(_, w)| w.child).collect();
         watched.sort_by_key(|(key, _)| key.as_str());
         for (key, watch) in watched {
+            // The child launched there, whose tree drives them: its heading.
+            let title = match watch.title.trim() {
+                "" => format!("agent {}", watch.agent),
+                title => title.to_owned(),
+            };
             cards.extend(watch.browsers.iter().cloned().map(|mut card| {
                 card.via = Some(key.clone());
+                card.machine = watch.machine.clone();
+                card.grouped(|_| Some(title.clone()));
                 card
             }));
         }
@@ -3126,7 +3158,12 @@ impl SessionPage {
         };
         let asked_changed = questions(&self.tree) != questions(&tree);
         let was_waiting = self.reloads_after_turn();
+        let names_changed = self.tree.iter().map(name_of).ne(tree.iter().map(name_of));
         self.tree = tree;
+        // A child's tabs are under its name, which the tree gives (#1937).
+        if names_changed && !self.own_browsers.is_empty() {
+            self.sync_browsers(cx);
+        }
         // The line of a reload that waits for the turn comes and goes with the daemon's word.
         if older_changed || was_waiting != self.reloads_after_turn() {
             cx.notify();

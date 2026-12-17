@@ -376,6 +376,11 @@ pub(super) async fn refreshed(
                 card.changed_at = Some(now);
                 card.why = Some(why.to_owned());
             }
+            // After its action, the page active is the session's own tab (#1937).
+            if let Some(root) = &root {
+                let page = connections::views::Page::of(card);
+                card.pages.insert(root.clone(), page);
+            }
         });
     let server = views.card(name, SERVER_SESSION).unwrap_or_default();
     if changed {
@@ -449,9 +454,18 @@ pub(super) async fn tabs_now(
         .await
         .filter(|result| result["isError"] != true)?;
     let tabs = connections::agent_browser::tabs_listed(&listed)?;
+    let aliases = connections::agent_browser::tab_aliases(&listed);
     Some(
         tabs.into_iter()
-            .map(|(id, url, current)| super::Seen { id, url, current })
+            .map(|(id, url, current)| super::Seen {
+                alias: aliases
+                    .iter()
+                    .find(|(_, named)| *named == id)
+                    .map(|(alias, _)| alias.clone()),
+                id,
+                url,
+                current,
+            })
             .collect(),
     )
 }
