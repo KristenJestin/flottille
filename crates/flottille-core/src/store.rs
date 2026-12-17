@@ -5598,11 +5598,12 @@ impl Store {
         })
     }
 
-    /// The title of each of `agents` that has one, in one query.
+    /// The title of each of `agents` that has one, in one query: a bot's is its name.
     pub fn agent_titles(&self, agents: &[String]) -> Result<HashMap<String, String>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, title FROM agents \
-             WHERE id IN (SELECT value FROM json_each(?1)) AND title IS NOT NULL",
+             WHERE id IN (SELECT value FROM json_each(?1)) AND title IS NOT NULL \
+             UNION ALL SELECT id, name FROM bots WHERE id IN (SELECT value FROM json_each(?1))",
         )?;
         let rows = statement.query_map(params![serde_json::to_string(agents)?], |row| {
             Ok((row.get(0)?, row.get(1)?))

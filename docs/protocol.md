@@ -343,6 +343,12 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.status` | read |
 | `agent.tree` | read |
 | `agent.trees` | read |
+| `bot.create` | drive |
+| `bot.list` | read |
+| `bot.show` | read |
+| `bot.set` | drive |
+| `bot.send` | drive |
+| `bot.remove` | drive |
 | `approval.list` | read |
 | `approval.approve` | drive |
 | `approval.deny` | drive |

@@ -494,7 +494,6 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     let Some(mut live) = daemon.live() else {
         return;
     };
-    let mut every = tokio::time::interval(std::time::Duration::from_millis(500));
     loop {
         let event = tokio::select! {
             received = live.recv() => match received {
@@ -502,10 +501,6 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
                 Err(broadcast::error::RecvError::Lagged(_)) => None,
                 Err(broadcast::error::RecvError::Closed) => return,
             },
-            _ = every.tick() => {
-                bring_back(&daemon);
-                continue;
-            }
             _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => return,
         };
         let agent = event
@@ -549,8 +544,9 @@ fn say_state(daemon: &Daemon, id: &str) {
 }
 
 /// A bot is always on: one whose agent failed, or whose process died and was not asked for since,
-/// comes back by itself after a while, on its own conversation.
-fn bring_back(daemon: &Arc<Daemon>) {
+/// comes back by itself after a while, on its own conversation. Looked at by the sweep, which
+/// already runs: no timer of its own wakes the daemon.
+pub fn bring_back(daemon: &Arc<Daemon>) {
     let now = now_ms();
     let wait = back_after();
     for bot in daemon.read(|store| store.bots()).unwrap_or_default() {
