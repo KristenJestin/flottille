@@ -278,6 +278,52 @@ fn the_window_draws_no_frame_at_rest_on_the_memory_tab_with_an_entry_unfolded(
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "an entry unfolded");
 }
 
+/// #1893: the project's Routines group in the sidebar, while a result is not opened and once it
+/// folded away, leaves the window at rest.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_with_and_without_a_project_s_routines_group(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.fake_script(json!({"turns": [
+        {"when": "List the tickets waiting for my review", "do": [
+            {"mcp": {"tool": "routine_result", "arguments": {"summary": "4 to review"}}}]},
+    ]}));
+    idle_session(&user);
+    user.call(
+        "routine.add",
+        json!({"name": "Tickets to review", "project": "app",
+            "prompt": "List the tickets waiting for my review",
+            "schedule": "weekdays 08:30"}),
+    )
+    .unwrap();
+    let run = user
+        .call("routine.run", json!({"routine": "Tickets to review"}))
+        .unwrap()["run"]["id"]
+        .clone();
+    eventually("the run ends", || {
+        user.call("routine.show", json!({"routine": "Tickets to review"}))
+            .unwrap()["runs"][0]["outcome"]
+            == "something"
+    });
+    let (shell, cx) = window(&user, cx);
+    let present = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| window.try_find(id.to_owned()).is_some())
+    };
+    until(&shell, cx, "the project's group shows", |cx| {
+        present(cx, "project-routines-app")
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "with the group");
+
+    user.call("routine.open", json!({"run": run})).unwrap();
+    until(&shell, cx, "the group is gone", |cx| {
+        !present(cx, "project-routines-app")
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "without the group");
+}
+
 #[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_the_routines_tab_its_page_and_a_result(
     cx: &mut TestAppContext,

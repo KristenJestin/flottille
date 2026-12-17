@@ -371,6 +371,15 @@ impl RoutinesTab {
         }
     }
 
+    /// Shows the list of the project's routines, read again: the project's group in the sidebar
+    /// opens it (#1893).
+    pub fn show_list(&mut self, cx: &mut Context<Self>) {
+        self.at = Where::List;
+        self.status = None;
+        self.read(cx);
+        cx.notify();
+    }
+
     /// Opens a run's result: it is read by the user from now on, which the daemon is told.
     pub fn open_result(&mut self, routine: &str, run: u64, cx: &mut Context<Self>) {
         self.at = Where::Result(routine.to_owned(), run);

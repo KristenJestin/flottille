@@ -127,24 +127,16 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                 Value::Null => List::default(),
                 params => serde_json::from_value(params)?,
             };
-            let routines = daemon.read(|store| store.routines(asked.project.as_deref()))?;
-            let mut listed = Vec::new();
-            for routine in routines {
-                let last = daemon.read(|store| store.routine_runs(&routine.id, 1))?;
-                let mut shown = shown(daemon, &routine);
-                shown["last"] = last.first().map_or(Value::Null, Run::to_json);
-                shown["unread"] = json!(daemon.read(|store| store.routine_unread(&routine.id))?);
-                listed.push(shown);
-            }
+            let mut listed = list(daemon, asked.project.as_deref())?;
             // The zone a routine without its own runs in, which the window says (`zone_of`).
-            json!({"routines": listed, "zone": TimeZone::system().iana_name()})
+            listed["zone"] = json!(TimeZone::system().iana_name());
+            listed
         }
         "routine.show" => {
             let asked: Named = serde_json::from_value(params)?;
             let routine = find(daemon, &asked.routine)?;
             let runs = daemon.read(|store| store.routine_runs(&routine.id, HISTORY))?;
-            let mut shown = shown(daemon, &routine);
-            shown["unread"] = json!(daemon.read(|store| store.routine_unread(&routine.id))?);
+            let shown = shown(daemon, &routine);
             json!({"routine": shown,
                 "runs": runs.iter().map(Run::to_json).collect::<Vec<_>>()})
         }
@@ -156,11 +148,13 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             let routine = daemon
                 .read(|store| store.routine(&run.routine))?
                 .ok_or_else(|| Failure::new("not-found", "the run's routine is gone"))?;
+            let held = shown(daemon, &routine);
             daemon
                 .emit(
                     "routine.opened",
-                    json!({"routine": {"id": routine.id, "name": routine.name}, "run": run.to_json(),
-                        "project": routine.project}),
+                    json!({"routine": {"id": routine.id, "name": routine.name,
+                        "running": held["running"], "unread": held["unread"]},
+                        "run": run.to_json(), "project": routine.project}),
                 )
                 .map_err(|error| Failure::new("unavailable", error.to_string()))?;
             json!({"run": run.to_json()})
@@ -335,6 +329,14 @@ pub(crate) fn add(daemon: &Daemon, params: Value, made_by: Option<&str>) -> Resu
 /// last edited it, read now: a session is named after it starts.
 pub(crate) fn shown(daemon: &Daemon, routine: &Routine) -> Value {
     let mut shown = routine.to_json();
+    // What it holds for the user, which every client counts as it is (#1893): a run under way,
+    // whatever came after it (a skip), and its results with something to say not opened.
+    shown["running"] = json!(running(daemon, routine).is_some());
+    shown["unread"] = json!(
+        daemon
+            .read(|store| store.routine_unread(&routine.id))
+            .unwrap_or_default()
+    );
     for (key, by) in [
         ("made_by", &routine.made_by),
         ("edited_by", &routine.edited_by),
@@ -475,11 +477,34 @@ pub(crate) fn running(daemon: &Daemon, routine: &Routine) -> Option<Run> {
         .find(|run| run.outcome == routine::RUNNING || run.session.as_deref().is_some_and(open))
 }
 
+/// The routines, of `project` or of every project, each with its last run, as `routine.list`
+/// answers them.
+fn list(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
+    let routines = daemon.read(|store| store.routines(project))?;
+    let mut listed = Vec::new();
+    for routine in routines {
+        let last = daemon.read(|store| store.routine_runs(&routine.id, 1))?;
+        let mut shown = shown(daemon, &routine);
+        shown["last"] = last.first().map_or(Value::Null, Run::to_json);
+        listed.push(shown);
+    }
+    Ok(json!({"routines": listed}))
+}
+
+/// What each project's routines hold for the user (#1893), counted from `routine.list`'s answer
+/// as every client counts it (`flottille_core::routine::waiting`): one whose routines hold
+/// nothing is not in it.
+pub(crate) fn waiting(daemon: &Daemon) -> std::collections::BTreeMap<String, routine::Waiting> {
+    list(daemon, None)
+        .map(|listed| routine::waiting(&listed))
+        .unwrap_or_default()
+}
+
 /// Says a run's outcome: `routine.ran`, which the notification centre reads.
 pub(crate) fn ran(daemon: &Daemon, routine: &Routine, run: &Run) {
     let _ = daemon.emit(
         "routine.ran",
-        json!({"routine": routine.to_json(), "run": run.to_json(), "project": routine.project}),
+        json!({"routine": shown(daemon, routine), "run": run.to_json(), "project": routine.project}),
     );
 }
 
@@ -589,7 +614,7 @@ pub(crate) fn start(
             run.session = Some(session);
             let _ = daemon.emit(
                 "routine.changed",
-                json!({"routine": routine.to_json(), "run": run.to_json(),
+                json!({"routine": shown(daemon, routine), "run": run.to_json(),
                     "project": routine.project}),
             );
             Ok(run)
@@ -656,6 +681,8 @@ fn session(
         },
     )
     .map_err(|f| f.message)?;
+    // The routine's own until the user writes to it: no row of the user's sessions.
+    agent.routine = Some(routine.id.clone());
     // Only a routine's session gives a result, at the end of its tools.
     let provider = providers::of(&agent)?;
     agent.tools.push(format!("{}{TOOL}", provider.tool_prefix));
@@ -733,7 +760,7 @@ fn due_now(daemon: &Arc<Daemon>, routine: &Routine, at: u64, now: u64) {
             delayed.delayed = Some(why);
             let _ = daemon.emit(
                 "routine.changed",
-                json!({"routine": delayed.to_json(), "project": routine.project}),
+                json!({"routine": shown(daemon, &delayed), "project": routine.project}),
             );
         }
         return;

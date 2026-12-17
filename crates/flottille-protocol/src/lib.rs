@@ -5,6 +5,7 @@ pub mod address;
 mod catalogue;
 pub mod models;
 pub mod prompt;
+pub mod routines;
 pub mod words;
 
 use std::collections::BTreeMap;
