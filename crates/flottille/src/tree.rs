@@ -1064,6 +1064,11 @@ pub fn session_of(
                 "refused: {id} is your own session: session_send writes to another"
             )));
         }
+        Some(agent) if crate::bots::is_bot(daemon, &agent.id) => {
+            return Err(refused(format!(
+                "refused: {id} is a bot, not a session: only the user writes to a bot"
+            )));
+        }
         Some(agent)
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
         {
@@ -1760,6 +1765,9 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
         Some(agent) if agent.id == caller.id => Err(refused(format!(
             "refused: {id} is your own session: agent_stop ends another; end your turn instead"
         ))),
+        Some(agent) if crate::bots::is_bot(daemon, &agent.id) => Err(refused(format!(
+            "refused: {id} is a bot, not a session: a bot has no stop, only the user removes one"
+        ))),
         Some(agent)
             if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
         {
@@ -1900,11 +1908,16 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let child = match stopped(daemon, caller, &asked.agent_id)? {
         Stopped::Child(child) => child,
         Stopped::Session(session) => {
-            let bot = crate::bots::of_record(daemon, &caller.id)
-                .filter(|bot| bot.scope.covers(&bot.home, &session.project));
+            // A bot of this machine by its name; one of another, as its stand-in is named.
+            let bot = crate::bots::covers(daemon, &caller.id, &session.project).then(|| {
+                crate::bots::of_record(daemon, &caller.id)
+                    .map(|bot| bot.name)
+                    .or_else(|| crate::across::stand_in_name(caller))
+                    .unwrap_or_else(|| named(caller))
+            });
             let reason = match (leads(caller, &session), bot) {
                 (true, _) => format!("ended by the session that led it, {}", named(caller)),
-                (false, Some(bot)) => format!("ended by the bot {}", bot.name),
+                (false, Some(bot)) => format!("ended by the bot {bot}"),
                 (false, None) => format!(
                     "ended at the request of the session {}, allowed by you",
                     named(caller)
