@@ -36,8 +36,9 @@ impl Waiting {
 }
 
 /// What the routines of each project hold, from `routine.list`'s answer (`{"routines"}`, each
-/// with its `project`, `unread` and `last`), by project: one whose routines hold nothing is not
-/// in it. One run of a routine is under way at a time.
+/// with its `project`, `running` and `unread`), by project: one whose routines hold nothing is not
+/// in it. One run of a routine is under way at a time: `running` is the daemon's word for it,
+/// never the outcome of the last run, which a skip during a run replaces.
 pub fn waiting(list: &Value) -> std::collections::BTreeMap<String, Waiting> {
     let mut by_project = std::collections::BTreeMap::<String, Waiting>::new();
     for routine in list["routines"].as_array().into_iter().flatten() {
@@ -45,7 +46,7 @@ pub fn waiting(list: &Value) -> std::collections::BTreeMap<String, Waiting> {
             continue;
         };
         let held = Waiting {
-            running: u64::from(routine["last"]["outcome"] == "running"),
+            running: u64::from(routine["running"] == true),
             results: routine["unread"].as_u64().unwrap_or_default(),
         };
         if !held.is_empty() {
@@ -74,10 +75,11 @@ mod tests {
     #[test]
     fn a_project_s_routines_say_what_runs_and_the_results_not_opened() {
         let list = json!({"routines": [
-            {"project": "app", "unread": 1, "last": {"outcome": "something"}},
-            {"project": "app", "unread": 0, "last": {"outcome": "running"}},
-            {"project": "app", "unread": 2, "last": {"outcome": "nothing"}},
-            {"project": "api", "unread": 0, "last": {"outcome": "nothing"}},
+            {"project": "app", "unread": 1, "running": false, "last": {"outcome": "something"}},
+            // A skip came after the run that still goes: the daemon says it runs.
+            {"project": "app", "unread": 0, "running": true, "last": {"outcome": "skipped"}},
+            {"project": "app", "unread": 2, "running": false, "last": {"outcome": "nothing"}},
+            {"project": "api", "unread": 0, "running": false, "last": {"outcome": "nothing"}},
             {"project": "web", "unread": 0, "last": null},
         ]});
         let waiting = waiting(&list);

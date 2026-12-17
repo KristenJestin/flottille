@@ -1517,6 +1517,52 @@ fn a_run_under_way_is_no_row_and_the_group_says_it_runs(cx: &mut TestAppContext)
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
 
+/// Moves the daemon's clock past the next 07:00 UTC.
+fn past_seven(user: &User) {
+    const DAY: u64 = 86_400_000;
+    let now = user.call("test.advance", json!({"ms": 0})).unwrap()["now"]
+        .as_u64()
+        .unwrap();
+    let mut seven = now / DAY * DAY + 7 * 3_600_000;
+    if seven <= now {
+        seven += DAY;
+    }
+    user.call("test.advance", json!({"ms": seven - now + 1_000}))
+        .unwrap();
+}
+
+/// #1893: a run due while the last one still goes is skipped, which writes a newer run: the run
+/// that goes on is still counted, and still no row.
+#[gpui_kit::test]
+fn a_skip_during_a_run_leaves_the_group_saying_it_runs(cx: &mut TestAppContext) {
+    let user = user();
+    add(
+        &user,
+        "Backlog",
+        HOLDING,
+        json!({"mode": "auto", "schedule": "every day 07:00", "zone": "UTC"}),
+    );
+    let session = run_started(&user, "Backlog");
+    past_seven(&user);
+    eventually("the run due is skipped", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "skipped")
+    });
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's group shows", |cx| {
+        present(cx, "project-routines-app")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "project-routines-counts-app").as_deref(),
+        Some("1 running")
+    );
+    assert!(!present(cx, &format!("session-{session}")), "no row of it");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
 /// #1893: a run that ended with a result not opened is no row, live or ended; the group says the
 /// result and opens the Routines tab; once the result is opened, the group is gone.
 #[gpui_kit::test]

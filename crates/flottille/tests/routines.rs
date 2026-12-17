@@ -1064,3 +1064,36 @@ fn a_run_is_its_routine_s_until_the_user_writes_to_it() {
     );
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
+
+/// #1893: a run due while the last one still runs is skipped, a newer run than the one that
+/// goes on: `routine.list` still says the routine runs, which every client counts.
+#[test]
+fn a_skip_during_a_run_leaves_the_routine_running() {
+    let user = user();
+    project(&user);
+    add(
+        &user,
+        json!({"name": "Backlog", "prompt": HOLDING, "schedule": "every day 07:00",
+            "zone": "UTC", "mode": "auto"}),
+    );
+    move_clock_to(&user, "UTC", None, 7, 0);
+    eventually("the backlog run", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "running")
+    });
+    advance(&user, DAY);
+    eventually("the next day's run is skipped", || {
+        runs(&user, "Backlog")
+            .first()
+            .is_some_and(|run| run["outcome"] == "skipped")
+    });
+
+    let listed = user.call("routine.list", json!({})).unwrap();
+    assert_eq!(listed["routines"][0]["running"], true, "{listed}");
+    assert_eq!(
+        listed["routines"][0]["last"]["outcome"], "skipped",
+        "{listed}"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}

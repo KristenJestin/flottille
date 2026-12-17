@@ -1533,7 +1533,7 @@ impl View {
                 (machine.to_owned(), id.to_owned()),
                 RoutineHeld {
                     project: text(&routine["project"]),
-                    running: routine["last"]["outcome"] == "running",
+                    running: routine["running"] == true,
                     results: routine["unread"].as_u64().unwrap_or_default(),
                 },
             );
@@ -1555,17 +1555,13 @@ impl View {
         if let Some(project) = data["project"].as_str() {
             project.clone_into(&mut held.project);
         }
-        let outcome = data["run"]["outcome"].as_str().unwrap_or_default();
-        match name {
-            "routine.changed" if outcome == "running" => held.running = true,
-            "routine.ran" => {
-                held.running = false;
-                if matches!(outcome, "something" | "goes_on") && data["run"]["opened"] != true {
-                    held.results += 1;
-                }
-            }
-            "routine.opened" => held.results = held.results.saturating_sub(1),
-            _ => {}
+        // What the routine holds now, as its machine counts it: a skip during a run says the run
+        // still goes. A machine of before says neither: what was known stays.
+        if let Some(running) = data["routine"]["running"].as_bool() {
+            held.running = running;
+        }
+        if let Some(unread) = data["routine"]["unread"].as_u64() {
+            held.results = unread;
         }
     }
 
@@ -2037,8 +2033,10 @@ mod tests {
         view.routines(
             "server",
             &serde_json::json!({"routines": [
-                {"id": "rt1", "project": "app", "unread": 0, "last": {"outcome": "nothing"}},
-                {"id": "rt2", "project": "site", "unread": 1, "last": {"outcome": "something"}},
+                {"id": "rt1", "project": "app", "unread": 0, "running": false,
+                    "last": {"outcome": "nothing"}},
+                {"id": "rt2", "project": "site", "unread": 1, "running": false,
+                    "last": {"outcome": "something"}},
             ]}),
         );
         let group = |view: &View, project: &str| {
@@ -2054,15 +2052,24 @@ mod tests {
             "a project with no session shows its group"
         );
 
-        let event = |name: &str, outcome: &str| {
-            serde_json::json!({"name": name, "at": 5, "data": {"routine": {"id": "rt1"},
+        // Each event says what the routine holds now, as its machine counts it.
+        let event = |name: &str, outcome: &str, running: bool, unread: u64| {
+            serde_json::json!({"name": name, "at": 5, "data": {"routine": {"id": "rt1",
+                "running": running, "unread": unread},
                 "run": {"outcome": outcome, "opened": false}, "project": "app"}})
         };
-        view.apply("server", &event("routine.changed", "running"));
+        view.apply("server", &event("routine.changed", "running", true, 0));
         assert_eq!(group(&view, "app").as_deref(), Some("Routines · 1 running"));
-        view.apply("server", &event("routine.ran", "something"));
+        // A run due while it still runs is skipped: the run goes on, and so does the count.
+        view.apply("server", &event("routine.ran", "skipped", true, 0));
+        assert_eq!(
+            group(&view, "app").as_deref(),
+            Some("Routines · 1 running"),
+            "a skip during a run"
+        );
+        view.apply("server", &event("routine.ran", "something", false, 1));
         assert_eq!(group(&view, "app").as_deref(), Some("Routines · 1 result"));
-        view.apply("server", &event("routine.opened", "something"));
+        view.apply("server", &event("routine.opened", "something", false, 0));
         assert_eq!(group(&view, "app").as_deref(), Some(""), "gone once opened");
     }
 

@@ -3773,7 +3773,11 @@ for a run with no list. The texts are masked and have no control character.
 #### `routine.list`
 
 `{"project"?}`: `{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
-the first; `zone` is the IANA name of the time zone of the daemon's machine, which a routine
+the first, `running` whether a run of it is under way (one running, or one whose work goes on in
+a session still open), whatever came after it (a run due meanwhile is skipped and is then the
+last), and `unread` its results with something to say not opened: what a project's Routines group
+counts (#1893). `routine.show` and the routine of `routine.changed`, `routine.ran` and
+`routine.opened` say both too; `zone` is the IANA name of the time zone of the daemon's machine, which a routine
 without its own runs in, null when the machine's has none.
 
 #### `routine.show`

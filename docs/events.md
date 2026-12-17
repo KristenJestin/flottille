@@ -678,7 +678,7 @@ The user opened a run's result (`routine.open`): its routine has one result less
 
 | Field | |
 |---|---|
-| `routine` | `{"id", "name"}`. |
+| `routine` | `{"id", "name", "running", "unread"}`: what it holds once this result is opened (`routine.list`). |
 | `run` | The run, with `opened` true. |
 | `project` | The routine's project. |
 
