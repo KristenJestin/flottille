@@ -195,11 +195,13 @@ impl Target {
 
 /// What can be found: the sessions, and the projects and workspaces this machine does not hide
 /// (a hidden project is not offered; its sessions can still be found, which is how a question
-/// waiting for the user is reached).
+/// waiting for the user is reached). A routine's run is its Routines tab's, never found here
+/// unless it needs the user (#1893).
 fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
     let mut found: Vec<Target> = snapshot
         .sessions
         .iter()
+        .filter(|session| !snapshot.kept_by_routine(session))
         .map(|session| Target::Session {
             id: session.id.clone(),
             title: session.title.clone(),

@@ -351,6 +351,14 @@ impl ProjectPage {
             .update(cx, |memory, cx| memory.reveal(&entry, cx));
     }
 
+    /// Shows the Routines tab on the list of the project's routines.
+    pub fn show_routines(&mut self, cx: &mut Context<Self>) {
+        self.switched = true;
+        self.choose(PageTab::Routines, cx);
+        self.routines
+            .update(cx, |routines, cx| routines.show_list(cx));
+    }
+
     /// Shows the Routines tab on the result of a run.
     pub fn show_routine_result(&mut self, routine: &str, run: u64, cx: &mut Context<Self>) {
         self.switched = true;
