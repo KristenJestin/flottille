@@ -82,8 +82,7 @@ impl Room {
                 if let Some(height) = &height {
                     height.set(f32::from(bounds.size.height));
                 }
-                let spare = room.spare().unwrap_or(0.);
-                if (spare - room.used.get()).abs() > 0.5 {
+                if moved(room.spare().unwrap_or(0.), room.used.get()) {
                     window.request_animation_frame();
                 }
             },
@@ -105,6 +104,11 @@ impl Room {
         self.used.set(spare.unwrap_or(0.));
         spare
     }
+}
+
+/// Whether the room measured is not the one the last frame handed to the dock.
+fn moved(spare: f32, used: f32) -> bool {
+    (spare - used).abs() > 0.5
 }
 
 /// A part of the page the room is measured from.
@@ -360,5 +364,56 @@ impl Render for AskDock {
             .relative()
             .child(presence("ask-dock-open", !self.cards.is_empty(), content))
             .child(shown_height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Room, moved};
+    use gpui_kit::{Bounds, point, px, size};
+
+    /// A page 600 high whose composer ends at its bottom and whose conversation is `high`: the
+    /// dock may take `high` less what the conversation keeps.
+    fn measured(room: &Room, high: f32) {
+        let bounds = |y: f32, h: f32| Bounds {
+            origin: point(px(0.), px(y)),
+            size: size(px(800.), px(h)),
+        };
+        room.column.set(bounds(0., 600.));
+        room.composer.set(bounds(460., 140.));
+        room.conversation.set(bounds(0., high));
+    }
+
+    /// The card as tall as the page: what is measured trades a pixel with what the card takes,
+    /// and the card is handed the same room each time, or it never stops moving (#1991).
+    #[test]
+    fn a_room_measured_a_pixel_off_hands_the_card_the_same_room() {
+        let room = Room::default();
+        measured(&room, 300.);
+        assert_eq!(room.take(), Some(140.));
+        measured(&room, 301.);
+        assert_eq!(room.take(), Some(140.));
+        measured(&room, 299.);
+        assert_eq!(room.take(), Some(140.));
+        measured(&room, 320.);
+        assert_eq!(room.take(), Some(160.));
+    }
+
+    /// The page's parts are drawn on whole device pixels: with the card at the height of the
+    /// page, the dock and the conversation traded a pixel and the window never came to rest
+    /// (#1991).
+    #[test]
+    fn a_room_a_pixel_off_the_one_handed_is_the_same_room() {
+        assert!(!moved(0., -1.));
+        assert!(!moved(-1., 0.));
+        assert!(!moved(0.5, -0.5));
+        assert!(!moved(1., -1.));
+    }
+
+    #[test]
+    fn a_room_that_grew_or_shrank_is_measured_again() {
+        assert!(moved(10., 0.));
+        assert!(moved(-40., 0.));
+        assert!(moved(3., 0.));
     }
 }
