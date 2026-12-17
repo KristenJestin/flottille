@@ -4722,7 +4722,11 @@ fn a_tab_of_no_one_s(user: &User) {
         {"tabId": "t1", "url": held["page"]["url"], "title": held["page"]["title"]},
         {"tabId": "t9", "url": "https://shop.example.com/help", "title": "Help · Invented shop"}]);
     held["next_tab"] = json!(9);
-    std::fs::write(&file, held.to_string()).unwrap();
+    // Written whole at once: the fake browser, which reads it as it runs, ends on a file it finds
+    // empty.
+    let written = file.with_extension("json.new");
+    std::fs::write(&written, held.to_string()).unwrap();
+    std::fs::rename(&written, &file).unwrap();
 }
 
 /// The folder `AGENT_BROWSER_SOCKET_DIR` names for the connection `browser`: the one folder of its

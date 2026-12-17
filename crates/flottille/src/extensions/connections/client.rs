@@ -2290,6 +2290,14 @@ pub async fn call(
             );
             (ids, others_tabs(daemon, &server, grant, tabs_place))
         }),
+        // Any other action of Playwright's: its answer's `### Open tabs`, by the places of the
+        // tabs open before it (a tab it opened is past them, and the agent's own).
+        (false, false) if adapter.is_some() => opened.as_ref().map(|before| {
+            (
+                before.ids.clone(),
+                others_tabs(daemon, &server, grant, tabs_place),
+            )
+        }),
         _ => None,
     };
     let opened = opened.map(|before| Before {
@@ -2377,7 +2385,8 @@ pub async fn call(
         Ok(Ok(result)) => {
             let mut result = serde_json::to_value(&result).unwrap_or_default();
             if let Some((ids, hidden)) = listing.as_ref().filter(|(_, hidden)| !hidden.is_empty()) {
-                tabs_hidden(&mut result, ids, hidden, agent_browser);
+                let in_open_tabs = !agent_browser && !on_tabs;
+                tabs_hidden(&mut result, (ids, hidden), agent_browser, in_open_tabs);
             }
             answer(
                 daemon,
@@ -3861,8 +3870,16 @@ fn listed_after(before: &Before, asked: Option<&str>, index: Option<&Value>) -> 
 /// The tabs `hidden` (other sessions') left out of a list of tabs the server answered (#1937):
 /// Playwright's lines (`- <place>: …`, the place being that of `ids`) and the page it says when
 /// that is one of them; agent-browser's lines (`→ [t1] …`) and its structured list, by either id.
-/// The others keep their own places and ids, which the agent selects them by.
-fn tabs_hidden(result: &mut Value, ids: &[String], hidden: &BTreeSet<String>, agent_browser: bool) {
+/// The others keep their own places and ids, which the agent selects them by. `in_open_tabs`: only
+/// the lines of the answer's `### Open tabs` section, which Playwright MCP adds to the answer of
+/// any action once more than one tab is open (its `renderTabsMarkdown`): its snapshot's lines are
+/// never touched.
+fn tabs_hidden(
+    result: &mut Value,
+    (ids, hidden): (&[String], &BTreeSet<String>),
+    agent_browser: bool,
+    in_open_tabs: bool,
+) {
     let hides = |named: &str| -> bool {
         match agent_browser {
             true => hidden.contains(named),
@@ -3896,10 +3913,17 @@ fn tabs_hidden(result: &mut Value, ids: &[String], hidden: &BTreeSet<String>, ag
             continue;
         };
         let mut current_hidden = false;
+        let mut section = false;
         let kept: Vec<&str> = text
             .lines()
             .filter(|line| {
                 let trimmed = line.trim_start();
+                if trimmed.starts_with("### ") {
+                    section = trimmed.trim_end() == "### Open tabs";
+                }
+                if in_open_tabs && !section {
+                    return true;
+                }
                 let named = match agent_browser {
                     true => trimmed
                         .trim_start_matches('→')

@@ -4821,7 +4821,11 @@ fn a_tab_of_no_one_s(user: &User) {
     tabs.push(json!({"url": "https://shop.example.com/basket",
         "title": "Basket · Invented shop", "id": next}));
     held["tabs"] = json!(tabs);
-    std::fs::write(&state, held.to_string()).unwrap();
+    // Written whole at once: the fake Chrome, which reads it as it runs, ends on a file it finds
+    // empty.
+    let written = format!("{state}.new");
+    std::fs::write(&written, held.to_string()).unwrap();
+    std::fs::rename(&written, &state).unwrap();
 }
 
 /// The user closes the shown window of the browser: Chrome ends, Playwright's server stays. Once
@@ -11509,4 +11513,29 @@ fn a_session_s_list_of_tabs_holds_its_own_and_no_one_s_never_another_session_s()
     assert!(!listed.contains("Help · Invented shop"), "{listed}");
     // Its own still selected by its real place.
     tabs_action(&mcp_a, json!({"action": "select", "index": 0}));
+}
+
+#[test]
+fn a_navigation_s_answer_lists_no_tab_of_another_session() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready(&user);
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["picture"].is_string()
+    });
+    // The user's own tab (place 1), then b's in a tab of its own (place 2).
+    a_tab_of_no_one_s(&user);
+    let (_b, mcp_b) = other_session(&user);
+    navigate(&mcp_b, "https://shop.example.com/help");
+    every_tab_until(&user, |tabs| tabs.len() == 3);
+    // Playwright MCP lists every open tab after an action's snapshot (#1937).
+    let said = navigate(&mcp_a, "https://shop.example.com/products");
+    assert!(said.contains("### Open tabs"), "{said}");
+    assert!(said.contains("- 0: (current) "), "{said}");
+    assert!(
+        said.contains("- 1: ") && said.contains("shop.example.com/basket"),
+        "{said}"
+    );
+    assert!(!said.contains("- 2: "), "{said}");
+    assert!(!said.contains("shop.example.com/help"), "{said}");
+    assert!(!said.contains("Help · Invented shop"), "{said}");
 }
