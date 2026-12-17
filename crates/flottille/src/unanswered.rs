@@ -124,8 +124,19 @@ fn sent(daemon: &Daemon, id: &str) -> bool {
 
 /// The requests due and not reminded yet, of every agent that has not ended, stand-ins included.
 fn waiting(daemon: &Daemon, due: &Due) -> Vec<Waiting> {
+    // A bot's agent record is in no list of sessions: its questions wait for the user as a
+    // root's do, and it is reminded of them the same way.
     let agents = daemon
-        .read(Store::live_agents_and_stand_ins)
+        .read(|store| {
+            let mut agents = store.live_agents_and_stand_ins()?;
+            agents.extend(
+                store
+                    .bot_records()?
+                    .into_iter()
+                    .filter(|bot| !bot.state.is_final()),
+            );
+            Ok(agents)
+        })
         .unwrap_or_default();
     if agents.is_empty() {
         return Vec::new();
