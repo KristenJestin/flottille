@@ -1755,6 +1755,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots ADD COLUMN notebook TEXT NOT NULL DEFAULT '';
 "#,
     ),
+    (
+        "bot_scope",
+        r#"
+    -- The projects a bot covers, its leave (`docs/bots.md`, "Its scope"): JSON, "all" or a list
+    -- of project names, its home always covered. A bot covers all projects until told otherwise.
+    ALTER TABLE bots ADD COLUMN scope TEXT NOT NULL DEFAULT '"all"';
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

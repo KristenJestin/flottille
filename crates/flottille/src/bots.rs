@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use flottille_core::agent::{Agent, AgentState, GateMode};
-use flottille_core::bot::{self, Bot, BotState, Look, Models};
+use flottille_core::bot::{self, Bot, BotState, Look, Models, Scope};
 use flottille_core::project::Project;
 use flottille_core::store::{AgentChange, now_ms};
 
@@ -27,12 +27,12 @@ use crate::roles;
 type Answer = Result<Value, Failure>;
 
 /// The tools of a root a bot has not: it launches no agent of its own yet, answers no request of
-/// the gate's (they stay the user's), titles no session and reports to nobody.
-const LEFT_OUT: [&str; 8] = [
+/// the gate's (they stay the user's), titles no session and reports to nobody. It ends a session
+/// of its scope with `agent_stop`.
+const LEFT_OUT: [&str; 7] = [
     "agent_launch",
     "agent_send",
     "agent_status",
-    "agent_stop",
     "approval_answer",
     "session_title",
     "report",
@@ -65,6 +65,8 @@ struct Create {
     #[serde(default)]
     models: Option<Models>,
     #[serde(default)]
+    scope: Option<Scope>,
+    #[serde(default)]
     default: bool,
 }
 
@@ -92,6 +94,8 @@ struct Set {
     models: Option<Models>,
     #[serde(default)]
     home: Option<String>,
+    #[serde(default)]
+    scope: Option<Scope>,
     #[serde(default)]
     default: Option<bool>,
 }
@@ -259,6 +263,30 @@ fn first_project(daemon: &Daemon) -> Result<Project, Failure> {
         .ok_or_else(|| Failure::refused("a bot works in a project: add one first"))
 }
 
+/// The scope asked for, its home in it, each of its projects registered on one of the user's
+/// machines; a new bot covers all projects.
+fn scope_checked(daemon: &Daemon, asked: Option<Scope>, home: &str) -> Result<Scope, Failure> {
+    let scope = asked.unwrap_or(Scope::All).with_home(home);
+    if let Scope::Projects(projects) = &scope {
+        // A project of another machine of the user's is one of its projects as any (machines are
+        // one).
+        let elsewhere: Vec<String> = crate::link::lists_elsewhere(daemon)
+            .iter()
+            .flat_map(|list| list["projects"].as_array().cloned().unwrap_or_default())
+            .filter_map(|project| project["name"].as_str().map(str::to_owned))
+            .collect();
+        for project in projects {
+            if !projects::exists(daemon, project) && !elsewhere.contains(project) {
+                return Err(Failure::new(
+                    "not-found",
+                    format!("there is no project {project}"),
+                ));
+            }
+        }
+    }
+    Ok(scope)
+}
+
 fn mode_of(daemon: &Daemon, asked: Option<&str>) -> Result<GateMode, Failure> {
     match asked {
         Some(text) => GateMode::parse(text).ok_or_else(|| {
@@ -327,24 +355,321 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
     agent.state = AgentState::Idle;
     agent.instructions = instructions(daemon, bot, project);
     let provider = crate::providers::of(&agent).map_err(Failure::refused)?;
-    bot_tools(provider, &mut agent.tools);
+    bot_tools(daemon, provider, bot, &mut agent.tools);
     Ok(agent)
 }
 
-/// A root's tools as a bot has them: those it has no use of left out, its notebook and its helpers
-/// added.
-pub fn bot_tools(provider: &crate::providers::Provider, tools: &mut Vec<String>) {
+/// A root's tools as a bot has them: those it has no use of left out, the forge and the tracker
+/// when a project of its scope declares one, and `sessions`, the roots of its scope.
+pub fn bot_tools(
+    daemon: &Daemon,
+    provider: &crate::providers::Provider,
+    bot: &Bot,
+    tools: &mut Vec<String>,
+) {
     tools.retain(|tool| {
         provider
             .tool_of(tool)
             .is_none_or(|t| !LEFT_OUT.contains(&t))
     });
-    for own in [NOTEBOOK, HELPER] {
-        let own = format!("{}{own}", provider.tool_prefix);
-        if !tools.contains(&own) {
-            tools.push(own);
+    // Read without the projects' lock, which a project's change holds while it gives the bots
+    // their tools.
+    let covered: Vec<Project> = flottille_core::registry::Registry::new(&daemon.paths)
+        .load_all()
+        .map(|loaded| loaded.projects)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|project| bot.scope.covers(&bot.home, &project.name))
+        .collect();
+    let forge = covered
+        .iter()
+        .any(|project| project.repositories.iter().any(|r| r.forge.is_some()));
+    let tracker = covered.iter().any(|project| project.tracker.is_some());
+    for (given, tool) in [
+        (forge, "forge"),
+        (tracker, "tickets"),
+        (true, SESSIONS),
+        (true, NOTEBOOK),
+        (true, HELPER),
+    ] {
+        let named = format!("{}{tool}", provider.tool_prefix);
+        if given && !tools.contains(&named) {
+            tools.push(named);
         }
     }
+}
+
+/// The bot whose agent record this is, when it is one.
+pub fn of_record(daemon: &Daemon, id: &str) -> Option<Bot> {
+    daemon.read(|store| store.bot(id)).ok().flatten()
+}
+
+/// The home and the scope of the bot `caller` acts as: a bot of this machine, or the stand-in of a
+/// bot of another, whose scope its call carried (`stood_in`). `None` for any other agent.
+fn scope_of(daemon: &Daemon, caller: &str) -> Option<(String, Scope)> {
+    if let Some(bot) = of_record(daemon, caller) {
+        return Some((bot.home, bot.scope));
+    }
+    crate::across::is_stand_in(caller)
+        .then(|| daemon.bots.stand_ins.lock().unwrap().get(caller).cloned())
+        .flatten()
+}
+
+/// Whether the agent `caller` is a bot whose scope covers `project`: there it reads, writes to and
+/// ends every root session with no leave of its own (`docs/bots.md`, "Its scope"), on its machine
+/// and on every other alike.
+pub fn covers(daemon: &Daemon, caller: &str, project: &str) -> bool {
+    scope_of(daemon, caller).is_some_and(|(home, scope)| scope.covers(&home, project))
+}
+
+/// The scope of the bot `caller`, as its calls to another machine carry it; `None` for a session.
+pub fn carried(daemon: &Daemon, caller: &str) -> Option<flottille_link::BotScope> {
+    let bot = of_record(daemon, caller)?;
+    Some(flottille_link::BotScope {
+        home: bot.home.clone(),
+        all: bot.scope == Scope::All,
+        projects: match bot.scope {
+            Scope::All => Vec::new(),
+            Scope::Projects(projects) => projects,
+        },
+    })
+}
+
+/// The stand-in `stand_in` of a caller of another machine called with `bot`: the scope its bot
+/// covers, through which this machine judges its calls as its own machine does; none for a
+/// session's.
+pub fn stood_in(daemon: &Daemon, stand_in: &str, bot: Option<&flottille_link::BotScope>) {
+    let mut stand_ins = daemon.bots.stand_ins.lock().unwrap();
+    match bot {
+        Some(bot) => {
+            let scope = match bot.all {
+                true => Scope::All,
+                false => Scope::Projects(bot.projects.clone()),
+            };
+            stand_ins.insert(stand_in.to_owned(), (bot.home.clone(), scope));
+        }
+        None => {
+            stand_ins.remove(stand_in);
+        }
+    }
+}
+
+/// Forgets the scopes of the stand-ins this machine no longer keeps (`across::drop_old`).
+pub fn forget_stand_ins(daemon: &Daemon) {
+    let ids: Vec<String> = daemon
+        .bots
+        .stand_ins
+        .lock()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let gone: Vec<String> = ids
+        .into_iter()
+        .filter(|id| matches!(daemon.read(|store| store.agent(id)), Ok(None)))
+        .collect();
+    let mut stand_ins = daemon.bots.stand_ins.lock().unwrap();
+    for id in gone {
+        stand_ins.remove(&id);
+    }
+}
+
+/// The refusal of a call outside the scope.
+fn outside((home, scope): &(String, Scope), project: &str) -> String {
+    let said = match scope {
+        Scope::All => "all projects".to_owned(),
+        scope => scope.clone().with_home(home).said(),
+    };
+    format!(
+        "refused: {project} is not in this bot's scope ({said}): the user changes it in the \
+         bot's settings"
+    )
+}
+
+/// The project a bot's call of `forge` or `workspace` (`project`) or of `tickets`
+/// (`in_project`, `project` being the tracker's there) names, as given.
+fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+    let key = match tool {
+        "forge" | "workspace" | "sessions" | "session_read" | "session_send" => "project",
+        "tickets" => "in_project",
+        _ => return None,
+    };
+    args[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|project| !project.is_empty())
+}
+
+/// The project of the session `id`, of this machine or of another that lists it.
+fn project_of_session(daemon: &Daemon, id: &str) -> Option<String> {
+    if let Some(session) = daemon.read(|store| store.agent(id)).ok().flatten() {
+        return Some(session.project);
+    }
+    crate::across::sessions_elsewhere(daemon, None)
+        .into_iter()
+        .find(|away| away.session.id == id)
+        .map(|away| away.session.project)
+}
+
+/// Why a bot's call is refused before anything is asked: it names a project, or a session of this
+/// machine or of another, out of its scope. `None` for every other call, and for every call of an
+/// agent that is no bot.
+pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
+    let Some(bot) = scope_of(daemon, caller) else {
+        // A session acts in its own project: another is a bot's to name.
+        return (matches!(tool, "forge" | "workspace" | "tickets")
+            && project_named(tool, args).is_some())
+        .then(|| {
+            format!(
+                "refused: only a bot names another project to {tool}: yours is the one you work \
+                 in; a session of the other project does its work there"
+            )
+        });
+    };
+    let (home, scope) = &bot;
+    if let Some(project) = project_named(tool, args)
+        && !scope.covers(home, project)
+    {
+        return Some(outside(&bot, project));
+    }
+    let field = match tool {
+        "session_read" | "session_send" => "session",
+        "agent_stop" => "agent_id",
+        _ => return None,
+    };
+    let id = args[field].as_str()?.trim();
+    let project = project_of_session(daemon, id)?;
+    (!scope.covers(home, &project)).then(|| outside(&bot, &project))
+}
+
+/// The call of a bot's `forge`, `workspace` or `tickets` that names another project of its scope:
+/// the grant of that project's main checkout, and the arguments without the project, so that the
+/// tool, the gate and the result are that project's as they are for its own sessions. `None` for
+/// any other call.
+pub fn placed(
+    daemon: &Daemon,
+    grant: &crate::mcp::Grant,
+    tool: &str,
+    args: &Value,
+) -> Option<(crate::mcp::Grant, Value)> {
+    if !matches!(tool, "forge" | "workspace" | "tickets") {
+        return None;
+    }
+    let project = project_named(tool, args)?.to_owned();
+    let bot = of_record(daemon, &grant.agent)?;
+    let mut args = args.clone();
+    let key = if tool == "tickets" {
+        "in_project"
+    } else {
+        "project"
+    };
+    args.as_object_mut()?.remove(key);
+    if project == bot.home {
+        return Some((grant.clone(), args));
+    }
+    let project = projects::load_project(daemon, &project).ok()?;
+    let place = crate::place::Place::main(&project, project.folder.clone());
+    Some((
+        crate::mcp::Grant {
+            place,
+            ..grant.clone()
+        },
+        args,
+    ))
+}
+
+/// The tool that lists the root sessions of a bot's scope.
+pub const SESSIONS: &str = "sessions";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sessions {
+    project: Option<String>,
+}
+
+/// `sessions`: the root sessions of the bot's scope, or of one project of it, a line each with its
+/// project, its place, its state, its ticket and its pull request, the most recently active first.
+pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crate::mcp::Outcome {
+    use crate::mcp::Outcome;
+    let asked: Sessions = match crate::mcp::arguments(SESSIONS, args) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    let Some(bot) = of_record(daemon, &grant.agent) else {
+        return Outcome::Refused("refused: sessions is a bot's".into());
+    };
+    let wanted = asked.project.as_deref().map(str::trim);
+    let roots = match daemon.read(|store| store.agents()) {
+        Ok(agents) => agents,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    let mut roots: Vec<Agent> = roots
+        .into_iter()
+        .filter(|agent| {
+            agent.parent_here().is_none()
+                && !agent.state.is_final()
+                && bot.scope.covers(&bot.home, &agent.project)
+                && wanted.is_none_or(|wanted| agent.project == wanted)
+        })
+        .collect();
+    // Those other machines list, as theirs: a session is the same wherever it runs.
+    let mut away = crate::across::sessions_elsewhere(daemon, None);
+    away.retain(|away| {
+        bot.scope.covers(&bot.home, &away.session.project)
+            && wanted.is_none_or(|wanted| away.session.project == wanted)
+    });
+    away.sort_by_key(|away| std::cmp::Reverse(away.session.exchanged_at));
+    if roots.is_empty() && away.is_empty() {
+        return Outcome::Done(match wanted {
+            Some(project) => format!("No session of project {project} is open."),
+            None => "No session of your scope is open.".to_owned(),
+        });
+    }
+    roots.sort_by_key(|agent| {
+        std::cmp::Reverse(
+            agent
+                .active_at
+                .or(agent.exchanged_at)
+                .unwrap_or(agent.created_at),
+        )
+    });
+    let known = match crate::tree::Known::of_summaries(daemon, &roots) {
+        Ok(known) => known,
+        Err(failure) => return Outcome::Failed(failure.message),
+    };
+    let elsewhere = HashMap::new();
+    let now = now_ms();
+    let mut text = String::from(
+        "The open root sessions of your scope, the most recently active first: <title> · <id> · \
+         <project> · <place> · <state>, then its ticket and its pull request when it has them.",
+    );
+    for agent in &roots {
+        let summary = crate::tree::summary_known(daemon, agent, &elsewhere, &known);
+        let mut line = crate::session_name::line_in(agent, now);
+        let subject = &summary["subject"];
+        if subject["kind"] == "ticket"
+            && let Some(key) = subject["key"].as_str()
+        {
+            line.push_str(&format!(" · ticket {key}"));
+        }
+        let pull = &subject["pull_request"];
+        if let Some(number) = pull["number"].as_u64() {
+            line.push_str(&format!(
+                " · pull request #{number} {}",
+                pull["state"].as_str().unwrap_or_default()
+            ));
+        }
+        if summary["waiting_on_answer"] == true {
+            line.push_str(" · waits for an answer");
+        }
+        text.push_str("\n- ");
+        text.push_str(&line);
+    }
+    for away in &away {
+        text.push_str("\n- ");
+        text.push_str(&crate::session_name::away_line_in(daemon, away, now));
+    }
+    Outcome::Done(crate::mcp::masked(&text, &grant.place))
 }
 
 fn instructions(daemon: &Daemon, bot: &Bot, project: &Project) -> String {
@@ -365,6 +690,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         Some(name) => projects::load_project(daemon, name)?,
         None => first_project(daemon)?,
     };
+    let scope = scope_checked(daemon, asked.scope, &project.name)?;
     let now = now_ms();
     let bot = Bot {
         id: flottille_core::agent::new_id()
@@ -378,6 +704,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         mode: mode_of(daemon, asked.mode.as_deref())?,
         models: asked.models.unwrap_or_default(),
         home: project.name.clone(),
+        scope,
         machine: None,
         default: asked.default,
         created_at: now,
@@ -443,6 +770,7 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     // Its instructions are its role's and its place's: a change of either is taken by its next
     // process, which starts on its conversation.
     let rewritten = asked.role.is_some() || asked.home.is_some();
+    let rescoped = asked.scope.is_some() || asked.home.is_some();
     if let Some(role) = asked.role {
         bot.role = role;
     }
@@ -451,6 +779,10 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         None => projects::load_project(daemon, &bot.home)?,
     };
     bot.home = project.name.clone();
+    bot.scope = match asked.scope {
+        Some(scope) => scope_checked(daemon, Some(scope), &bot.home)?,
+        None => bot.scope.clone().with_home(&bot.home),
+    };
     let was_default = daemon
         .read(|store| store.bots())?
         .into_iter()
@@ -479,6 +811,14 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     })?;
     if rewritten {
         crate::agents::release(daemon, &bot.id);
+    }
+    // Its scope gives it the forge and the tracker of the projects it covers.
+    if rescoped
+        && !rewritten
+        && let Ok(Some(record)) = daemon.read(|store| store.agent(&bot.id))
+    {
+        let _projects = daemon.projects.lock().unwrap();
+        crate::mcp::with_tools_now(daemon, &record, &project);
     }
     let bot = find(daemon, &bot.id)?;
     updated(daemon, Some(&bot));
@@ -761,6 +1101,9 @@ pub struct Bots {
     dead: std::sync::Mutex<HashMap<String, u64>>,
     /// The state each bot was last said to be in.
     said: std::sync::Mutex<HashMap<String, BotState>>,
+    /// The stand-ins of the bots of other machines that called here, with the home and the scope
+    /// their last call carried (`stood_in`).
+    stand_ins: std::sync::Mutex<HashMap<String, (String, Scope)>>,
 }
 
 /// Follows the events of the bots' agent records and says each change of a bot's state

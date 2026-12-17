@@ -676,6 +676,146 @@ fn new_bot_is_made_on_the_machine_chosen(cx: &mut TestAppContext) {
     );
 }
 
+/// A project named `name` of `user`, in a throwaway repository.
+fn add_project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+/// Opens the settings of the bot `id` and waits until they are read from its machine.
+fn settings_opened(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(id, window, cx)
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !shell.read_with(cx, |shell, cx| {
+        shell.bot_settings_dialog().read(cx).is_open()
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "its settings never read from its machine: {:?}",
+            toasts(shell, cx)
+        );
+        step(shell, cx);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    settle(shell, cx);
+}
+
+#[gpui_kit::test]
+fn the_settings_of_a_bot_on_another_machine_list_that_machines_projects(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_project(&pc.user, "desk");
+    add_project(&server.user, "app");
+    add_project(&server.user, "docs");
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&id))
+    });
+    settle(&shell, cx);
+
+    settings_opened(&shell, &id, cx);
+    let mut homes = shell.read_with(cx, |shell, cx| {
+        shell.bot_settings_dialog().read(cx).homes().to_vec()
+    });
+    homes.sort();
+    assert_eq!(
+        homes,
+        ["app", "docs"],
+        "the server's projects, not this machine's"
+    );
+}
+
+/// A PNG of `side` px square whose every pixel differs: it does not compress.
+fn noisy_png_file(user: &User, side: u32) -> std::path::PathBuf {
+    let mut seed: u32 = 7;
+    let picture = image::RgbImage::from_fn(side, side, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [r, g, b, _] = seed.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let path = user.path("large.png");
+    picture.save(&path).unwrap();
+    path
+}
+
+#[gpui_kit::test]
+fn a_large_png_chosen_for_a_bot_on_another_machine_arrives_shrunk(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_project(&pc.user, "desk");
+    add_project(&server.user, "app");
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let picture = noisy_png_file(&pc.user, 1400);
+    assert!(
+        std::fs::metadata(&picture).unwrap().len() > 2 << 20,
+        "the picture is larger than a link's frame"
+    );
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&id))
+    });
+    settle(&shell, cx);
+
+    settings_opened(&shell, &id, cx);
+    let dialog = shell.read_with(cx, |shell, _| shell.bot_settings_dialog().clone());
+    dialog.update(cx, |dialog, cx| dialog.take_picture(&picture, cx));
+    click(&shell, cx, "bot-settings-save");
+
+    let shown = || {
+        server.user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["picture"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let data = loop {
+        if let Some(data) = shown() {
+            break data;
+        }
+        let error = dialog.read_with(cx, |dialog, _| dialog.error().map(str::to_owned));
+        assert!(
+            Instant::now() < deadline,
+            "the picture never arrived on the server: {error:?} {:?}",
+            toasts(&shell, cx)
+        );
+        step(&shell, cx);
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    let kept = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((kept.width(), kept.height()), (128, 128));
+}
+
 fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
         s.toasts()
@@ -686,6 +826,44 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
+/// A second project, `site`, beside `app`.
+fn add_site(user: &User) {
+    let folder = user.path("work/site");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "site\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "site"}))
+        .unwrap();
+}
+
+/// The settings of the bot `id`, open on its page.
+fn open_settings(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(shell, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(id, window, cx)
+    });
+    until(shell, cx, "the settings", |cx| {
+        present(cx, "bot-settings-scope-all")
+    });
+    settle(shell, cx);
+}
+
+fn ticked(cx: &mut VisualTestContext, id: &str) -> Option<bool> {
+    let id = gpui_kit::ElementId::Name(id.to_owned().into());
+    cx.update(|window, _| window.try_find(id).and_then(|found| found.selected()))
+}
+
+fn height(cx: &mut VisualTestContext, id: &str) -> f32 {
+    let id = gpui_kit::ElementId::Name(id.to_owned().into());
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .map_or(0., |found| f32::from(found.bounds().size.height))
+    })
+}
+
 /// The height of the element `id`, 0 when it is not drawn.
 fn height_of(cx: &mut VisualTestContext, id: &gpui_kit::ElementId) -> f32 {
     cx.update(|window, _| {
@@ -693,6 +871,117 @@ fn height_of(cx: &mut VisualTestContext, id: &gpui_kit::ElementId) -> f32 {
             .try_find(id.clone())
             .map_or(0., |found| f32::from(found.bounds().size.height))
     })
+}
+
+fn scope_of(user: &User, id: &str) -> Value {
+    user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["scope"].clone()
+}
+
+#[gpui_kit::test]
+fn the_scope_list_unfolds_when_all_projects_is_unticked_and_the_projects_ticked_are_sent(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    add_site(&user);
+    let id = made(&user, "Ada", true);
+    user.call("bot.set", json!({"bot": id, "scope": "all"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(true));
+    assert!(!present(cx, "bot-settings-scope-site"), "folded: no list");
+
+    cx.update(|window, cx| window.click("bot-settings-scope-all", cx));
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        step(&shell, cx);
+        heights.push(height(cx, "bot-settings-scope-list"));
+    }
+    let open = *heights.last().unwrap();
+    assert!(open > 0.0, "{heights:?}");
+    assert!(
+        heights.iter().any(|height| *height > 0.0 && *height < open),
+        "it appeared at once: {heights:?}"
+    );
+    assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(false));
+    assert_eq!(ticked(cx, "bot-settings-scope-app"), Some(true));
+    assert_eq!(ticked(cx, "bot-settings-scope-site"), Some(false));
+
+    click(&shell, cx, "bot-settings-scope-site");
+    assert_eq!(ticked(cx, "bot-settings-scope-site"), Some(true));
+    click(&shell, cx, "bot-settings-save");
+
+    until(&shell, cx, "the scope kept", |_| {
+        scope_of(&user, &id) == json!(["app", "site"])
+    });
+}
+
+#[gpui_kit::test]
+fn ticking_all_projects_folds_the_list_away_and_sends_all(cx: &mut TestAppContext) {
+    let user = user();
+    add_site(&user);
+    let id = made(&user, "Ada", true);
+    user.call("bot.set", json!({"bot": id, "scope": ["site"]}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    assert_eq!(ticked(cx, "bot-settings-scope-site"), Some(true));
+    let open = height(cx, "bot-settings-scope-list");
+    assert!(open > 0.0);
+
+    cx.update(|window, cx| window.click("bot-settings-scope-all", cx));
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        step(&shell, cx);
+        heights.push(height(cx, "bot-settings-scope-list"));
+    }
+    assert_eq!(*heights.last().unwrap(), 0.0, "{heights:?}");
+    assert!(
+        heights.iter().any(|height| *height > 0.0 && *height < open),
+        "it left at once: {heights:?}"
+    );
+    click(&shell, cx, "bot-settings-save");
+
+    until(&shell, cx, "the scope kept", |_| {
+        scope_of(&user, &id) == "all"
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "nothing moves at rest"
+    );
+}
+
+#[gpui_kit::test]
+fn the_home_project_is_ticked_and_held_its_tooltip_saying_why(cx: &mut TestAppContext) {
+    let user = user();
+    add_site(&user);
+    let id = made(&user, "Ada", true);
+    user.call("bot.set", json!({"bot": id, "scope": ["app"]}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(false));
+    assert_eq!(ticked(cx, "bot-settings-scope-app"), Some(true));
+
+    // A click on it changes nothing.
+    click(&shell, cx, "bot-settings-scope-app");
+    assert_eq!(ticked(cx, "bot-settings-scope-app"), Some(true));
+
+    // Site's box is no home: it has no tooltip. The pointer leaves the home's box, whose press
+    // put its tooltip away, and comes back to it.
+    cx.update(|window, cx| window.hover("bot-settings-scope-site-row", cx));
+    settle(&shell, cx);
+    assert!(!present(cx, "bot-settings-scope-site-row-tooltip"));
+    cx.update(|window, cx| window.hover("bot-settings-scope-app-row", cx));
+    until(&shell, cx, "its tooltip", |cx| {
+        label(cx, "bot-settings-scope-app-row-tooltip").as_deref()
+            == Some(flottille_window::bots::HOME_IN_SCOPE)
+    });
+    click(&shell, cx, "bot-settings-save");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(scope_of(&user, &id), json!(["app"]), "nothing changed");
 }
 
 #[gpui_kit::test]

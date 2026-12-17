@@ -1033,6 +1033,8 @@ pub enum Relation {
     StartedYou,
     /// The user let the caller write to it.
     Leave,
+    /// The caller is a bot whose scope covers it: the scope is its leave.
+    Scope,
     /// None of these: the first message asks the user's leave.
     NoLeave,
 }
@@ -1062,6 +1064,11 @@ pub fn session_of(
                 "refused: {id} is your own session: session_send writes to another"
             )));
         }
+        Some(agent) if crate::bots::is_bot(daemon, &agent.id) => {
+            return Err(refused(format!(
+                "refused: {id} is a bot, not a session: only the user writes to a bot"
+            )));
+        }
         Some(agent)
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
         {
@@ -1088,7 +1095,9 @@ pub fn session_of(
     // Across projects, even a session the caller started is written to with the user's leave,
     // once per pair (`docs/tools.md`, "Sessions that talk to each other").
     let elsewhere = session.project != caller.project;
-    let relation = if session.launched_by.as_deref() == Some(caller.id.as_str()) {
+    let relation = if crate::bots::covers(daemon, &caller.id, &session.project) {
+        Relation::Scope
+    } else if session.launched_by.as_deref() == Some(caller.id.as_str()) {
         match !elsewhere || leave()? {
             true => Relation::Started,
             false => Relation::NoLeave,
@@ -1756,6 +1765,9 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
         Some(agent) if agent.id == caller.id => Err(refused(format!(
             "refused: {id} is your own session: agent_stop ends another; end your turn instead"
         ))),
+        Some(agent) if crate::bots::is_bot(daemon, &agent.id) => Err(refused(format!(
+            "refused: {id} is a bot, not a session: a bot has no stop, only the user removes one"
+        ))),
         Some(agent)
             if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
         {
@@ -1846,6 +1858,24 @@ pub async fn stop_says(
 /// it leads: the user is asked, every time, in every mode (`gate::end_session`).
 pub fn ends_session(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
     session_ended(daemon, grant, args).is_some_and(|led| !led)
+        && !ends_in_scope(daemon, grant, args)
+}
+
+/// Whether an `agent_stop` of a bot ends a session of its scope it does not lead: judged in its
+/// mode, as the scope is its leave (`gate::end_in_scope`).
+pub fn ends_in_scope(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
+    let Some(asked) = serde_json::from_value::<StopChild>(args.clone()).ok() else {
+        return false;
+    };
+    let Ok(caller) = caller_of(daemon, grant) else {
+        return false;
+    };
+    match stopped(daemon, &caller, &asked.agent_id) {
+        Ok(Stopped::Session(session)) => {
+            !leads(&caller, &session) && crate::bots::covers(daemon, &caller.id, &session.project)
+        }
+        _ => false,
+    }
 }
 
 /// Whether an `agent_stop` ends a session the caller leads: judged as any call of its tree
@@ -1878,9 +1908,17 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let child = match stopped(daemon, caller, &asked.agent_id)? {
         Stopped::Child(child) => child,
         Stopped::Session(session) => {
-            let reason = match leads(caller, &session) {
-                true => format!("ended by the session that led it, {}", named(caller)),
-                false => format!(
+            // A bot of this machine by its name; one of another, as its stand-in is named.
+            let bot = crate::bots::covers(daemon, &caller.id, &session.project).then(|| {
+                crate::bots::of_record(daemon, &caller.id)
+                    .map(|bot| bot.name)
+                    .or_else(|| crate::across::stand_in_name(caller))
+                    .unwrap_or_else(|| named(caller))
+            });
+            let reason = match (leads(caller, &session), bot) {
+                (true, _) => format!("ended by the session that led it, {}", named(caller)),
+                (false, Some(bot)) => format!("ended by the bot {bot}"),
+                (false, None) => format!(
                     "ended at the request of the session {}, allowed by you",
                     named(caller)
                 ),

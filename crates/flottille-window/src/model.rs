@@ -69,6 +69,10 @@ pub struct Bot {
     pub state: String,
     pub mode: String,
     pub home: String,
+    /// Its scope (`docs/bots.md`, "Its scope"): `None` for all projects, else the projects it
+    /// covers, its home among them. A light list of another machine says none: its home alone
+    /// until `bot.show` reads it.
+    pub scope: Option<Vec<String>>,
     /// Its machine when it is another; `None` for the one read.
     pub machine: Option<String>,
     pub default: bool,
@@ -107,6 +111,17 @@ impl Bot {
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
             mode: text("mode").unwrap_or_default(),
             home: text("home").unwrap_or_default(),
+            scope: match &value["scope"] {
+                Value::String(all) if all == "all" => None,
+                Value::Array(projects) => Some(
+                    projects
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                ),
+                _ => Some(text("home").into_iter().collect()),
+            },
             machine: text("machine"),
             default: value["default"] == true,
             sessions_model: value["models"]["sessions"].as_str().map(str::to_owned),

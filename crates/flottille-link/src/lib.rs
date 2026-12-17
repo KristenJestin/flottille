@@ -43,10 +43,10 @@ pub use control::{
 pub use ghosts::{GHOST_EVENTS, GhostAsk, GhostNews};
 pub use hello::{Hello, NeedsUpdate, PeerState, choose, choose_hub};
 pub use link::{
-    Accepting, Answers, Call, ConnectionShare, Deliver, Endpoint, FRAME_LIMIT, Git, GitFetch,
-    GitOffer, GitPlace, GitRepository, LaunchAsk, Link, LinkError, MachineMessage, Message,
-    Received, RepositoryIdentity, Secret, Share, SharedEntry, Streamed, Traffic, UNKNOWN_MESSAGE,
-    VaultRenamed,
+    Accepting, Answers, BotScope, Call, ConnectionShare, Deliver, Endpoint, FRAME_LIMIT, Git,
+    GitFetch, GitOffer, GitPlace, GitRepository, LaunchAsk, Link, LinkError, MOST_SCOPE_PROJECTS,
+    MachineMessage, Message, Received, RepositoryIdentity, Secret, Share, SharedEntry, Streamed,
+    Traffic, UNKNOWN_MESSAGE, VaultRenamed,
 };
 pub use members::{
     Action, Change, ChangeHash, Colour, Icon, ListError, MANAGING_HEADROOM, MOST_CHANGES, Member,
