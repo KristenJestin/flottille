@@ -261,6 +261,12 @@ pub(crate) fn remote_led(daemon: &Daemon, agent: &Agent) -> bool {
     agent.parent_here().is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "led")
 }
 
+/// Whether `agent` is a session a bot of another machine leads: its launch said its caller is one.
+pub(crate) fn led_by_bot(daemon: &Daemon, agent: &Agent) -> bool {
+    launch_here(daemon, &agent.id)
+        .is_some_and(|launch| launch.kind == "led" && !launch.asked["asked"]["bot"].is_null())
+}
+
 /// Whether the pilot of another machine of `agent`, a session it leads here, still follows it: not
 /// when its machine said it unsubscribed or its following paused.
 pub(crate) fn followed(daemon: &Daemon, agent: &Agent) -> bool {
@@ -1953,11 +1959,20 @@ fn following_said(
     args: &Value,
 ) -> Result<String, Refused> {
     let state = args["state"].as_str().unwrap_or_default();
-    if !["on", "paused", "ended"].contains(&state) {
-        return Err(format!("a following is on, paused or ended, not {state:?}").into());
+    if !["on", "paused", "ended", "removed"].contains(&state) {
+        return Err(format!("a following is on, paused, ended or removed, not {state:?}").into());
     }
     if launch.kind != "led" {
         return Err(format!("{} is not a session agent {caller} leads", named(agent)).into());
+    }
+    // Its bot was removed: the session is released here as one of the bot's machine is, by the
+    // same code, and nothing is said to it.
+    if state == "removed" {
+        if !led_by_bot(daemon, agent) {
+            return Err(format!("{} is not a session a bot leads", named(agent)).into());
+        }
+        crate::bot_sessions::release(daemon, agent, &launch.caller);
+        return Ok(format!("{} is no longer led.", named(agent)));
     }
     daemon
         .write(|store| {
@@ -2034,6 +2049,26 @@ pub(crate) fn following(daemon: &Arc<Daemon>, caller: &str, session: &str, state
     };
     let args = json!({"state": state});
     keep_call(daemon, &launch, FOLLOWING, &args).is_ok()
+}
+
+/// The bot `bot` of this machine is removed: each machine that runs a session it leads is told,
+/// kept until it takes it, and releases it there (`bot_sessions::release`).
+pub(crate) fn bot_removed(daemon: &Arc<Daemon>, bot: &str) {
+    for (launch, _) in led_elsewhere_by(daemon, bot) {
+        let _ = keep_call(daemon, &launch, FOLLOWING, &json!({"state": "removed"}));
+    }
+}
+
+/// The session `session` a bot of another machine led is released: its launch here leads it no
+/// more. Nothing is sent: that bot is gone.
+pub(crate) fn released(daemon: &Daemon, session: &Agent) {
+    if let Some(launch) = launch_here(daemon, &session.id).filter(|launch| launch.kind == "led") {
+        let _ = daemon.write(|store| {
+            store
+                .release_launch(&launch.machine, &launch.launch)
+                .map(|()| ((), None))
+        });
+    }
 }
 
 /// The live launch `caller` made of the session `session` it leads on another machine.

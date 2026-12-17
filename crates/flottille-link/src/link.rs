@@ -351,6 +351,10 @@ pub struct LaunchAsk {
     /// whose launch runs on the receiver's active account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The caller is a bot (`docs/bots.md`, "The sessions it launches"): the session it leads
+    /// wakes it as one of its machine's does. Left out for any other caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotScope>,
 }
 
 fn is_zero(depth: &u32) -> bool {

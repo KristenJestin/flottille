@@ -2998,8 +2998,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   most, masked and cut here as any answer of another machine; `unknown (on server)` when it is
   off, does not answer in time or cannot (a machine of before). A `following`, a
   `pilot-ended`, a `parent-stopped` or a `parent-failed` stop is taken only from the machine of the launch's
-  caller, never for a handed launch; a `following` only for a led one, its state `on`, `paused`
-  or `ended`. The light list does not name a pilot of another machine (its
+  caller, never for a handed launch; a `following` only for a led one, its state `on`, `paused`,
+  `ended`, or `removed` for a session a bot leads whose bot was removed: that machine releases it
+  as the bot's own machine releases one of its own (`docs/bots.md`, "The sessions it launches"),
+  saying nothing to it. The light list does not name a pilot of another machine (its
   `pilot` is a session of the same list): the message `pilots` says it beside the list, and
   every window draws it under its pilot ("One list of every machine", "Led from another
   machine").

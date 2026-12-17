@@ -2589,6 +2589,7 @@ there. An agent in a result:
   "launched_by": null,
   "led": false,
   "led_by": null,
+  "bot": null,
   "detached_from": null,
   "routine": null,
   "reported_at": null,
@@ -2643,7 +2644,9 @@ line of its first message), `launched_by` the id of the agent
 that started a root for the user (`null` for a root the user started, and for a child), whose
 `brief` is then that agent's first message, never the user's, `led` whether that agent leads it
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent
-starts"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
+starts"), `bot` the id of the bot that leads it, on the bot's own machine, whether the bot runs
+here or on another machine (`null` for any other session; a window draws the bot's avatar on its
+row and nothing more, `docs/bots.md`, "The sessions it launches"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
 then `null`), `routine` the routine whose run it is, by its id, while it is the routine's: no
 client makes a row of it among the user's sessions but while it needs the user; `null` for any
 other session, and for a run the user wrote to, which is theirs from then on (`agent.claimed`,

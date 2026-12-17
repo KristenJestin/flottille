@@ -6741,7 +6741,7 @@ impl Shell {
     fn session_rows<'a>(
         &mut self,
         listed: impl Iterator<Item = &'a crate::model::Session>,
-        homes: &[crate::model::Home],
+        (homes, bots): (&[crate::model::Home], &[crate::model::Bot]),
         rows: &mut HashMap<String, Entity<SessionRow>>,
         marks: &mut Vec<AgentState>,
         now: u64,
@@ -6833,6 +6833,17 @@ impl Shell {
                 );
                 row.set_pinned(session.pinned, cx);
             });
+            let bot = session
+                .bot
+                .as_deref()
+                .and_then(|id| bots.iter().find(|bot| bot.id == id))
+                .map(|bot| crate::tree::RowBot {
+                    bot: bot.clone(),
+                    picture: self.bot_pictures.get(&bot.id).cloned(),
+                });
+            if row.read(cx).bot() != bot.as_ref() {
+                row.update(cx, |row, cx| row.set_bot(bot, cx));
+            }
             marks.extend(session.mark);
             shown.push(row.clone());
             rows.insert(session.id.clone(), row);
@@ -6864,7 +6875,7 @@ impl Shell {
                 .collect();
             let rows = self.session_rows(
                 live.iter().copied(),
-                &snapshot.homes,
+                (&snapshot.homes, &snapshot.bots),
                 sessions,
                 &mut marks,
                 now,
@@ -6953,7 +6964,7 @@ impl Shell {
                         .collect();
                     let rows = self.session_rows(
                         live.iter().copied(),
-                        &snapshot.homes,
+                        (&snapshot.homes, &snapshot.bots),
                         &mut sessions,
                         &mut marks,
                         now,
@@ -7050,7 +7061,7 @@ impl Shell {
                 let live = snapshot.level_sessions(&project.name, false);
                 let rows = self.session_rows(
                     live.iter().copied(),
-                    &snapshot.homes,
+                    (&snapshot.homes, &snapshot.bots),
                     &mut sessions,
                     &mut marks,
                     now,
@@ -7129,7 +7140,7 @@ impl Shell {
         let mut marks = Vec::new();
         let rows = self.session_rows(
             ended.iter().copied(),
-            &snapshot.homes,
+            (&snapshot.homes, &snapshot.bots),
             &mut sessions,
             &mut marks,
             now,
@@ -7164,7 +7175,7 @@ impl Shell {
         let mut unshown = Vec::new();
         self.session_rows(
             launched.into_iter(),
-            &snapshot.homes,
+            (&snapshot.homes, &snapshot.bots),
             &mut sessions,
             &mut unshown,
             now,
@@ -10266,6 +10277,23 @@ impl Shell {
         self.bots_section.update(cx, |section, cx| {
             section.set(listed, selected, pictures, cx)
         });
+        // The rows of the sessions a bot leads draw its avatar: a picture read since takes its place.
+        let rows: Vec<Entity<SessionRow>> = self.sessions.values().cloned().collect();
+        for row in rows {
+            let Some(id) = row.read(cx).bot().map(|shown| shown.bot.id.clone()) else {
+                continue;
+            };
+            let bot = bots
+                .iter()
+                .find(|bot| bot.id == id)
+                .map(|bot| crate::tree::RowBot {
+                    bot: bot.clone(),
+                    picture: self.bot_pictures.get(&bot.id).cloned(),
+                });
+            if row.read(cx).bot() != bot.as_ref() {
+                row.update(cx, |row, cx| row.set_bot(bot, cx));
+            }
+        }
         if let Some(page) = self.session_page.clone() {
             let id = page.read(cx).id().to_owned();
             if let Some(bot) = bots.iter().find(|bot| bot.id == id) {

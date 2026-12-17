@@ -635,6 +635,25 @@ pub struct Session {
     /// It is a routine's run the user did not write to (#1893): it lives in its project's
     /// Routines tab, no row of theirs unless it needs them (`Snapshot::kept_by_routine`).
     pub routine: bool,
+    /// The bot that leads it, of any machine (`docs/bots.md`, "The sessions it launches"): its
+    /// only mark, the bot's avatar on its row. Such a session is the user's, in the sidebar like
+    /// any, with no pilot's row to sit under and nothing more said of who leads it.
+    pub bot: Option<String>,
+}
+
+impl Session {
+    /// The row as it is shown when a bot leads it: the user's own, with no pilot's row to sit
+    /// under and no `led by` or `started by` said of it (`docs/bots.md`, "The sessions it
+    /// launches"); its bot's avatar is its only mark.
+    fn led_by_bot(mut self) -> Session {
+        if self.bot.is_some() {
+            self.started_by = None;
+            self.led_by = None;
+            self.pilot = None;
+            self.led_from_elsewhere = false;
+        }
+        self
+    }
 }
 
 /// The agent of another machine that launched a child here.
@@ -1786,7 +1805,7 @@ impl Snapshot {
                         .map(|(_, what)| *what),
                     _ => None,
                 };
-                Session {
+                let row = Session {
                     title: session_title(agent, &id, answers.briefs.get(&id)),
                     project: text(agent, "project"),
                     place: agent["workspace"].as_str().map(str::to_owned),
@@ -1839,8 +1858,10 @@ impl Snapshot {
                     own_mark: None,
                     launcher: launcher_of(agent),
                     routine: flottille_core::routine::is_run(agent),
+                    bot: agent["bot"].as_str().map(str::to_owned),
                     id,
-                }
+                };
+                row.led_by_bot()
             })
             .collect();
         // Newest first within a place.
@@ -2201,6 +2222,7 @@ impl Snapshot {
                 own_mark: None,
                 launcher: None,
                 routine: false,
+                bot: None,
             });
         }
         self.elsewhere = added;
@@ -2276,79 +2298,83 @@ impl Snapshot {
                     })
                     .unwrap_or_default();
                 let (mark, mark_said, waits, blocked) = there.mark(off.is_none(), mark, said);
-                added.push(Session {
-                    id: elsewhere_id(name, &session.id),
-                    project: session.project.clone(),
-                    place: there.place,
-                    title: match session.title.is_empty() {
-                        true => format!("agent {}", session.id),
-                        false => session.title.clone(),
-                    },
-                    mark,
-                    mark_said,
-                    waits,
-                    needs: None,
-                    agents: 1,
-                    live: 1,
-                    resumable: false,
-                    pinned: session.line["pinned"] == true,
-                    ended: false,
-                    active_at: session.exchanged_at,
-                    exchanged_at: session.exchanged_at,
-                    ended_at: session.exchanged_at,
-                    created_at: session.created_at,
-                    commands: 0,
-                    browsers: there.browsers,
-                    started_by: None,
-                    led_by: None,
-                    runs: there.runs,
-                    pilot: session
-                        .pilot
-                        .as_deref()
-                        .filter(|pilot| ids.contains(pilot))
-                        .map(|pilot| elsewhere_id(name, pilot))
-                        .or_else(|| {
-                            // Led from a third machine: under its pilot's row, a row of that
-                            // machine. A list never puts a row under this machine's session: an
-                            // agent of this machine's sessions there are its launches, above.
-                            let (by, pilot) = session.pilot_elsewhere.as_ref()?;
-                            if by == name || Some(by.as_str()) == machines.this.as_deref() {
-                                return None;
-                            }
-                            match Some(by.as_str()) == front {
-                                true => fronted.contains(pilot.as_str()).then(|| pilot.clone()),
-                                false => listing
-                                    .get(by.as_str())
-                                    .is_some_and(|ids| ids.contains(pilot.as_str()))
-                                    .then(|| elsewhere_id(by, pilot)),
-                            }
+                added.push(
+                    Session {
+                        id: elsewhere_id(name, &session.id),
+                        project: session.project.clone(),
+                        place: there.place,
+                        title: match session.title.is_empty() {
+                            true => format!("agent {}", session.id),
+                            false => session.title.clone(),
+                        },
+                        mark,
+                        mark_said,
+                        waits,
+                        needs: None,
+                        agents: 1,
+                        live: 1,
+                        resumable: false,
+                        pinned: session.line["pinned"] == true,
+                        ended: false,
+                        active_at: session.exchanged_at,
+                        exchanged_at: session.exchanged_at,
+                        ended_at: session.exchanged_at,
+                        created_at: session.created_at,
+                        commands: 0,
+                        browsers: there.browsers,
+                        started_by: None,
+                        led_by: None,
+                        runs: there.runs,
+                        pilot: session
+                            .pilot
+                            .as_deref()
+                            .filter(|pilot| ids.contains(pilot))
+                            .map(|pilot| elsewhere_id(name, pilot))
+                            .or_else(|| {
+                                // Led from a third machine: under its pilot's row, a row of that
+                                // machine. A list never puts a row under this machine's session: an
+                                // agent of this machine's sessions there are its launches, above.
+                                let (by, pilot) = session.pilot_elsewhere.as_ref()?;
+                                if by == name || Some(by.as_str()) == machines.this.as_deref() {
+                                    return None;
+                                }
+                                match Some(by.as_str()) == front {
+                                    true => fronted.contains(pilot.as_str()).then(|| pilot.clone()),
+                                    false => listing
+                                        .get(by.as_str())
+                                        .is_some_and(|ids| ids.contains(pilot.as_str()))
+                                        .then(|| elsewhere_id(by, pilot)),
+                                }
+                            }),
+                        led_from_elsewhere: false,
+                        elsewhere: Some(Elsewhere {
+                            machine: name.to_owned(),
+                            agent: session.id.clone(),
+                            state,
+                            listed: true,
+                            offline: off.is_some(),
+                            here: machine.is_none(),
+                            look: machines
+                                .members
+                                .iter()
+                                .find(|member| member.name == name)
+                                .map(crate::machines::Member::look_words),
                         }),
-                    led_from_elsewhere: false,
-                    elsewhere: Some(Elsewhere {
-                        machine: name.to_owned(),
-                        agent: session.id.clone(),
-                        state,
-                        listed: true,
-                        offline: off.is_some(),
-                        here: machine.is_none(),
-                        look: machines
-                            .members
-                            .iter()
-                            .find(|member| member.name == name)
-                            .map(crate::machines::Member::look_words),
-                    }),
-                    tag: machine.map(str::to_owned),
-                    child_of: None,
-                    child: false,
-                    blocked,
-                    subject: there.subject,
-                    run_red: there.run_red,
-                    renamed: there.renamed,
-                    held: 0,
-                    own_mark: None,
-                    launcher: None,
-                    routine: session.routine,
-                });
+                        tag: machine.map(str::to_owned),
+                        child_of: None,
+                        child: false,
+                        blocked,
+                        subject: there.subject,
+                        run_red: there.run_red,
+                        renamed: there.renamed,
+                        held: 0,
+                        own_mark: None,
+                        launcher: None,
+                        routine: session.routine,
+                        bot: session.line["bot"].as_str().map(str::to_owned),
+                    }
+                    .led_by_bot(),
+                );
                 if !self
                     .projects
                     .iter()

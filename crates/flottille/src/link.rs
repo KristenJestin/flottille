@@ -1613,6 +1613,20 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
 
 /// The bots other machines listed, as `bot.list` shows them: each with its machine's name, and
 /// `offline` while that machine is not linked. What waits for it waits there.
+/// The bot of another machine a caller stood in for here (`<id>@<machine's key>`) is, by its name
+/// and its machine's name, as that machine's list says it: `None` for any other caller.
+pub(crate) fn bot_stood_in(daemon: &Daemon, stand_in: &str) -> Option<(String, String)> {
+    let (id, key) = stand_in.split_once('@')?;
+    let kept = daemon.read(|store| store.machine_sessions()).ok()?;
+    let (_, machine, list, _) = kept.into_iter().find(|(machine, ..)| machine == key)?;
+    let listed: Vec<flottille_link::LightBot> =
+        serde_json::from_value(list["bots"].clone()).unwrap_or_default();
+    listed
+        .into_iter()
+        .find(|bot| bot.id == id)
+        .map(|bot| (bot.name, machine))
+}
+
 pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
     let Ok(remote) = remote_of(daemon) else {
         return Vec::new();

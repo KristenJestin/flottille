@@ -681,7 +681,10 @@ fn a_following_of_a_state_that_is_none_is_refused() {
     );
 
     let refused = answers[0].clone().unwrap_err();
-    assert!(refused.contains("on, paused or ended"), "{refused}");
+    assert!(
+        refused.contains("on, paused, ended or removed"),
+        "{refused}"
+    );
     assert!(following_there(&server, &session).is_null());
 }
 

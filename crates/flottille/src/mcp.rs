@@ -1264,6 +1264,55 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     chooses its setup steps, as workspace create does. \
     provider, model and effort are yours when left out, and role is worker.";
 
+/// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches"): sessions only, a
+/// led one waking it when its work ends, and `project` a project of its scope, judged in its mode.
+pub const BOT_LAUNCH: Definition = Definition {
+    name: "agent_launch",
+    title: "Start a session for the user",
+    description: "kind (required): led, a real session of the user's that you pilot, in the \
+        sidebar, which asks you its questions and wakes you when it reports, asks, ends or fails, \
+        or goes idle without reporting, never at each end of its turns; handed, a session you \
+        start for the user and let go. You start no child: a short read is a helper. Answered at \
+        once; never poll. The brief is all it knows. {\"kind\": \"led\", \"title\": \"Fix \
+        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine. \
+        project: a project of your scope, judged in your mode.",
+    read_only: false,
+    idempotent: false,
+    destructive: false,
+    schema: || {
+        let mut schema = (definition("agent_launch")
+            .expect("agent_launch is served")
+            .schema)();
+        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "handed"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. handed: a session you start for the user and let go."});
+        schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode as one in your home; your home when left out."});
+        schema["properties"]["workspace"]["description"] = json!(
+            "An existing workspace of the project, for the session to work in; main is the project folder."
+        );
+        schema["properties"]["new_workspace"]["description"] =
+            json!("The name of a new workspace to make for the session. Not with workspace.");
+        schema
+    },
+};
+
+/// The whole description of `agent_launch` for a bot, its guide.
+const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user's that you \
+    pilot: a root of its project, in the sidebar, that the user may talk to, which asks you its \
+    questions (answer with session_send, or ask the user) and wakes you when it reports, asks, \
+    ends or fails, never at each end of its turns; one that goes idle without reporting is \
+    reminded once, then wakes you. It never ends with you. handed, a session you start for the \
+    user and let go, of which you hear nothing more unless it writes to you. You start no child: \
+    a short read of your own is a helper. Judged in your mode, in workspace (main is the project \
+    folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
+    never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
+    {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \
+    \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \"brief\": \"...\", \
+    \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
+    machines, judged there, in a copy of your place. project: a project of your scope, judged in \
+    your mode as one in your home; one out of it is refused. new_workspace: name its branch by \
+    the repository's convention; steps chooses its setup steps, as workspace create does. \
+    provider and effort are yours when left out, model is your settings' session model, and \
+    role is lead.";
+
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
 const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of types (decision, \
     lesson, preference, and what Flottille records itself: sessions, pull requests, tickets, \
@@ -1441,6 +1490,27 @@ fn guide_of(definition: &Definition) -> Option<String> {
     let (_, whole) = ON_DEMAND
         .iter()
         .find(|(family, _)| *family == definition.name)?;
+    Some(guide_with(definition, whole))
+}
+
+/// The tool `name` as `agent` is given it: a bot's own `agent_launch`, else the served one.
+fn definition_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static Definition> {
+    match name == BOT_LAUNCH.name && crate::bots::is_bot(daemon, agent) {
+        true => Some(&BOT_LAUNCH),
+        false => definition(name),
+    }
+}
+
+/// The guide of a family read on demand as `agent` is given it.
+fn guide_for(daemon: &Daemon, agent: &str, definition: &Definition) -> Option<String> {
+    match definition.name == BOT_LAUNCH.name && crate::bots::is_bot(daemon, agent) {
+        true => Some(guide_with(&BOT_LAUNCH, BOT_LAUNCH_WHOLE)),
+        false => guide_of(definition),
+    }
+}
+
+/// The guide `whole` of `definition`, then a line for each argument that has a sentence.
+fn guide_with(definition: &Definition, whole: &str) -> String {
     fn lines(schema: &Value, path: &str, text: &mut String) {
         let Some(properties) = schema["properties"].as_object() else {
             return;
@@ -1460,7 +1530,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
     }
     let mut text = format!("{whole}\n\nArguments:");
     lines(&(definition.schema)(), "", &mut text);
-    Some(text)
+    text
 }
 
 /// `agent_launch`'s guide with the user's title rule in force for the agent's project, which the
@@ -2703,7 +2773,7 @@ impl ServerHandler for Handler {
         let tools = grant
             .tools
             .iter()
-            .filter_map(|name| definition(name))
+            .filter_map(|name| definition_for(&self.daemon, &grant.agent, name))
             .map(|definition| {
                 let mut tool = tool_of(definition, true);
                 if definition.name == "ask" {
@@ -2774,7 +2844,7 @@ impl ServerHandler for Handler {
             .unwrap_or(&request.name);
         let family = on_demand(name).filter(|family| grant.tools.contains(family));
         let guide = family
-            .and_then(|family| guide_of(definition(family)?))
+            .and_then(|family| guide_for(&self.daemon, &grant.agent, definition(family)?))
             .map(|guide| with_title_rule(&self.daemon, &grant, family, guide));
         if let (Some(family), Some(guide)) = (family, &guide)
             && args["action"] == "guide"
@@ -3744,6 +3814,17 @@ fn verdict_of(
     if tool == "agent_launch"
         && let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args)
     {
+        // A bot's scope is its leave: a launch in a project of it is judged as one in that
+        // project, in the bot's mode (`docs/bots.md`, "Its scope").
+        if crate::bots::covers(daemon, &grant.agent, elsewhere)
+            && let Ok(project) = projects::load_project(daemon, elsewhere)
+        {
+            let there = Grant {
+                place: Place::main(&project, project.folder.clone()),
+                ..grant.clone()
+            };
+            return verdict_of(daemon, &there, tool, args, first);
+        }
         return launch_elsewhere_verdict(daemon, grant, elsewhere, args, first);
     }
     // A new workspace's launch is classified by its steps below, but its brief is held to the

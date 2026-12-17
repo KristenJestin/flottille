@@ -382,6 +382,14 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         return Err(refused(crate::actions::CHILD_ROOTS));
     }
     let led = asked.kind() == LaunchKind::Led;
+    let by_bot = crate::bots::is_bot(daemon, &caller.id);
+    // A bot's sessions run on the model its settings give them, on its own provider, unless the
+    // launch names one.
+    let mut asked = asked;
+    if asked.model.is_none() && asked.provider.is_none() {
+        asked.model =
+            crate::bots::of_record(daemon, &caller.id).and_then(|bot| bot.models.sessions);
+    }
     asked.elsewhere_refusal(&caller.project)?;
     let elsewhere = asked
         .project
@@ -502,9 +510,10 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             // A child's is not read: a tree runs in its root's mode (`judge::mode`). A new root
             // takes the mode of the tree that started it, never a looser one: in Full, the caller
             // could already do all the new session would do.
+            // A bot's scope is its leave: each project of it is as its own.
             gate_mode: Some(match &elsewhere {
-                Some(_) => mode_elsewhere(crate::judge::mode(daemon, &caller.id)),
-                None => crate::judge::mode(daemon, &caller.id),
+                Some(_) if !by_bot => mode_elsewhere(crate::judge::mode(daemon, &caller.id)),
+                _ => crate::judge::mode(daemon, &caller.id),
             }),
             launched_by: session.then(|| caller.id.clone()),
             led,
@@ -534,6 +543,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     // A session of another project: its place is that project's, and writing to it asks the user
     // once, though the caller started it.
     let (place, leave) = match &elsewhere {
+        Some(name) if by_bot => (format!("{place} of project {name}"), String::new()),
         Some(name) => (
             format!("{place} of project {name}"),
             format!(
@@ -569,6 +579,17 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             }
         }
     };
+    if led && by_bot {
+        return Ok(Outcome::Done(format!(
+            "Started a session led by you, {}, on {runs}, in {place}. It is a real session of the \
+             user's, not your child: the user sees it in the sidebar and may talk to it, and it \
+             does not end with you. A delivery [flottille:session-turn-ended] wakes you when it \
+             reports, asks you a question, ends or fails, or goes idle without reporting; not at \
+             each end of its turns. Answer with session_send, relay to the user with ask, or do \
+             nothing.",
+            named(&child)
+        )));
+    }
     if led {
         return Ok(Outcome::Done(format!(
             "Started a session led by you, {}, on {runs}, in {place}. It is a real session, not your child: \
@@ -2190,6 +2211,14 @@ pub fn detach(daemon: &Arc<Daemon>, id: &str) -> Result<Agent, Failure> {
     let session = daemon
         .read(|store| store.agent(id))?
         .ok_or_else(|| Failure::new("not-found", format!("there is no agent {id}")))?;
+    // A bot's session is the user's already, and the relation is only who hears of its end.
+    if crate::bot_sessions::led_by_bot(daemon, &session) {
+        return Err(Failure::refused(format!(
+            "{} was launched by a bot: there is no detach for a bot's session, which is already \
+             yours to talk to and never ends with the bot",
+            named(&session)
+        )));
+    }
     let Some(starter) = session.launched_by.clone() else {
         let why = match &session.detached_from {
             Some(from) => format!(
@@ -2373,6 +2402,10 @@ pub fn unfollowed(daemon: &Arc<Daemon>, following: &Subscription) {
 /// user kept was detached before and is no one's to end. A pilot that failed ends nothing: it can
 /// be resumed, and its sessions go on led by it.
 fn end_led(daemon: &Arc<Daemon>, pilot: &Agent) {
+    // A bot never stops, and the sessions it launched are the user's: none ends with it.
+    if crate::bots::is_bot(daemon, &pilot.id) {
+        return;
+    }
     for session in led_by_pilot(daemon, &pilot.id) {
         stop_tree(daemon, &session.id, ITS_PILOT_ENDED);
     }
@@ -3016,6 +3049,7 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     }
     if agent.parent_here().is_none() && !crate::across::remote_child(daemon, &agent) {
         crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
+        crate::bot_sessions::turn_ended(daemon, &agent, stop_reason);
         remind_integrated(daemon, &agent);
         crate::routines::turn_ended(daemon, &agent, stop_reason);
         return;
@@ -3373,6 +3407,9 @@ pub(crate) fn summary_known(
         // The agent that leads it (`docs/tools.md`, "Sessions an agent starts"); `null` for a
         // session handed to the user.
         "led_by": agent.launched_by.as_ref().filter(|_| agent.led),
+        // The bot that leads it, of this machine or of another: its only mark, its avatar on
+        // its row (`docs/bots.md`, "The sessions it launches").
+        "bot": crate::bot_sessions::bot_of(daemon, agent),
         // The agent the user detached it from, kept for the record (`docs/tools.md`, "Detach").
         "detached_from": agent.detached_from,
         // The routine whose run it is, while the user did not write to it: no row of theirs.
