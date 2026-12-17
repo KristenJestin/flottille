@@ -809,6 +809,8 @@ fn the_home_project_is_ticked_and_held_its_tooltip_saying_why(cx: &mut TestAppCo
     let user = user();
     add_site(&user);
     let id = made(&user, "Ada", true);
+    user.call("bot.set", json!({"bot": id, "scope": ["app"]}))
+        .unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
     assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(false));

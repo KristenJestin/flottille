@@ -1752,8 +1752,8 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         "bot_scope",
         r#"
     -- The projects a bot covers, its leave (`docs/bots.md`, "Its scope"): JSON, "all" or a list
-    -- of project names; its home is always covered, so an empty list is its home alone.
-    ALTER TABLE bots ADD COLUMN scope TEXT NOT NULL DEFAULT '[]';
+    -- of project names, its home always covered. A bot covers all projects until told otherwise.
+    ALTER TABLE bots ADD COLUMN scope TEXT NOT NULL DEFAULT '"all"';
 "#,
     ),
 ];

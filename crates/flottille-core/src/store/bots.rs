@@ -33,8 +33,7 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         default: row.get(9)?,
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
-        scope: serde_json::from_str(&row.get::<_, String>(12)?)
-            .unwrap_or(Scope::Projects(Vec::new())),
+        scope: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or(Scope::All),
     })
 }
 

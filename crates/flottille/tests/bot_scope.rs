@@ -41,6 +41,25 @@ fn project(user: &User, name: &str) -> PathBuf {
     folder
 }
 
+/// The project `name` on GitHub's `acme/<name>`, its forge and its tracker declared.
+fn with_tracker(user: &User, name: &str) {
+    on_github(user, name);
+    user.call(
+        "project.set_settings",
+        json!({"name": name,
+            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": format!("acme/{name}")}}],
+            "tracker": {"kind": "github", "repository": "."}}),
+    )
+    .unwrap();
+}
+
+/// The open issue #1 of `acme/<name>`, titled `title`, for the fake `gh`.
+fn issue(name: &str, title: &str) -> Value {
+    json!({"1": {"number": 1, "title": title, "state": "OPEN", "body": "About it",
+        "url": format!("https://github.com/acme/{name}/issues/1"),
+        "labels": [], "assignees": [], "comments": []}})
+}
+
 /// The project `name` on GitHub's `acme/<name>`, its forge declared.
 fn on_github(user: &User, name: &str) {
     let folder = user.path(&format!("work/{name}"));
@@ -172,7 +191,8 @@ fn bot_set_takes_a_scope_and_bot_show_gives_it_with_the_home_always_in_it() {
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(made["bot"]["scope"], json!(["app"]));
+    // A new bot covers all projects.
+    assert_eq!(made["bot"]["scope"], "all");
 
     user.call("bot.set", json!({"bot": id, "scope": ["site"]}))
         .unwrap();
@@ -449,4 +469,98 @@ fn a_gate_request_of_a_session_stays_the_users_the_bot_has_no_approval_answer() 
         json!({"request_id": 1, "decision": "deny", "why": "No."}),
     );
     assert!(answered.error, "{}", answered.text);
+}
+
+#[test]
+fn tickets_with_in_project_site_reads_its_tracker_and_with_kit_is_refused() {
+    let user = user();
+    with_tracker(&user, "site");
+    with_tracker(&user, "kit");
+    user.gh_script(json!({"issues": {
+        "acme/site": issue("site", "The docs are out of date"),
+        "acme/kit": issue("kit", "The fonts are blurry")}}));
+    let (_, mcp) = bot(&user, "full", json!(["app", "site"]));
+
+    let listed = mcp.call("tickets", json!({"action": "list", "in_project": "site"}));
+
+    let text = passed(&listed);
+    assert!(text.contains("The docs are out of date"), "{text}");
+    assert!(!text.contains("The fonts are blurry"), "{text}");
+    refused_outside(
+        &user,
+        &mcp.call("tickets", json!({"action": "list", "in_project": "kit"})),
+    );
+}
+
+#[test]
+fn a_session_that_is_no_bot_naming_another_project_is_refused() {
+    let user = user();
+    with_tracker(&user, "app");
+    let opened = user.received_requests("session/new").len();
+    root(&user, "app", "Rework the login");
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    for (tool, args) in [
+        ("forge", json!({"action": "list", "project": "site"})),
+        ("workspace", json!({"action": "list", "project": "site"})),
+        ("tickets", json!({"action": "list", "in_project": "site"})),
+    ] {
+        let refused = mcp.call(tool, args);
+        assert!(refused.error, "{tool}: {}", refused.text);
+        assert!(
+            refused.text.starts_with(&format!(
+                "refused: only a bot names another project to {tool}"
+            )),
+            "{tool}: {}",
+            refused.text
+        );
+    }
+    assert!(requests(&user).is_empty());
+}
+
+#[test]
+fn a_bot_cannot_read_write_to_or_end_another_bot() {
+    let user = user();
+    let other = user
+        .call(
+            "bot.create",
+            json!({"name": "Grace", "look": {"colour": "#3b82f6"}, "home": "app"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, mcp) = bot(&user, "full", json!("all"));
+
+    for (tool, args) in [
+        ("session_read", json!({"session": other})),
+        (
+            "session_send",
+            json!({"session": other, "text": "Stop now."}),
+        ),
+        ("agent_stop", json!({"agent_id": other})),
+    ] {
+        let refused = mcp.call(tool, args);
+        assert!(refused.error, "{tool}: {}", refused.text);
+        assert!(
+            refused.text.contains("is a bot, not a session"),
+            "{tool}: {}",
+            refused.text
+        );
+    }
+    assert!(requests(&user).is_empty());
+    assert!(
+        !passed(&mcp.call("sessions", json!({}))).contains(&other),
+        "a bot is listed among the sessions"
+    );
+    let listed = user.call("bot.list", json!({})).unwrap()["bots"].clone();
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["id"] == other.as_str() && bot["state"] != "offline"),
+        "{listed}"
+    );
 }

@@ -33,7 +33,8 @@ session's.
 
 A bot covers a free list of projects, or all, and **the scope is its leave**
 (`docs/research/bot.md`, "Scope"). The home project is always in it; `all` follows the projects
-as they are registered, one added later included. A new bot covers its home alone.
+as they are registered, on every machine of the user's, one added later included. **A new bot
+covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings narrow it.
 
 - **`sessions`** lists the open root sessions of its scope, whoever opened them: each one's title,
   id, project, place and state, its ticket and its pull request; `project` lists one project's.
@@ -50,7 +51,16 @@ as they are registered, one added later included. A new bot covers its home alon
   listed: `refused: kit is not in this bot's scope (app, site): the user changes it in the bot's
   settings`.
 - A child of another session stays refused, as it is to any session: a bot works on root
-  sessions only.
+  sessions only. **Another bot is no session**: `session_read`, `session_send` and `agent_stop`
+  refuse it (`refused: <id> is a bot, not a session: …`); a bot has no stop, and its conversation
+  is the user's.
+- **Machines are one**: a session of another machine is reached as one of this machine. The
+  scope is checked here first (a session another machine lists, by its id or its title, whose
+  project is out of it, is refused before anything is sent), and the signed call carries the
+  bot's home and scope, so that the machine the session runs on judges it through the same code:
+  no leave per pair there either, and a refusal for what is out of it. `sessions` lists the
+  sessions other machines list, `on <machine>`, and a project only another machine has may be in
+  the scope.
 - **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
   for the user (a session's own requests, every base call) reaches the user as ever.
 
