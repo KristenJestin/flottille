@@ -76,6 +76,17 @@ pub struct Picture {
     pub data: Vec<u8>,
 }
 
+/// A passage of the conversation the user quoted to answer it (`docs/protocol.md`, `agent.send`):
+/// [`Quote::answer`] empty sends the quote alone; [`Quote::agent`] and [`Quote::seq`] are where it
+/// was written, the agent whose conversation holds it and the number of its entry.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Quote {
+    pub text: String,
+    pub answer: String,
+    pub agent: String,
+    pub seq: u64,
+}
+
 /// What the user answered to one question of an ask: the options chosen and the words written.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Reply {
@@ -520,14 +531,17 @@ impl Core {
             .await
     }
 
-    /// A message of the user to the session `agent` of `machine`, with pictures. The window's
-    /// limits hold here before anything is sent: 20 pictures, 5 MiB each, png, jpeg, gif or webp.
+    /// A message of the user to the session `agent` of `machine`, with pictures and the passages
+    /// it quotes, in the order they were added. The window's limits on pictures hold here before
+    /// anything is sent: 20 pictures, 5 MiB each, png, jpeg, gif or webp; the machine judges the
+    /// quotes, as it does the window's.
     pub async fn send(
         &self,
         machine: String,
         agent: String,
         text: String,
         pictures: Vec<Picture>,
+        quotes: Vec<Quote>,
     ) -> Result<(), MobileError> {
         if pictures.len() > PICTURES_MOST {
             return Err(MobileError::new(format!(
@@ -548,10 +562,24 @@ impl Core {
                 return Err(MobileError::new("a picture is empty"));
             }
         }
-        if text.trim().is_empty() && pictures.is_empty() {
+        if text.trim().is_empty() && pictures.is_empty() && quotes.is_empty() {
             return Err(MobileError::new("the message is empty"));
         }
-        let words = json!({"agent": agent, "message": text});
+        let mut words = json!({"agent": agent, "message": text});
+        if !quotes.is_empty() {
+            let quotes: Vec<flottille_protocol::Quote> = quotes
+                .into_iter()
+                .map(|quote| flottille_protocol::Quote {
+                    text: quote.text,
+                    answer: quote.answer,
+                    from: Some(flottille_protocol::QuoteSource {
+                        agent: quote.agent,
+                        seq: quote.seq,
+                    }),
+                })
+                .collect();
+            words["quotes"] = json!(quotes);
+        }
         let inner = self.inner.clone();
         self.inner
             .on(async move { inner.send_message(&machine, words, &pictures).await })
