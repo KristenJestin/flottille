@@ -2697,7 +2697,8 @@ impl SessionPage {
     /// How the runs and their drawer say who started each, and under whom each agent is, as the
     /// rail does: the root is the conversation, a launch of another machine of the tree is said
     /// by its title, its machine's state after it while that machine is off, and is under the
-    /// agent of the tree that launched it (#1887, #1907).
+    /// agent of the tree that launched it (#1887, #1907). The runs of such a launch, while its
+    /// machine is off, are held: no Stop or Restart reaches them (#1974).
     fn sync_run_names(&mut self, cx: &mut Context<Self>) {
         let mut said: HashMap<String, String> = self
             .tree
@@ -2713,11 +2714,16 @@ impl SessionPage {
             .filter_map(|a| Some((a.id.clone(), a.parent.clone()?)))
             .collect();
         let remote = self.remote(cx);
+        // The runs of a launch whose machine is off are as it last said them: read-only.
+        let mut held = HashSet::new();
         for (key, watch) in &self.watches {
             let off = remote
                 .iter()
                 .find(|remote| &remote.key == key && remote.offline)
                 .map(|remote| format!(" · {} · {}", remote.machine, remote.state));
+            if off.is_some() {
+                held.extend(watch.commands.iter().map(|row| row.run.clone()));
+            }
             let off = off.as_deref().unwrap_or_default();
             said.insert(watch.agent.clone(), format!("{}{off}", watch.title));
             parents.insert(watch.agent.clone(), watch.caller.clone());
@@ -2732,10 +2738,13 @@ impl SessionPage {
         list.update(cx, |list, cx| {
             list.set_names(said.clone(), cx);
             list.set_parents(parents, cx);
+            list.set_held(held.clone(), cx);
         });
         let session = Some(self.opened.title.clone());
-        self.command_panel
-            .update(cx, |panel, cx| panel.set_names(said, session, cx));
+        self.command_panel.update(cx, |panel, cx| {
+            panel.set_names(said, session, cx);
+            panel.set_held(held, cx);
+        });
     }
 
     /// The rail's Browser section: the browsers of the page's own machine, and those the children
@@ -2821,12 +2830,15 @@ impl SessionPage {
             .extend(missing.iter().map(|remote| remote.key.clone()));
         let shell = self.shell.clone();
         cx.defer_in(window, move |this, _, cx| {
+            let mut made = false;
             for remote in missing {
                 this.opening_watches.remove(&remote.key);
                 let machine = (!remote.here).then(|| remote.machine.clone());
-                let Ok((asks, follow)) =
-                    shell.update(cx, |shell, _| shell.reach_of(machine.clone()))
-                else {
+                // Made once that machine can be reached: the page is drawn again then.
+                let Ok(Some((asks, follow))) = shell.update(cx, |shell, cx| {
+                    (shell.can_reach(machine.as_deref(), cx))
+                        .then(|| shell.reach_of(machine.clone()))
+                }) else {
                     continue;
                 };
                 let link = session_link::spawn_requests(
@@ -2852,8 +2864,12 @@ impl SessionPage {
                     commands: Vec::new(),
                 };
                 this.watches.insert(remote.key.clone(), watch);
+                made = true;
             }
-            cx.notify();
+            // None made, nothing to draw again: the shell draws the page once the key is read.
+            if made {
+                cx.notify();
+            }
         });
     }
 

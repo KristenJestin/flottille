@@ -10,7 +10,7 @@
 //! served beside them by their view alone, though no list names them (#1716): their root's row
 //! there counts their browsers from their line, as it counts those of a child of its own, and
 //! nothing there reads their conversation, which stays here. Every part is what that machine's own handlers show
-//! (`agent.show`'s events, `agent.tree`, `approval.list`, `vault.asks`), its secrets masked there
+//! (`agent.show`'s events, `agent.tree`, `approval.list`, `vault.asks`, `run.list`), its secrets masked there
 //! as they are for its own window: a ghost never holds more than that machine would show.
 //!
 //! The ghost only reflects: no method writes it but what that machine sends, and what the user
@@ -474,8 +474,9 @@ async fn send(stream: &mut Streamed, news: &GhostNews) -> bool {
 }
 
 /// The tree of the session `id` and what waits in it, through the very handlers its own window
-/// reads them by: `agent.tree`, `approval.list`, the vault asks of its agents and what its tree
-/// follows (`subscription.list`), which its row says as a row of this machine says it.
+/// reads them by: `agent.tree`, `approval.list`, the vault asks of its agents, what its tree
+/// follows (`subscription.list`), which its row says as a row of this machine says it, and the
+/// runs of its tree (`run.list`), which a page shows while this machine is off (#1974).
 async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
     let tree = crate::agents::call(daemon.clone(), "agent.tree", json!({"agent": id}))
         .await
@@ -500,10 +501,25 @@ async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
         .collect();
     let subscriptions =
         crate::subscriptions::call(daemon, "subscription.list", json!({"tree": id})).ok()?;
-    Some(
-        json!({"tree": tree["agents"], "requests": requests["requests"], "asks": asks,
-        "subscriptions": subscriptions["subscriptions"]}),
+    // A tree whose runs cannot be read still has its tree and waits said.
+    let runs = crate::run_methods::call(
+        daemon.clone(),
+        "run.list",
+        json!({"tree": id, "ended": true}),
     )
+    .await
+    .map_or(Value::Array(Vec::new()), |listed| {
+        listed["commands"].clone()
+    });
+    let mut view = json!({"tree": tree["agents"], "requests": requests["requests"], "asks": asks,
+        "subscriptions": subscriptions["subscriptions"], "runs": runs});
+    // The lines of each run's card are what may not fit a frame: their last lines stay.
+    if view.to_string().len() > FRAME_BYTES {
+        for run in view["runs"].as_array_mut().into_iter().flatten() {
+            run["tail"] = Value::Array(Vec::new());
+        }
+    }
+    Some(view)
 }
 
 // The machine that shows it.

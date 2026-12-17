@@ -1319,9 +1319,10 @@ impl Link {
     }
 
     /// The ghost this machine keeps of the session, sent as the session's own machine would
-    /// have answered it: its tree, its waits, its conversation. The link to that machine then
-    /// resumes its events after the ghost's last one, and reads no conversation again. A ghost
-    /// that cannot be read, or holds no event yet, changes nothing: the session is read there.
+    /// have answered it: its tree, its waits, the runs of its tree, its conversation. The link to
+    /// that machine then resumes its events after the ghost's last one, and reads no
+    /// conversation again. A ghost that cannot be read, or holds no event yet, changes nothing:
+    /// the session is read there.
     fn read_ghost(&self, ghost: &Ghosted, resume: &mut Resume) {
         let Ok(stream) = (ghost.local)() else {
             return;
@@ -1371,6 +1372,12 @@ impl Link {
         }
         shown.push(SessionUpdate::Requests(requests));
         shown.push(SessionUpdate::VaultAsks(asks));
+        // The runs of its tree as they last were, which a ghost of before #1974 does not hold.
+        if let Some(runs) = view["runs"].as_array() {
+            shown.push(SessionUpdate::Commands(
+                runs.iter().map(CommandRow::of).collect(),
+            ));
+        }
         let earlier = kept["more"] == true;
         shown.push(SessionUpdate::History { events, earlier });
         if self.send(SessionUpdate::Ghost(shown)) {

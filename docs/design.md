@@ -2173,7 +2173,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   launched on another machine are read there, as that session's own page reads them, with the
   same rows and drawer (its Stop and Restart asked of that machine), and a machine that is off
   keeps its last known runs, their row saying `server · offline since 22:14` after the title
-  (#1907); and the tasks the user ran in the
+  (#1907), read from that session's ghost when the page opens while the machine is off, their
+  Stop and Restart held (faded, no click reaches them) until it is back and the live runs replace
+  them (#1974); and the tasks the user ran in the
   session's place, whichever agent is shown (it is not called "Commands", which
   are the project's `/name` instructions), running first, each with its line, who started it (the
   agent, and the task), how long, its last output line and Stop, then the last five that ended,

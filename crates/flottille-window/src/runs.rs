@@ -10,7 +10,7 @@
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -903,6 +903,9 @@ pub struct CommandList {
     /// The machine of each run read from another machine than the page's (`None`: this one),
     /// where its address opens (#1907).
     machines: Machines,
+    /// The runs of a machine that is off, as its ghost last said them: shown, but no Stop
+    /// reaches them (#1974).
+    held: HashSet<String>,
     /// The spinner of each running command.
     spinners: HashMap<String, Entity<StateIcon>>,
     error: Option<SharedString>,
@@ -934,6 +937,7 @@ impl CommandList {
             names: HashMap::new(),
             parents: HashMap::new(),
             machines: Machines::new(),
+            held: HashSet::new(),
             spinners: HashMap::new(),
             error: None,
             known: false,
@@ -1088,6 +1092,26 @@ impl CommandList {
         }
     }
 
+    /// The runs of a machine that is off: read-only until it is back.
+    pub fn set_held(&mut self, held: HashSet<String>, cx: &mut Context<Self>) {
+        if self.held != held {
+            self.held = held;
+            cx.notify();
+        }
+    }
+
+    /// Whether `run` is of a machine that is off, which takes no Stop.
+    pub fn held(&self, run: &str) -> bool {
+        self.held.contains(run)
+    }
+
+    /// Who started `run`, as its row says it: `task web · Write the docs · server · offline
+    /// since 22:14`.
+    pub fn said_by(&self, run: &str) -> Option<String> {
+        let row = self.rows.iter().find(|row| row.run == run)?;
+        who(row, &self.names)
+    }
+
     /// The daemon refused what was asked of a command, and why; none clears it.
     pub fn failed(&mut self, why: Option<String>, cx: &mut Context<Self>) {
         self.error = why.map(Into::into);
@@ -1150,12 +1174,16 @@ impl CommandList {
             )
         };
         let tunnels = self.tunnels.of_run(&row.run, p);
+        // A run of a machine that is off takes no Stop: faded until it is back.
+        let held = self.held.contains(&row.run);
         let stop = (!ended).then(|| {
             let (page, run) = (self.page.clone(), run.clone());
-            Button::icon(id("stop"), glyphs::STOP, "Stop").on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                page.stop(&run, cx);
-            })
+            Button::icon(id("stop"), glyphs::STOP, "Stop")
+                .disabled(held)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    page.stop(&run, cx);
+                })
         });
         let card = div()
             .id(ElementId::Name(format!("command-{}", row.run).into()))
@@ -1505,6 +1533,8 @@ pub struct CommandPanel {
     session: Option<String>,
     /// The machine of each run read from another machine than the page's (#1907).
     machines: Machines,
+    /// The runs of a machine that is off: no Stop or Restart reaches them (#1974).
+    held: HashSet<String>,
     /// Where the focus rests while it is open, so that Escape reaches the drawer.
     focus: Option<FocusHandle>,
     focused: bool,
@@ -1556,6 +1586,7 @@ impl CommandPanel {
             names: HashMap::new(),
             session: None,
             machines: Machines::new(),
+            held: HashSet::new(),
             focus: None,
             focused: false,
             renders: 0,
@@ -1725,6 +1756,19 @@ impl CommandPanel {
             self.machines = machines;
             cx.notify();
         }
+    }
+
+    /// The runs of a machine that is off: read-only until it is back.
+    pub fn set_held(&mut self, held: HashSet<String>, cx: &mut Context<Self>) {
+        if self.held != held {
+            self.held = held;
+            cx.notify();
+        }
+    }
+
+    /// Whether `run` is of a machine that is off, which takes no Stop or Restart.
+    pub fn held(&self, run: &str) -> bool {
+        self.held.contains(run)
     }
 
     /// How the agents are named, and the title of the session they belong to.
@@ -2027,8 +2071,9 @@ impl Render for CommandPanel {
         );
         // Stop and Restart, in the drawer's header and in the modal's: a step of a setup is the
         // daemon's, nobody runs it again from here.
-        // They wait, faded, while a restart is on its way.
-        let waiting = self.restarting.is_some();
+        // They wait, faded, while a restart is on its way, and while the run's machine is off,
+        // its last known state read-only (#1974).
+        let waiting = self.restarting.is_some() || self.held.contains(&row.run);
         let panel = cx.entity().downgrade();
         let actions = |prefix: &str| {
             let restart = (!row.step).then(|| {

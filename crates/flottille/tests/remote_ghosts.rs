@@ -24,6 +24,10 @@ fn script() -> Value {
         {"when": "ASK", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Which branch ships?"}}}
         ]},
+        {"when": "BUILD", "do": [
+            {"mcp": {"tool": "run", "arguments": {"task": "build"}}},
+            {"say": "Built."}
+        ]},
         {"when": "", "do": [{"say": REPLY}]}
     ]})
 }
@@ -215,6 +219,60 @@ fn the_ghost_follows_the_session_as_it_runs() {
         said.contains(&json!({"name": "server", "session": agent})),
         "{said:?}"
     );
+}
+
+/// The task `build` of the project `app` of `machine`: a command that says one line and ends.
+fn add_build(machine: &Machine) {
+    let file = machine.user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n[tasks.build]\nline = \"echo built 3 pages\"\n");
+    std::fs::write(&file, text).unwrap();
+    machine.user.call("project.list", json!({})).unwrap();
+}
+
+/// The runs of its tree pc's ghost of `agent` holds, as `run.list` gives them there.
+fn ghost_runs(pc: &Machine, agent: &str) -> Vec<Value> {
+    ghost(pc, agent)
+        .ok()
+        .and_then(|kept| kept["view"]["runs"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_ghost_keeps_the_runs_of_its_tree() {
+    // The server's judge lets its session run the task.
+    let server = User::with_fake_agent();
+    server.fake_script(script());
+    let server = server.with_judge(json!([
+        {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
+    ]));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(User::with_fake_agent()), server);
+    add_app(&pc.user);
+    add_app(&server.user);
+    add_build(&server);
+    let agent = session(&server, "Write the release notes");
+    send(&server, &agent, "BUILD the pages");
+    holds(&server, &agent, "Built.");
+    let there = server
+        .user
+        .call("run.list", json!({"tree": agent, "ended": true}))
+        .unwrap()["commands"]
+        .clone();
+    assert_eq!(there.as_array().unwrap().len(), 1, "{there}");
+
+    // Its state and its last line, as the server lists them.
+    eventually("the ghost holds the run of its tree", || {
+        ghost_runs(&pc, &agent) == *there.as_array().unwrap()
+    });
+    let run = &ghost_runs(&pc, &agent)[0];
+    assert_eq!(run["name"], "build");
+    assert_eq!(run["state"], "exited");
+    assert_eq!(run["last_line"], "built 3 pages");
+
+    // Kept while the machine is off, read from pc's own store.
+    off(&server);
+    pc.wait_for("server", "offline");
+    assert_eq!(ghost_runs(&pc, &agent), *there.as_array().unwrap());
 }
 
 #[test]

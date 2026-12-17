@@ -35,6 +35,8 @@ mod window_conversation_loading;
 mod window_diagrams;
 #[path = "../window_ended_section.rs"]
 mod window_ended_section;
+#[path = "../window_ghost_runs.rs"]
+mod window_ghost_runs;
 #[path = "../window_header_title.rs"]
 mod window_header_title;
 #[path = "../window_inline_pictures.rs"]
