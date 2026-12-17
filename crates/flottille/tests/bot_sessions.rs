@@ -588,3 +588,35 @@ fn a_bot_s_session_runs_on_the_session_model_of_its_settings() {
     let shown = user.call("agent.show", json!({"agent": session})).unwrap();
     assert_eq!(shown["agent"]["chosen"]["model"], "fake-small", "{shown:#}");
 }
+
+#[test]
+fn a_bot_s_agent_launch_offers_sessions_only_that_wake_it_when_their_work_ends() {
+    let user = user();
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+
+    let tool = mcp
+        .tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "agent_launch")
+        .unwrap();
+
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        !description.contains("wakes you at each end"),
+        "{description}"
+    );
+    assert!(
+        description.contains("never at each end of its turns"),
+        "{description}"
+    );
+    assert!(!description.contains("held for the user"), "{description}");
+    assert!(
+        description.contains("project: a project of your scope"),
+        "{description}"
+    );
+    assert_eq!(
+        tool["inputSchema"]["properties"]["kind"]["enum"],
+        json!(["led", "handed"])
+    );
+}
