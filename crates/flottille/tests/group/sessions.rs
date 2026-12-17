@@ -49,6 +49,8 @@ mod pilot_wakes;
 mod pinned_sessions;
 #[path = "../questions.rs"]
 mod questions;
+#[path = "../quotes.rs"]
+mod quotes;
 #[path = "../restart.rs"]
 mod restart;
 #[path = "../review.rs"]

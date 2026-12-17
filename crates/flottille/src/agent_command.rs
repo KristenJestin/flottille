@@ -284,6 +284,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     texts: Vec::new(),
                     upload: None,
                     compact: (compact || no_compact).then_some(compact),
+                    quotes: Vec::new(),
                 })?,
             )?;
             let mut code = ExitCode::SUCCESS;
