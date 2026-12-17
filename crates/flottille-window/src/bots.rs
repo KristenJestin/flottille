@@ -1,14 +1,14 @@
 //! The bots in the window (`docs/bots.md`): the sidebar's "Bots" section above the projects, one
 //! row per bot with its avatar, its name and its state, and "New bot" at its end; the dialog that
 //! makes one; and the settings of a bot, from its page's "⋯": role, mode, models, home project,
-//! look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
+//! scope, look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_design_system::{
-    Button, Field, Icon, Item, Listing, Menu, Select, SelectOption, Swatch, Swatches, TreeRow,
-    changed, icon, palette, presence, space,
+    Button, CheckState, Checkbox, Field, Icon, Item, Listing, Menu, Select, SelectOption, Swatch,
+    Swatches, TreeRow, changed, fade, icon, palette, presence, space, tipped,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,6 +29,10 @@ use crate::shell::Shell;
 pub const ROLE_PLACEHOLDER: &str = "What this bot may do alone, and what it asks you first";
 /// "New bot", at the end of the section.
 pub const NEW_BOT: &str = "New bot";
+/// "All projects", the scope that follows the projects as they are registered.
+pub const ALL_PROJECTS: &str = "All projects";
+/// Why the home project's box of the scope cannot be unticked: its tooltip.
+pub const HOME_IN_SCOPE: &str = "The home project is always in the scope";
 /// The ⋯ menu's entries of a bot's page.
 pub const SETTINGS_ENTRY: &str = "Settings…";
 pub const MARK_DEFAULT: &str = "Mark as default";
@@ -713,6 +717,10 @@ pub struct BotSettings {
     helpers_model: Entity<InputState>,
     mode: usize,
     home: usize,
+    /// "All projects" is ticked: the scope follows the projects as they are registered.
+    scope_all: bool,
+    /// The projects ticked in the list, the home aside: it is always in the scope.
+    scope: Vec<String>,
     look: LookChoice,
     error: Option<SharedString>,
     asking: bool,
@@ -751,6 +759,8 @@ impl BotSettings {
             helpers_model: line_field("the provider's default", window, cx),
             mode: 1,
             home: 0,
+            scope_all: false,
+            scope: Vec::new(),
             look: LookChoice::new(),
             error: None,
             asking: false,
@@ -760,6 +770,41 @@ impl BotSettings {
 
     pub fn is_open(&self) -> bool {
         self.bot.is_some() && !self.removing
+    }
+
+    /// The home project as chosen in the dialog.
+    fn chosen_home(&self) -> Option<&String> {
+        self.projects.get(self.home)
+    }
+
+    /// The scope as the dialog says it: `None` for all projects, else the projects ticked, the
+    /// home first.
+    pub fn chosen_scope(&self) -> Option<Vec<String>> {
+        if self.scope_all {
+            return None;
+        }
+        let home = self.chosen_home();
+        let mut scope: Vec<String> = home.cloned().into_iter().collect();
+        scope.extend(
+            self.projects
+                .iter()
+                .filter(|project| Some(*project) != home && self.scope.contains(project))
+                .cloned(),
+        );
+        Some(scope)
+    }
+
+    fn tick_all(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.scope_all = all;
+        cx.notify();
+    }
+
+    fn tick(&mut self, project: &str, ticked: bool, cx: &mut Context<Self>) {
+        self.scope.retain(|named| named != project);
+        if ticked {
+            self.scope.push(project.to_owned());
+        }
+        cx.notify();
     }
 
     pub fn is_removing(&self) -> bool {
@@ -813,6 +858,8 @@ impl BotSettings {
             .position(|name| *name == bot.home)
             .unwrap_or(0);
         self.look = LookChoice::of(&bot.look);
+        self.scope_all = bot.scope.is_none();
+        self.scope = bot.scope.clone().unwrap_or_default();
         self.projects = projects;
         self.bot = Some(bot);
         self.error = None;
@@ -864,6 +911,34 @@ impl BotSettings {
             && *home != bot.home
         {
             changes.insert("home".into(), home.clone().into());
+        }
+        // The scope, as a set: the order of its projects changes nothing.
+        let scope = self.chosen_scope();
+        let had = match &bot.scope {
+            None => None,
+            Some(projects) => {
+                let mut had = projects.clone();
+                if let Some(home) = self.chosen_home()
+                    && !had.contains(home)
+                {
+                    had.push(home.clone());
+                }
+                had.sort();
+                Some(had)
+            }
+        };
+        let mut wanted = scope.clone();
+        if let Some(wanted) = &mut wanted {
+            wanted.sort();
+        }
+        if wanted != had {
+            changes.insert(
+                "scope".into(),
+                match scope {
+                    None => "all".into(),
+                    Some(projects) => json!(projects),
+                },
+            );
         }
         // A picture already there stays unless a colour, an icon or another picture is chosen.
         if !self.look.has_picture {
@@ -937,8 +1012,89 @@ impl BotSettings {
     }
 }
 
+/// The scope's control: "All projects", and under it, unfolding when it is unticked, a box per
+/// project, the home's ticked and held, its tooltip saying why.
+fn scope_field(
+    this: &BotSettings,
+    window: &mut Window,
+    cx: &mut Context<BotSettings>,
+) -> AnyElement {
+    let all_of = cx.entity().downgrade();
+    let all = Checkbox::new(
+        "bot-settings-scope-all",
+        if this.scope_all {
+            CheckState::Checked
+        } else {
+            CheckState::Empty
+        },
+        ALL_PROJECTS,
+    )
+    .labelled()
+    .on_change(move |state, _, cx| {
+        all_of
+            .update(cx, |this, cx| {
+                this.tick_all(state == CheckState::Checked, cx)
+            })
+            .ok();
+    });
+    let home = this.chosen_home().cloned();
+    let mut list = div().flex().flex_col().gap(space::SM);
+    for project in &this.projects {
+        let is_home = home.as_ref() == Some(project);
+        let ticked = is_home || this.scope.contains(project);
+        let id = format!("bot-settings-scope-{project}");
+        // The home's box is held, its ink faded; another chosen as home fades in and out alike.
+        let held = fade(
+            ElementId::Name(format!("{id}-held").into()),
+            is_home,
+            gpui_design_system::motion::HOVER,
+            window,
+            cx,
+        );
+        let mut checkbox = Checkbox::new(
+            ElementId::Name(id.clone().into()),
+            if ticked {
+                CheckState::Checked
+            } else {
+                CheckState::Empty
+            },
+            project.clone(),
+        )
+        .labelled();
+        if !is_home {
+            let ticks = cx.entity().downgrade();
+            let named = project.clone();
+            checkbox = checkbox.on_change(move |state, _, cx| {
+                ticks
+                    .update(cx, |this, cx| {
+                        this.tick(&named, state == CheckState::Checked, cx)
+                    })
+                    .ok();
+            });
+        }
+        let row = div()
+            .id(ElementId::Name(format!("{id}-row").into()))
+            .opacity(1.0 - 0.45 * held)
+            .child(checkbox);
+        list = list.child(match is_home {
+            true => tipped(row, HOME_IN_SCOPE, 20., window, cx).into_any_element(),
+            false => row.test_support().into_any_element(),
+        });
+    }
+    Field::new(
+        "bot-settings-scope-field",
+        "Scope",
+        div()
+            .flex()
+            .flex_col()
+            .child(all)
+            .child(presence("bot-settings-scope-list", !this.scope_all, list).space(space::SM)),
+    )
+    .into_any_element()
+}
+
 impl Render for BotSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self
             .bot
             .as_ref()
@@ -984,6 +1140,7 @@ impl Render for BotSettings {
                 })
                 .ok();
         });
+        let scope = scope_field(self, window, cx);
         let p = palette(cx);
         let settings = crate::dialogs::modal(
             "bot-settings",
@@ -1023,6 +1180,7 @@ impl Render for BotSettings {
                     boxed_short("bot-settings-helpers", Input::new(&self.helpers_model), cx),
                 ))
                 .child(Field::new("bot-settings-home-field", "Home project", homes))
+                .child(scope)
                 .child(look)
                 .child(Field::new(
                     "bot-settings-machine-field",
