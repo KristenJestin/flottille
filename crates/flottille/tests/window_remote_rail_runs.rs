@@ -5,17 +5,20 @@
 //! and a hub served in the test on 127.0.0.1. Throwaway repositories. No window opens on a screen.
 
 use crate::common;
-use crate::remote::{Machine, TestHub, pc_and_server_on};
+use crate::remote::{Machine, NoKeyring, TestHub, pc_and_server_on};
 
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use common::User;
 use common::mcp::{Mcp, server_of};
+use flottille_link::{DeviceKey, Request};
 use flottille_window::Shell;
 use flottille_window::device::Device;
-use flottille_window::link::Connect;
+use flottille_window::link::{Connect, Sign};
 use flottille_window::runs::CommandRow;
 use flottille_window::session::SessionPage;
 use gpui_design_system::omarchy::Environment;
@@ -498,4 +501,111 @@ fn the_drawer_of_a_run_closes_when_its_session_on_another_machine_leaves(cx: &mu
         page.read_with(cx, |page, cx| page.command_panel().read(cx).run().is_none())
     });
     assert!(listed_running(&page, cx).is_empty(), "its runs left too");
+}
+
+/// Signs with the device key the clients of `machine` keep, as the binary's window does: a
+/// tunnel is asked by the user's own device.
+fn signing(machine: &Machine) -> Sign {
+    let folder = machine.folder();
+    Arc::new(move |target, request| {
+        let key = DeviceKey::load(&NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            SystemTime::now(),
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
+    })
+}
+
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .map(|toast| toast.title().to_owned())
+            .collect()
+    })
+}
+
+/// A port nothing listens on now.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[gpui_kit::test]
+fn the_address_of_a_run_on_another_machine_opens_through_a_tunnel_to_it(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, mcp) = pilot(&pc);
+    // A dev server of the server's that says where it answers: a localhost of that machine.
+    let port = free_port();
+    let url = format!("http://127.0.0.1:{port}");
+    server
+        .user
+        .call(
+            "task.add",
+            json!({"project": "app", "name": "site", "check": true, "url": url,
+                "line": format!("{} --listen {port}", common::fake_server().display())}),
+        )
+        .unwrap();
+    let (_, site) = led_running(&server, &mcp, "site");
+    eventually("the dev server listens", || {
+        server
+            .user
+            .call("run.output", json!({"run": site}))
+            .unwrap()["output"]
+            .as_str()
+            .is_some_and(|text| text.contains("listening on"))
+    });
+    let (shell, cx) = window(&pc, cx);
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    let opened: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
+    let given = opened.clone();
+    shell.update(cx, |s, _| {
+        s.sign_with(signing(&pc));
+        s.set_opener(Arc::new(move |path: &Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    let page = open(&shell, &pilot, cx);
+    let link = format!("command-link-{site}");
+    until(
+        &shell,
+        cx,
+        "the pilot's rail shows the run's address",
+        |cx| listed_running(&page, cx) == [site.clone()] && drawn(cx, &link),
+    );
+    settle(cx);
+
+    cx.update(|window, cx| window.click(link.clone(), cx));
+    let deadline = Instant::now() + WAIT;
+    while opened.lock().unwrap().is_empty() {
+        let said = toasts(&shell, cx);
+        assert!(Instant::now() < deadline, "nothing opened: {said:?}");
+        until(&shell, cx, "a frame", |_| true);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // Not this machine's port of that number: a tunnel to the server's, opened locally.
+    let tunnels = pc.user.call("tunnel.list", json!({})).unwrap()["tunnels"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(tunnels.len(), 1, "{tunnels:?}");
+    assert_eq!(tunnels[0]["machine"], "server");
+    assert_eq!(tunnels[0]["port"], port);
+    let local = tunnels[0]["local_port"].as_u64().unwrap();
+    assert_eq!(
+        *opened.lock().unwrap(),
+        [PathBuf::from(format!("http://localhost:{local}"))]
+    );
 }

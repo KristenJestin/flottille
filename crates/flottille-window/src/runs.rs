@@ -499,6 +499,19 @@ pub struct Arranged<'a> {
     pub kept: Vec<&'a CommandRow>,
 }
 
+/// The machine of each run a page read from another machine than its own, by the run's id
+/// (`None`: this machine, for a page of another one).
+pub type Machines = HashMap<String, Option<String>>;
+
+/// Opens the address of `run`: on `machine` when the run was read from another machine than the
+/// page's (#1907), else on the machine in front, which the page shows.
+fn open_run_address(run: &str, machine: Option<&Option<String>>, url: &str, cx: &mut App) {
+    match machine {
+        Some(machine) => crate::tunnels::open_address_on(machine.clone(), url, cx),
+        None => crate::tunnels::open_address(Some(run), url, cx),
+    }
+}
+
 /// Sorts the task runs of the section: the running ones, then the last ones to have finished.
 pub fn arrange(rows: &[CommandRow]) -> Arranged<'_> {
     arrange_of(rows, None, &HashMap::new())
@@ -887,6 +900,9 @@ pub struct CommandList {
     /// Each agent's parent in the tree, a led session's its pilot: the runs under the agent
     /// shown are listed too.
     parents: HashMap<String, String>,
+    /// The machine of each run read from another machine than the page's (`None`: this one),
+    /// where its address opens (#1907).
+    machines: Machines,
     /// The spinner of each running command.
     spinners: HashMap<String, Entity<StateIcon>>,
     error: Option<SharedString>,
@@ -917,6 +933,7 @@ impl CommandList {
             ended_said: 0,
             names: HashMap::new(),
             parents: HashMap::new(),
+            machines: Machines::new(),
             spinners: HashMap::new(),
             error: None,
             known: false,
@@ -1063,6 +1080,14 @@ impl CommandList {
         }
     }
 
+    /// The machine of each run read from another machine than the page's.
+    pub fn set_machines(&mut self, machines: Machines, cx: &mut Context<Self>) {
+        if self.machines != machines {
+            self.machines = machines;
+            cx.notify();
+        }
+    }
+
     /// The daemon refused what was asked of a command, and why; none clears it.
     pub fn failed(&mut self, why: Option<String>, cx: &mut Context<Self>) {
         self.error = why.map(Into::into);
@@ -1093,12 +1118,12 @@ impl CommandList {
         let address = row.address().map(str::to_owned);
         let link = match &row.url {
             Some(url) => {
-                let run = run.clone();
+                let (run, machine) = (run.clone(), self.machines.get(&run).cloned());
                 address_link(
                     id("link"),
                     url,
                     11.,
-                    move |url, cx| crate::tunnels::open_address(Some(&run), url, cx),
+                    move |url, cx| open_run_address(&run, machine.as_ref(), url, cx),
                     window,
                     cx,
                 )
@@ -1478,6 +1503,8 @@ pub struct CommandPanel {
     /// How the session's tree names each agent, and the session's title.
     names: HashMap<String, String>,
     session: Option<String>,
+    /// The machine of each run read from another machine than the page's (#1907).
+    machines: Machines,
     /// Where the focus rests while it is open, so that Escape reaches the drawer.
     focus: Option<FocusHandle>,
     focused: bool,
@@ -1528,6 +1555,7 @@ impl CommandPanel {
             shown: None,
             names: HashMap::new(),
             session: None,
+            machines: Machines::new(),
             focus: None,
             focused: false,
             renders: 0,
@@ -1687,6 +1715,14 @@ impl CommandPanel {
                 self.restarting = None;
             }
             self.row = row;
+            cx.notify();
+        }
+    }
+
+    /// The machine of each run read from another machine than the page's.
+    pub fn set_machines(&mut self, machines: Machines, cx: &mut Context<Self>) {
+        if self.machines != machines {
+            self.machines = machines;
             cx.notify();
         }
     }
@@ -1966,11 +2002,12 @@ impl Render for CommandPanel {
                 .as_deref()
                 .map(|url| {
                     let run = row.run.clone();
+                    let machine = self.machines.get(&run).cloned();
                     address_link(
                         ElementId::Name(id.to_owned().into()),
                         url,
                         size,
-                        move |url, cx| crate::tunnels::open_address(Some(&run), url, cx),
+                        move |url, cx| open_run_address(&run, machine.as_ref(), url, cx),
                         window,
                         cx,
                     )

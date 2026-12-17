@@ -2671,15 +2671,25 @@ impl SessionPage {
     /// launches of other machines of its tree, read there (#1907, "Machines are one").
     fn sync_commands(&mut self, cx: &mut Context<Self>) {
         let mut rows = self.own_commands.clone();
+        let mut machines = runs::Machines::new();
         let mut watched: Vec<(&String, &Watch)> = self.watches.iter().collect();
         watched.sort_by_key(|(key, _)| key.as_str());
         for (_, watch) in watched {
             rows.extend(watch.commands.iter().cloned());
+            // Its address is of its machine, not of the one the page shows.
+            machines.extend(
+                (watch.commands.iter()).map(|row| (row.run.clone(), watch.machine.clone())),
+            );
         }
-        self.command_panel
-            .update(cx, |panel, cx| panel.set_rows(&rows, cx));
+        self.command_panel.update(cx, |panel, cx| {
+            panel.set_rows(&rows, cx);
+            panel.set_machines(machines.clone(), cx);
+        });
         let list = self.commands(cx);
-        list.update(cx, |list, cx| list.set(rows, cx));
+        list.update(cx, |list, cx| {
+            list.set(rows, cx);
+            list.set_machines(machines, cx);
+        });
         self.sync_command_cards(cx);
         self.sync_run_names(cx);
     }
