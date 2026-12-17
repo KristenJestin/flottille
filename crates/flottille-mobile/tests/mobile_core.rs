@@ -4647,3 +4647,77 @@ async fn a_new_workspace_is_made_through_the_window_s_method_and_waits_until_it_
     );
     place.served.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_written_in_a_message_is_a_link_of_its_entry() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    runner.emit(
+        "agent.message",
+        json!({"agent": "a1", "text": "The report: `/w/out/report.html`, and /w/missing.md."}),
+    );
+    let shown = runner.emit(
+        "agent.path_shown",
+        json!({"agent": "a1", "src": "/w/out/report.html", "sources": ["/w/out/report.html"],
+            "kind": "file", "target": "/w/out/report.html", "shown": "out/report.html",
+            "line": null}),
+    );
+    runner.show(a1("auto", "idle"), None);
+    runner.answer(
+        "agent.tree",
+        tree_of(json!([{"agent": a1("auto", "idle"), "doing": "idle",
+        "waiting_on": null, "needs_user": false, "questions": []}])),
+    );
+    let (phone, _taken) = place.linked().await;
+    phone
+        .follow("server".to_owned(), "a1".to_owned())
+        .await
+        .unwrap();
+    let view = phone.view();
+    let page = the_page(&view);
+    let reply = page
+        .entries
+        .iter()
+        .find(|entry| entry.kind == "agent")
+        .expect("the reply is an entry");
+    // Only the path the daemon said is a link: the other stays text.
+    assert_eq!(
+        reply.files,
+        [flottille_mobile::FileLink {
+            src: "/w/out/report.html".to_owned(),
+            shown,
+            name: "report.html".to_owned(),
+            folder: false,
+        }]
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_a_message_is_copied_to_the_phone_with_agent_file() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "agent.file",
+        json!({"mime": "application/octet-stream", "size": 15, "offset": 0,
+            "data": base64::engine::general_purpose::STANDARD.encode(b"<h1>report</h1>")}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let folder = tempfile::tempdir().unwrap();
+    let to = folder.path().join("7-report.html");
+    phone
+        .file(
+            "server".to_owned(),
+            "a1".to_owned(),
+            7,
+            to.to_str().unwrap().to_owned(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"<h1>report</h1>");
+    let asked = place.runner.taken("agent.file");
+    assert_eq!(
+        params_of(&asked[0]),
+        json!({"agent": "a1", "shown": 7, "offset": 0})
+    );
+    place.served.stop().await;
+}

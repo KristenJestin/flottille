@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -103,6 +104,7 @@ import org.flottille.core.Blocked
 import org.flottille.core.Child
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.FileLink
 import org.flottille.core.MachineState
 import org.flottille.core.OpenedTunnel
 import org.flottille.core.Phone
@@ -214,6 +216,7 @@ fun SessionPage(
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val machine = view.machines.firstOrNull { it.name == key.machine }
     val online = machine?.state == MachineState.Online
     val page = view.conversation?.takeIf { it.machine == key.machine && it.agent == key.agent }
@@ -316,6 +319,30 @@ fun SessionPage(
                 phone.closeTunnel(tunnel)
             } catch (refused: PhoneException) {
                 onToast(refused.why)
+            }
+        },
+        // A path of a message: its machine sends a copy into the app's cache, which the phone's own
+        // handler is given. A folder is not copied.
+        file = file@{ link ->
+            if (link.folder) {
+                onToast("Not opened: ${link.src} is a folder of ${key.machine}, and only a file is copied here")
+                return@file
+            }
+            val slot = "file:${link.shown}"
+            if (slot in busy) return@file
+            busy += slot
+            scope.launch {
+                try {
+                    val copy = copyOf(context, link)
+                    if (!copy.exists()) phone.file(key.machine, key.agent, link.shown, copy.path)
+                    if (!openCopy(context, copy)) onToast("Not opened: no app of this phone opens ${link.name}")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (refused: PhoneException) {
+                    onToast("Not opened: ${refused.why}")
+                } finally {
+                    busy -= slot
+                }
             }
         },
     )
@@ -774,7 +801,7 @@ private fun MessageView(phone: Phone, key: SessionKey, entry: Entry, id: String,
     // of the web in the user's browser, any other scheme not at all.
     val onLink: (String) -> Unit = { url -> opening.open("message:$id", null, url, false) }
     if (entry.kind != "user") {
-        Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"), onCopied, onLink)
+        Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"), onCopied, onLink, entry.files, opening.file)
         return
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

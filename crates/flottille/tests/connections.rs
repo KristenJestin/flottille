@@ -4821,7 +4821,11 @@ fn a_tab_of_no_one_s(user: &User) {
     tabs.push(json!({"url": "https://shop.example.com/basket",
         "title": "Basket · Invented shop", "id": next}));
     held["tabs"] = json!(tabs);
-    std::fs::write(&state, held.to_string()).unwrap();
+    // Written whole at once: the fake Chrome, which reads it as it runs, ends on a file it finds
+    // empty.
+    let written = format!("{state}.new");
+    std::fs::write(&written, held.to_string()).unwrap();
+    std::fs::rename(&written, &state).unwrap();
 }
 
 /// The user closes the shown window of the browser: Chrome ends, Playwright's server stays. Once
@@ -9685,6 +9689,30 @@ fn tabs_until(user: &User, root: &str, wanted: impl Fn(&[Value]) -> bool) -> Vec
     tabs
 }
 
+/// Every tab of the connection `browser`'s browser, as Settings › Connections lists them (no
+/// session's alone, #1937), once `wanted` accepts them.
+fn every_tab_until(user: &User, wanted: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let tabs = user.call("connection.browsers", json!({})).unwrap()["browsers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|card| card["name"] == "browser")
+            .and_then(|card| card["tabs"].as_array().cloned())
+            .unwrap_or_default();
+        if wanted(&tabs) {
+            return tabs;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the tabs wanted never came: {tabs:?}, the browser holding {:?}",
+            browser_running(user)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// The agent's own selections of a tab, as the server saw them: the daemon makes none.
 fn selections(user: &User) -> usize {
     logged(user, "browser", "call")
@@ -10091,7 +10119,7 @@ fn a_session_s_tabs_close_when_it_ends_and_another_session_s_stay() {
         &mcp_b,
         json!({"action": "new", "url": "https://shop.example.com/help"}),
     );
-    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 3);
+    let tabs = every_tab_until(&user, |tabs| tabs.len() == 3);
     let mut mine = vec![
         tab_id(&tabs, "https://shop.example.com/products"),
         tab_id(&tabs, "https://shop.example.com/basket"),
@@ -10120,7 +10148,7 @@ fn the_last_session_s_end_closes_its_tab_and_stops_the_server_at_once() {
         &mcp_b,
         json!({"action": "new", "url": "https://shop.example.com/help"}),
     );
-    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    let tabs = every_tab_until(&user, |tabs| tabs.len() == 2);
     let help = tab_id(&tabs, "https://shop.example.com/help");
     user.call("agent.stop", json!({"agent": a})).unwrap();
     eventually("a's tab closed", || open_tabs(&user).len() == 1);
@@ -10176,7 +10204,7 @@ fn a_session_that_fails_has_its_tabs_closed() {
         &mcp_b,
         json!({"action": "new", "url": "https://shop.example.com/help"}),
     );
-    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    let tabs = every_tab_until(&user, |tabs| tabs.len() == 2);
     let products = tab_id(&tabs, "https://shop.example.com/products");
 
     user.call("agent.send", json!({"agent": a, "message": "die now"}))
@@ -10203,7 +10231,7 @@ fn a_tab_with_no_recorded_owner_is_left_open_and_the_idle_rule_still_stops_the_s
     a_tab_of_no_one_s(&user);
     // The session's next action meets it there: it is not the session's.
     open_page(&mcp_a, None);
-    tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    every_tab_until(&user, |tabs| tabs.len() == 2);
 
     user.call("agent.stop", json!({"agent": a})).unwrap();
     eventually("a's tab closed", || {
@@ -10248,20 +10276,26 @@ fn slow_tabs_ready(user: &User, sleep_ms: u64) -> (String, Mcp) {
 }
 
 #[test]
-fn a_tab_another_session_works_in_stays_when_the_session_that_opened_it_ends() {
+fn a_session_s_action_after_another_s_goes_to_its_own_tab_which_its_end_closes() {
     let user = user();
     let (a, _mcp_a) = tabs_ready(&user);
-    // b works in a's tab, the browser's current one, as agents do.
+    // b acts after a: in a tab of its own, never a's, the browser's current one (#1937).
     let (b, mcp_b) = other_session(&user);
     act_navigate(&mcp_b, "https://shop.example.com/basket");
-    tabs_until(&user, &a, |tabs| {
-        tabs.len() == 1 && tabs[0]["url"] == "https://shop.example.com/basket"
-    });
+    every_tab_until(&user, |tabs| tabs.len() == 2);
+    assert_eq!(
+        open_tabs(&user),
+        [
+            "https://shop.example.com/products",
+            "https://shop.example.com/basket"
+        ]
+    );
 
     user.call("agent.stop", json!({"agent": a})).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
-    assert_eq!(open_tabs(&user), ["https://shop.example.com/basket"]);
+    eventually("a's tab closed", || {
+        open_tabs(&user) == ["https://shop.example.com/basket"]
+    });
+    assert_eq!(tabs_closed(&user), [vec![1]]);
     assert_eq!(connection(&user, "browser")["running"], true);
 
     // b ends: nobody who used it is left, and it closes.
@@ -10269,7 +10303,7 @@ fn a_tab_another_session_works_in_stays_when_the_session_that_opened_it_ends() {
     eventually("the server stops", || {
         connection(&user, "browser")["running"] == false
     });
-    assert_eq!(tabs_closed(&user), [vec![1]]);
+    assert_eq!(tabs_closed(&user), [vec![1], vec![2]]);
 }
 
 #[test]
@@ -10324,11 +10358,9 @@ fn a_user_s_tab_the_browser_falls_back_to_is_not_the_closing_agent_s() {
         &mcp,
         json!({"action": "new", "url": "https://shop.example.com/help"}),
     );
-    tabs_until(&user, &a, |tabs| tabs.len() == 3);
+    every_tab_until(&user, |tabs| tabs.len() == 3);
     tabs_action(&mcp, json!({"action": "close", "index": 2}));
-    tabs_until(&user, &a, |tabs| {
-        tabs.len() == 2 && tabs[1]["current"] == true
-    });
+    every_tab_until(&user, |tabs| tabs.len() == 2 && tabs[1]["current"] == true);
 
     user.call("agent.stop", json!({"agent": a})).unwrap();
     eventually("a's tab closed", || {
@@ -10348,7 +10380,7 @@ fn a_page_reopened_after_a_restart_keeps_every_agent_of_its_address() {
         &mcp_b,
         json!({"action": "new", "url": "https://shop.example.com/products"}),
     );
-    tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    every_tab_until(&user, |tabs| tabs.len() == 2);
     // Shown: the browser starts again on that page alone.
     assert_eq!(show(&user, true).unwrap()["shown"], true);
 
@@ -10393,16 +10425,19 @@ fn a_session_whose_look_failed_still_keeps_the_tab_it_acted_in() {
     let (b, mcp_b) = other_session(&user);
     click_buy(&mcp_b);
     std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(open_tabs(&user).len(), 2, "b clicked in a tab of its own");
 
-    // b clicked in a's tab: a ends, the tab stays for b.
+    // a ends: a's tab closes, b's stays for b, whose look failed.
     user.call("agent.stop", json!({"agent": a})).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
+    eventually("a's tab closed", || tabs_closed(&user) == [vec![1]]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(open_tabs(&user).len(), 1);
     assert_eq!(connection(&user, "browser")["running"], true);
     user.call("agent.stop", json!({"agent": b})).unwrap();
     eventually("the server stops", || {
         connection(&user, "browser")["running"] == false
     });
+    assert_eq!(tabs_closed(&user), [vec![1], vec![2]]);
 }
 
 #[test]
@@ -10442,16 +10477,18 @@ fn a_tab_of_no_one_s_never_takes_a_session_whose_look_failed() {
     tabs_until(&user, &a, |tabs| {
         tabs.len() == 1 && tabs[0]["picture"].is_string()
     });
-    // The user's own tab, then b's click in a's tab, whose look fails; a's next look succeeds.
+    // The user's own tab, then b's click in a tab of its own, whose look fails; a's next look
+    // succeeds.
     a_tab_of_no_one_s(&user);
     let (b, mcp_b) = other_session(&user);
     click_buy(&mcp_b);
     act_navigate(&mcp_a, "https://shop.example.com/products");
-    tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    every_tab_until(&user, |tabs| tabs.len() == 3);
 
     user.call("agent.stop", json!({"agent": b})).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(tabs_closed(&user).is_empty(), "{:?}", tabs_closed(&user));
+    eventually("b's tab closed", || tabs_closed(&user) == [vec![3]]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(tabs_closed(&user), [vec![3]], "b's tab alone");
     assert!(open_tabs(&user).contains(&"https://shop.example.com/basket".to_owned()));
     assert_eq!(connection(&user, "browser")["running"], true);
 }
@@ -11275,4 +11312,230 @@ fn a_set_against_an_unserved_review_not_yet_accepted_is_refused_at_once() {
             .unwrap()
             .is_empty()
     );
+}
+
+// ── A session's own tabs (#1937) ─────────────────────────────────────────────────────────────
+
+/// The agent of `mcp` navigates to `url`.
+fn navigate(mcp: &Mcp, url: &str) -> String {
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": url}}),
+    ))
+}
+
+/// The addresses of the tabs the session of the root `root` sees in its panel.
+fn panel_urls(user: &User, root: &str) -> Vec<String> {
+    browsers_of(user, root)
+        .iter()
+        .filter(|card| card["name"] == "browser")
+        .flat_map(|card| card["tabs"].as_array().cloned().unwrap_or_default())
+        .map(|tab| tab["url"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn two_sessions_that_navigate_each_see_their_own_tab_alone() {
+    let user = user();
+    let (a, _mcp_a) = tabs_ready(&user);
+    let (b, mcp_b) = other_session(&user);
+    navigate(&mcp_b, "https://shop.example.com/help");
+    eventually("a's panel shows a's tab alone", || {
+        panel_urls(&user, &a) == ["https://shop.example.com/products"]
+    });
+    eventually("b's panel shows b's tab alone", || {
+        panel_urls(&user, &b) == ["https://shop.example.com/help"]
+    });
+    // Each tab says whose it is.
+    let card = server_card(&user, &b);
+    assert_eq!(card["tabs"][0]["agents"], json!([b]), "{card}");
+    // The card's own address is the session's tab, not the browser's last.
+    let card = server_card(&user, &a);
+    assert_eq!(card["url"], "https://shop.example.com/products", "{card}");
+}
+
+#[test]
+fn a_session_that_navigates_after_another_gets_a_tab_of_its_own() {
+    let user = user();
+    let (_a, mcp_a) = tabs_ready(&user);
+    let (_b, mcp_b) = other_session(&user);
+    navigate(&mcp_b, "https://shop.example.com/help");
+    // a's tab keeps its page: b's navigation went to a tab of b's own.
+    eventually("two tabs, a's kept", || {
+        open_tabs(&user)
+            == [
+                "https://shop.example.com/products",
+                "https://shop.example.com/help",
+            ]
+    });
+    // a's next action goes to a's tab, though b's is the browser's current one.
+    navigate(&mcp_a, "https://shop.example.com/basket");
+    eventually("a navigated its own tab", || {
+        open_tabs(&user)
+            == [
+                "https://shop.example.com/basket",
+                "https://shop.example.com/help",
+            ]
+    });
+}
+
+#[test]
+fn selecting_or_closing_another_session_s_tab_is_refused_naming_it() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready(&user);
+    let (b, mcp_b) = other_session(&user);
+    navigate(&mcp_b, "https://shop.example.com/help");
+    eventually("two tabs", || open_tabs(&user).len() == 2);
+    tabs_until(&user, &a, |tabs| tabs.len() == 1);
+    for action in ["select", "close"] {
+        let said = refused(mcp_a.call(
+            "conn_browser",
+            json!({"action": "browser_tabs", "arguments": {"action": action, "index": 1}}),
+        ));
+        assert!(said.contains(&b), "{action}: {said}");
+        assert!(said.contains("another session"), "{action}: {said}");
+    }
+    assert_eq!(open_tabs(&user).len(), 2);
+    assert_eq!(selections(&user), 0);
+    // Its own tab, it may select.
+    tabs_action(&mcp_a, json!({"action": "select", "index": 0}));
+}
+
+#[test]
+fn a_child_s_tab_shows_in_its_root_s_panel_under_the_child() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready(&user);
+    let opened = user.received_requests("session/new").len();
+    let launched = mcp_a.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "help", "brief": "Read the help."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let (url, authorization) = server_of(&user, opened);
+    let child = Mcp::initialize(&url, &authorization);
+    navigate(&child, "https://shop.example.com/help");
+    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 2);
+    let products = tabs
+        .iter()
+        .find(|tab| tab["url"] == "https://shop.example.com/products")
+        .unwrap();
+    let help = tabs
+        .iter()
+        .find(|tab| tab["url"] == "https://shop.example.com/help")
+        .unwrap();
+    assert_eq!(products["agents"], json!([a]));
+    let agents = help["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 1, "{help}");
+    assert_ne!(agents[0], json!(a), "the child's own: {help}");
+}
+
+#[test]
+fn a_tab_the_user_opened_in_the_shown_browser_is_in_no_session_s_panel() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready(&user);
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["picture"].is_string()
+    });
+    a_tab_of_no_one_s(&user);
+    open_page(&mcp_a, None);
+    // Settings › Connections' view of the browser lists it.
+    eventually("the browser's own view lists both", || {
+        user.call("connection.browsers", json!({})).unwrap()["browsers"][0]["tabs"]
+            .as_array()
+            .is_some_and(|tabs| tabs.len() == 2)
+    });
+    assert_eq!(panel_urls(&user, &a), ["https://shop.example.com/products"]);
+}
+
+#[test]
+fn the_guide_says_a_session_acts_in_its_own_tabs() {
+    let user = user();
+    let (_a, mcp_a) = tabs_ready(&user);
+    let help = done(mcp_a.call(
+        "conn_browser",
+        json!({"action": "help", "for": "@instructions"}),
+    ));
+    assert!(
+        help.contains("Your own tabs only: your first action opens one"),
+        "{help}"
+    );
+}
+
+#[test]
+fn showing_the_browser_from_a_session_opens_its_own_tab_again() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (a, _mcp_a) = tabs_ready(&user);
+    // b's tab is the browser's current one.
+    let (_b, mcp_b) = other_session(&user);
+    navigate(&mcp_b, "https://shop.example.com/help");
+    let tabs = tabs_until(&user, &a, |tabs| tabs.len() == 1);
+    let own = tab_id(&tabs, "https://shop.example.com/products");
+    let shown = user
+        .call_within(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": true, "tab": own}),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    assert_eq!(shown["shown"], true, "{shown}");
+    eventually("a's page opened again", || {
+        browser_running(&user)
+            .is_some_and(|held| held["page"]["url"] == "https://shop.example.com/products")
+    });
+}
+
+#[test]
+fn a_session_s_list_of_tabs_holds_its_own_and_no_one_s_never_another_session_s() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready(&user);
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["picture"].is_string()
+    });
+    // The user's own tab (place 1), then b's in a tab of its own (place 2).
+    a_tab_of_no_one_s(&user);
+    let (_b, mcp_b) = other_session(&user);
+    navigate(&mcp_b, "https://shop.example.com/help");
+    every_tab_until(&user, |tabs| tabs.len() == 3);
+    let listed = tabs_action(&mcp_a, json!({"action": "list"}));
+    assert!(
+        listed.contains("- 0: ") && listed.contains("shop.example.com/products"),
+        "{listed}"
+    );
+    // No one's: listed at its own place.
+    assert!(
+        listed.contains("- 1: ") && listed.contains("shop.example.com/basket"),
+        "{listed}"
+    );
+    // b's: left out, its address and title with it.
+    assert!(!listed.contains("- 2: "), "{listed}");
+    assert!(!listed.contains("shop.example.com/help"), "{listed}");
+    assert!(!listed.contains("Help · Invented shop"), "{listed}");
+    // Its own still selected by its real place.
+    tabs_action(&mcp_a, json!({"action": "select", "index": 0}));
+}
+
+#[test]
+fn a_navigation_s_answer_lists_no_tab_of_another_session() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready(&user);
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["picture"].is_string()
+    });
+    // The user's own tab (place 1), then b's in a tab of its own (place 2).
+    a_tab_of_no_one_s(&user);
+    let (_b, mcp_b) = other_session(&user);
+    navigate(&mcp_b, "https://shop.example.com/help");
+    every_tab_until(&user, |tabs| tabs.len() == 3);
+    // Playwright MCP lists every open tab after an action's snapshot (#1937).
+    let said = navigate(&mcp_a, "https://shop.example.com/products");
+    assert!(said.contains("### Open tabs"), "{said}");
+    assert!(said.contains("- 0: (current) "), "{said}");
+    assert!(
+        said.contains("- 1: ") && said.contains("shop.example.com/basket"),
+        "{said}"
+    );
+    assert!(!said.contains("- 2: "), "{said}");
+    assert!(!said.contains("shop.example.com/help"), "{said}");
+    assert!(!said.contains("Help · Invented shop"), "{said}");
 }

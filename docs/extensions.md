@@ -1203,7 +1203,26 @@ agent-browser's, a session whose every tab was closed so is closed whole: one of
 network, unless one of its sessions of their own may still run (whoever acted in it: an agent,
 the user; any state but closed or gone; not one that same end closed whole), which shares both: then the server's own Chrome closes alone (`agent_browser_close`) and
 the server stays. A tab no one owns
-is never closed by an end: it is left to the rule above. A close the server does not answer is
+is never closed by an end: it is left to the rule above. **A session acts in its own tabs only**
+(#1937): the browser stays one per connection, its profile and sign-ins shared, and its tabs are
+mapped to sessions. An agent's action goes to the tab it last acted in (one it opened, or one of
+its session it selected), while that tab is open; else to the current tab when it is the agent's
+own; else to its own it opened last; else the daemon opens it a new tab first
+(`browser_tabs` `new`, agent-browser's `tab_new`), which is its own: its first action opens one.
+Going to its tab is the daemon's own call before the action (`browser_tabs` `select`, by the
+tab's place among the marks read before it, or agent-browser's `tab_switch` with its id), so the
+action never goes to the browser's current tab when that is another session's; one that cannot
+be made fails the action, nothing done. Selecting or closing a tab (`browser_tabs` `select` or
+`close`, by its `index` or the current one; agent-browser's `tab_switch` or `tab_close`, by its
+id, its `t<N>` id or its place) is refused when the tab is another session's, naming it
+(`refused: that tab is another session's, the session "<title>" (agent <id>)'s: act in your own
+tabs only: your first browser action opens one`), or no session's (the user's, in a shown
+browser, or one the browser opened alone), which is not driven. A tab of the session is one an
+agent of its tree acted in: a child acting through its root's connection owns its tabs as above,
+and may select its root's. Machines are one: an agent of another machine reaches a browser here
+only as an agent of this machine (above), mapped the same way. The tools' guide says it in one
+line ("Your own tabs only: your first action opens one, and another session's tabs are not yours
+to select or close"). A close the server does not answer is
 logged in the daemon's log and never holds nor fails the end. An agent of another machine reaches
 a browser here only as an agent of this machine (a child or a session it launched here,
 `docs/remote.md`), whose tabs close as it ends here, with its launcher's tree. A server that
@@ -2306,7 +2325,11 @@ way in:
 of the browser's (it has none), and nothing of the window reaches the page.
 
 - **A card per browser open.** The daemon keeps, in memory, one card per connection whose browser
-  an agent acted in. A card belongs to the sessions whose agents used the browser; it goes when its
+  an agent acted in. A card belongs to the sessions whose agents used the browser, and a session
+  sees **its own tabs alone** (#1937): those an agent of its tree acted in (above, "A session's
+  browser tabs close with it"), each with those agents, its children's under their own heading;
+  a browser where it has none is not in its rail, and a tab of no one's is in no session's, only
+  in Settings › Connections' view of the browser, which lists every tab; it goes when its
   browser closes (the agent's `browser_close`, the connection turned off or removed, its window
   closed or its idle timeout, below), with a `connection.browser` event each time it opens,
   changes or closes (`docs/protocol.md`, `connection.browsers`). Each root's line of `agent.list`
@@ -2355,7 +2378,8 @@ of the browser's (it has none), and nothing of the window reaches the page.
   look of its own, so the window's looks never pile up behind it.
 - **Shown or headless, the user as the agent.** `connection.show_browser {name, shown}` (the
   card's and the view's Show and Hide) does what the agent's `headed` does: the browser is
-  started again in that mode, on the session's display alone (above), and the agent's calls are
+  started again in that mode, on the session's own tab (`tab`, #1937: the one the window's session
+  acts in, never another session's that the browser has current), on the session's display alone (above), and the agent's calls are
   never refused for it, before, during or after. Shown means a window exists: where none can be
   (no display), Show is refused with why, and the browser runs on as it was, even when the agent
   asked for it shown and it runs headless. The window's Show or Hide waits for the answer, and
@@ -2404,9 +2428,17 @@ of the browser's (it has none), and nothing of the window reaches the page.
   the connection, its live view) changes for it, nor anything of agent-browser's for Playwright.
 - **In the window**: the rail's **Browser** section, under the Agents, holds each browser of the
   session: its line once (the connection, and the session when it is not its first, `headless` or
-  `shown`, its own Show/Hide, which restarts the whole browser), then **one card per tab** (#1801:
-  its title, `current` on the agent's tab while there is another, the picture, the address,
-  `after click · 14:03:41`); the count is of every page open. A browser unfolds when it opens and
+  `shown`, its own Show/Hide, which restarts the whole browser), then **one card per tab** of the
+  session's own (#1801, #1937: its title, `current` on the agent's tab while there is another,
+  the picture, the address, `after click · 14:03:41`), the root's first, then each child's under a
+  small heading, the child's name; the count is of the browsers where the session has a tab. **The
+  address is a link** (#1937): a click opens it with the system's default handler, in the user's
+  own browser, never the agent's; its hover and press fade as any link's, and its tooltip holds the
+  whole address when the line cuts it. A copy button beside it puts the address on the clipboard
+  (a toast says "Copied"). For a browser of another machine, its tooltip says "on <machine>", and
+  the address is that machine's, as a link an agent shows there is (`docs/remote.md`, "Tunnels"):
+  a `localhost` one opens through a tunnel to the machine the browser runs on, whichever machine
+  the page shows (a child's on a third one included), one of the web as it is. A browser unfolds when it opens and
   folds away when it closes, a tab's card the same as the agent opens or closes it (the cards
   after it sliding), the `current` mark fades from tab to tab, a new picture cross-fades over the
   old, the words fade from one to the next. A tab's picture opens its larger view, **of that tab**

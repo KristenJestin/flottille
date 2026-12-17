@@ -45,6 +45,8 @@ mod images;
 mod inline_pictures;
 #[path = "../large_store.rs"]
 mod large_store;
+#[path = "../message_paths.rs"]
+mod message_paths;
 #[path = "../no_leftovers.rs"]
 mod no_leftovers;
 #[path = "../notification_settings.rs"]

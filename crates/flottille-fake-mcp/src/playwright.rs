@@ -569,6 +569,10 @@ impl Playwright {
             said.push_str(&format!("### Ran Playwright code\n```js\n{code}\n```\n"));
         }
         said.push_str(&page_section(held));
+        // As Playwright MCP's `renderTabsMarkdown`: every tab, once more than one is open (#1937).
+        if tabs_of(held).len() > 1 {
+            said.push_str(&format!("\n### Open tabs\n{}", tab_lines(held).join("\n")));
+        }
         if let Some(output) = &self.output {
             let _ = std::fs::create_dir_all(output);
             let file = output.join(format!("page-{}.yml", now_ms()));
@@ -812,8 +816,13 @@ fn opened(tabs: &[Value], tab: &Value) -> Value {
 /// `browser_tabs`' answer, as Playwright MCP 0.0.86 lists them: one line per tab, the current one
 /// marked.
 fn tabs_listed(held: &Value) -> Value {
+    text(&format!("### Result\n{}", tab_lines(held).join("\n")))
+}
+
+/// The lines of the tabs, as Playwright MCP lists them: `- 0: (current) [title](url)`.
+fn tab_lines(held: &Value) -> Vec<String> {
     let current = held["current"].as_u64().unwrap_or(0) as usize;
-    let lines: Vec<String> = tabs_of(held)
+    tabs_of(held)
         .iter()
         .enumerate()
         .map(|(index, tab)| {
@@ -828,8 +837,7 @@ fn tabs_listed(held: &Value) -> Value {
                 url.as_str().unwrap_or("about:blank")
             )
         })
-        .collect();
-    text(&format!("### Result\n{}", lines.join("\n")))
+        .collect()
 }
 
 fn page_section(held: &Value) -> String {

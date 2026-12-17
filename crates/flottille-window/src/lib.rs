@@ -33,6 +33,7 @@ pub mod group_name;
 pub mod hidden_projects;
 pub mod highlight;
 pub mod history;
+pub mod inline_paths;
 pub mod inline_pictures;
 pub mod instance;
 pub mod items;

@@ -1195,7 +1195,10 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   for a command.
 - `connection.browsers {tree?}` lists the browsers the agents drive that are open (#1691,
   `docs/extensions.md`, "The browser in the window"), those of the session of the root `tree` alone
-  when it is given: `{"browsers": [{name, session, title, url, shown, picture, width, height,
+  when it is given, each with that session's own tabs alone (#1937: a tab an agent of its tree
+  acted in; a browser where it has none is left out; the card's `title`, `url` and `picture` are
+  its tab where an agent of it acts, `current`), each tab's `agents` the agents of that tree
+  that acted in it (every one, with no `tree`), agent-browser's card its `owners` instead: `{"browsers": [{name, session, title, url, shown, picture, width, height,
   changed_at, why, lost, live, tabs, agents, roots}]}`, one per browser of a connection that is open (`session`
   `default` for its first, else the session an agent named, `docs/extensions.md`, "Several
   browsers"; for agent-browser's adapter, one per session of agent-browser's open in its one
@@ -1203,7 +1206,7 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   through the server (`null` until one is),
   `why` what it followed (`after click`), `lost` what the last switch between shown and headless
   did not carry across. `tabs` (#1801) are its tabs in the browser's order, `[{id, title, url,
-  current, picture, width, height, changed_at, why}]`, `id` the daemon's own, kept while the tab
+  current, picture, width, height, changed_at, why, agents}]`, `id` the daemon's own, kept while the tab
   is open, `current` the one the agent acts in; the card's own `title`, `url` and `picture` are
   the current tab's. Agent-browser's cards list none (`[]`), as a machine of before: the card is
   its one page. Each root's line of `agent.list` says how many are open for its session
@@ -1212,11 +1215,13 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   changes, this machine says `connection.browser {agent, open, listed: true, roots, agents}` for
   the root, as for a browser of its own, `agent` the child that drives it. A machine of before serves no ghost of a child: its
   browsers are not counted on the root's row.
-- `connection.show_browser {name, session?, shown}` shows a browser of the connection (`session`,
+- `connection.show_browser {name, session?, shown, tab?}` shows a browser of the connection (`session`,
   its first when left out) on the screen of
   the machine it runs on (`shown: true`) or hides it: it is started again in that mode, as the
   agent's `headed` does, this visit's session cookies and storage carried across by the daemon
-  alone and the page it was on opened again; its agents are told. That browser alone: the
+  alone and the page it was on opened again, the tab `tab` of its card's when given (#1937: the
+  window gives the session's own, never the browser's current one when that is another
+  session's); its agents are told. That browser alone: the
   connection's others stay as they are. `refused` when the connection has no browser open, when
   its browser was closed meanwhile (it is ended, nothing started) or cannot be told to run
   (nothing changed), when it cannot be shown there (no display: the browser runs on as it was), or
@@ -2811,13 +2816,15 @@ same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 #### `agent.file`
 
 `{"agent", "shown", "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
-(`web` `show_link`, or a picture written in its message), named by `shown`, the number of the
-`agent.link_shown` or `agent.picture_shown` event that showed it,
+(`web` `show_link`, or a picture written in its message), or of a file of its place whose path it
+wrote in its message, named by `shown`, the number of the `agent.link_shown`,
+`agent.picture_shown` or `agent.path_shown` event that showed it,
 never by a path (`docs/remote.md`, "A file an agent showed"): `{"mime", "size", "offset", "data"}`,
 `data` at most 512 KiB (`length`, 512 KiB by default and at most, so that a chunk in base64 fits a
 link's frame) of the file from `offset` (0 by
 default), in base64; nothing past its end. `not-found` when `shown` is no file the agent showed;
-`refused` when the file is no picture or video (by its extension), is larger than 2 GiB, or is no
+`refused` when the file is no picture or video (by its extension; any document for a path written
+in a message, whose `mime` is then `application/octet-stream` unless it is one), is larger than 2 GiB, or is no
 longer the file shown (a link, a folder made a link, another file at its path, a file with
 several hard links, a program). The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
@@ -3756,8 +3763,9 @@ for a run with no list. The texts are masked and have no control character.
 
 #### `routine.list`
 
-`{"project"?}`: `{"routines": [...]}`, by name, each with `last`, its last run, null before the
-first.
+`{"project"?}`: `{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
+the first; `zone` is the IANA name of the time zone of the daemon's machine, which a routine
+without its own runs in, null when the machine's has none.
 
 #### `routine.show`
 

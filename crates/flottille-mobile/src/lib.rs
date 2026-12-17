@@ -29,8 +29,8 @@ pub use start::{StartAgent, StartChoices, StartPlace, StartRepository};
 pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{
     ArgumentView, AskOption, AskQuestion, AskView, ChildView, ConversationView, DismissedView,
-    Entry, ListedProjectView, MachineView, MemberView, NoticeView, ProjectView, RequestView,
-    RunView, SessionView, SubjectView, ViewState, WorkspaceView,
+    Entry, FileLink, ListedProjectView, MachineView, MemberView, NoticeView, ProjectView,
+    RequestView, RunView, SessionView, SubjectView, ViewState, WorkspaceView,
 };
 
 /// Why the core could not do what it was asked: a sentence for the user.
