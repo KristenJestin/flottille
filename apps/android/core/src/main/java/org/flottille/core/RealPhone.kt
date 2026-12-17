@@ -86,6 +86,9 @@ class RealPhone(
     override suspend fun setMode(machine: String, agent: String, mode: String) =
         guarded { core.setMode(machine, agent, mode) }
 
+    override suspend fun pin(machine: String, agent: String, pinned: Boolean) =
+        guarded { core.pin(machine, agent, pinned) }
+
     override suspend fun startChoices(machine: String, project: String): StartChoices =
         guarded { core.startChoices(machine, project) }.let { choices ->
             StartChoices(
@@ -182,6 +185,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         subject = it.subject?.let { said -> Subject(said.key, said.line, free = said.kind == "free") },
                         renamed = it.renamed,
                         blocked = it.blocked?.let { wait -> Blocked(wait.by, wait.why, wait.since.toLong()) },
+                        pinned = it.pinned,
                     )
                 },
                 routines = project.routines,
