@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 37] = [
+const SERVED: [Definition; 38] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -931,6 +931,24 @@ const SERVED: [Definition; 37] = [
             json!({"type": "object", "properties": {
                 "text": {"type": "string"}
             }, "required": ["text"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "notebook",
+        title: "Your notebook",
+        description: "Your own working state, free text for yourself: what you are in the middle \
+            of, why, what you wait for, your next steps. write replaces the whole text, 8,000 \
+            characters at most: prune what is done rather than pile on. It is given back to you \
+            when your context starts again (a restart, a compaction); this context keeps the copy \
+            it was given. read gives the text as it is now. The user may read it.",
+        read_only: false,
+        idempotent: true,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["read", "write"]},
+                "text": {"type": "string", "description": "write: the whole text, 8,000 characters at most."}
+            }, "required": ["action"], "additionalProperties": false})
         },
     },
     Definition {
@@ -4597,6 +4615,7 @@ async fn performed_once(
         "session_title" => crate::titles::session_title(daemon, grant, args),
         crate::memory_tool::TOOL => crate::memory_tool::tool(daemon, grant, args),
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
+        crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
@@ -4899,7 +4918,12 @@ mod tests {
             assert!(
                 matches!(
                     definition.name,
-                    "ask_user" | "ask_parent" | "routine_result" | "memory" | "sessions"
+                    "ask_user"
+                        | "ask_parent"
+                        | "routine_result"
+                        | "memory"
+                        | "sessions"
+                        | "notebook"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)

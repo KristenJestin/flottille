@@ -220,6 +220,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
 
     let entries: Vec<Option<String>> = [
         "bot-menu-settings-label",
+        "bot-menu-notebook-label",
         "bot-menu-default-label",
         "bot-menu-remove-label",
     ]
@@ -230,6 +231,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
         entries,
         [
             Some("Settings…".to_owned()),
+            Some("Notebook".to_owned()),
             Some("Mark as default".to_owned()),
             Some("Remove bot…".to_owned())
         ]
@@ -237,6 +239,60 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
     for gone in ["session-stop", "session-end", "bot-stop", "bot-start"] {
         assert!(!present(cx, gone), "{gone}");
     }
+}
+
+/// Writes the notebook of the bot `id` as the bot does, with its `notebook` tool.
+fn bot_writes_its_notebook(user: &User, id: &str, text: &str) {
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = common::mcp::server_of(user, opened);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    let written = mcp.call("notebook", json!({"action": "write", "text": text}));
+    assert!(!written.error, "{}", written.text);
+}
+
+#[gpui_kit::test]
+fn the_menus_notebook_opens_it_read_only_in_the_kits_dialog_and_nothing_of_it_is_on_the_page(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let id = made(&user, "Ada", true);
+    bot_writes_its_notebook(&user, &id, "Waiting for the checks of #12.");
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+    // Nothing of it is on the bot's page.
+    assert!(!present(cx, "bot-notebook-text"));
+
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    click(&shell, cx, flottille_window::bots::bot_notebook_entry_id());
+    until(&shell, cx, "the notebook", |cx| {
+        present(cx, "bot-notebook-text")
+    });
+
+    assert_eq!(
+        label(cx, "bot-notebook-text").as_deref(),
+        Some("Waiting for the checks of #12.")
+    );
+    assert!(shell.read_with(cx, |shell, cx| {
+        shell.bot_notebook_dialog().read(cx).is_open()
+    }));
+    // Read only: no field to type in, no button that saves.
+    for gone in ["bot-notebook-save", "bot-notebook-field"] {
+        assert!(!present(cx, gone), "{gone}");
+    }
+
+    // It closes as the kit's modal does.
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    assert!(!shell.read_with(cx, |shell, cx| {
+        shell.bot_notebook_dialog().read(cx).is_open()
+    }));
+    assert_eq!(
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"],
+        "Waiting for the checks of #12."
+    );
 }
 
 #[gpui_kit::test]

@@ -1741,6 +1741,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "bot_notebook",
+        r#"
+    -- A bot's notebook (`docs/bots.md`, "Its notebook"): its own free-text working state, written
+    -- by the bot alone with `notebook`, at most 8,000 characters.
+    ALTER TABLE bots ADD COLUMN notebook TEXT NOT NULL DEFAULT '';
+"#,
+    ),
+    (
         "bot_scope",
         r#"
     -- The projects a bot covers, its leave (`docs/bots.md`, "Its scope"): JSON, "all" or a list

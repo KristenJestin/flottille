@@ -3720,3 +3720,46 @@ fn the_window_draws_no_frame_at_rest_on_a_session_whose_browser_has_two_tabs(
         "(frames drawn, frames asked)"
     );
 }
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_bots_notebook(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let id = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let written = Mcp::initialize(&url, &authorization).call(
+        "notebook",
+        json!({"action": "write", "text": "Waiting for the checks of #12."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    eventually("the bot at rest", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| {
+        cx.update(|window, _| window.try_find("bot-header").is_some())
+    });
+    settle(&shell, cx);
+    shell.update_in(cx, |s, _, cx| s.open_bot_notebook(&id, cx));
+    until(&shell, cx, "the notebook", |cx| {
+        cx.update(|window, _| window.try_find("bot-notebook-text").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}

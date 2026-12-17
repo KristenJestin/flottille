@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
 use crate::daemon::Daemon;
+use crate::mcp::{Grant, Outcome};
 use crate::projects::{self, Failure};
 use crate::roles;
 
@@ -130,6 +131,15 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(json!({"bot": shown}))
         }
         "bot.set" => set(daemon, serde_json::from_value(params)?),
+        // Read only: the notebook is the bot's, which the user may read and never writes.
+        "bot.notebook" => {
+            let asked: Named = serde_json::from_value(params)?;
+            let bot = find(daemon, &asked.bot)?;
+            let text = daemon
+                .read(|store| store.bot_notebook(&bot.id))?
+                .unwrap_or_default();
+            Ok(json!({"bot": bot.id, "text": text}))
+        }
         "bot.send" => {
             let mut params = params;
             let asked = params
@@ -361,7 +371,12 @@ pub fn bot_tools(
         .iter()
         .any(|project| project.repositories.iter().any(|r| r.forge.is_some()));
     let tracker = covered.iter().any(|project| project.tracker.is_some());
-    for (given, tool) in [(forge, "forge"), (tracker, "tickets"), (true, SESSIONS)] {
+    for (given, tool) in [
+        (forge, "forge"),
+        (tracker, "tickets"),
+        (true, SESSIONS),
+        (true, NOTEBOOK),
+    ] {
         let named = format!("{}{tool}", provider.tool_prefix);
         if given && !tools.contains(&named) {
             tools.push(named);
@@ -712,6 +727,94 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         updated(daemon, Some(&other));
     }
     Ok(json!({"bot": shown(daemon, &bot)}))
+}
+
+// Its notebook.
+
+/// The tool only a bot has: its notebook, its own free-text working state (`docs/bots.md`, "Its
+/// notebook").
+pub const NOTEBOOK: &str = "notebook";
+/// The most characters a notebook holds: past it, the bot prunes rather than piles on.
+pub const NOTEBOOK_CHARS: usize = 8_000;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotebookCall {
+    action: NotebookAction,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum NotebookAction {
+    Read,
+    Write,
+}
+
+/// `notebook`: the bot reads its notebook, or replaces it. A write goes to the store only: the
+/// bot's context keeps the copy it was given when its process started, so that its cache holds.
+pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+    let asked: NotebookCall = match crate::mcp::arguments(NOTEBOOK, args) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    let kept = match daemon.read(|store| store.bot_notebook(&grant.agent)) {
+        Ok(Some(kept)) => kept,
+        Ok(None) => return Outcome::Refused("refused: only a bot has a notebook".into()),
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    match (asked.action, asked.text) {
+        (NotebookAction::Read, None) if kept.is_empty() => {
+            Outcome::Done("Your notebook is empty.".into())
+        }
+        (NotebookAction::Read, None) => Outcome::Done(format!(
+            "Your notebook, {} of {NOTEBOOK_CHARS} characters:\n\n{kept}",
+            kept.chars().count()
+        )),
+        (NotebookAction::Read, Some(_)) => {
+            Outcome::Invalid("refused: read takes no text; write replaces the notebook".into())
+        }
+        (NotebookAction::Write, None) => Outcome::Invalid(
+            "refused: write takes the whole text the notebook holds from now on".into(),
+        ),
+        (NotebookAction::Write, Some(text)) => {
+            let count = text.chars().count();
+            if count > NOTEBOOK_CHARS {
+                return Outcome::Invalid(format!(
+                    "refused: this text is {count} characters and your notebook holds \
+                     {NOTEBOOK_CHARS} at most: prune it to what you still need and write it \
+                     again. Your notebook is unchanged."
+                ));
+            }
+            let text = crate::mcp::masked(&text, &grant.place);
+            match daemon.write(|store| {
+                store.set_bot_notebook(&grant.agent, &text)?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            }) {
+                Ok(()) => Outcome::Done(format!(
+                    "Your notebook is kept, {count} of {NOTEBOOK_CHARS} characters. It is given \
+                     back to you when your context starts again; this one keeps what it had."
+                )),
+                Err(error) => Outcome::Failed(error.to_string()),
+            }
+        }
+    }
+}
+
+/// The agent about to start a process, its instructions ending with its notebook when it is a
+/// bot's with one: after the cache boundary, in its own part, given at each start only (a restart,
+/// the new session of a compaction). `None` when nothing is added.
+pub fn with_notebook(daemon: &Daemon, agent: &Agent) -> Option<Agent> {
+    let notebook = daemon
+        .read(|store| store.bot_notebook(&agent.id))
+        .ok()
+        .flatten()
+        .filter(|notebook| !notebook.trim().is_empty())?;
+    Some(Agent {
+        instructions: roles::with_notebook(&agent.instructions, &notebook),
+        ..agent.clone()
+    })
 }
 
 /// Says the bot changed (`bot.updated`); `None` says it of every bot.
