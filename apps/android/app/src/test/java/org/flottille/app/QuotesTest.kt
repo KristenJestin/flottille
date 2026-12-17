@@ -31,7 +31,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
 /** The selection menus the page shows, recorded in place of the system's floating toolbar. */
 class RecordedMenus : MenuPresenter {
@@ -56,8 +55,8 @@ class RecordedMenus : MenuPresenter {
  * a Quote is a chip above the composer, and the core is asked to send each quote with its answer
  * and where it was written. One test for each scenario of the issue, named after it.
  */
-// Native graphics: text is laid out as on a phone, so that a long press lands on a word.
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
+// The legacy graphics, as the session page's tests: native ones break the platform's magnifier the
+// selection shows. Each glyph is one pixel wide there, so a long press at x = 1 is on the first word.
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-night-xhdpi", application = android.app.Application::class)
 class QuotesTest {
@@ -104,7 +103,7 @@ class QuotesTest {
 
     /** A long press on the first word of [text], in the message [seq]: it selects that word. */
     private fun select(seq: Long, text: String) {
-        words(seq, text).performTouchInput { longClick(Offset(4f, centerY)) }
+        words(seq, text).performTouchInput { longClick(Offset(1f, centerY)) }
         rule.waitForIdle()
     }
 
