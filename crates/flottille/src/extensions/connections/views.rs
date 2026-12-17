@@ -54,10 +54,38 @@ pub struct Card {
     /// in marked `current`. The card's own title, address and picture are the current tab's.
     /// None for agent-browser's, whose view is one page.
     pub tabs: Vec<Tab>,
+    /// The page each session last acted in, by its root (#1937): agent-browser's card is the page
+    /// its browser has active, which after another session's action is that session's tab.
+    pub pages: BTreeMap<String, Page>,
     /// The id the next tab opened takes.
     next_tab: u64,
     /// Its opening was said (`connection.browser` with `listed`).
     announced: bool,
+}
+
+/// The page a session last acted in, as its card shows it (`Card::pages`).
+#[derive(Clone, Debug, Default)]
+pub struct Page {
+    pub title: String,
+    pub url: String,
+    pub picture: Option<String>,
+    pub size: Option<(u32, u32)>,
+    pub changed_at: Option<u64>,
+    pub why: Option<String>,
+}
+
+impl Page {
+    /// The page `card` shows now.
+    pub fn of(card: &Card) -> Page {
+        Page {
+            title: card.title.clone(),
+            url: card.url.clone(),
+            picture: card.picture.clone(),
+            size: card.size,
+            changed_at: card.changed_at,
+            why: card.why.clone(),
+        }
+    }
 }
 
 /// A tab of a browser, as the window shows it: its own card under its browser's line.
@@ -301,16 +329,6 @@ impl Views {
             .map(|cards| cards.into_values().collect())
             .unwrap_or_default()
     }
-
-    /// How many browsers are open for the session of the root `root`.
-    pub fn count_of(&self, root: &str) -> usize {
-        let cards = self.cards.lock().unwrap();
-        cards
-            .values()
-            .flat_map(|cards| cards.values())
-            .filter(|card| card.roots.contains(root))
-            .count()
-    }
 }
 
 /// `connection.browser`: a card of the connection `name` opened, changed or closed (`open`), for
@@ -365,9 +383,127 @@ pub fn list(daemon: &Daemon, params: &Value) -> Value {
         .all()
         .into_iter()
         .filter(|(_, card)| tree.is_none_or(|root| card.roots.contains(root)))
-        .map(|(name, card)| card.json(&name))
+        .filter_map(|(name, card)| of_session(daemon, &name, card, tree))
         .collect();
     json!({"browsers": browsers})
+}
+
+/// How many browsers the session of the root `root` has open: those where it has a tab.
+pub fn count_for(daemon: &Daemon, root: &str) -> usize {
+    list(daemon, &json!({"tree": root}))["browsers"]
+        .as_array()
+        .map_or(0, Vec::len)
+}
+
+/// The card of the connection `name` as the session of the root `tree` sees it (#1937): its own
+/// tabs alone, and its children's, each tab with the agents of that session that acted in it
+/// (`agents`), the one an agent of it acts in `current`, the card's own page that one; none when
+/// it has no tab there. Every tab, each with all its agents, for no session (Settings).
+/// agent-browser's cards list no tabs: one is the session's when it has a tab in that session of
+/// agent-browser's. A browser whose tabs were never told apart by their ids is every session's
+/// whose agents used it, as before.
+fn of_session(daemon: &Daemon, name: &str, mut card: Card, tree: Option<&str>) -> Option<Value> {
+    let agent_browser = super::client::drives_agent_browser(daemon, name);
+    let known = match agent_browser {
+        true => super::client::tab_owners(
+            daemon,
+            (name, super::adapters::FIRST_SESSION),
+            &card.session,
+        ),
+        false => super::client::tab_owners(daemon, (name, &card.session), ""),
+    };
+    // Its tabs never told apart (a server that does not list them, a session agent-browser
+    // opened with no action in its tabs): the card is the sessions' whose agents used it.
+    let Some((owners, last)) = known else {
+        return Some(card.json(name));
+    };
+    let mut roots: BTreeMap<String, String> = BTreeMap::new();
+    let mut of_tree = |agents: &BTreeSet<String>| -> BTreeSet<String> {
+        let Some(tree) = tree else {
+            return agents.clone();
+        };
+        agents
+            .iter()
+            .filter(|agent| {
+                roots
+                    .entry((*agent).clone())
+                    .or_insert_with(|| crate::tree::root_of(daemon, agent))
+                    == tree
+            })
+            .cloned()
+            .collect()
+    };
+    if agent_browser {
+        let agents: BTreeSet<String> = owners.values().flat_map(&mut of_tree).collect();
+        if tree.is_some() && agents.is_empty() {
+            return None;
+        }
+        if let Some(page) = tree.and_then(|root| card.pages.get(root)).cloned() {
+            card.title = page.title;
+            card.url = page.url;
+            card.picture = page.picture.or(card.picture);
+            card.size = page.size.or(card.size);
+            card.changed_at = page.changed_at;
+            card.why = page.why;
+        }
+        let mut value = card.json(name);
+        value["owners"] = json!(agents);
+        return Some(value);
+    }
+    let mut agents_of: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+    for tab in &card.tabs {
+        let agents = owners
+            .get(&tab.id.to_string())
+            .map(&mut of_tree)
+            .unwrap_or_default();
+        agents_of.insert(tab.id, agents);
+    }
+    if let Some(tree) = tree {
+        card.tabs.retain(|tab| {
+            agents_of
+                .get(&tab.id)
+                .is_some_and(|agents| !agents.is_empty())
+        });
+        if card.tabs.is_empty() {
+            return None;
+        }
+        // The tab each agent of the session acts in, its root's first: the card's own page.
+        let acting: Vec<u64> = last
+            .iter()
+            .filter(|(agent, _)| agents_of.values().any(|agents| agents.contains(*agent)))
+            .map(|(agent, id)| (agent != tree, id))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|(_, id)| id.parse().ok())
+            .collect();
+        let had = card.tabs.iter().find(|tab| tab.current).map(|tab| tab.id);
+        for tab in &mut card.tabs {
+            tab.current = acting.contains(&tab.id) || (acting.is_empty() && had == Some(tab.id));
+        }
+        let lead = acting
+            .iter()
+            .find_map(|id| card.tabs.iter().find(|tab| tab.id == *id))
+            .or_else(|| card.tabs.iter().find(|tab| tab.current))
+            .or(card.tabs.first())
+            .cloned();
+        if let Some(lead) = lead {
+            card.title = lead.title;
+            card.url = lead.url;
+            if lead.picture.is_some() {
+                card.picture = lead.picture;
+                card.size = lead.size;
+            }
+            card.changed_at = lead.changed_at.or(card.changed_at);
+            card.why = lead.why.or(card.why);
+        }
+    }
+    let mut value = card.json(name);
+    if let Some(tabs) = value["tabs"].as_array_mut() {
+        for (tab, of) in tabs.iter_mut().zip(&card.tabs) {
+            tab["agents"] = json!(agents_of.get(&of.id).cloned().unwrap_or_default());
+        }
+    }
+    Some(value)
 }
 
 /// What a switch between shown and headless says it did not carry across: what the page held in
@@ -501,6 +637,14 @@ mod tests {
         assert_eq!(same[0].picture.as_deref(), Some("picture"));
     }
 
+    fn count_of(views: &Views, root: &str) -> usize {
+        views
+            .all()
+            .iter()
+            .filter(|(_, card)| card.roots.contains(root))
+            .count()
+    }
+
     #[test]
     fn a_card_belongs_to_the_sessions_of_its_roots() {
         let views = Views::default();
@@ -508,16 +652,16 @@ mod tests {
             card.roots.insert("root-1".into());
         }));
         assert!(!views.change("browser", "default", |_| {}));
-        assert_eq!(views.count_of("root-1"), 1);
-        assert_eq!(views.count_of("root-2"), 0);
+        assert_eq!(count_of(&views, "root-1"), 1);
+        assert_eq!(count_of(&views, "root-2"), 0);
         views.change("browser", "work", |card| {
             card.roots.insert("root-1".into());
         });
-        assert_eq!(views.count_of("root-1"), 2);
+        assert_eq!(count_of(&views, "root-1"), 2);
         // A card that closed leaves; the other stays until its browser closes.
         assert!(views.removed("browser", "work").is_some());
-        assert_eq!(views.count_of("root-1"), 1);
+        assert_eq!(count_of(&views, "root-1"), 1);
         assert_eq!(views.closed("browser").len(), 1);
-        assert_eq!(views.count_of("root-1"), 0);
+        assert_eq!(count_of(&views, "root-1"), 0);
     }
 }
