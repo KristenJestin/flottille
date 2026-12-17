@@ -197,6 +197,8 @@ pub struct Remote {
     /// The pilots of another machine of this machine's led sessions, while its member is a runner:
     /// sent as a message of its own, as the projects are.
     pilots: tokio::sync::watch::Sender<Option<flottille_link::PilotList>>,
+    /// This machine's bots, light, while its member is a runner (`docs/bots.md`).
+    bots: tokio::sync::watch::Sender<Option<flottille_link::BotList>>,
     /// What this machine's routines hold for the user, while its member is a runner: sent as a
     /// message of its own, as the projects are (#1893).
     routines: tokio::sync::watch::Sender<Option<flottille_link::RoutineList>>,
@@ -397,6 +399,7 @@ impl Remote {
             sessions: tokio::sync::watch::Sender::new(None),
             projects: tokio::sync::watch::Sender::new(None),
             pilots: tokio::sync::watch::Sender::new(None),
+            bots: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
             words: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
@@ -758,6 +761,15 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.bots.subscribe(),
+            MachineMessage::Bots,
+            Some((
+                name.to_owned(),
+                "this machine's bots: its sessions go on, its bots are not shown there",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.routines.subscribe(),
             MachineMessage::Routines,
             Some((
@@ -984,7 +996,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words) =
+        let (offers, sessions, projects, pilots, routines, words, bots) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1015,6 +1027,7 @@ impl Remote {
                     pilots,
                     routines,
                     remote.words_here(listed.as_ref()),
+                    remote.daemon().and_then(|daemon| bots_of(&daemon)),
                 )
             })
             .await
@@ -1055,6 +1068,61 @@ impl Remote {
             *current = words;
             changed
         });
+        if let Some(bots) = bots {
+            self.bots.send_if_modified(|current| {
+                let changed = current.as_ref() != Some(&bots);
+                *current = Some(bots);
+                changed
+            });
+        }
+    }
+
+    /// Whether the machine of `key` (hexadecimal) is linked to this one now.
+    pub(crate) fn linked_now(&self, key: &str) -> bool {
+        self.seen.lock().unwrap().iter().any(|(seen, state)| {
+            seen.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+                == key
+                && state.link.is_some()
+        })
+    }
+
+    /// The bots of another machine the machine of key `key` lists, said over its link: kept beside
+    /// its sessions under the same conditions as them (`took_sessions`).
+    fn took_bots(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::BotList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists bots",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let bots = serde_json::to_value(&list.bots).map_err(|error| error.to_string())?;
+        daemon
+            .write(|store| {
+                store.keep_machine_part(&hex_of(key), &member.name, "bots", &bots, now())?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .map_err(|error| error.to_string())?;
+        let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
+        Ok(json!({}))
     }
 
     /// What the machine of `key` offers, said over its link of `generation`: kept when its member
@@ -1155,6 +1223,8 @@ fn moves_offer(name: &str) -> bool {
                 | "agent.plan"
         ))
         || name.starts_with("approval.")
+        // A bot made, changed, removed, or its state: its light row on the other machines.
+        || name.starts_with("bot.")
         || name.starts_with("project.")
         || name.starts_with("provider.")
         // A run that starts, ends or is opened changes what the routines hold.
@@ -1514,6 +1584,62 @@ fn only(value: &Value, fields: &[&str]) -> Value {
         .map(|field| ((*field).to_owned(), value[*field].clone()))
         .collect::<serde_json::Map<_, _>>()
         .into()
+}
+
+/// This machine's bots, light, as the machines it links to show them; `None` when the store cannot
+/// be read, which says nothing of them.
+pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
+    let bots = daemon.read(|store| store.bots()).ok()?;
+    Some(flottille_link::BotList {
+        bots: bots
+            .iter()
+            .map(|bot| flottille_link::LightBot {
+                id: bot.id.clone(),
+                name: bot.name.clone(),
+                look: serde_json::to_string(&bot.look).unwrap_or_default(),
+                state: crate::bots::state(daemon, &bot.id).as_str().to_owned(),
+                home: bot.home.clone(),
+                mode: bot.mode.as_str().to_owned(),
+                default: bot.default,
+            })
+            .take(flottille_link::MOST_BOTS)
+            .collect(),
+    })
+}
+
+/// The bots other machines listed, as `bot.list` shows them: each with its machine's name, and
+/// `offline` while that machine is not linked. What waits for it waits there.
+pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
+    let Ok(remote) = remote_of(daemon) else {
+        return Vec::new();
+    };
+    let peers = remote.peers().machines;
+    let kept = daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default();
+    let mut bots = Vec::new();
+    for (machine, name, list, _) in kept {
+        if !peers.iter().any(|peer| hex_of(&peer.key) == machine) {
+            continue;
+        }
+        let linked = remote.linked_now(&machine);
+        let listed: Vec<flottille_link::LightBot> =
+            serde_json::from_value(list["bots"].clone()).unwrap_or_default();
+        for bot in listed {
+            let look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            bots.push(json!({
+                "id": bot.id,
+                "name": bot.name,
+                "look": look,
+                "state": if linked { bot.state.as_str() } else { "offline" },
+                "home": bot.home,
+                "mode": bot.mode,
+                "machine": name,
+                "default": bot.default,
+            }));
+        }
+    }
+    bots
 }
 
 /// The pilots of another machine of the led sessions of `list`, this machine's: each session led by
@@ -1950,6 +2076,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 .unwrap_or_else(|_| Err("the pilots could not be taken".to_owned()));
                 if let Err(why) = &answer {
                     eprintln!("flottille daemon: the pilots {name} lists were not kept: {why}");
+                }
+                received.answer(answer);
+            }
+            Message::Machine(MachineMessage::Bots(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_bots(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the bots could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the bots {name} lists were not kept: {why}");
                 }
                 received.answer(answer);
             }

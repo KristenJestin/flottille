@@ -57,6 +57,8 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
     }))
 }
 
+mod bots;
+use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod memory_corrections;
@@ -1715,6 +1717,29 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "bots",
+        r#"
+    -- The bots (`docs/bots.md`): someone the user talks to, not a session. Its agent process runs
+    -- on a record of `agents` of the same id, which no list of sessions, tree, cap or sweep reads.
+    -- `look` is JSON; `picture` the user's picture, a 128 px square PNG, never sent to an agent.
+    CREATE TABLE bots (
+        id            TEXT PRIMARY KEY,
+        name          TEXT NOT NULL,
+        role          TEXT NOT NULL,
+        look          TEXT NOT NULL,
+        picture       BLOB,
+        mode          TEXT NOT NULL,
+        session_model TEXT,
+        helper_model  TEXT,
+        home          TEXT NOT NULL,
+        machine       TEXT,
+        is_default    INTEGER NOT NULL DEFAULT 0,
+        created_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL
+    ) STRICT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2449,7 +2474,8 @@ impl Store {
     /// ([`Store::keep_stand_in`]) is none of this machine's: only its id finds it.
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' ORDER BY created_at, id"
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
+             ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2461,7 +2487,7 @@ impl Store {
     pub fn live_agents_and_stand_ins(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
-             ORDER BY created_at, id"
+             AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2472,7 +2498,8 @@ impl Store {
     pub fn running_and_failed(&self) -> Result<(u64, u64)> {
         Ok(self.connection.query_row(
             "SELECT count(*) FILTER (WHERE state IN ('starting', 'working')), \
-             count(*) FILTER (WHERE state = 'failed') FROM agents WHERE id NOT LIKE '%@%'",
+             count(*) FILTER (WHERE state = 'failed') FROM agents WHERE id NOT LIKE '%@%' \
+             AND id NOT IN (SELECT id FROM bots)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
@@ -2481,7 +2508,7 @@ impl Store {
     pub fn live_agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
-             AND id NOT LIKE '%@%' ORDER BY created_at, id"
+             AND id NOT LIKE '%@%' AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2491,7 +2518,7 @@ impl Store {
     pub fn agents_of(&self, ids: &[String]) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT value FROM json_each(?1)) \
-             AND id NOT LIKE '%@%' ORDER BY created_at, id"
+             AND id NOT LIKE '%@%' AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map(params![serde_json::to_string(ids)?], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2528,7 +2555,7 @@ impl Store {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
-             AND (?1 IS NULL OR project = ?1) \
+             AND (?1 IS NULL OR project = ?1) AND {NOT_A_BOT} \
              AND ((reopens = 1 AND native_id IS NOT NULL) OR id IN ( \
              SELECT id FROM agents WHERE state IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
@@ -2552,7 +2579,7 @@ impl Store {
         let count: u64 = self.connection.query_row(
             "SELECT count(*) FROM agents WHERE state IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
-             AND (?1 IS NULL OR project = ?1) \
+             AND (?1 IS NULL OR project = ?1) AND id NOT IN (SELECT id FROM bots) \
              AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND id < ?3))",
             params![project, at, id],
             |row| row.get(0),
@@ -2565,7 +2592,7 @@ impl Store {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
-             AND (?1 IS NULL OR project = ?1) ORDER BY created_at, id"
+             AND (?1 IS NULL OR project = ?1) AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map(params![project], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2578,7 +2605,8 @@ impl Store {
     pub fn kept_sessions(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
-             AND parent IS NULL AND reopens = 1 AND native_id IS NOT NULL ORDER BY created_at, id"
+             AND parent IS NULL AND reopens = 1 AND native_id IS NOT NULL AND {NOT_A_BOT} \
+             ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -5595,11 +5623,12 @@ impl Store {
         })
     }
 
-    /// The title of each of `agents` that has one, in one query.
+    /// The title of each of `agents` that has one, in one query: a bot's is its name.
     pub fn agent_titles(&self, agents: &[String]) -> Result<HashMap<String, String>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, title FROM agents \
-             WHERE id IN (SELECT value FROM json_each(?1)) AND title IS NOT NULL",
+             WHERE id IN (SELECT value FROM json_each(?1)) AND title IS NOT NULL \
+             UNION ALL SELECT id, name FROM bots WHERE id IN (SELECT value FROM json_each(?1))",
         )?;
         let rows = statement.query_map(params![serde_json::to_string(agents)?], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -7409,8 +7438,8 @@ fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
 }
 
 /// The seeds of [`Store::live_tree_agents`]: the agents of this machine not in a final state.
-const LIVE_SEEDS: &str =
-    "SELECT id FROM agents WHERE state NOT IN ('ended', 'failed') AND id NOT LIKE '%@%'";
+const LIVE_SEEDS: &str = "SELECT id FROM agents WHERE state NOT IN ('ended', 'failed') AND id NOT LIKE '%@%' \
+     AND id NOT IN (SELECT id FROM bots)";
 
 /// The query of [`Store::agents_below`]: each step follows the children of what it reached, and
 /// the sessions its agents lead.

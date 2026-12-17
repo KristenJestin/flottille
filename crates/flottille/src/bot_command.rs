@@ -1,0 +1,270 @@
+//! `flottille bot`: the bots, someone the user talks to (`docs/cli.md`, "Bots"): listed, shown,
+//! made, written to, set and removed. There is no stop and no start: a bot is always on.
+
+use clap::Subcommand;
+use flottille_core::paths::Paths;
+use serde_json::{Map, Value, json};
+
+use crate::client::Client;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Subcommand)]
+pub enum BotAction {
+    /// The bots, each with its state and its home project
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// One bot: its settings and its state
+    Show {
+        /// Its name or its id
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a bot: a name, a look and its role, which starts empty
+    Create {
+        name: String,
+        /// Its colour, `#rrggbb`
+        #[arg(long, conflicts_with_all = ["icon", "picture"])]
+        colour: Option<String>,
+        /// An icon of the window's set, by its name
+        #[arg(long, conflicts_with = "picture")]
+        icon: Option<String>,
+        /// A picture (PNG, JPEG, GIF or WebP), kept as a 128 px square
+        #[arg(long)]
+        picture: Option<std::path::PathBuf>,
+        /// What it may do alone, and what it asks you first
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write to a bot
+    Send {
+        /// Its name or its id
+        bot: String,
+        message: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a bot's settings: only what is given changes
+    Set {
+        /// Its name or its id
+        bot: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long, conflicts_with_all = ["icon", "picture"])]
+        colour: Option<String>,
+        #[arg(long, conflicts_with = "picture")]
+        icon: Option<String>,
+        #[arg(long)]
+        picture: Option<std::path::PathBuf>,
+        /// ask, auto or full
+        #[arg(long, value_parser = ["ask", "auto", "full"])]
+        mode: Option<String>,
+        /// The model of the sessions it launches
+        #[arg(long)]
+        sessions_model: Option<String>,
+        /// The model of its helpers
+        #[arg(long)]
+        helpers_model: Option<String>,
+        /// The project whose main checkout it works in
+        #[arg(long)]
+        home: Option<String>,
+        /// The bot the window opens at start
+        #[arg(long, conflicts_with = "not_default")]
+        default: bool,
+        #[arg(long)]
+        not_default: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a bot, its conversation and its settings
+    Remove {
+        /// Its name or its id
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// The look the flags give, and its picture in base64.
+fn look_of(
+    colour: Option<String>,
+    icon: Option<String>,
+    picture: Option<std::path::PathBuf>,
+) -> Result<Option<(Value, Option<String>)>> {
+    use base64::Engine as _;
+    Ok(match (colour, icon, picture) {
+        (Some(colour), _, _) => Some((json!({"colour": colour}), None)),
+        (_, Some(icon), _) => Some((json!({"icon": icon}), None)),
+        (_, _, Some(path)) => {
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            Some((
+                json!({"picture": true}),
+                Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+            ))
+        }
+        _ => None,
+    })
+}
+
+pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
+    let client = || Client::connect_or_start(paths);
+    match action {
+        BotAction::List { json } => {
+            let listed = client()?.request("bot.list", json!({}))?;
+            say(json, &listed, || {
+                let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
+                if bots.is_empty() {
+                    return "No bot. Make one with `flottille bot create <name>`.".into();
+                }
+                bots.iter().map(line).collect::<Vec<_>>().join("\n")
+            });
+        }
+        BotAction::Show { bot, json } => {
+            let shown = client()?.request("bot.show", json!({"bot": bot}))?;
+            say(json, &shown, || shown_text(&shown["bot"]));
+        }
+        BotAction::Create {
+            name,
+            colour,
+            icon,
+            picture,
+            role,
+            json,
+        } => {
+            let (look, picture) = look_of(colour, icon, picture)?
+                .unwrap_or_else(|| (json!({"colour": "#6366f1"}), None));
+            let mut params = json!({"name": name, "look": look, "role": role.unwrap_or_default()});
+            if let Some(picture) = picture {
+                params["picture"] = picture.into();
+            }
+            let made = client()?.request("bot.create", params)?;
+            say(json, &made, || {
+                format!("Made {}.\n{}", made["bot"]["name"], line(&made["bot"]))
+            });
+        }
+        BotAction::Send { bot, message, json } => {
+            let sent = client()?.request("bot.send", json!({"bot": bot, "message": message}))?;
+            say(json, &sent, || {
+                format!(
+                    "Sent to {}: follow its answer with `flottille watch`.",
+                    sent["bot"]["name"].as_str().unwrap_or_default()
+                )
+            });
+        }
+        BotAction::Set {
+            bot,
+            name,
+            role,
+            colour,
+            icon,
+            picture,
+            mode,
+            sessions_model,
+            helpers_model,
+            home,
+            default,
+            not_default,
+            json,
+        } => {
+            let mut params = Map::new();
+            params.insert("bot".into(), json!(bot));
+            for (key, value) in [
+                ("name", name),
+                ("role", role),
+                ("mode", mode),
+                ("home", home),
+            ] {
+                if let Some(value) = value {
+                    params.insert(key.into(), json!(value));
+                }
+            }
+            if let Some((look, picture)) = look_of(colour, icon, picture)? {
+                params.insert("look".into(), look);
+                if let Some(picture) = picture {
+                    params.insert("picture".into(), json!(picture));
+                }
+            }
+            if sessions_model.is_some() || helpers_model.is_some() {
+                let shown = client()?.request("bot.show", json!({"bot": bot}))?;
+                let models = &shown["bot"]["models"];
+                params.insert(
+                    "models".into(),
+                    json!({
+                        "sessions": sessions_model.map_or_else(|| models["sessions"].clone(), Value::from),
+                        "helpers": helpers_model.map_or_else(|| models["helpers"].clone(), Value::from),
+                    }),
+                );
+            }
+            if default || not_default {
+                params.insert("default".into(), json!(default));
+            }
+            let set = client()?.request("bot.set", Value::Object(params))?;
+            say(json, &set, || format!("Set.\n{}", line(&set["bot"])));
+        }
+        BotAction::Remove { bot, json } => {
+            let removed = client()?.request("bot.remove", json!({"bot": bot}))?;
+            say(json, &removed, || "Removed.".into());
+        }
+    }
+    Ok(())
+}
+
+fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {
+    if json {
+        println!("{answer}");
+    } else {
+        println!("{}", text());
+    }
+}
+
+/// What a bot's state is called.
+fn state_word(state: &Value) -> &'static str {
+    match state.as_str() {
+        Some("working") => "in a turn",
+        Some("offline") => "offline",
+        _ => "at rest",
+    }
+}
+
+fn line(bot: &Value) -> String {
+    let mut line = format!(
+        "{}  {}  {}, in {}",
+        bot["id"].as_str().unwrap_or_default(),
+        bot["name"].as_str().unwrap_or_default(),
+        state_word(&bot["state"]),
+        bot["home"].as_str().unwrap_or_default()
+    );
+    if let Some(machine) = bot["machine"].as_str() {
+        line.push_str(&format!(", on {machine}"));
+    }
+    if bot["default"] == true {
+        line.push_str(" (default)");
+    }
+    line
+}
+
+fn shown_text(bot: &Value) -> String {
+    let role = bot["role"].as_str().unwrap_or_default().trim();
+    let model = |kind: &str| {
+        bot["models"][kind]
+            .as_str()
+            .unwrap_or("the provider's default")
+            .to_owned()
+    };
+    format!(
+        "{}\nMode: {}\nSessions on: {}\nHelpers on: {}\nRole: {}",
+        line(bot),
+        bot["mode"].as_str().unwrap_or_default(),
+        model("sessions"),
+        model("helpers"),
+        if role.is_empty() { "(empty)" } else { role }
+    )
+}

@@ -20,7 +20,6 @@ use flottille_core::agent::{Agent, GateMode};
 use flottille_core::approval::{Judgement, Kind};
 use flottille_core::project::{Project, Task};
 use flottille_core::secrets;
-use flottille_core::store::Store;
 use http::{Request, Response, StatusCode};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
@@ -2169,6 +2168,10 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         crate::extensions::launched(daemon, &agent.id)
             .map(|(extension, kind)| (extension.name, kind)),
     );
+    // A bot has a root's tools but those it has no use of.
+    if crate::bots::is_bot(daemon, &agent.id) {
+        crate::bots::trim_tools(provider, &mut tools);
+    }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
         tools.push(format!("{}{}", provider.tool_prefix, crate::routines::TOOL));
@@ -2405,7 +2408,12 @@ pub fn retire(daemon: &Daemon, agent: &str) {
 /// The project changed (a forge or a tracker declared or gone): its agents that have not ended
 /// get the tools their roles have now. Called under the projects' lock.
 pub fn project_changed(daemon: &Daemon, project: &Project) {
-    let agents = match daemon.read(Store::agents) {
+    // A bot whose home it is gets its tools now too: no list of sessions holds it.
+    let agents = match daemon.read(|store| {
+        let mut agents = store.agents()?;
+        agents.extend(store.bot_records()?);
+        Ok(agents)
+    }) {
         Ok(agents) => agents,
         Err(error) => {
             eprintln!("flottille daemon: reading agents: {error}");

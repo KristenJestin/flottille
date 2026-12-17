@@ -46,10 +46,12 @@ pub enum Purpose {
     Spec,
     /// The memory writer, filing the notes of a session's agents (`docs/memory.md`).
     Memory,
+    /// A bot, talked to (`docs/bots.md`).
+    Bot,
 }
 
 impl Purpose {
-    pub const ALL: [Purpose; 7] = [
+    pub const ALL: [Purpose; 8] = [
         Purpose::Session,
         Purpose::Review,
         Purpose::Judge,
@@ -57,6 +59,7 @@ impl Purpose {
         Purpose::Routine,
         Purpose::Spec,
         Purpose::Memory,
+        Purpose::Bot,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -68,6 +71,7 @@ impl Purpose {
             Purpose::Routine => "routine",
             Purpose::Spec => "spec",
             Purpose::Memory => "memory",
+            Purpose::Bot => "bot",
         }
     }
 }

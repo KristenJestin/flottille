@@ -49,6 +49,14 @@ pub const LAUNCHED: Role = Role {
     project_layer: true,
 };
 
+/// The role of a bot's agent (`docs/bots.md`): Flottille's fixed part, before the boundary; what
+/// the user writes of it comes after ([`bot_instructions`]).
+pub const BOT: Role = Role {
+    name: "bot",
+    template: include_str!("../roles/bot.md"),
+    project_layer: false,
+};
+
 pub fn role(name: &str) -> Option<&'static Role> {
     ROLES.iter().find(|role| role.name == name)
 }
@@ -218,6 +226,38 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
     text
 }
 
+/// A bot's instructions: Flottille's base and the bot's fixed part, the cache boundary, then where
+/// it works and the user's role text, which adds nothing when it is empty. Its picture, its name
+/// and its look are never in them.
+pub fn bot_instructions(
+    rules: &Rules,
+    about: &About,
+    (project, folder): (&str, &Path),
+    role_text: &str,
+) -> String {
+    let env = std::env::vars_os().collect();
+    let global = secrets::mask(rules.shared.trim(), &env);
+    let mut shared = BASE.trim_end().replace("{role}", BOT.name);
+    if let Some(block) = about_block(about, &env) {
+        shared.push_str(&format!("\n\n---\n\n{block}"));
+    }
+    if !global.is_empty() {
+        shared.push_str(&format!("\n\n---\n\n# How to work\n\n{global}"));
+    }
+    let mut text = format!(
+        "{shared}\n\n---\n\n{}\n\n{BOUNDARY}\n\n{}",
+        BOT.template.trim_end(),
+        place_sentence(project, "main", folder)
+    );
+    let role_text = secrets::mask(role_text.trim(), &env);
+    if !role_text.is_empty() {
+        text.push_str(&format!(
+            "\n\n# Your role, as the user wrote it\n\n{role_text}"
+        ));
+    }
+    text
+}
+
 /// The instruction files of the project layer, in order: for the project folder when it is not
 /// itself one of the repositories, then for each repository, its `CLAUDE.md` (Claude's own name
 /// first) or else `AGENTS.md`, and its `CLAUDE.local.md` or else `AGENTS.local.md`. Each is read
@@ -295,6 +335,33 @@ mod tests {
         shared: crate::rules::DEFAULT.to_owned(),
         ..Rules::default()
     });
+
+    #[test]
+    fn a_bots_fixed_part_is_before_the_boundary_and_its_role_after() {
+        let folder = Path::new("/work/zebra");
+        let text = bot_instructions(
+            &DEFAULT_RULES,
+            &NO_ABOUT,
+            ("zebra", folder),
+            "Merge once the checks are green.",
+        );
+        let (before, after) = text.split_once(BOUNDARY).unwrap();
+        assert!(before.contains("# Your role: bot"));
+        assert!(!before.contains("Merge once the checks are green."));
+        assert!(after.contains("Merge once the checks are green."));
+        assert!(after.contains("/work/zebra"));
+    }
+
+    #[test]
+    fn an_empty_bot_role_adds_nothing() {
+        let folder = Path::new("/work/zebra");
+        let empty = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "  ");
+        let (_, after) = empty.split_once(BOUNDARY).unwrap();
+        assert_eq!(
+            after.trim(),
+            "You work for the project zebra, in main: the folder /work/zebra."
+        );
+    }
 
     #[test]
     fn the_enforced_text_comes_first_then_the_rules_then_the_role_and_all_before_the_boundary() {

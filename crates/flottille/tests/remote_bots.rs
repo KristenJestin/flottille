@@ -1,0 +1,165 @@
+//! A bot and the user's other machines (`docs/bots.md`, "Machines are one"): a bot runs on its
+//! machine; every machine lists every bot, as a session of another machine is shown; the user's
+//! requests for it go to its machine through the same code (signed, carried); with that machine
+//! off it shows `offline`, and it comes back by itself. A hub served in the test on 127.0.0.1 and
+//! two daemons, each with its own temporary HOME and XDG folders and fake agents; a machine "off"
+//! is its daemon stopped, then started again on the same folders; throwaway repositories.
+
+use crate::common;
+use crate::remote::{Machine, eventually, json_of, pc_and_server_on};
+
+use common::User;
+use serde_json::{Value, json};
+
+fn add_app(user: &User) {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+}
+
+fn agent_user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hello from the server's bot."}]}
+    ]}));
+    user
+}
+
+/// The bot of this id as `machine` lists it.
+fn listed(machine: &Machine, id: &str) -> Option<Value> {
+    machine.user.call("bot.list", json!({})).ok()?["bots"]
+        .as_array()?
+        .iter()
+        .find(|bot| bot["id"] == id)
+        .cloned()
+}
+
+/// What an agent said in the conversation `shown` gives, its pieces joined.
+fn said(shown: &Value) -> String {
+    shown["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["name"] == "agent.message")
+        .filter_map(|event| event["data"]["text"].as_str())
+        .collect()
+}
+
+#[test]
+fn a_bot_runs_on_its_machine_is_listed_everywhere_and_is_offline_while_its_machine_is() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+
+    // Made on the server from the pc's command line: carried there, through the same code.
+    let made = json_of(pc.on(
+        "server",
+        &["bot", "create", "Ada", "--colour", "#4f8cf7", "--json"],
+    ));
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    assert!(listed(&server, &id).is_some_and(|bot| bot["machine"].is_null()));
+    assert!(pc.user.call("bot.show", json!({"bot": id})).is_err());
+
+    eventually("pc lists the server's bot", || {
+        listed(&pc, &id).is_some_and(|bot| bot["machine"] == "server" && bot["state"] == "at_rest")
+    });
+
+    // Written to from the pc: its machine answers in its conversation.
+    let sent = pc.on("server", &["bot", "send", "Ada", "hello", "--json"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let answered = || {
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .is_ok_and(|shown| said(&shown).contains("Hello from the server"))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !answered() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        answered(),
+        "sent: {}\n{}\n{}",
+        String::from_utf8_lossy(&sent.stdout),
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .unwrap(),
+        server.log()
+    );
+
+    // Its machine off: offline everywhere it is shown; back with its machine.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+    server.user.status();
+    eventually("the bot back on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "at_rest")
+    });
+}
+
+#[test]
+fn a_message_waiting_for_the_bot_while_its_machine_is_off_is_answered_once_it_is_back() {
+    let server_user = agent_user();
+    server_user.fake_script(json!({"turns": [
+        {"when": "think long", "do": [{"hold": "release"}]},
+        {"when": "hello", "do": [{"say": "Hello from the server's bot."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server_user);
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's default bot", || {
+        listed(&pc, &id).is_some_and(|bot| bot["default"] == true)
+    });
+
+    // A long turn, and a message that waits behind it on the bot's machine.
+    let sent = pc.on("server", &["bot", "send", "Ada", "think long"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    eventually("the long turn", || {
+        listed(&server, &id).is_some_and(|bot| bot["state"] == "working")
+    });
+    let sent = pc.on("server", &["bot", "send", "Ada", "hello"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+
+    // Its machine off: it waits there.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+    server.user.status();
+
+    eventually("the message answered once its machine is back", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .is_ok_and(|shown| said(&shown).contains("Hello from the server"))
+    });
+    eventually("the bot back on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] != "offline")
+    });
+}

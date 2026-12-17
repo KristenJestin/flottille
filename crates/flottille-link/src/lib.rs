@@ -64,8 +64,9 @@ pub use request::{
 };
 pub use serial::hidden;
 pub use sessions::{
-    LightPilot, LightProject, LightRoutines, LightSession, MOST_SESSIONS, PilotList, ProjectList,
-    ProjectWords, RoutineList, STATES, SessionList, TITLE_LIMIT, WordList,
+    BotList, LightBot, LightPilot, LightProject, LightRoutines, LightSession, MOST_BOTS,
+    MOST_SESSIONS, PilotList, ProjectList, ProjectWords, RoutineList, STATES, SessionList,
+    TITLE_LIMIT, WordList,
 };
 pub use shared::{
     Bytes, MOST_VALUES, NAME_LIMIT, SEALED_LIMIT, SHARED_NAMES, SHARED_NAMES_BEFORE, Sealed,

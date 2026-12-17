@@ -662,6 +662,16 @@ pub struct SessionPage {
     _launched_reply: Option<Subscription>,
     /// It is being asked of the shell.
     asking_reply: bool,
+    /// The page is a bot's (`docs/bots.md`): its header is the bot's, and it has no rail.
+    bot: Option<BotHead>,
+}
+
+/// What a bot's page header draws.
+#[derive(Clone)]
+pub struct BotHead {
+    pub bot: crate::model::Bot,
+    pub picture: Option<Arc<gpui_kit::Image>>,
+    pub menu: Entity<gpui_design_system::Menu>,
 }
 
 /// Emitted when the user chooses the conversation of an agent of the session.
@@ -874,6 +884,7 @@ impl SessionPage {
             launched_reply: None,
             _launched_reply: None,
             asking_reply: false,
+            bot: None,
             opened,
             blocked: None,
             subject: None,
@@ -994,6 +1005,16 @@ impl SessionPage {
 
     pub fn id(&self) -> &str {
         &self.opened.id
+    }
+
+    /// The bot whose page this is, as its header draws it.
+    pub fn set_bot(&mut self, head: Option<BotHead>, cx: &mut Context<Self>) {
+        self.bot = head;
+        cx.notify();
+    }
+
+    pub fn is_bot(&self) -> bool {
+        self.bot.is_some()
     }
 
     pub fn project(&self) -> &str {
@@ -3969,6 +3990,28 @@ impl Render for SessionPage {
                 d.child(agents)
             })
             .test_support();
+        // A bot's page says its name, its avatar and its state, and its ⋯: nothing more.
+        let header = match self.bot.clone() {
+            Some(head) => div()
+                .id("session-header")
+                .flex_none()
+                .h(px(44.))
+                .pl(if narrow { space::MD } else { space::XL })
+                .pr(space::MD)
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(p.line)
+                .child(crate::bots::header(
+                    &head.bot,
+                    head.picture,
+                    Some(head.menu),
+                    window,
+                    cx,
+                ))
+                .test_support(),
+            None => header,
+        };
         let root = self.shown == self.opened.id;
         // The session launched to last shown, once its composer is made.
         let launched_reply = self.lasting_shown().filter(|(_, agent, _)| {
@@ -3976,7 +4019,8 @@ impl Render for SessionPage {
                 .as_ref()
                 .is_some_and(|reply| reply.read(cx).session() == agent)
         });
-        let older = older_tools(self.root().filter(|_| root)).map(SharedString::from);
+        let older =
+            older_tools(self.root().filter(|_| root && self.bot.is_none())).map(SharedString::from);
         let after_turn = (root && self.reloads_after_turn()).then_some(RELOADS_AFTER_TURN.into());
         let reloader = cx.entity().downgrade();
         let reloading = self.reloading;
@@ -4145,21 +4189,29 @@ impl Render for SessionPage {
             .id("session-page")
             .size_full()
             .relative()
-            .child(div().size_full().flex().child(column).when(wide, |d| {
-                d.child(
-                    div()
-                        .id("session-rail")
-                        .flex_none()
-                        .w(px(RAIL))
-                        .h_full()
-                        .bg(p.side)
-                        .border_l_1()
-                        .border_color(p.line)
-                        .child(self.rail.clone())
-                        .test_support(),
-                )
-            }))
-            .when(!wide, |d| d.child(self.drawer.clone()))
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .child(column)
+                    .when(wide && self.bot.is_none(), |d| {
+                        d.child(
+                            div()
+                                .id("session-rail")
+                                .flex_none()
+                                .w(px(RAIL))
+                                .h_full()
+                                .bg(p.side)
+                                .border_l_1()
+                                .border_color(p.line)
+                                .child(self.rail.clone())
+                                .test_support(),
+                        )
+                    }),
+            )
+            .when(!wide && self.bot.is_none(), |d| {
+                d.child(self.drawer.clone())
+            })
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
             .child(self.viewer.clone())
@@ -13030,6 +13082,8 @@ pub fn pending_part(key: u64, part: &str) -> ElementId {
 pub struct Reply {
     /// The actions of its session's machine, given when it is made (#1271).
     asks: crate::actions::Actions,
+    /// It writes to a bot (`bot.send`), not to a session.
+    to_bot: bool,
     /// The root agent: fixed when the composer is made, the only agent it writes to.
     session: String,
     project: String,
@@ -13103,6 +13157,11 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// Makes the composer a bot's: its messages go with `bot.send`.
+    pub fn to_bot(&mut self) {
+        self.to_bot = true;
+    }
+
     pub fn new(
         shell: WeakEntity<Shell>,
         asks: crate::actions::Actions,
@@ -13159,6 +13218,7 @@ impl Reply {
             cx.new(|_| SessionOptions::new(shell.clone(), session.clone()).asking(asks.clone()));
         let reply = Self {
             asks,
+            to_bot: false,
             keeping: Keeping::new(DraftKey::Session {
                 machine,
                 agent: session.clone(),
@@ -13699,8 +13759,8 @@ impl Reply {
             .filter(|p| !(self.review && p.name == review))
             .map(|p| (p.name.clone(), p.description.clone()))
             .chain(
-                RELOAD_COMMAND
-                    .contains(&typed)
+                // A bot's tools are its settings' business, never its page's.
+                (!self.to_bot && RELOAD_COMMAND.contains(&typed))
                     .then(|| (RELOAD_COMMAND.to_owned(), RELOAD_COMMAND_LINE.to_owned())),
             )
             .chain((self.review && review.contains(&typed)).then(|| {
@@ -13844,7 +13904,9 @@ impl Reply {
         // The line break Enter put after the word goes.
         let broken = entered && after.starts_with('\n');
         let after = if broken { &after[1..] } else { after };
-        if (name == crate::extensions::review::COMMAND && self.review) || name == RELOAD_COMMAND {
+        if (name == crate::extensions::review::COMMAND && self.review)
+            || (name == RELOAD_COMMAND && !self.to_bot)
+        {
             // Done at once: its word leaves the message, and the spaces after it.
             let spaces = after.len() - after.trim_start().len();
             let end = at.end + usize::from(broken) + spaces;
@@ -14079,7 +14141,9 @@ impl Reply {
                 })
                 .collect(),
             texts: pending.texts.clone(),
-            compact: self.compact_offer(),
+            // A bot's compaction is Flottille's own, never offered on its page.
+            compact: self.compact_offer().filter(|_| !self.to_bot),
+            to_bot: self.to_bot,
         };
         self.asks.send(command);
         cx.notify();
@@ -14355,11 +14419,16 @@ impl Render for Reply {
                     .pt(space::SM)
                     .px(space::XS)
                     .child(self.toolbar_measure(cx))
-                    .child(self.options.clone())
-                    .child(self.mode.clone())
+                    // A bot's mode and models are in its settings only (`docs/bots.md`).
+                    .when(!self.to_bot, |d| {
+                        d.child(self.options.clone()).child(self.mode.clone())
+                    })
                     .child(Attachments::button(cx, Self::attached_of))
                     // An optional chip goes after the fixed controls: its arrival moves none.
-                    .children(self.render_quota(squeeze, window, cx))
+                    .children(
+                        self.render_quota(squeeze, window, cx)
+                            .filter(|_| !self.to_bot),
+                    )
                     // What the root does while its turn runs, where the line above the field was.
                     .child(
                         div()
@@ -14370,7 +14439,10 @@ impl Render for Reply {
                             .pr(space::MD)
                             .child(self.status_line.clone()),
                     )
-                    .children(self.render_compact(squeeze, window, cx))
+                    .children(
+                        self.render_compact(squeeze, window, cx)
+                            .filter(|_| !self.to_bot),
+                    )
                     .child(
                         // Stop takes Send's place while Send has nothing to send: the two cross-fade
                         // in one slot.

@@ -208,8 +208,39 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
     Ok(json!({"agent": agent.to_json(), "after": after, "delivery": delivery}))
 }
 
+/// The `agent.*` methods a bot's agent record answers: those of its conversation's page. The
+/// others act on a session, which a bot is not (no stop, no resume, no rename): its own are
+/// `bot.*`.
+const A_BOTS: [&str; 10] = [
+    "agent.show",
+    // Its page reads its tree: the bot's record alone, parent of nothing.
+    "agent.tree",
+    "agent.image",
+    "agent.file",
+    "agent.read",
+    "agent.status",
+    "agent.cancel",
+    "agent.unqueue",
+    "agent.send_now",
+    "agent.answer",
+];
+
 /// Answers an `agent.*` request.
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
+    if !A_BOTS.contains(&method)
+        && let Some(id) = params["agent"].as_str()
+        && crate::bots::is_bot(&daemon, id)
+    {
+        return Err(Failure::new(
+            "not-found",
+            format!("there is no agent {id}: it is a bot, driven with bot.*"),
+        ));
+    }
+    serve(daemon, method, params).await
+}
+
+/// Answers an `agent.*` request of a session, or of a bot's agent record when `bots` asks.
+pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     let daemon = &daemon;
     match method {
         // `agent.run` is the name it had before the pilot door; both stay.
@@ -1468,6 +1499,19 @@ pub fn tell(daemon: &Daemon, id: &str, order: Order) {
     }
 }
 
+/// Lets the agent's process go once it is at rest, so that its next one starts on what changed
+/// (a bot's instructions); a turn that runs ends first, and its process goes at its idle release.
+pub fn release(daemon: &Daemon, id: &str) {
+    let working = daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| matches!(agent.state, AgentState::Working | AgentState::Starting));
+    if !working {
+        tell(daemon, id, Order::Stop);
+    }
+}
+
 /// Whether the agent's last process is still going: its task has not let its orders go.
 pub fn stopping(daemon: &Daemon, id: &str) -> bool {
     daemon
@@ -2651,8 +2695,11 @@ impl Recorder {
         };
         let session = tree::root_of(&self.daemon, &agent.id);
         // What the agent's turns are for comes from what launched it (`docs/usage.md`).
-        let (purpose, review) = crate::extensions::purpose(&self.daemon, &agent)
-            .unwrap_or((flottille_core::usage::Purpose::Session, None));
+        let (purpose, review) = match agent.role == roles::BOT.name {
+            true => (flottille_core::usage::Purpose::Bot, None),
+            false => crate::extensions::purpose(&self.daemon, &agent)
+                .unwrap_or((flottille_core::usage::Purpose::Session, None)),
+        };
         // What it took, else what was chosen, as `providers::runs_on` says it.
         let effort = agent
             .taken
@@ -3168,7 +3215,17 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
             return;
         }
     };
-    for agent in agents {
+    // A bot's agent record is in no list of sessions, and settles as theirs do.
+    let bots = daemon
+        .read(|store| {
+            let mut records = Vec::new();
+            for bot in store.bots()? {
+                records.extend(store.agent(&bot.id)?);
+            }
+            Ok(records)
+        })
+        .unwrap_or_default();
+    for agent in agents.into_iter().chain(bots) {
         if matches!(agent.state, AgentState::Starting | AgentState::Working) {
             change(
                 daemon,

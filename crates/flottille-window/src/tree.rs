@@ -1126,6 +1126,10 @@ impl Render for Sidebar {
             Button::danger("sidebar-end-confirm", end_led::end_label(count, &self.led))
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_end(window, cx))),
         );
+        let bots = self
+            .shell
+            .upgrade()
+            .map(|shell| shell.read(cx).bots_section().clone());
         div()
             .id("sidebar")
             .size_full()
@@ -1160,6 +1164,8 @@ impl Render for Sidebar {
                     .pb(space::LG)
                     .flex()
                     .flex_col()
+                    // The Bots section heads the sidebar, above the projects.
+                    .children(bots)
                     .child(
                         div()
                             .flex()

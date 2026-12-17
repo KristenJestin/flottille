@@ -729,6 +729,8 @@ pub enum Command {
         texts: Vec<Pasted>,
         /// The composer's Compact before sending, while it shows: the agent's cache expired.
         compact: Option<bool>,
+        /// It is a bot's: written with `bot.send` (`docs/bots.md`).
+        to_bot: bool,
     },
     /// The user's answers from the card of the ask of `seq` the session's root asked, one per
     /// question (`agent.answer`): it answers that ask alone.
@@ -4567,24 +4569,25 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             images,
             texts,
             compact,
+            to_bot,
         } => {
-            let mut params = json!({"agent": session, "message": message});
+            let (method, named) = match to_bot {
+                true => ("bot.send", "bot"),
+                false => ("agent.send", "agent"),
+            };
+            let mut params = json!({"message": message});
+            params[named] = json!(session);
             if let Some(compact) = compact {
                 params["compact"] = json!(compact);
             }
-            let answer = match ask_with_files(
-                connect,
-                "agent.send",
-                params,
-                (&images, &texts),
-                bounds.quick,
-            ) {
-                Ok(Ok(taken)) => Ok(crate::session::Accepted {
-                    delivery: taken["delivery"].as_str().unwrap_or_default().to_owned(),
-                    after: taken["after"].as_u64().unwrap_or_default(),
-                }),
-                Ok(Err(why)) | Err(why) => Err(why),
-            };
+            let answer =
+                match ask_with_files(connect, method, params, (&images, &texts), bounds.quick) {
+                    Ok(Ok(taken)) => Ok(crate::session::Accepted {
+                        delivery: taken["delivery"].as_str().unwrap_or_default().to_owned(),
+                        after: taken["after"].as_u64().unwrap_or_default(),
+                    }),
+                    Ok(Err(why)) | Err(why) => Err(why),
+                };
             Outcome::Replied {
                 session,
                 key,
@@ -5575,6 +5578,7 @@ mod tests {
             images,
             texts: Vec::new(),
             compact: None,
+            to_bot: false,
         }
     }
 

@@ -1,0 +1,88 @@
+# Bots
+
+A bot is someone the user talks to, who manages and can do the work. It is **its own object, not
+a session**: it has a name, a look, a role, a mode, default models, a home project and a machine,
+and a conversation. It is in no project's tree: it is nobody's parent and nobody's child, it
+counts in no children cap, and the inactivity sweep never looks at it. The design is
+`docs/research/bot.md`; this page says what is built.
+
+## What it is made of
+
+- **A row of `bots`** (`crates/flottille-core/src/store/bots.rs`): its settings.
+- **An agent record of the same id** in `agents`: what the runner of every agent needs to run its
+  process (its instructions, its tools, its ACP session, its mode). No list of sessions reads it
+  (`agent.list`, the trees, the sidebar, the sweep, the caps, the other machines' lists of
+  sessions).
+- **Its conversation** is that record's events, as a session's are: the window draws it with the
+  conversation of a session's page.
+
+## Its process
+
+It runs through the same runner as every agent (`docs/design.md` §4): ACP, bare mode, Flottille's
+tools only, the gate on every call, judged in the bot's mode (Ask, Auto or Full), in the **main
+checkout of its home project**, no worktree made. Its tools are a root's, but those it has no use
+of yet: it launches no agent (`agent_*`), answers none of the gate's requests (they stay the
+user's), titles no session and reports to nobody.
+
+Its process starts when it has something to answer and is released at rest, as an idle
+session's.
+
+## Its instructions
+
+Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md`), the cache
+boundary, then where it works and the user's role text. The role starts **empty**: no template, no
+preset; an empty role adds nothing. Its name, its look and its picture are never in them.
+
+## Always on
+
+There is no stop and no start. When its process dies, or its agent fails past what a restart
+fixes, its state is `offline`, and it comes back by itself, on its own conversation, as a session
+resumes after a death (`docs/design.md` §5.5). A daemon restart leaves it at rest. Only `bot.remove`
+ends it, with its conversation and its settings. To make it stop working on something, the user
+tells it.
+
+## Its settings
+
+- **Name**, one line of 40 characters at most.
+- **Look**: a colour, an icon of the window's set, or a picture, kept as a 128 px square PNG and
+  never sent to an agent.
+- **Role**: what it may do alone, and what it asks first, as text.
+- **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
+- **Models**: of the sessions it launches, of its helpers (used by the steps that launch them).
+- **Home project**: the first registered when it is made.
+- **Default**: the bot the window opens at start; one at most.
+
+## Machines are one
+
+A bot runs on one machine, chosen in its settings, this one by default (`docs/research/bot.md`,
+"Machines are one"). It is chosen when the bot is made: New bot offers the user's machines that run
+agents, and the command line makes it on another with `--machine`; the request goes to that
+machine, signed and carried as any request. The settings say the machine it runs on. **Moving a
+made bot to another machine is not built yet**: its conversation would have to travel with it, and
+its agent's own session, which its provider keeps on the machine it ran on, cannot.
+
+Every machine lists every bot (`bot.list`), as a session of another machine is shown: a runner
+tells the machines it links to its bots, light (name, look, state, home, mode, default), never its
+conversation, its role or its picture, which are read from its machine when they are shown. Its
+methods go to its machine. While its machine is off, it is `offline` everywhere it is shown, and
+what waits for it waits there; it comes back by itself with its machine.
+
+## In the window
+
+- A **"Bots" section heads the sidebar**, above the projects: one row per bot, its avatar and name
+  and its state (in a turn, at rest, offline); "New bot" at its end. It folds as the others do.
+- **New bot** asks a name, a look (a colour, an icon, or a picture of the user's) and the role, an
+  empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
+  the machine it runs on, when the user has more than one that runs agents.
+- **Its page is its conversation**: the header says its avatar, its name and its state; the
+  messages; the composer.
+- **Its "⋯"**: Settings… (name, role, mode, models, home project, look, and the machine it runs
+  on), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
+  changed.
+- **Its page has no mode, model or compaction control**: they are its settings' business.
+- **The default bot opens at start**; with no bot, the window opens as it did.
+
+## In the Usage tab
+
+Each bot is a part of its own: its turns are of the purpose `bot`, and the split by session names
+it by its name.

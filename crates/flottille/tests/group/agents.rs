@@ -19,6 +19,8 @@ mod agent_runs_on;
 mod agents;
 #[path = "../approvals.rs"]
 mod approvals;
+#[path = "../bots.rs"]
+mod bots;
 #[path = "../bridge.rs"]
 mod bridge;
 #[path = "../claude.rs"]

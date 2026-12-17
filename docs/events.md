@@ -645,6 +645,24 @@ once a cut, so that the window can say how many went.
 | `aged` | How many went for being older than their days. |
 | `over_cap` | How many went for the project being above its entries. |
 
+### `bot.created`
+
+`{"bot", "name"}`: a bot was made (`docs/bots.md`). The first event of its conversation.
+
+### `bot.updated`
+
+`{"bot"}` (the bot, as `bot.show` gives it): its settings changed, or it is no longer the default
+one. `{"machine"}`: another machine's list of bots changed.
+
+### `bot.state`
+
+`{"bot", "state"}`: `working`, `at_rest` or `offline`. Its conversation's events are an agent's
+(`agent.message`, `agent.turn_ended`…), their `agent` the bot's id.
+
+### `bot.removed`
+
+`{"bot"}`: the bot, its conversation and its settings are gone.
+
 ### `routine.changed`
 
 A routine was added, edited, paused, resumed, delayed or removed, or a run of it started

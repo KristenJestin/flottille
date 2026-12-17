@@ -1010,6 +1010,8 @@ pub(crate) fn matters(event: &Event) -> bool {
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
+        // A bot made, changed, removed, or its state.
+        Some("bot") => true,
         // A run that starts, ends or whose result is opened: its project's Routines group.
         Some("routine") => true,
         // The notification centre: a notification came, was read or was answered, in any client.
@@ -1158,6 +1160,10 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
         subscriptions: &subscriptions,
     });
     snapshot.set_notifications(&notifications);
+    // A daemon of before has no bot.
+    if let Ok(bots) = conn.ask("bot.list", json!({}))? {
+        snapshot.set_bots(&bots);
+    }
     // A daemon of before has no routines: no group says any.
     if let Ok(routines) = conn.ask("routine.list", json!({}))? {
         snapshot.set_routines(&routines);

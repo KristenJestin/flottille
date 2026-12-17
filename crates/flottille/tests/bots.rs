@@ -1,0 +1,549 @@
+//! The scenarios of a bot (`docs/bots.md`): someone the user talks to, its own object and not a
+//! session, whose agent process runs through the runner of every agent, in its home project's
+//! main checkout, under the gate in its mode, always on. The agents are fake ACP agents
+//! (`crates/flottille-fake-agent`), in throwaway repositories and temporary XDG folders.
+
+use crate::common;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use flottille_core::store::Store;
+use serde_json::{Value, json};
+
+/// What the boundary between the shared part of the instructions and the agent's own is.
+const BOUNDARY: &str = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
+
+fn user() -> User {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_BOT_BACK_MS", "1500");
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}],
+            "answer_usage": {"totalTokens": 710, "inputTokens": 700, "outputTokens": 10}},
+        {"when": "what did I say", "do": [{"recall": true}]},
+        {"when": "crash", "do": [{"die": 3}]}
+    ]}));
+    user
+}
+
+/// A project `name` over a throwaway repository with one commit: its folder.
+fn project(user: &User, name: &str) -> PathBuf {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+    folder
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A bot named `name`, of a colour and an empty role: its id.
+fn bot(user: &User, name: &str) -> String {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "role": ""}),
+        )
+        .unwrap();
+    made["bot"]["id"].as_str().unwrap().to_owned()
+}
+
+fn listed(user: &User) -> Vec<Value> {
+    user.call("bot.list", json!({})).unwrap()["bots"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn state(user: &User, id: &str) -> String {
+    listed(user)
+        .into_iter()
+        .find(|bot| bot["id"] == id)
+        .map(|bot| bot["state"].as_str().unwrap().to_owned())
+        .unwrap_or_default()
+}
+
+/// What the bot said in its conversation, every piece joined.
+fn said(user: &User, id: &str) -> String {
+    user.call("agent.show", json!({"agent": id})).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["name"] == "agent.message")
+        .filter_map(|event| event["data"]["text"].as_str())
+        .collect()
+}
+
+fn send(user: &User, id: &str, message: &str) {
+    user.call("bot.send", json!({"bot": id, "message": message}))
+        .unwrap();
+}
+
+fn store(user: &User) -> Store {
+    Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap()
+}
+
+/// The bot `id` once it answered its first message: its MCP session.
+fn talked_to(user: &User, id: &str) -> Mcp {
+    let opened = user.received_requests("session/new").len();
+    send(user, id, "hello");
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || {
+        said(user, id).contains("Hello from the bot.")
+    });
+    Mcp::initialize(&url, &authorization)
+}
+
+#[test]
+fn a_bot_made_with_a_name_a_colour_and_an_empty_role_works_in_the_first_project_in_the_new_session_mode()
+ {
+    let user = user();
+    project(&user, "zeta");
+    std::thread::sleep(Duration::from_millis(20));
+    project(&user, "alpha");
+    user.call("provider.set_new_session_mode", json!({"mode": "ask"}))
+        .unwrap();
+
+    let id = bot(&user, "Ada");
+
+    let bots = listed(&user);
+    assert_eq!(bots.len(), 1, "{bots:#?}");
+    assert_eq!(bots[0]["id"], id.as_str());
+    assert_eq!(bots[0]["name"], "Ada");
+    assert_eq!(bots[0]["role"], "");
+    assert_eq!(bots[0]["look"], json!({"colour": "#3b82f6"}));
+    assert_eq!(bots[0]["home"], "zeta");
+    assert_eq!(bots[0]["mode"], "ask");
+    assert_eq!(bots[0]["machine"], Value::Null);
+    assert_eq!(bots[0]["state"], "at_rest");
+}
+
+#[test]
+fn a_message_to_the_bot_is_answered_in_its_conversation_from_the_main_checkout_and_no_session_is_made()
+ {
+    let user = user();
+    let folder = project(&user, "app");
+    let id = bot(&user, "Ada");
+
+    talked_to(&user, &id);
+
+    let opened = user.received_requests("session/new");
+    assert_eq!(
+        opened.last().unwrap()["params"]["cwd"],
+        folder.to_str().unwrap()
+    );
+    let sessions = user.call("agent.list", json!({})).unwrap()["agents"].clone();
+    assert_eq!(sessions, json!([]));
+    let trees = user.call("agent.list", json!({"live": true})).unwrap()["agents"].clone();
+    assert_eq!(trees, json!([]));
+    assert!(store(&user).agents().unwrap().is_empty());
+}
+
+#[test]
+fn the_bots_fs_read_fs_write_and_run_go_through_the_gate_in_its_mode() {
+    let user = user();
+    let folder = project(&user, "app");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let mcp = talked_to(&user, &id);
+
+    // Ask: reading is the gate's to judge, writing a card for the user.
+    let read = mcp.call("fs_read", json!({"path": "README.md"}));
+    assert!(!read.error, "{}", read.text);
+    assert!(read.text.contains("app"), "{}", read.text);
+    let written = mcp.call("fs_write", json!({"path": "NOTES.md", "content": "a\n"}));
+    assert!(written.text.starts_with("Waiting for"), "{}", written.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    let requests = requests.as_array().unwrap();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    assert_eq!(requests[0]["agent"], id.as_str());
+    assert_eq!(requests[0]["tool"], "fs_write");
+    assert!(!folder.join("NOTES.md").exists());
+    let ran = mcp.call("run", json!({"line": "git status --short"}));
+    assert!(!ran.error, "{}", ran.text);
+
+    // Full: it passes.
+    user.call("bot.set", json!({"bot": id, "mode": "full"}))
+        .unwrap();
+    let written = mcp.call("fs_write", json!({"path": "TODO.md", "content": "b\n"}));
+    assert!(!written.error, "{}", written.text);
+    assert!(!written.text.starts_with("Waiting for"), "{}", written.text);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("TODO.md")).unwrap(),
+        "b\n"
+    );
+}
+
+#[test]
+fn the_bots_instructions_hold_its_fixed_part_before_the_boundary_and_its_role_after() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    user.call(
+        "bot.set",
+        json!({"bot": id, "role": "Merge once the checks are green."}),
+    )
+    .unwrap();
+
+    let record = store(&user).agent(&id).unwrap().unwrap();
+    let (before, after) = record.instructions.split_once(BOUNDARY).unwrap();
+    assert!(before.contains("# Your role: bot"), "{before}");
+    assert!(!before.contains("Merge once"));
+    assert!(
+        after.contains("Merge once the checks are green."),
+        "{after}"
+    );
+}
+
+#[test]
+fn an_empty_role_adds_nothing_to_the_bots_instructions() {
+    let user = user();
+    let folder = project(&user, "app");
+    let id = bot(&user, "Ada");
+
+    let record = store(&user).agent(&id).unwrap().unwrap();
+    let (_, after) = record.instructions.split_once(BOUNDARY).unwrap();
+    assert_eq!(
+        after.trim(),
+        format!(
+            "You work for the project app, in main: the folder {}.",
+            folder.display()
+        )
+    );
+}
+
+#[test]
+fn the_bots_process_killed_is_offline_then_comes_back_and_answers_in_the_same_conversation() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    talked_to(&user, &id);
+    let pid = user
+        .received()
+        .iter()
+        .rev()
+        .find(|record| record["started"] == true)
+        .and_then(|record| record["pid"].as_i64())
+        .unwrap();
+
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+
+    eventually("the bot offline", || state(&user, &id) == "offline");
+    eventually("the bot back", || state(&user, &id) == "at_rest");
+    send(&user, &id, "what did I say");
+    let recalled = || {
+        let said = said(&user, &id);
+        said.contains("earlier you said:")
+            && said
+                .split("earlier you said:")
+                .nth(1)
+                .is_some_and(|rest| rest.contains("hello"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !recalled() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        recalled(),
+        "{}",
+        user.call("agent.show", json!({"agent": id})).unwrap()
+    );
+}
+
+#[test]
+fn after_a_daemon_restart_the_bot_and_its_conversation_are_there_at_rest() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    talked_to(&user, &id);
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    user.status();
+
+    eventually("the bot listed", || state(&user, &id) == "at_rest");
+    assert!(said(&user, &id).contains("Hello from the bot."));
+    let record = store(&user).agent(&id).unwrap().unwrap();
+    assert!(!record.state.is_final(), "{:?}", record.state);
+}
+
+#[test]
+fn a_bot_has_no_stop_and_its_removal_takes_its_conversation_and_settings() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    talked_to(&user, &id);
+
+    let (code, _) = user.call("bot.stop", json!({"bot": id})).unwrap_err();
+    assert_eq!(code, "unknown-method");
+    let (code, said_why) = user.call("agent.stop", json!({"agent": id})).unwrap_err();
+    assert_eq!(code, "not-found", "{said_why}");
+    assert_eq!(state(&user, &id), "at_rest");
+
+    user.call("bot.remove", json!({"bot": id})).unwrap();
+
+    assert!(listed(&user).is_empty());
+    assert!(user.call("agent.show", json!({"agent": id})).is_err());
+    assert!(store(&user).agent(&id).unwrap().is_none());
+    assert!(store(&user).bot(&id).unwrap().is_none());
+}
+
+/// A PNG of `width` by `height` pixels, in base64.
+fn png(width: u32, height: u32) -> String {
+    use base64::Engine as _;
+    let picture = image::RgbImage::from_pixel(width, height, image::Rgb([200, 40, 90]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+}
+
+#[test]
+fn a_picture_look_is_kept_as_a_128_px_square_and_never_given_to_the_agent() {
+    use base64::Engine as _;
+    let user = user();
+    project(&user, "app");
+    let picture = png(300, 200);
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"picture": true}, "picture": picture}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+
+    let shown = user.call("bot.show", json!({"bot": id})).unwrap()["bot"].clone();
+    let kept = base64::engine::general_purpose::STANDARD
+        .decode(shown["picture"].as_str().unwrap())
+        .unwrap();
+    let kept = image::load_from_memory(&kept).unwrap();
+    assert_eq!((kept.width(), kept.height()), (128, 128));
+    assert!(listed(&user)[0].get("picture").is_none());
+
+    talked_to(&user, &id);
+    let given = std::fs::read_to_string(user.path("fake/received.jsonl")).unwrap();
+    let kept_text = shown["picture"].as_str().unwrap();
+    assert!(!given.contains(&kept_text[..64]));
+    assert!(!given.contains(&picture[..64]));
+}
+
+#[test]
+fn one_bot_at_most_is_the_default() {
+    let user = user();
+    project(&user, "app");
+    let first = bot(&user, "Ada");
+    let second = bot(&user, "Grace");
+
+    user.call("bot.set", json!({"bot": first, "default": true}))
+        .unwrap();
+    let default_of = |user: &User| -> Vec<String> {
+        listed(user)
+            .into_iter()
+            .filter(|bot| bot["default"] == true)
+            .map(|bot| bot["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(default_of(&user), std::slice::from_ref(&first));
+
+    user.call("bot.set", json!({"bot": second, "default": true}))
+        .unwrap();
+    assert_eq!(default_of(&user), [second]);
+}
+
+#[test]
+fn the_usage_tab_shows_each_bot_as_a_part_of_its_own() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    talked_to(&user, &id);
+
+    let until = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64)
+        + 3_600_000;
+    let stats = |by: &str| {
+        user.call(
+            "usage.stats",
+            json!({"since": until - 24 * 3_600_000, "until": until, "by": by}),
+        )
+        .unwrap()["groups"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    eventually("the bot's turn counted", || !stats("session").is_empty());
+    let sessions = stats("session");
+    let part = sessions
+        .iter()
+        .find(|part| part["key"] == id.as_str())
+        .unwrap();
+    assert_eq!(part["title"], "Ada", "{sessions:#?}");
+    let purposes = stats("purpose");
+    assert!(
+        purposes.iter().any(|part| part["key"] == "bot"),
+        "{purposes:#?}"
+    );
+}
+
+/// The tools a root of `app` has, by their names as Flottille says them.
+fn tool_names(tools: &[String]) -> std::collections::BTreeSet<String> {
+    tools
+        .iter()
+        .map(|tool| tool.rsplit("__").next().unwrap_or(tool).to_owned())
+        .collect()
+}
+
+#[test]
+fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
+    let user = user();
+    project(&user, "app");
+    let session = user
+        .call("agent.run", json!({"project": "app", "message": "hi"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = bot(&user, "Ada");
+
+    let root = tool_names(&store(&user).agent(&session).unwrap().unwrap().tools);
+    let bots = tool_names(&store(&user).agent(&id).unwrap().unwrap().tools);
+    let left_out = [
+        "agent_launch",
+        "agent_send",
+        "agent_status",
+        "agent_stop",
+        "approval_answer",
+        "session_title",
+        "report",
+        "wake",
+    ];
+    let expected: std::collections::BTreeSet<String> = root
+        .iter()
+        .filter(|tool| !left_out.contains(&tool.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(bots, expected);
+    assert!(!bots.contains("approval_answer"));
+    assert!(bots.contains("fs_edit") && bots.contains("run"), "{bots:?}");
+}
+
+#[test]
+fn the_bots_fs_edit_is_held_for_the_user_in_ask() {
+    let user = user();
+    let folder = project(&user, "app");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let mcp = talked_to(&user, &id);
+    assert!(!mcp.call("fs_read", json!({"path": "README.md"})).error);
+
+    let edited = mcp.call(
+        "fs_edit",
+        json!({"path": "README.md", "edits": [{"old": "app", "new": "the app"}]}),
+    );
+
+    assert!(edited.text.starts_with("Waiting for"), "{}", edited.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests[0]["agent"], id.as_str(), "{requests}");
+    assert_eq!(requests[0]["tool"], "fs_edit");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("README.md")).unwrap(),
+        "app\n"
+    );
+}
+
+#[test]
+fn a_bot_failed_past_the_restart_limit_comes_back_by_itself() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    talked_to(&user, &id);
+
+    // Each death is a new start; past the limit its agent fails.
+    let failed = || {
+        store(&user)
+            .agent(&id)
+            .unwrap()
+            .is_some_and(|record| record.state == flottille_core::agent::AgentState::Failed)
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !failed() {
+        assert!(Instant::now() < deadline, "its agent never failed");
+        if state(&user, &id) != "working" {
+            let _ = user.call("bot.send", json!({"bot": id, "message": "crash"}));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert_eq!(state(&user, &id), "offline");
+
+    eventually("the bot back", || state(&user, &id) == "at_rest");
+    send(&user, &id, "hello again");
+    eventually("its answer after it came back", || {
+        said(&user, &id).matches("Hello from the bot.").count() >= 2
+    });
+}
+
+#[test]
+fn a_question_of_the_bot_counts_as_waiting_for_the_user() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    let mcp = talked_to(&user, &id);
+    let waiting = |user: &User| {
+        user.call("daemon.status", json!({})).unwrap()["agents"]["waiting_for_user"].clone()
+    };
+    assert_eq!(waiting(&user), 0);
+
+    let asked = mcp.call("ask", json!({"question": "Merge now?"}));
+    assert!(!asked.error, "{}", asked.text);
+
+    eventually("the question counted", || waiting(&user) == 1);
+}
+
+#[test]
+fn a_change_of_the_home_project_gives_a_live_bot_its_tools_now() {
+    let user = user();
+    let folder = project(&user, "app");
+    let id = bot(&user, "Ada");
+    talked_to(&user, &id);
+    let tools = |user: &User| tool_names(&store(user).agent(&id).unwrap().unwrap().tools);
+    assert!(!tools(&user).contains("tickets"));
+
+    // A tracker declared in the project: its sessions get `tickets`, and so does the bot.
+    user.git(
+        &folder,
+        &["remote", "add", "origin", "git@github.com:acme/app.git"],
+    );
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
+            "tracker": {"kind": "github", "repository": "."}}),
+    )
+    .unwrap();
+
+    eventually("the bot's tools follow its project", || {
+        tools(&user).contains("tickets")
+    });
+    assert!(!tools(&user).contains("approval_answer"));
+}

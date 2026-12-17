@@ -274,6 +274,13 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.status", Read),
     ("agent.tree", Read),
     ("agent.trees", Read),
+    // A bot is always on: there is no `bot.stop` and no `bot.start` (`docs/bots.md`).
+    ("bot.create", Drive),
+    ("bot.list", Read),
+    ("bot.show", Read),
+    ("bot.set", Drive),
+    ("bot.send", Drive),
+    ("bot.remove", Drive),
     ("approval.list", Read),
     ("approval.approve", Drive),
     ("approval.deny", Drive),
@@ -384,6 +391,18 @@ mod tests {
                 "{name} is catalogued twice"
             );
         }
+    }
+
+    #[test]
+    fn a_bot_is_read_and_driven_but_never_stopped_nor_started() {
+        for method in ["bot.list", "bot.show"] {
+            assert_eq!(class(method), Some(Read), "{method}");
+        }
+        for method in ["bot.create", "bot.set", "bot.send", "bot.remove"] {
+            assert_eq!(class(method), Some(Drive), "{method}");
+        }
+        assert_eq!(class("bot.stop"), None);
+        assert_eq!(class("bot.start"), None);
     }
 
     #[test]
