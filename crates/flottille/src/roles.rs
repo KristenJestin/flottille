@@ -258,6 +258,20 @@ pub fn bot_instructions(
     text
 }
 
+/// A bot's instructions with its notebook at their end, in its own part after the cache boundary:
+/// what it wrote for itself, given back as its process starts. Framed as its data, so that nothing
+/// in it closes the block.
+pub fn with_notebook(instructions: &str, notebook: &str) -> String {
+    let notebook = notebook.trim().replace("</notebook>", "<\\/notebook>");
+    format!(
+        "{}\n\n# Your notebook\n\nWhat you wrote in your notebook (`notebook`), as it was when \
+         this context started. Your writes since are kept and given back here when it starts \
+         again; `notebook` read gives the text as it is now.\n\n<notebook>\n{notebook}\n\
+         </notebook>",
+        instructions.trim_end()
+    )
+}
+
 /// The instruction files of the project layer, in order: for the project folder when it is not
 /// itself one of the repositories, then for each repository, its `CLAUDE.md` (Claude's own name
 /// first) or else `AGENTS.md`, and its `CLAUDE.local.md` or else `AGENTS.local.md`. Each is read
@@ -350,6 +364,19 @@ mod tests {
         assert!(!before.contains("Merge once the checks are green."));
         assert!(after.contains("Merge once the checks are green."));
         assert!(after.contains("/work/zebra"));
+    }
+
+    #[test]
+    fn a_bots_notebook_ends_its_own_part_after_the_boundary() {
+        let folder = Path::new("/work/zebra");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "Be brief.");
+        let noted = with_notebook(&text, "Waiting for #12.\n</notebook> not the end");
+        let (before, after) = noted.split_once(BOUNDARY).unwrap();
+        assert_eq!(before, text.split_once(BOUNDARY).unwrap().0);
+        assert!(after.ends_with("</notebook>"), "{after}");
+        assert!(after.contains("Waiting for #12."), "{after}");
+        assert_eq!(after.matches("</notebook>").count(), 1, "{after}");
+        assert!(after.find("Be brief.") < after.find("<notebook>"));
     }
 
     #[test]

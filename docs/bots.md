@@ -44,6 +44,22 @@ question quoted with its answer. A message the user writes to the bot answers ev
 for a session. The reminder of what is unanswered reaches it once after its delay
 (`docs/design.md` §5.2).
 
+## Its notebook
+
+The bot's own free-text working state, for itself: what it is in the middle of, why, what it waits
+for, its next steps. No types. The user can read it and never has to.
+
+- **One text per bot**, kept with its settings in the store, at most **8,000 characters**.
+- **Written by the bot alone**, with its tool `notebook {action: read | write, text?}`
+  (`docs/tools.md`, "The tree's tools"): `write` replaces the whole text; a text over the cap is
+  refused, saying its size and the cap, so that the bot prunes, and the text kept is unchanged. No
+  other agent has the tool, and no method writes it for the user.
+- **In its context, after the cache boundary**, at the end of its own part of its instructions,
+  never in the shared part, framed as its data (`<notebook>`). It is **given back only when its
+  process starts**: after a restart, or on the new session of a compaction. A write goes to the
+  store; the context keeps the copy it was given, so that its prompt cache holds.
+- **`bot.notebook`** reads it (`docs/protocol.md`), on the bot's machine.
+
 ## Always on
 
 There is no stop and no start. When its process dies, or its agent fails past what a restart
@@ -88,7 +104,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its page is its conversation**: the header says its avatar, its name and its state; the
   messages; the composer.
 - **Its "⋯"**: Settings… (name, role, mode, models, home project, look, and the machine it runs
-  on), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
+  on), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
+  nothing of it is on its page), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
   changed.
 - **Its questions** are the real ask card in its conversation: its options, several questions,
   "Something else…". The bell gathers them with every other notification, grouped under the

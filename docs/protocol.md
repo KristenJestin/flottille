@@ -347,6 +347,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.create` | drive |
 | `bot.list` | read |
 | `bot.show` | read |
+| `bot.notebook` | read |
 | `bot.set` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
@@ -3754,6 +3755,12 @@ machine, `offline` while that machine is not linked.
 #### `bot.show`
 
 `{"bot"}` → `{"bot"}`, with `picture` (base64 PNG) when its look is one.
+
+#### `bot.notebook`
+
+`{"bot"}` → `{"bot": "<id>", "text"}`: its notebook (`docs/bots.md`, "Its notebook"), empty when it
+wrote none. Read only: the bot writes it with its `notebook` tool, and no method writes it for the
+user.
 
 #### `bot.send`
 

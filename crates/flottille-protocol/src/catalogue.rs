@@ -278,6 +278,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.create", Drive),
     ("bot.list", Read),
     ("bot.show", Read),
+    // Read only: the bot writes its notebook, the user never does.
+    ("bot.notebook", Read),
     ("bot.set", Drive),
     ("bot.send", Drive),
     ("bot.remove", Drive),
@@ -395,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_bot_is_read_and_driven_but_never_stopped_nor_started() {
-        for method in ["bot.list", "bot.show"] {
+        for method in ["bot.list", "bot.show", "bot.notebook"] {
             assert_eq!(class(method), Some(Read), "{method}");
         }
         for method in ["bot.create", "bot.set", "bot.send", "bot.remove"] {
