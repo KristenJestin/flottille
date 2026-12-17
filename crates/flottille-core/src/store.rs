@@ -1763,6 +1763,29 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots ADD COLUMN scope TEXT NOT NULL DEFAULT '"all"';
 "#,
     ),
+    (
+        "bot_tasks",
+        r#"
+    -- A bot's tasks (`docs/bots.md`, "Its tasks"): its own tracking of the work under way, which
+    -- the user sees and never manages. `sessions` is a JSON list of the attached sessions' ids;
+    -- `carded` once its card was posted in the bot's conversation.
+    CREATE TABLE bot_tasks (
+        id         INTEGER PRIMARY KEY,
+        bot        TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        state      TEXT NOT NULL,
+        sessions   TEXT NOT NULL DEFAULT '[]',
+        pull       TEXT,
+        ticket     TEXT,
+        proof      TEXT,
+        reason     TEXT,
+        carded     INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX bot_tasks_of_bot ON bot_tasks (bot);
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

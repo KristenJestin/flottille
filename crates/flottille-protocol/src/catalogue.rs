@@ -280,6 +280,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.show", Read),
     // Read only: the bot writes its notebook, the user never does.
     ("bot.notebook", Read),
+    // Read only: the tasks are the bot's own tracking, which the user sees and never manages.
+    ("bot.tasks", Read),
     ("bot.set", Drive),
     ("bot.send", Drive),
     ("bot.remove", Drive),
@@ -397,7 +399,7 @@ mod tests {
 
     #[test]
     fn a_bot_is_read_and_driven_but_never_stopped_nor_started() {
-        for method in ["bot.list", "bot.show", "bot.notebook"] {
+        for method in ["bot.list", "bot.show", "bot.notebook", "bot.tasks"] {
             assert_eq!(class(method), Some(Read), "{method}");
         }
         for method in ["bot.create", "bot.set", "bot.send", "bot.remove"] {

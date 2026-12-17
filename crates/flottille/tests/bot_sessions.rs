@@ -96,6 +96,21 @@ fn bot(user: &User, name: &str, mode: &str) -> (String, Mcp) {
 fn launch(user: &User, mcp: &Mcp, arguments: Value) -> (Answer, Option<(String, Mcp)>) {
     let opened = user.received_requests("session/new").len();
     let title = arguments["title"].clone();
+    // What a bot launches serves one of its tasks (`docs/bots.md`, "Its tasks").
+    let mut arguments = arguments;
+    if arguments["task"].is_null() {
+        let added = mcp.call(
+            "bot_task",
+            json!({"action": "add", "title": title.as_str().unwrap_or("Work")}),
+        );
+        assert!(!added.error, "{}", added.text);
+        arguments["task"] = added.text["Task ".len()..]
+            .split_whitespace()
+            .next()
+            .and_then(|id| id.parse::<u64>().ok())
+            .unwrap()
+            .into();
+    }
     let answer = mcp.call("agent_launch", arguments);
     if answer.error || answer.text.starts_with("Waiting for") {
         return (answer, None);

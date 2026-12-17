@@ -52,6 +52,8 @@ pub struct Asked {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub role: String,
+    /// A bot's task the session serves, attached to it here once it is placed there.
+    pub task: Option<u64>,
 }
 
 type Done = Result<Outcome, Outcome>;
@@ -279,6 +281,9 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
     record.agent = placed["session"].as_str().map(str::to_owned);
     if let Some(session) = &record.agent {
         placing.named(session);
+        if let Some(task) = asked.task {
+            crate::bot_tasks::launched(daemon, &caller.id, task, session);
+        }
     }
     while crate::across::playing_slow_call() {
         tokio::time::sleep(Duration::from_millis(100)).await;

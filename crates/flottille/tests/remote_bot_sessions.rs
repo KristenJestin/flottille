@@ -46,6 +46,17 @@ fn wakes(machine: &Machine, agent: &str) -> Vec<String> {
         .collect()
 }
 
+/// The task `title` the bot adds, which a launch serves: its id (`Task 3 "…" added`).
+pub fn task_for(mcp: &Mcp, title: &str) -> u64 {
+    let added = mcp.call("bot_task", json!({"action": "add", "title": title}));
+    assert!(!added.error, "{}", added.text);
+    added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| panic!("no task id in {}", added.text))
+}
+
 /// The bot of `pc` launches a session on the server, led by it, started with `brief`: the bot's
 /// id and the session's id there.
 fn launched_by_bot(pc: &Machine, server: &Machine, brief: &str) -> (String, String) {
@@ -57,9 +68,11 @@ fn launched_by_bot(pc: &Machine, server: &Machine, brief: &str) -> (String, Stri
 fn launched_by_bot_with(pc: &Machine, server: &Machine, brief: &str) -> (String, String, Mcp) {
     pc.wait_for_offer("server", 12);
     let (bot, mcp) = bot(pc);
+    let task = task_for(&mcp, "Finish the export");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export", "brief": brief}),
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": brief}),
     );
     let session = id_in(done(&answer));
     prompted(server, brief);
@@ -88,6 +101,28 @@ fn a_bot_launches_on_another_machine_and_its_session_s_report_wakes_it_through_t
     assert!(there["parent"].is_null(), "{there}");
     assert!(there["led_by"].is_string(), "{there}");
     assert_eq!(there["bot"], bot.as_str(), "{there}");
+}
+
+#[test]
+fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_state() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+
+    let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+    let task = &listed["open"][0];
+    assert_eq!(task["title"], "Finish the export", "{listed}");
+    assert_eq!(task["sessions"][0]["id"], session.as_str(), "{listed}");
+    // Its state is the one its machine says, as a session of this machine's is.
+    eventually("its state from the server", || {
+        let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+        let state = &listed["open"][0]["sessions"][0]["state"];
+        state != "unknown" && state.is_string()
+    });
 }
 
 #[test]

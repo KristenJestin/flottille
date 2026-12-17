@@ -1,0 +1,498 @@
+//! A bot's tasks (`docs/bots.md`, "Its tasks"): its own tracking of the work under way, and the
+//! user's view of where things stand. The bot alone makes and moves them with `bot_task`; a session
+//! it launches is attached to the task it serves; the user reads them (`bot.tasks`) and never
+//! manages one. Flottille draws each attached session's state and pull request from what it knows,
+//! posts the task's card in the bot's conversation when work on it starts, and says a drop there.
+
+use std::collections::HashMap;
+
+use flottille_core::bot::{BotTask, TaskState};
+use flottille_core::store::now_ms;
+use serde_json::{Value, json};
+
+use crate::daemon::Daemon;
+use crate::mcp::{Grant, Outcome};
+
+/// The tool only a bot has; named apart from the project's `tasks`, which are commands to run.
+pub const TOOL: &str = "bot_task";
+
+/// The longest title a task takes, in characters.
+const TITLE_MAX: usize = 120;
+
+/// The event of the bot's conversation that holds a task's card, posted once, when work starts.
+pub const CARD: &str = "bot.task_card";
+/// The line of the bot's conversation that says a task was dropped, and why.
+pub const DROPPED: &str = "bot.task_dropped";
+
+const NO_PROOF: &str = "refused: a task is done only with the link of what proves it (a merged \
+    pull request, a green run, a closed ticket): give it as proof, then say done";
+const NO_REASON: &str = "refused: a task is dropped only with its reason, one line the user reads \
+    in your conversation: give it as reason";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    action: Action,
+    #[serde(default)]
+    task: Option<u64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    sessions: Option<Vec<String>>,
+    #[serde(default)]
+    pull: Option<String>,
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    proof: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    Add,
+    Update,
+    Attach,
+    Reopen,
+}
+
+/// What the state word a task is said in.
+fn said(state: TaskState) -> &'static str {
+    match state {
+        TaskState::ToDo => "to do",
+        TaskState::InProgress => "in progress",
+        TaskState::WaitingForYou => "waiting for you",
+        TaskState::Done => "done",
+        TaskState::Dropped => "dropped",
+    }
+}
+
+/// A one-line text given, trimmed, `None` when empty.
+fn line(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+/// `bot_task`: the bot adds a task, moves it, attaches sessions to it, or reopens one done or
+/// dropped. Answered at once; another bot's task is refused.
+pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+    let asked: Call = match crate::mcp::arguments(TOOL, args) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    if !crate::bots::is_bot(daemon, &grant.agent) {
+        return Outcome::Refused("refused: only a bot keeps tasks".into());
+    }
+    let bot = grant.agent.as_str();
+    let state = match asked.state.as_deref().map(str::trim) {
+        None => None,
+        Some(word) => match TaskState::parse(word) {
+            Some(state) => Some(state),
+            None => {
+                return Outcome::Invalid(format!(
+                    "refused: there is no state {word:?}: a task is to_do, in_progress, \
+                     waiting_for_you, done or dropped"
+                ));
+            }
+        },
+    };
+    let mask =
+        |text: Option<String>| line(text).map(|text| crate::mcp::masked(&text, &grant.place));
+    let title = mask(asked.title.clone());
+    if let Some(title) = &title
+        && (title.chars().count() > TITLE_MAX || title.contains(['\n', '\r']))
+    {
+        return Outcome::Invalid(format!(
+            "refused: a task's title is one line of {TITLE_MAX} characters at most"
+        ));
+    }
+    let proof = line(asked.proof.clone());
+    if let Some(proof) = &proof
+        && !(proof.starts_with("https://") || proof.starts_with("http://"))
+    {
+        return Outcome::Invalid(
+            "refused: proof is a link, http or https, to what proves the task done".into(),
+        );
+    }
+    let sessions = asked.sessions.clone().unwrap_or_default();
+    let sessions: Vec<String> = sessions
+        .iter()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .collect();
+    if let Some(unknown) = sessions.iter().find(|id| !known_session(daemon, id)) {
+        return Outcome::Refused(format!(
+            "refused: there is no session {unknown}: sessions lists those of your scope"
+        ));
+    }
+    let mut task = match asked.action {
+        Action::Add => {
+            let Some(title) = title.clone() else {
+                return Outcome::Invalid("refused: add takes the task's title".into());
+            };
+            if asked.task.is_some() {
+                return Outcome::Invalid(
+                    "refused: add makes a new task, whose id comes in the answer".into(),
+                );
+            }
+            BotTask {
+                id: 0,
+                bot: bot.to_owned(),
+                title,
+                state: TaskState::ToDo,
+                sessions: Vec::new(),
+                pull: None,
+                ticket: None,
+                proof: None,
+                reason: None,
+                carded: false,
+                created_at: now_ms(),
+                updated_at: now_ms(),
+            }
+        }
+        Action::Update | Action::Attach | Action::Reopen => {
+            let Some(id) = asked.task else {
+                return Outcome::Invalid("refused: name the task by its id, as task".into());
+            };
+            match own(daemon, bot, id) {
+                Ok(task) => task,
+                Err(refused) => return refused,
+            }
+        }
+    };
+    let was = task.clone();
+    match asked.action {
+        Action::Attach if sessions.is_empty() => {
+            return Outcome::Invalid("refused: attach takes the sessions to attach".into());
+        }
+        Action::Reopen if task.state.is_open() => {
+            return Outcome::Refused(format!(
+                "refused: task {} is {} already: reopen is for a task done or dropped",
+                task.id,
+                said(task.state)
+            ));
+        }
+        Action::Reopen => {
+            if state.is_some_and(|state| !state.is_open()) {
+                return Outcome::Invalid(
+                    "refused: a task reopened is to_do, in_progress or waiting_for_you".into(),
+                );
+            }
+            task.state = state.unwrap_or(TaskState::ToDo);
+            task.proof = None;
+            task.reason = None;
+        }
+        Action::Update | Action::Attach if !task.state.is_open() => {
+            return Outcome::Refused(format!(
+                "refused: task {} is {}: reopen it first",
+                task.id,
+                said(task.state)
+            ));
+        }
+        _ => {
+            if let Some(state) = state {
+                task.state = state;
+            }
+        }
+    }
+    if let Some(title) = title {
+        task.title = title;
+    }
+    if let Some(pull) = mask(asked.pull) {
+        task.pull = Some(pull);
+    }
+    if let Some(ticket) = mask(asked.ticket) {
+        task.ticket = Some(ticket);
+    }
+    if let Some(proof) = proof {
+        task.proof = Some(crate::mcp::masked(&proof, &grant.place));
+    }
+    if let Some(reason) = mask(asked.reason) {
+        task.reason = Some(reason);
+    }
+    for session in sessions {
+        if !task.sessions.contains(&session) {
+            task.sessions.push(session);
+        }
+    }
+    if task.state == TaskState::Done && task.proof.is_none() {
+        return Outcome::Invalid(NO_PROOF.into());
+    }
+    if task.state == TaskState::Dropped && task.reason.is_none() {
+        return Outcome::Invalid(NO_REASON.into());
+    }
+    let task = match keep(daemon, task, (asked.action != Action::Add).then_some(&was)) {
+        Ok(task) => task,
+        Err(error) => return Outcome::Failed(error),
+    };
+    Outcome::Done(match asked.action {
+        Action::Add => format!(
+            "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.",
+            task.id,
+            task.title,
+            said(task.state)
+        ),
+        Action::Attach => format!(
+            "Task {} \"{}\" has {} session(s) attached: {}.",
+            task.id,
+            task.title,
+            task.sessions.len(),
+            task.sessions.join(", ")
+        ),
+        Action::Reopen => format!(
+            "Task {} \"{}\" is back in your list, {}.",
+            task.id,
+            task.title,
+            said(task.state)
+        ),
+        Action::Update if task.state == TaskState::Dropped => format!(
+            "Task {} \"{}\" dropped: your conversation says why. reopen puts it back.",
+            task.id, task.title
+        ),
+        Action::Update => format!(
+            "Task {} \"{}\" is {}.",
+            task.id,
+            task.title,
+            said(task.state)
+        ),
+    })
+}
+
+/// The task `id` when it is the bot's own: another bot's is refused as no task of its.
+fn own(daemon: &Daemon, bot: &str, id: u64) -> Result<BotTask, Outcome> {
+    match daemon.read(|store| store.bot_task(id)) {
+        Ok(Some(task)) if task.bot == bot => Ok(task),
+        Ok(Some(_)) => Err(Outcome::Refused(format!(
+            "refused: task {id} is another bot's: a bot keeps its own tasks, never another's"
+        ))),
+        Ok(None) => Err(Outcome::Refused(format!(
+            "refused: you have no task {id}: {}",
+            open_ones(daemon, bot)
+        ))),
+        Err(error) => Err(Outcome::Failed(error.to_string())),
+    }
+}
+
+/// The bot's open tasks, as a refusal names them.
+fn open_ones(daemon: &Daemon, bot: &str) -> String {
+    let open: Vec<String> = daemon
+        .read(|store| store.bot_tasks(bot))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|task| task.state.is_open())
+        .map(|task| format!("{} \"{}\"", task.id, task.title))
+        .collect();
+    match open.is_empty() {
+        true => "you have no open task; bot_task add makes one".to_owned(),
+        false => format!("your open tasks are {}", open.join(", ")),
+    }
+}
+
+/// Whether `id` is a session Flottille knows: a root of this machine, or one another machine
+/// lists.
+fn known_session(daemon: &Daemon, id: &str) -> bool {
+    match daemon.read(|store| store.agent(id)) {
+        Ok(Some(agent)) => agent.parent_here().is_none() && !crate::bots::is_bot(daemon, id),
+        _ => crate::across::sessions_elsewhere(daemon, None)
+            .iter()
+            .any(|away| away.session.id == id),
+    }
+}
+
+/// Keeps the task (new when `was` is `None`), posts its card the first time work on it started,
+/// says a drop in the conversation, and tells the change (`bot_task.changed`).
+fn keep(daemon: &Daemon, mut task: BotTask, was: Option<&BotTask>) -> Result<BotTask, String> {
+    let started = task.state != TaskState::ToDo && task.state != TaskState::Dropped
+        || !task.sessions.is_empty();
+    let card = started && !task.carded;
+    task.carded |= card;
+    task.updated_at = now_ms();
+    let task = daemon
+        .write(|store| {
+            let kept = match was {
+                None => {
+                    let mut kept = store.add_bot_task(&task.bot, &task.title, task.state)?;
+                    let id = kept.id;
+                    kept = BotTask {
+                        id,
+                        created_at: kept.created_at,
+                        ..task.clone()
+                    };
+                    store.put_bot_task(&kept)?;
+                    kept
+                }
+                Some(_) => {
+                    store.put_bot_task(&task)?;
+                    task.clone()
+                }
+            };
+            Ok((kept, None::<flottille_core::protocol::Event>))
+        })
+        .map_err(|error| error.to_string())?;
+    if card {
+        crate::agents::record(
+            daemon,
+            &task.bot,
+            CARD,
+            json!({"task": task.id, "title": task.title}),
+            false,
+        );
+    }
+    if task.state == TaskState::Dropped && was.is_none_or(|was| was.state != TaskState::Dropped) {
+        let reason = task.reason.clone().unwrap_or_default();
+        crate::agents::record(
+            daemon,
+            &task.bot,
+            DROPPED,
+            json!({"task": task.id, "title": task.title, "reason": reason,
+                "line": format!("Dropped \"{}\": {reason}", task.title)}),
+            false,
+        );
+    }
+    changed(daemon, &task);
+    Ok(task)
+}
+
+/// Tells the window a task changed: the task as `bot.tasks` gives it.
+fn changed(daemon: &Daemon, task: &BotTask) {
+    let shown = shown(daemon, task, &mut Drawn::default());
+    // `agent` is the bot's, so that its page's link hears it among its conversation's events.
+    let _ = daemon.emit(
+        "bot_task.changed",
+        json!({"bot": task.bot, "agent": task.bot, "task": shown}),
+    );
+}
+
+/// What a bot's launch with `task` is refused with, before anything is asked: a bot launches a
+/// session for one of its open tasks. `None` when the launch may go on.
+pub fn launch_refusal(daemon: &Daemon, bot: &str, args: &Value) -> Option<String> {
+    let Some(id) = args.get("task").filter(|task| !task.is_null()) else {
+        return Some(
+            "refused: a bot launches a session for one of its tasks: give task, its id \
+             (bot_task add makes one)"
+                .to_owned(),
+        );
+    };
+    let Some(id) = id.as_u64() else {
+        return Some("refused: task is the id of one of your tasks, a number".to_owned());
+    };
+    match own(daemon, bot, id) {
+        Err(Outcome::Refused(why) | Outcome::Failed(why)) => Some(why),
+        Err(_) => None,
+        Ok(task) if !task.state.is_open() => Some(format!(
+            "refused: task {id} is {}: reopen it before launching a session for it",
+            said(task.state)
+        )),
+        Ok(_) => None,
+    }
+}
+
+/// The session a bot launched for its task `task` is attached to it.
+pub fn launched(daemon: &Daemon, bot: &str, task: u64, session: &str) {
+    let Ok(Some(mut kept)) = daemon.read(|store| store.bot_task(task)) else {
+        return;
+    };
+    if kept.bot != bot || kept.sessions.iter().any(|id| id == session) {
+        return;
+    }
+    let was = kept.clone();
+    kept.sessions.push(session.to_owned());
+    if let Err(error) = keep(daemon, kept, Some(&was)) {
+        eprintln!("flottille daemon: task {task}: {error}");
+    }
+}
+
+/// What is known of the sessions read once for a list of tasks.
+#[derive(Default)]
+struct Drawn {
+    elsewhere: Option<Vec<crate::across::Away>>,
+}
+
+impl Drawn {
+    fn elsewhere(&mut self, daemon: &Daemon) -> &[crate::across::Away] {
+        self.elsewhere
+            .get_or_insert_with(|| crate::across::sessions_elsewhere(daemon, None))
+    }
+}
+
+/// An attached session as the task shows it: its title, its state and its pull request, drawn
+/// from what Flottille knows of it now.
+fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
+    if let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) {
+        let known = crate::tree::Known::of_summaries(daemon, std::slice::from_ref(&agent)).ok();
+        let pull = known
+            .map(|known| {
+                crate::tree::summary_known(daemon, &agent, &HashMap::new(), &known)["subject"]
+                    ["pull_request"]
+                    .clone()
+            })
+            .filter(|pull| pull["number"].is_u64());
+        return json!({
+            "id": agent.id,
+            "title": agent.title.clone().unwrap_or_else(|| agent.id.clone()),
+            "state": agent.state.as_str(),
+            "machine": null,
+            "pull_request": pull,
+        });
+    }
+    match drawn
+        .elsewhere(daemon)
+        .iter()
+        .find(|away| away.session.id == id)
+    {
+        Some(away) => json!({
+            "id": id,
+            "title": away.session.title,
+            "state": away.session.state,
+            "machine": away.name,
+            "pull_request": null,
+        }),
+        // Gone from every list: closed and forgotten, or its machine off.
+        None => json!({"id": id, "title": id, "state": "unknown", "machine": null,
+            "pull_request": null}),
+    }
+}
+
+fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
+    let sessions: Vec<Value> = task
+        .sessions
+        .iter()
+        .map(|id| session_of(daemon, id, drawn))
+        .collect();
+    json!({
+        "id": task.id,
+        "bot": task.bot,
+        "title": task.title,
+        "state": task.state.as_str(),
+        "sessions": sessions,
+        "pull": task.pull,
+        "ticket": task.ticket,
+        "proof": task.proof,
+        "reason": task.reason,
+        "created_at": task.created_at,
+        "updated_at": task.updated_at,
+    })
+}
+
+/// `bot.tasks`: the bot's open tasks, the oldest first, and its history, the tasks done or
+/// dropped, the latest first.
+pub fn listed(daemon: &Daemon, bot: &str) -> Result<Value, crate::projects::Failure> {
+    let tasks = daemon.read(|store| store.bot_tasks(bot))?;
+    let mut drawn = Drawn::default();
+    let (open, mut closed): (Vec<BotTask>, Vec<BotTask>) =
+        tasks.into_iter().partition(|task| task.state.is_open());
+    closed.sort_by_key(|task| std::cmp::Reverse((task.updated_at, task.id)));
+    let open: Vec<Value> = open
+        .iter()
+        .map(|task| shown(daemon, task, &mut drawn))
+        .collect();
+    let history: Vec<Value> = closed
+        .iter()
+        .map(|task| shown(daemon, task, &mut drawn))
+        .collect();
+    Ok(json!({"bot": bot, "open": open, "history": history}))
+}

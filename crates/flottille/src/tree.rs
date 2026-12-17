@@ -154,6 +154,9 @@ struct Launch {
     /// Another of the user's machines, a runner, to start it on, in a copy of the caller's place
     /// (`docs/remote.md`, "Starting a session on another machine"); this one when left out.
     machine: Option<String>,
+    /// A bot's: the task the session serves, which it is attached to (`docs/bots.md`, "Its
+    /// tasks").
+    task: Option<u64>,
 }
 
 /// What `agent_launch` starts: a child in the caller's place, a session the caller leads, or a
@@ -383,6 +386,12 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     }
     let led = asked.kind() == LaunchKind::Led;
     let by_bot = crate::bots::is_bot(daemon, &caller.id);
+    if asked.task.is_some() && !by_bot {
+        return Err(refused(
+            "refused: task names a bot's task: a session launches without one",
+        ));
+    }
+    let task = asked.task.filter(|_| by_bot);
     // A bot's sessions run on the model its settings give them, on its own provider, unless the
     // launch names one.
     let mut asked = asked;
@@ -430,6 +439,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             model: asked.model.clone(),
             effort: asked.effort.clone(),
             role: role.name.to_owned(),
+            task,
         };
         return crate::launches::launch(daemon, caller, machine, remote).await;
     }
@@ -524,6 +534,9 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     .map_err(|f| refused(format!("refused: {}", f.message)))?;
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
+    if let Some(task) = task {
+        crate::bot_tasks::launched(daemon, &caller.id, task, &child.id);
+    }
     // Told by the answer if its session fails as it opens: `fail_tree` does not tell it again.
     let waiting = (!preparing).then(|| Opening::new(daemon, &child.id));
     // Before its first message, so that its first turn wakes its pilot too.

@@ -17,6 +17,7 @@ mod approvals;
 mod blocked;
 mod bot_command;
 mod bot_sessions;
+mod bot_tasks;
 mod bots;
 mod bridge;
 mod browsers;

@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 39] = [
+const SERVED: [Definition; 40] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -952,6 +952,35 @@ const SERVED: [Definition; 39] = [
         },
     },
     Definition {
+        name: "bot_task",
+        title: "Your tasks",
+        description: "Your own tracking of the work under way, which the user sees at the top of \
+            your conversation and never manages. add a task per piece of work the user asked \
+            (title; to_do). update moves it (state: to_do, in_progress, waiting_for_you, done, \
+            dropped), links its pull and its ticket: done only with proof, the link of what \
+            proves it (a merged pull request, a green run, a closed ticket); dropped only with \
+            reason, one line said in your conversation. attach adds sessions you work with; a \
+            session you launch with task is attached by itself. reopen puts a task done or \
+            dropped back in the list. Its card is posted in your conversation when work starts \
+            and updates by itself. Answered at once.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["add", "update", "attach", "reopen"]},
+                "task": {"type": "integer", "description": "update, attach, reopen: the task's id."},
+                "title": {"type": "string", "description": "One line, what the work is."},
+                "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
+                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Ids of sessions to attach."},
+                "pull": {"type": "string", "description": "Its pull request: a link or a number."},
+                "ticket": {"type": "string", "description": "Its ticket: a key or a link."},
+                "proof": {"type": "string", "description": "done: the link of what proves it."},
+                "reason": {"type": "string", "description": "dropped: why, one line."}
+            }, "required": ["action"], "additionalProperties": false})
+        },
+    },
+    Definition {
         name: "helper",
         title: "Start a helper",
         description: "Starts a helper of yours for a short, one-shot read: a lookup, a summary, \
@@ -1272,8 +1301,9 @@ pub const BOT_LAUNCH: Definition = Definition {
     description: "kind (required): led, a real session of the user's that you pilot, in the \
         sidebar, which asks you its questions and wakes you when it reports, asks, ends or fails, \
         or goes idle without reporting, never at each end of its turns; handed, a session you \
-        start for the user and let go. You start no child: a short read is a helper. Answered at \
-        once; never poll. The brief is all it knows. {\"kind\": \"led\", \"title\": \"Fix \
+        start for the user and let go. task (required): the id of the task it serves, which it \
+        is attached to. You start no child: a short read is a helper. Answered at once; never \
+        poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix \
         login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine. \
         project: a project of your scope, judged in your mode.",
     read_only: false,
@@ -1290,6 +1320,10 @@ pub const BOT_LAUNCH: Definition = Definition {
         );
         schema["properties"]["new_workspace"]["description"] =
             json!("The name of a new workspace to make for the session. Not with workspace.");
+        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it."});
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.push(json!("task"));
+        }
         schema
     },
 };
@@ -1300,12 +1334,13 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     questions (answer with session_send, or ask the user) and wakes you when it reports, asks, \
     ends or fails, never at each end of its turns; one that goes idle without reporting is \
     reminded once, then wakes you. It never ends with you. handed, a session you start for the \
-    user and let go, of which you hear nothing more unless it writes to you. You start no child: \
-    a short read of your own is a helper. Judged in your mode, in workspace (main is the project \
+    user and let go, of which you hear nothing more unless it writes to you. task (required): \
+    the id of your task it serves (bot_task add makes one), which it is attached to; a launch \
+    without one is refused. You start no child: a short read of your own is a helper. Judged in your mode, in workspace (main is the project \
     folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
-    {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \
-    \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \"brief\": \"...\", \
+    {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
+    \"workspace\": \"login\"}; {\"kind\": \"handed\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
     \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
     machines, judged there, in a copy of your place. project: a project of your scope, judged in \
     your mode as one in your home; one out of it is refused. new_workspace: name its branch by \
@@ -4721,6 +4756,7 @@ async fn performed_once(
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
         crate::bots::HELPER => crate::bots::helper(daemon, grant, args),
+        crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
@@ -5030,6 +5066,7 @@ mod tests {
                         | "sessions"
                         | "notebook"
                         | "helper"
+                        | "bot_task"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)

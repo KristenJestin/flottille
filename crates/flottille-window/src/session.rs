@@ -559,6 +559,8 @@ pub struct SessionPage {
     /// The lines of a bot's running helpers: each unfolds as its helper starts and folds away as
     /// it reports.
     helper_lines: Listing<String>,
+    /// A bot's open tasks, the light list at the top of its page (`docs/bots.md`, "Its tasks").
+    bot_tasks: Entity<crate::bot_tasks::TaskList>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
     /// An agent was shown before the tree was read: `set_tree` checks that it is in it.
@@ -842,6 +844,7 @@ impl SessionPage {
             launches: HashMap::new(),
             tree: Vec::new(),
             helper_lines: Listing::default(),
+            bot_tasks: cx.new(|_| crate::bot_tasks::TaskList::new(shell.clone())),
             providers: Providers::default(),
             unchecked: false,
             statuses: HashMap::new(),
@@ -1024,8 +1027,23 @@ impl SessionPage {
 
     /// The bot whose page this is, as its header draws it.
     pub fn set_bot(&mut self, head: Option<BotHead>, cx: &mut Context<Self>) {
+        if head.is_some()
+            && let Some(link) = &self.link
+        {
+            link.for_bot();
+        }
         self.bot = head;
         cx.notify();
+    }
+
+    /// The bot's task `id` as its page last read it.
+    pub fn bot_task(&self, id: u64, cx: &App) -> Option<crate::bot_tasks::Task> {
+        self.bot_tasks.read(cx).tasks().find(id).cloned()
+    }
+
+    /// The bot's open tasks, the light list at the top of its page.
+    pub fn bot_task_list(&self) -> &Entity<crate::bot_tasks::TaskList> {
+        &self.bot_tasks
     }
 
     pub fn is_bot(&self) -> bool {
@@ -1928,6 +1946,9 @@ impl SessionPage {
             self.follow.ghost.clone(),
         ));
         if let Some(link) = &self.link {
+            if self.bot.is_some() {
+                link.for_bot();
+            }
             link.watch(
                 self.watching
                     .clone()
@@ -2812,6 +2833,12 @@ impl SessionPage {
             SessionUpdate::OptionsRefused(reason) => {
                 let options = self.reply.read(cx).options.clone();
                 options.update(cx, |options, cx| options.refused(reason, cx));
+            }
+            // The list at the top reads them, and each task's card in the conversation.
+            SessionUpdate::BotTasks(tasks) => {
+                self.bot_tasks.update(cx, |list, cx| list.set(tasks, cx));
+                self.conversation
+                    .update(cx, |conversation, cx| conversation.tasks_changed(cx));
             }
         }
     }
@@ -4330,6 +4357,8 @@ impl Render for SessionPage {
             .flex_col()
             .child(self.room.watch(crate::ask_dock::Part::Column))
             .child(self.section(0, header))
+            // A bot's open tasks, above its messages: nothing at all when there is none.
+            .when(self.bot.is_some(), |d| d.child(self.bot_tasks.clone()))
             // The conversation gives up its room to the dock first, down to what it keeps: past
             // that the questions of the card scroll.
             .child(
@@ -6201,6 +6230,17 @@ impl ConversationView {
         changed
     }
 
+    /// A bot's tasks were read again: each task's card is drawn anew from its task.
+    pub fn tasks_changed(&mut self, cx: &mut Context<Self>) {
+        let cards: Vec<usize> = (0..self.rows.len())
+            .filter(|&at| matches!(self.model.blocks().get(at), Some(Block::TaskCard { .. })))
+            .collect();
+        for at in cards {
+            self.rows[at].update(cx, |_, cx| cx.notify());
+            self.card_changed(at, cx);
+        }
+    }
+
     /// A row's card was brought up to date: a request answered folds into its group.
     fn card_changed(&mut self, at: usize, cx: &mut Context<Self>) {
         if let Some(&segment) = self.segment_of.get(at)
@@ -6581,7 +6621,12 @@ const FRAME: Duration = Duration::from_millis(16);
 fn is_delivery(kind: &str) -> bool {
     !matches!(
         kind,
-        "failed" | "ended" | "resumed" | STARTED_SESSION_KIND | COMPACTION_FAILED_KIND
+        "failed"
+            | "ended"
+            | "resumed"
+            | STARTED_SESSION_KIND
+            | COMPACTION_FAILED_KIND
+            | crate::conversation::TASK_KIND
     )
 }
 
@@ -6864,6 +6909,8 @@ pub struct Row {
     sub_agents: Vec<SubAgent>,
     /// The children of other machines, which fold away when they go.
     remote_rows: Listing<SubAgent>,
+    /// A task's card: its sessions, as they come.
+    task_sessions: Listing<crate::bot_tasks::TaskSession>,
     card: Option<ApprovalCard>,
     icons: HashMap<String, Entity<StateIcon>>,
     pills: HashMap<String, Entity<Pill>>,
@@ -6956,6 +7003,7 @@ impl Row {
                 calls: Vec::new(),
                 sub_agents,
                 remote_rows: Listing::default().at_rest(),
+                task_sessions: Listing::default().at_rest(),
                 card,
                 icons: HashMap::new(),
                 pills: HashMap::new(),
@@ -9524,6 +9572,24 @@ impl Row {
             Block::VaultAsk(ask) => self.render_vault_ask((**ask).clone(), cx),
             Block::ConnectionReview(review) => self.render_connection_review(review.clone(), cx),
             Block::Answered { .. } => div().into_any_element(),
+            // A bot's task's card, drawn from the task as its page last read it.
+            Block::TaskCard { task, title } => {
+                let (found, shell) = match self.page.upgrade() {
+                    Some(page) => {
+                        let page = page.read(cx);
+                        (page.bot_task(*task, cx), page.shell.clone())
+                    }
+                    None => (None, WeakEntity::new_invalid()),
+                };
+                crate::bot_tasks::card(
+                    found.as_ref(),
+                    title,
+                    &mut self.task_sessions,
+                    shell,
+                    *task,
+                    cx,
+                )
+            }
             // One line; a click opens the output in the panel the rail opens.
             Block::Command(result) => {
                 let (page, run) = (self.page.clone(), result.run.clone());

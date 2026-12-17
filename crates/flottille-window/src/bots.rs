@@ -105,6 +105,8 @@ pub enum Then {
     Homes(Box<Bot>),
     /// `bot.notebook` of this bot on its machine, read to show it.
     Notebook(String),
+    /// `bot.tasks` of this bot on its machine, read to show its task history.
+    Tasks(String),
 }
 
 /// The `#rrggbb` of a colour of the swatches.
@@ -1416,8 +1418,8 @@ impl Render for BotNotebook {
     }
 }
 
-/// The ⋯ menu of a bot's page: its settings, its notebook (read only), Mark as default, Remove
-/// bot…; no Stop, no Start.
+/// The ⋯ menu of a bot's page: its settings, its notebook (read only), its task history, Mark as
+/// default, Remove bot…; no Stop, no Start.
 pub fn page_menu(
     shell: WeakEntity<Shell>,
     bot: &str,
@@ -1425,9 +1427,15 @@ pub fn page_menu(
     cx: &mut App,
 ) -> Entity<Menu> {
     let _ = window;
-    let (settings, notebook, default, remove) =
-        (shell.clone(), shell.clone(), shell.clone(), shell);
-    let (a, n, b, c) = (
+    let (settings, notebook, tasks, default, remove) = (
+        shell.clone(),
+        shell.clone(),
+        shell.clone(),
+        shell.clone(),
+        shell,
+    );
+    let (a, n, t, b, c) = (
+        bot.to_owned(),
         bot.to_owned(),
         bot.to_owned(),
         bot.to_owned(),
@@ -1452,6 +1460,16 @@ pub fn page_menu(
                 move |_, cx| {
                     notebook
                         .update(cx, |shell, cx| shell.open_bot_notebook(&n, cx))
+                        .ok();
+                },
+            )
+            .entry(
+                crate::bot_tasks::history_entry_id(),
+                crate::bot_tasks::HISTORY_ENTRY,
+                Some(Icon::Clock),
+                move |_, cx| {
+                    tasks
+                        .update(cx, |shell, cx| shell.open_bot_tasks(&t, cx))
                         .ok();
                 },
             )

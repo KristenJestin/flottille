@@ -659,6 +659,14 @@ one. `{"machine"}`: another machine's list of bots changed.
 `{"bot", "state"}`: `working`, `at_rest` or `offline`. Its conversation's events are an agent's
 (`agent.message`, `agent.turn_ended`…), their `agent` the bot's id.
 
+### `bot_task.changed`
+
+`{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
+moved, attached sessions to or reopened one of its tasks (`docs/bots.md`, "Its tasks"). The bot's
+conversation holds two events of its own: `bot.task_card` `{"task", "title"}`, the task's card,
+posted once when work on it starts, which the window draws from the task as it is now; and
+`bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was dropped.
+
 ### `bot.removed`
 
 `{"bot"}`: the bot, its conversation and its settings are gone.
