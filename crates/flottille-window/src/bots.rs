@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui_design_system::{
     Button, Field, Icon, Item, Listing, Menu, Select, SelectOption, Swatch, Swatches, TreeRow,
-    changed, icon, palette, presence, space,
+    changed, changing, icon, palette, presence, presence_of, space,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -174,28 +174,37 @@ pub fn state_mark(bot: &Bot, window: &mut Window, cx: &mut App) -> impl IntoElem
         .test_support()
 }
 
-/// How many of a bot's questions wait, on its row: the number cross-fades as it changes, and
-/// fades in from nothing with the first. Always drawn, empty at none, so that the first shows
-/// moving rather than at once.
-fn questions_mark(id: &str, waiting: usize, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let number = SharedString::from(match waiting {
-        0 => String::new(),
-        n => n.to_string(),
-    });
-    let fade = changed(&bot_questions_id(id), &number, window, cx);
-    let said = match waiting {
-        0 => String::new(),
-        1 => "1 question waiting".to_owned(),
-        n => format!("{n} questions waiting"),
-    };
-    div()
-        .id(bot_questions_id(id))
-        .opacity(fade)
-        .when(waiting > 0, |d| d.aria_label(SharedString::from(said)))
-        .text_size(px(11.5))
-        .text_color(palette(cx).acc)
-        .child(number)
-        .test_support()
+/// How many of a bot's questions wait, on its row: it unfolds and fades in with the first, the
+/// number cross-fades as it changes, and it folds away still saying the last number when none
+/// waits, its space after it going with it. Built on every frame, as the Routines group's counts.
+fn questions_mark(id: &str, waiting: usize, cx: &App) -> impl IntoElement {
+    let ink = palette(cx).acc;
+    let (fade, change, count) = (
+        ElementId::Name(format!("bot-{id}-questions-fade").into()),
+        ElementId::Name(format!("bot-{id}-questions-change").into()),
+        bot_questions_id(id),
+    );
+    presence_of(
+        fade,
+        (waiting > 0).then(|| SharedString::from(waiting.to_string())),
+        move |number| {
+            let said = match number.as_ref() {
+                "1" => "1 question waiting".to_owned(),
+                n => format!("{n} questions waiting"),
+            };
+            let number = changing(change, number, move |number| {
+                div()
+                    .id(count)
+                    .aria_label(SharedString::from(said))
+                    .text_size(px(11.5))
+                    .text_color(ink)
+                    .child(number)
+                    .test_support()
+                    .into_any_element()
+            });
+            div().pr(space::SM).child(number).into_any_element()
+        },
+    )
 }
 
 /// The Bots section, above the projects: its heading folds it as the others do.
@@ -279,8 +288,7 @@ impl Render for BotsSection {
             let mark = div()
                 .flex()
                 .items_center()
-                .gap(space::SM)
-                .child(questions_mark(&bot.id, waiting, window, cx))
+                .child(questions_mark(&bot.id, waiting, cx))
                 .child(state_mark(&bot, window, cx))
                 .into_any_element();
             let line = TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
