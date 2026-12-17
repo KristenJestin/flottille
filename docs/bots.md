@@ -21,11 +21,38 @@ counts in no children cap, and the inactivity sweep never looks at it. The desig
 It runs through the same runner as every agent (`docs/design.md` §4): ACP, bare mode, Flottille's
 tools only, the gate on every call, judged in the bot's mode (Ask, Auto or Full), in the **main
 checkout of its home project**, no worktree made. Its tools are a root's, but those it has no use
-of yet: it launches no agent (`agent_*`), answers none of the gate's requests (they stay the
-user's), titles no session and reports to nobody.
+of yet: it launches no agent (`agent_launch`, `agent_send`, `agent_status`), answers none of the
+gate's requests (they stay the user's), titles no session and reports to nobody. It has
+`sessions`, and `agent_stop` for the sessions of its scope (below); `forge` and `tickets` when a
+project of its scope declares a forge or a tracker.
 
 Its process starts when it has something to answer and is released at rest, as an idle
 session's.
+
+## Its scope
+
+A bot covers a free list of projects, or all, and **the scope is its leave**
+(`docs/research/bot.md`, "Scope"). The home project is always in it; `all` follows the projects
+as they are registered, one added later included. A new bot covers its home alone.
+
+- **`sessions`** lists the open root sessions of its scope, whoever opened them: each one's title,
+  id, project, place and state, its ticket and its pull request; `project` lists one project's.
+- **`session_read`, `session_send` and `agent_stop`** reach every root session of its scope, by
+  its id or, with `project`, its title, **with no leave per pair asked of the user**: each call is
+  judged in the bot's mode as a session's own (a read and a message as `docs/tools.md` judges them,
+  a card in Ask, the judge in Auto, through in Full), and ending a session it did not launch is
+  judged too instead of held for the user every time. Its conversation says `ended by the bot
+  <name>`.
+- **`forge` and `workspace`** take `project`, **`tickets`** takes `in_project` (its `project` is
+  the tracker's): a project of its scope, acted on as from its main checkout, so that it closes a
+  ticket or removes a workspace anywhere it works without asking a session to.
+- **Outside it, refused before anything is asked**, with no request and nothing of that project
+  listed: `refused: kit is not in this bot's scope (app, site): the user changes it in the bot's
+  settings`.
+- A child of another session stays refused, as it is to any session: a bot works on root
+  sessions only.
+- **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
+  for the user (a session's own requests, every base call) reaches the user as ever.
 
 ## Its instructions
 
@@ -50,6 +77,7 @@ tells it.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
 - **Models**: of the sessions it launches, of its helpers (used by the steps that launch them).
 - **Home project**: the first registered when it is made.
+- **Scope**: All projects, or a list of them, its home always among them ("Its scope").
 - **Default**: the bot the window opens at start; one at most.
 
 ## Machines are one
@@ -76,9 +104,12 @@ what waits for it waits there; it comes back by itself with its machine.
   the machine it runs on, when the user has more than one that runs agents.
 - **Its page is its conversation**: the header says its avatar, its name and its state; the
   messages; the composer.
-- **Its "⋯"**: Settings… (name, role, mode, models, home project, look, and the machine it runs
-  on), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
+- **Its "⋯"**: Settings… (name, role, mode, models, home project, scope, look, and the machine it
+  runs on), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
   changed.
+- **Its scope in its settings**: "All projects", or, unticked, a checkbox per project, the home
+  project checked and disabled, its tooltip saying why (`The home project is always in the
+  scope`). The list unfolds when "All projects" is unticked and folds away when it is ticked.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **The default bot opens at start**; with no bot, the window opens as it did.
 

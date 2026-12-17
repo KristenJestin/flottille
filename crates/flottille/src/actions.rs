@@ -2865,6 +2865,7 @@ fn session_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<Stri
         Relation::Started => "which you started",
         Relation::StartedYou => "the agent that started this session",
         Relation::Leave => "which the user let you write to",
+        Relation::Scope => "a session of your scope",
         Relation::NoLeave if session.project != caller.project => {
             let (writer, reached) = crate::tree::sessions_across(daemon, &caller, &session);
             return Ok(vec![

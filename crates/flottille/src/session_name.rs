@@ -301,6 +301,20 @@ fn name_of(agent: &Agent) -> String {
         .unwrap_or_else(|| "(untitled)".to_owned())
 }
 
+/// `<title> · <id> · <project> · <place> · <state>, active <when> ago`: a session among those
+/// of several projects (a bot's `sessions`).
+pub(crate) fn line_in(agent: &Agent, now: u64) -> String {
+    format!(
+        "{} · {} · {} · {} · {}, active {} ago",
+        name_of(agent),
+        agent.id,
+        label(&agent.project),
+        agent.workspace.as_deref().unwrap_or("main"),
+        agent.state.as_str(),
+        ago(now.saturating_sub(last_sign(agent)))
+    )
+}
+
 /// `<title> · <id> · <place> · <state>, active <when> ago`.
 fn line(agent: &Agent, now: u64) -> String {
     format!(

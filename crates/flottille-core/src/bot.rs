@@ -27,6 +27,9 @@ pub struct Bot {
     pub models: Models,
     /// The project whose main checkout it works in.
     pub home: String,
+    /// The projects it covers, its leave (`docs/bots.md`, "Its scope"): its home always among
+    /// them.
+    pub scope: Scope,
     /// The machine it runs on, by its name; `None` for this one.
     pub machine: Option<String>,
     /// The bot the window opens at start: one at most.
@@ -60,6 +63,78 @@ impl Look {
             Look::Icon(name) => (name.trim().is_empty() || name.len() > 64)
                 .then(|| "an icon is named by the kit's name for it".to_owned()),
             Look::Picture(_) => None,
+        }
+    }
+}
+
+/// The projects a bot covers: every one, as they are registered, or a list of them. Inside it the
+/// bot acts on every root session with no leave of its own; outside it, it is refused before
+/// anything is asked. JSON: `"all"` or `["app", "site"]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Projects(Vec<String>),
+}
+
+impl Scope {
+    /// Whether the bot of home `home` covers the project `project`.
+    pub fn covers(&self, home: &str, project: &str) -> bool {
+        project == home
+            || match self {
+                Scope::All => true,
+                Scope::Projects(projects) => projects.iter().any(|named| named == project),
+            }
+    }
+
+    /// The scope with `home` in it, each project once, in the order given.
+    pub fn with_home(self, home: &str) -> Scope {
+        match self {
+            Scope::All => Scope::All,
+            Scope::Projects(projects) => {
+                let mut kept: Vec<String> = Vec::new();
+                for project in std::iter::once(home.to_owned()).chain(projects) {
+                    let project = project.trim().to_owned();
+                    if !project.is_empty() && !kept.contains(&project) {
+                        kept.push(project);
+                    }
+                }
+                Scope::Projects(kept)
+            }
+        }
+    }
+
+    /// What the refusals say of it: `all projects`, or the projects, `app, site`.
+    pub fn said(&self) -> String {
+        match self {
+            Scope::All => "all projects".to_owned(),
+            Scope::Projects(projects) => projects.join(", "),
+        }
+    }
+}
+
+impl Serialize for Scope {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Scope::All => serializer.serialize_str("all"),
+            Scope::Projects(projects) => projects.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Scope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Scope, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Given {
+            Word(String),
+            Projects(Vec<String>),
+        }
+        match Given::deserialize(deserializer)? {
+            Given::Word(word) if word == "all" => Ok(Scope::All),
+            Given::Word(word) => Err(serde::de::Error::custom(format!(
+                "a scope is \"all\" or a list of projects, not {word:?}"
+            ))),
+            Given::Projects(projects) => Ok(Scope::Projects(projects)),
         }
     }
 }
@@ -128,6 +203,25 @@ mod tests {
         );
         assert!(Look::Colour("blue".into()).refusal().is_some());
         assert!(Look::Colour("#3b82f6".into()).refusal().is_none());
+    }
+
+    #[test]
+    fn a_scope_is_all_or_a_list_and_always_covers_the_home() {
+        assert_eq!(serde_json::to_value(Scope::All).unwrap(), "all");
+        assert_eq!(
+            serde_json::from_value::<Scope>(serde_json::json!(["app", "site"])).unwrap(),
+            Scope::Projects(vec!["app".into(), "site".into()])
+        );
+        assert!(serde_json::from_value::<Scope>(serde_json::json!("some")).is_err());
+        let scope = Scope::Projects(vec!["site".into(), " app ".into(), "site".into()]);
+        assert_eq!(
+            scope.with_home("app"),
+            Scope::Projects(vec!["app".into(), "site".into()])
+        );
+        let none = Scope::Projects(Vec::new());
+        assert!(none.covers("app", "app"));
+        assert!(!none.covers("app", "kit"));
+        assert!(Scope::All.covers("app", "kit"));
     }
 
     #[test]

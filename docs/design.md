@@ -1180,6 +1180,11 @@ who asked:
   another session"). The one exception is a session the agent itself started as `led`, which it
   pilots: that one is its own to end, judged as any call in the tree's mode. A session the user
   opened, or a `handed` one, stays the user's.
+  **A bot's scope is its leave** (`docs/bots.md`, "Its scope"): inside the projects it covers, a
+  bot reads, writes to and ends every root session with no leave per pair, each call judged in
+  its mode as a session's own (ending one it did not launch included, never held every time);
+  a call naming a project or a session outside it is refused before anything is asked. The
+  gate's requests stay the user's: a bot answers none.
 - **A child's request is held by its parent**, as a `child-asks` delivery. The parent denies it or
   forwards it with one sentence of why (`approval_answer`); forwarding passes it to the parent's
   own parent, one level at a time, and from the root to the user, with every reason given on the

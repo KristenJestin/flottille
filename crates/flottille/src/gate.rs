@@ -772,6 +772,18 @@ pub fn end_led() -> Verdict {
     found.verdict(Kind::Action)
 }
 
+/// Why a bot's `agent_stop` of a session of its scope is to judge: the scope is its leave, and its
+/// mode decides (`docs/bots.md`, "Its scope").
+pub const END_IN_SCOPE: &str = "it ends a session of this bot's scope, which the user let it act \
+    on: its tree, its runs and what was queued for it stop; its workspace stays";
+
+/// `agent_stop` of a bot on a session of its scope: judged in its mode, never held "always".
+pub fn end_in_scope() -> Verdict {
+    let mut found = Found::default();
+    found.judge(END_IN_SCOPE.into());
+    found.verdict(Kind::Action)
+}
+
 /// Whether a held call ends a session that is not the caller's child: only the user answers it.
 pub fn asks_end(ask: &Ask) -> bool {
     ask.reasons.iter().any(|reason| reason == END_SESSION)

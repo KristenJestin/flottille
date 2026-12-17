@@ -2562,6 +2562,27 @@ a page at a time, never all of it at once.
   another session of this project: its last 20 messages`). It is never harmless, so that a mode
   that lets it pass can be added without making it pass in Ask or Auto.
 
+#### A bot's sessions
+
+A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" there):
+
+- **`sessions {project?}`** (a bot's only, a read) lists the open root sessions of the projects
+  its scope covers, whoever opened them, the most recently active first, a line each: `<title> ·
+  <id> · <project> · <place> · <state>, active <when> ago`, then ` · ticket <key>` and ` · pull
+  request #<n> <state>` when its subject holds them. `project` lists one project of the scope.
+- **`session_read`, `session_send` and `agent_stop`** reach every root session of its scope, by
+  its id or by its title with `project`, **with no leave per pair**: none is asked, none is kept,
+  and each call is judged in the bot's mode as above (a read and a message as a session's own; an
+  `agent_stop` of a session it did not launch judged, `it ends a session of this bot's scope`,
+  rather than held for the user every time). A child of another session is refused as ever.
+- **`forge` and `workspace` take `project`, `tickets` takes `in_project`** (its `project` is the
+  tracker's own): a project of the scope, the call made as from that project's main checkout,
+  its result, its gate and its card that project's. A session naming one is refused: it works in
+  its own project.
+- **Outside the scope, refused before anything is asked**, nothing of that project read or listed
+  and no request made: `refused: kit is not in this bot's scope (app, site): the user changes it
+  in the bot's settings`.
+
 #### The session's title
 
 A session is titled by the first line of its first message that says what the work is

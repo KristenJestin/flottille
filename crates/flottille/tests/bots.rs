@@ -427,16 +427,17 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
         "agent_launch",
         "agent_send",
         "agent_status",
-        "agent_stop",
         "approval_answer",
         "session_title",
         "report",
         "wake",
     ];
+    // It ends a session of its scope, and lists them.
     let expected: std::collections::BTreeSet<String> = root
         .iter()
         .filter(|tool| !left_out.contains(&tool.as_str()))
         .cloned()
+        .chain(["sessions".to_owned()])
         .collect();
     assert_eq!(bots, expected);
     assert!(!bots.contains("approval_answer"));
