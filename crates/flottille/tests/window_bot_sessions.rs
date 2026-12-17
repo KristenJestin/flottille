@@ -63,9 +63,20 @@ fn bot(user: &User) -> (String, Mcp) {
 
 /// The session "Login" the bot launches and leads, its first turn ended: its id.
 fn launched(user: &User, mcp: &Mcp) -> String {
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
     let answer = mcp.call(
         "agent_launch",
-        json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
     );
     assert!(!answer.error, "{}", answer.text);
     let id = user.call("agent.list", json!({})).unwrap()["agents"]

@@ -134,6 +134,13 @@ pub enum Block {
     Answered {
         number: u64,
     },
+    /// A bot's task's card, posted when work on it started (`bot.task_card`): drawn from the task
+    /// as it is now, so that it updates in place. `title` is what it was called then, until the
+    /// task is read.
+    TaskCard {
+        task: u64,
+        title: String,
+    },
 }
 
 /// A request for a vault entry, as its card shows it: never a secret.
@@ -763,6 +770,7 @@ pub fn in_sight(block: &Block) -> bool {
         | Block::Relayed { .. }
         | Block::SubAgents
         | Block::Links { .. }
+        | Block::TaskCard { .. }
         | Block::Compacting { .. } => true,
         Block::Notice { kind, .. } => {
             matches!(
@@ -776,11 +784,16 @@ pub fn in_sight(block: &Block) -> bool {
                     | TIME_LOGGING_KIND
                     // The digest a root was given stays beside its first message.
                     | MEMORY_KIND
+                    // A bot's task dropped, and why.
+                    | TASK_KIND
             )
         }
         _ => false,
     }
 }
+
+/// The kind of the line that says a bot dropped one of its tasks, and why.
+pub const TASK_KIND: &str = "task";
 
 /// The kind of the line that says a call was refused for want of the project's Jira API vault entry,
 /// with the button that opens its Settings at Tracker.
@@ -1699,6 +1712,22 @@ impl Conversation {
                     }
                     None => changes.extend(self.push(Block::Links { links: vec![link] })),
                 }
+                changes
+            }
+            "bot.task_card" => {
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(Block::TaskCard {
+                    task: data["task"].as_u64().unwrap_or_default(),
+                    title: text("title"),
+                }));
+                changes
+            }
+            "bot.task_dropped" => {
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(Block::Notice {
+                    kind: TASK_KIND.into(),
+                    text: text("line"),
+                }));
                 changes
             }
             "agent.reported" => {

@@ -6,7 +6,29 @@ use rusqlite::{OptionalExtension, params};
 use super::{Store, now_ms};
 use crate::Result;
 use crate::agent::GateMode;
-use crate::bot::{Bot, Look, Models, Scope};
+use crate::bot::{Bot, BotTask, Look, Models, Scope, TaskState};
+
+const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
+    created_at, updated_at";
+
+fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
+    let state: String = row.get(3)?;
+    let sessions: String = row.get(4)?;
+    Ok(BotTask {
+        id: row.get(0)?,
+        bot: row.get(1)?,
+        title: row.get(2)?,
+        state: TaskState::parse(&state).unwrap_or(TaskState::ToDo),
+        sessions: serde_json::from_str(&sessions).unwrap_or_default(),
+        pull: row.get(5)?,
+        ticket: row.get(6)?,
+        proof: row.get(7)?,
+        reason: row.get(8)?,
+        carded: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+    })
+}
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, home, machine, \
     is_default, created_at, updated_at, scope";
@@ -195,11 +217,67 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Keeps a new task of the bot `bot`, `to do` unless `state` says otherwise: the task as kept,
+    /// its id given.
+    pub fn add_bot_task(&mut self, bot: &str, title: &str, state: TaskState) -> Result<BotTask> {
+        let now = now_ms();
+        self.connection.execute(
+            "INSERT INTO bot_tasks (bot, title, state, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![bot, title, state.as_str(), now],
+        )?;
+        let id = self.connection.last_insert_rowid() as u64;
+        Ok(self.bot_task(id)?.expect("the task was just kept"))
+    }
+
+    /// The task `id`, whichever bot's it is.
+    pub fn bot_task(&self, id: u64) -> Result<Option<BotTask>> {
+        Ok(self
+            .connection
+            .query_row(
+                &format!("SELECT {TASK} FROM bot_tasks WHERE id = ?1"),
+                params![id],
+                task_row,
+            )
+            .optional()?)
+    }
+
+    /// The tasks of the bot `bot`, the oldest first.
+    pub fn bot_tasks(&self, bot: &str) -> Result<Vec<BotTask>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {TASK} FROM bot_tasks WHERE bot = ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map(params![bot], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Writes the task as it is now, its time of change with it.
+    pub fn put_bot_task(&mut self, task: &BotTask) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bot_tasks SET title = ?2, state = ?3, sessions = ?4, pull = ?5, ticket = ?6, \
+             proof = ?7, reason = ?8, carded = ?9, updated_at = ?10 WHERE id = ?1",
+            params![
+                task.id,
+                task.title,
+                task.state.as_str(),
+                serde_json::to_string(&task.sessions)?,
+                task.pull,
+                task.ticket,
+                task.proof,
+                task.reason,
+                task.carded,
+                task.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Removes the bot, its settings, its agent record and everything kept of it, its
     /// conversation included, in one transaction. Whether there was one.
     pub fn remove_bot(&mut self, id: &str) -> Result<bool> {
         let transaction = self.connection.transaction()?;
         let removed = transaction.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
+        transaction.execute("DELETE FROM bot_tasks WHERE bot = ?1", params![id])?;
         // Its helpers, its agent record's children, go with it, before it.
         let seqs: Vec<i64> = {
             let mut statement = transaction.prepare(
@@ -339,6 +417,34 @@ mod tests {
         );
         assert_eq!(store.bot_notebook("b2").unwrap(), None);
         assert!(!store.set_bot_notebook("b2", "x").unwrap());
+    }
+
+    #[test]
+    fn a_bots_tasks_are_its_own_and_go_with_it() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b2", false), None).unwrap();
+        let mut task = store
+            .add_bot_task("b1", "Fix the login", TaskState::ToDo)
+            .unwrap();
+        let other = store
+            .add_bot_task("b2", "Add the export", TaskState::InProgress)
+            .unwrap();
+        assert_ne!(task.id, other.id);
+        assert_eq!(task.state, TaskState::ToDo);
+        assert!(task.sessions.is_empty() && !task.carded);
+
+        task.state = TaskState::Done;
+        task.sessions = vec!["s1".into(), "s2".into()];
+        task.proof = Some("https://forge.example/app/pull/7".into());
+        task.carded = true;
+        store.put_bot_task(&task).unwrap();
+        assert_eq!(store.bot_task(task.id).unwrap().as_ref(), Some(&task));
+        assert_eq!(store.bot_tasks("b1").unwrap(), vec![task.clone()]);
+
+        assert!(store.remove_bot("b1").unwrap());
+        assert_eq!(store.bot_task(task.id).unwrap(), None);
+        assert_eq!(store.bot_tasks("b2").unwrap(), vec![other]);
     }
 
     #[test]

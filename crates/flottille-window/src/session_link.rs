@@ -590,6 +590,9 @@ pub enum SessionUpdate {
     OptionsRefused(String),
     /// The browsers its agents drive that are open (`connection.browsers`, #1691).
     Browsers(Vec<BrowserCard>),
+    /// A bot's page: its tasks (`bot.tasks`), read again as they change and as the sessions
+    /// attached to them do.
+    BotTasks(crate::bot_tasks::Tasks),
     /// What the live view of the browser viewed heard (#1734): a frame, or a refusal.
     BrowserLive(crate::live_view::LiveNews),
 }
@@ -611,11 +614,18 @@ pub struct SessionLink {
     connect: Connect,
     updates: Updates,
     shown: String,
+    /// The page is a bot's: the link reads its tasks too.
+    bot: Arc<AtomicBool>,
 }
 
 impl SessionLink {
     pub fn token(&self) -> u64 {
         self.token
+    }
+
+    /// The page is a bot's: the link reads its tasks from now on, and again as they change.
+    pub fn for_bot(&self) {
+        self.bot.store(true, Ordering::SeqCst);
     }
 
     /// Reads this command's output from now on (none to stop): the link sends what the daemon
@@ -820,6 +830,7 @@ pub fn spawn(
         watched: Arc::new(Mutex::new(None)),
         conversation_only: false,
         requests_only: false,
+        bot: Arc::new(AtomicBool::new(false)),
     };
     start(link, connect, updates, shown)
 }
@@ -851,6 +862,7 @@ pub fn spawn_conversation(
         watched: Arc::new(Mutex::new(None)),
         conversation_only: true,
         requests_only: false,
+        bot: Arc::new(AtomicBool::new(false)),
     };
     start(link, connect, updates, agent)
 }
@@ -884,16 +896,18 @@ pub fn spawn_requests(
         watched: Arc::new(Mutex::new(None)),
         conversation_only: true,
         requests_only: true,
+        bot: Arc::new(AtomicBool::new(false)),
     };
     start(link, connect, updates, agent)
 }
 
 fn start(link: Link, connect: Connect, updates: Updates, shown: String) -> SessionLink {
-    let (token, stop, stream, watched) = (
+    let (token, stop, stream, watched, bot) = (
         link.token,
         link.stop.clone(),
         link.stream.clone(),
         link.watched.clone(),
+        link.bot.clone(),
     );
     std::thread::Builder::new()
         .name("flottille-session".into())
@@ -907,6 +921,7 @@ fn start(link: Link, connect: Connect, updates: Updates, shown: String) -> Sessi
         connect,
         updates,
         shown,
+        bot,
     }
 }
 
@@ -927,6 +942,8 @@ struct Link {
     /// It follows its tree, the requests it asked the user and its runs alone
     /// ([`spawn_requests`]).
     requests_only: bool,
+    /// The page is a bot's: its tasks are read too ([`SessionLink::for_bot`]).
+    bot: Arc<AtomicBool>,
 }
 
 /// What outlives a connection: the last event seen, to resume after it, whether the
@@ -956,6 +973,8 @@ struct Stale {
     leaves: bool,
     exceptions: bool,
     browsers: bool,
+    /// A bot's tasks.
+    tasks: bool,
     /// When the first of them was marked.
     since: Option<Instant>,
 }
@@ -1058,6 +1077,13 @@ impl Link {
         self.read_browsers(&mut conn)?;
         let mut rows = self.read_commands(&mut conn)?;
         self.read_place(&mut conn, &mut resume.known)?;
+        // A bot's tasks, and the sessions attached to them, whose changes read them again.
+        let mut tasks_read = false;
+        let mut attached: HashSet<String> = HashSet::new();
+        if self.bot.load(Ordering::SeqCst) {
+            attached = self.read_tasks(&mut conn)?;
+            tasks_read = true;
+        }
         let mut next_commands = Instant::now() + COMMANDS_EVERY;
         // The command whose output was last read.
         let mut read_output: Option<String> = None;
@@ -1095,6 +1121,10 @@ impl Link {
                 }
                 if stale.browsers {
                     self.read_browsers(&mut conn)?;
+                }
+                if stale.tasks || (!tasks_read && self.bot.load(Ordering::SeqCst)) {
+                    attached = self.read_tasks(&mut conn)?;
+                    tasks_read = true;
                 }
                 let due = running && Instant::now() >= next_commands;
                 // The list is read again when a run says it changed; in between, the running
@@ -1157,6 +1187,19 @@ impl Link {
             // The tree's exceptions are listed, and each goes with the end of its session.
             if name.starts_with("exception.") || matches!(name, "agent.ended" | "agent.failed") {
                 stale.exceptions = true;
+                stale.since.get_or_insert_with(Instant::now);
+            }
+            // A bot's task changed, or a session attached to one moved: its tasks are read again.
+            // A pull request opened, merged or checked: a forge's change, or what a session
+            // attached is about.
+            if tasks_read
+                && ((name == "bot_task.changed" && data["bot"] == root)
+                    || ((TREE_EVENTS.contains(&name) || name == "agent.updated")
+                        && attached.contains(agent))
+                    || name == "workspace.forge"
+                    || name == "remote.sessions")
+            {
+                stale.tasks = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
             // A following that pauses or resumes is the follower's subscription.
@@ -1546,6 +1589,22 @@ impl Link {
 
     /// The browsers the session's agents drive, sent. A daemon whose Connections are off answers
     /// none, which is no error of the connection.
+    /// A bot's tasks, sent; the ids of the sessions attached to them.
+    fn read_tasks(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
+        let tasks = match conn.ask("bot.tasks", json!({"bot": self.root}))? {
+            Ok(answer) => crate::bot_tasks::Tasks::of(&answer),
+            Err(_) => return Ok(HashSet::new()),
+        };
+        let attached = tasks
+            .open
+            .iter()
+            .chain(&tasks.history)
+            .flat_map(|task| task.sessions.iter().map(|session| session.id.clone()))
+            .collect();
+        self.send(SessionUpdate::BotTasks(tasks));
+        Ok(attached)
+    }
+
     fn read_browsers(&self, conn: &mut Conn) -> Result<(), String> {
         let cards = match conn.ask("connection.browsers", json!({"tree": self.root}))? {
             Ok(answer) => answer["browsers"]

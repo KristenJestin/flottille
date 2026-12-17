@@ -3051,3 +3051,86 @@ fn a_remote_launch_s_vault_ask_is_saved_in_the_vault_of_its_own_machine(cx: &mut
         !present(cx, server_ask("add", number))
     });
 }
+
+/// The bot Ada of `pc`, the default one, at home in `app`, in Full, once it answered its first
+/// message: its id and its MCP session.
+fn bot_on(pc: &Machine) -> (String, Mcp) {
+    let made = pc
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full",
+                "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = pc.user.received_requests("session/new").len();
+    pc.user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&pc.user, opened);
+    eventually("the bot's answer", || {
+        pc.user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+#[gpui_kit::test]
+fn a_bot_s_task_opens_its_session_on_another_machine_from_its_line_and_its_card(
+    cx: &mut TestAppContext,
+) {
+    use flottille_window::bot_tasks::{card_session_id, task_line_id, task_session_id};
+    let (_hub, pc, _server) = pc_and_server();
+    let (bot, mcp) = bot_on(&pc);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Finish the export"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Finish the export of the report."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let at = answer.text.find("(agent ").unwrap();
+    let session = answer.text[at + 7..at + 19].to_owned();
+    let row = elsewhere_id("server", &session);
+    let (shell, cx) = window(&pc, cx);
+    until(&shell, cx, "the bot's task", |cx| {
+        present(cx, task_line_id(task))
+    });
+    settle(&shell, cx);
+
+    // From its line in the list.
+    cx.update(|window, cx| window.click(task_line_id(task), cx));
+    until(&shell, cx, "its session under it", |cx| {
+        present(cx, task_session_id(task, &session))
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(task_session_id(task, &session), cx));
+    until(&shell, cx, "its page on server", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Session(row.clone()))
+        })
+    });
+
+    // From its card in the bot's conversation.
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&bot, window, cx));
+    until(&shell, cx, "the card's session line", |cx| {
+        present(cx, card_session_id(task, &session))
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(card_session_id(task, &session), cx));
+    until(&shell, cx, "its page on server again", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Session(row.clone()))
+        })
+    });
+}

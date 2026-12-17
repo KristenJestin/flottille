@@ -109,6 +109,40 @@ launch names a model or a provider.
   launch says its caller is a bot, so that the machine the session runs on wakes it through the
   link by the same rules, its reminder included.
 
+## Its tasks
+
+The bot's own tracking of the work under way, and the user's view of where things stand
+(`docs/research/bot.md`, "Tasks"). **The bot alone makes and moves them**; the user never makes,
+edits or closes one. A task belongs to exactly one bot, is never shared nor handed over, and is
+ephemeral: work carried to its end, blocked a few days at most. What is meant to wait long is no
+task, but a note, a memory or a routine.
+
+- **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
+  `waiting for you`, `done`, `dropped`), the sessions attached, its pull request, its ticket, its
+  proof (a link), its reason when dropped, its times. Removing the bot removes them.
+- **The tool** `bot_task {action: add | update | attach | reopen, …}` (`docs/tools.md`, "The
+  tree's tools"), answered at once: `done` is refused without its `proof`, `dropped` without its
+  `reason`, another bot's task always. A task done or dropped changes only with `reopen`, which
+  puts it back in the list.
+- **Its state is the bot's judgement**, no copy of its sessions': a session that ends changes
+  nothing of it. Flottille draws each attached session's state and pull request from what it
+  knows of it now, on this machine or another (its ghost there), and reads them again as they
+  change, a forge's change included (`bot.tasks`, `docs/protocol.md`). A session's link opens its
+  page on the machine it runs on.
+- **Every session it launches serves a task**: `agent_launch` requires `task`, and the session is
+  attached to it; `attach` adds others it works with.
+- **Its card**: the first change that starts work on it (a state past `to do`, a session
+  attached) posts the task's card in the bot's conversation (`bot.task_card`); the card is drawn
+  from the task as it is now, so it updates in place. **A drop is said** in the conversation, one
+  line: `Dropped "Add the export": the ticket was closed as a duplicate` (`bot.task_dropped`).
+- **`bot.tasks`** reads them, on the bot's machine: the open ones and the history;
+  `bot_task.changed` says each change (`docs/events.md`).
+
+What a task is, splitting the user's request into tasks, done only with its proof, dropped only
+with its reason, and reporting in the conversation only what finishes or needs the user, are in
+the bot role's fixed part (`crates/flottille/roles/bot.md`). A task that does not move is not
+watched yet.
+
 ## Its instructions
 
 Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md`), the cache
@@ -222,7 +256,8 @@ what waits for it waits there; it comes back by itself with its machine.
   messages; the composer.
 - **Its "⋯"**: Settings… (name, role, mode, models, home project, scope, look, and the machine it
   runs on; its home is one of the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
-  nothing of it is on its page), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
+  nothing of it is on its page), Tasks (its task history: each task done with its proof, each
+  dropped with its reason, the latest first, read from its machine), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
   changed.
 - **Its scope in its settings**: "All projects", or, unticked, a checkbox per project, the home
   project checked and disabled, its tooltip saying why (`The home project is always in the
@@ -230,6 +265,16 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its questions** are the real ask card in its conversation: its options, several questions,
   "Something else…". The bell gathers them with every other notification, grouped under the
   bot's avatar and name, and a click opens its page; its row in the section says how many wait.
+- **Its tasks on its page**: above the messages, the light list of its open tasks, one line each
+  (its title, its state), its sessions folded under it (each with its state and its pull request,
+  a link to its page); **nothing at all when there is none** (no empty state, no frame). A task
+  done or dropped leaves it; its card stays in the conversation. The task's card in the
+  conversation says its title, its state, `Sessions · 2 launched · 2 running` and each session
+  with its state, a link to its page, its pull request, its proof or its reason; it updates in
+  place; until the task is read, its state and its count are skeletons. A task's line unfolds
+  and fades in, its title and its state cross-fade, its sessions fold and unfold
+  under it, a task done or dropped folds away; the list comes with its first task and leaves with
+  its last; the card's changed lines cross-fade.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **A session it launches** has the same page as any session, in the sidebar among its project's.
   Its only mark is the bot's avatar after its title on its row, which comes with the row and folds

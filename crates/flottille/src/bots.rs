@@ -139,6 +139,12 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 .unwrap_or_default();
             Ok(json!({"bot": bot.id, "text": text}))
         }
+        // Read only: the tasks are the bot's own tracking, which the user sees and never manages.
+        "bot.tasks" => {
+            let asked: Named = serde_json::from_value(params)?;
+            let bot = find(daemon, &asked.bot)?;
+            crate::bot_tasks::listed(daemon, &bot.id)
+        }
         "bot.send" => {
             let mut params = params;
             let asked = params
@@ -391,6 +397,7 @@ pub fn bot_tools(
         (true, SESSIONS),
         (true, NOTEBOOK),
         (true, HELPER),
+        (true, crate::bot_tasks::TOOL),
     ] {
         let named = format!("{}{tool}", provider.tool_prefix);
         if given && !tools.contains(&named) {
@@ -537,6 +544,13 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     // A bot is the parent of no session: what it starts is a session for the user.
     if tool == "agent_launch" && !crate::tree::starts_session(args) && !args["kind"].is_null() {
         return Some(NO_CHILD.to_owned());
+    }
+    // What a bot launches serves one of its tasks, which the session is attached to.
+    if tool == "agent_launch"
+        && !crate::across::is_stand_in(caller)
+        && let Some(why) = crate::bot_tasks::launch_refusal(daemon, caller, args)
+    {
+        return Some(why);
     }
     if let Some(project) = project_named(tool, args)
         && !scope.covers(home, project)

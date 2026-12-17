@@ -348,6 +348,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.list` | read |
 | `bot.show` | read |
 | `bot.notebook` | read |
+| `bot.tasks` | read |
 | `bot.set` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
@@ -3786,6 +3787,19 @@ machine, `offline` while that machine is not linked.
 `{"bot"}` → `{"bot": "<id>", "text"}`: its notebook (`docs/bots.md`, "Its notebook"), empty when it
 wrote none. Read only: the bot writes it with its `notebook` tool, and no method writes it for the
 user.
+
+#### `bot.tasks`
+
+`{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
+tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
+(`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
+"pull", "ticket", "proof", "reason", "created_at", "updated_at"}`; each of its `sessions` is
+`{"id", "title", "state", "machine", "pull_request"}`, drawn from what Flottille knows of it now:
+its agent's state here (`starting`, `working`, `idle`, `ended`, `failed`), the state its machine
+lists (`machine` its name), or `unknown` once no list has it; `pull_request` as its subject gives
+it (`agent.list`: `{"key", "repository", "title", "state", "url", "checks"}`), for a session of
+another machine as the ghost this machine keeps of it says, `null` when it has none. Read only: the bot makes and moves its
+tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.send`
 

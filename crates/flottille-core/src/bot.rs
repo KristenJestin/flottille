@@ -181,6 +181,73 @@ pub fn name_refusal(name: &str) -> Option<String> {
         .then(|| "a bot's name is one line".to_owned())
 }
 
+/// A bot's task (`docs/bots.md`, "Its tasks"): its own tracking of a piece of work under way, to its
+/// end, which the user sees and never manages. It belongs to the bot that made it, alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotTask {
+    /// Given by the store, one count for every bot's.
+    pub id: u64,
+    pub bot: String,
+    pub title: String,
+    pub state: TaskState,
+    /// The sessions attached to it, by their ids, in the order they were.
+    pub sessions: Vec<String>,
+    /// Its pull request and its ticket, as the bot linked them.
+    pub pull: Option<String>,
+    pub ticket: Option<String>,
+    /// The link of what proves it done.
+    pub proof: Option<String>,
+    /// Why it was dropped.
+    pub reason: Option<String>,
+    /// Its card was posted in the bot's conversation: work on it started.
+    pub carded: bool,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+/// Where a task stands, as its bot judges it: no copy of its sessions' states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    ToDo,
+    InProgress,
+    /// The bot asked the user something the task needs.
+    WaitingForYou,
+    Done,
+    Dropped,
+}
+
+impl TaskState {
+    pub const ALL: [TaskState; 5] = [
+        TaskState::ToDo,
+        TaskState::InProgress,
+        TaskState::WaitingForYou,
+        TaskState::Done,
+        TaskState::Dropped,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskState::ToDo => "to_do",
+            TaskState::InProgress => "in_progress",
+            TaskState::WaitingForYou => "waiting_for_you",
+            TaskState::Done => "done",
+            TaskState::Dropped => "dropped",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<TaskState> {
+        TaskState::ALL
+            .into_iter()
+            .find(|state| state.as_str() == text)
+    }
+
+    /// Done and dropped tasks leave the list for the history.
+    pub fn is_open(self) -> bool {
+        !matches!(self, TaskState::Done | TaskState::Dropped)
+    }
+}
+
 impl Bot {
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::to_value(self).expect("a bot is always JSON")

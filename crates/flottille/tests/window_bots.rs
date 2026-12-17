@@ -221,6 +221,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
     let entries: Vec<Option<String>> = [
         "bot-menu-settings-label",
         "bot-menu-notebook-label",
+        "bot-menu-tasks-label",
         "bot-menu-default-label",
         "bot-menu-remove-label",
     ]
@@ -232,6 +233,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
         [
             Some("Settings…".to_owned()),
             Some("Notebook".to_owned()),
+            Some("Tasks".to_owned()),
             Some("Mark as default".to_owned()),
             Some("Remove bot…".to_owned())
         ]
