@@ -1344,7 +1344,9 @@ fn sessions_among(
     projects: Option<&HashSet<String>>,
 ) -> flottille_core::Result<flottille_link::SessionList> {
     use flottille_core::agent::AgentState;
-    let live = daemon.read(|store| store.live_agents())?;
+    let mut live = daemon.read(|store| store.live_agents())?;
+    // A bot's helpers are no session: no machine lists them.
+    crate::bots::without_helpers(daemon, &mut live);
     let ids: HashSet<&str> = live.iter().map(|agent| agent.id.as_str()).collect();
     let ended_above = live.iter().any(|agent| {
         agent
@@ -1358,7 +1360,9 @@ fn sessions_among(
     });
     drop(ids);
     let agents = if ended_above {
-        daemon.read(|store| store.agents())?
+        let mut agents = daemon.read(|store| store.agents())?;
+        crate::bots::without_helpers(daemon, &mut agents);
+        agents
     } else {
         live
     };

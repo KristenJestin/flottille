@@ -200,13 +200,17 @@ impl Store {
     pub fn remove_bot(&mut self, id: &str) -> Result<bool> {
         let transaction = self.connection.transaction()?;
         let removed = transaction.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
+        // Its helpers, its agent record's children, go with it, before it.
         let seqs: Vec<i64> = {
-            let mut statement =
-                transaction.prepare("SELECT seq FROM agent_events WHERE agent = ?1")?;
+            let mut statement = transaction.prepare(
+                "SELECT seq FROM agent_events WHERE agent = ?1 \
+                 OR agent IN (SELECT id FROM agents WHERE parent = ?1)",
+            )?;
             let rows = statement.query_map(params![id], |row| row.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         // What its agent record holds goes with it: every table of an agent's cascades.
+        transaction.execute("DELETE FROM agents WHERE parent = ?1", params![id])?;
         transaction.execute("DELETE FROM agents WHERE id = ?1", params![id])?;
         {
             let mut statement = transaction.prepare("DELETE FROM events WHERE seq = ?1")?;

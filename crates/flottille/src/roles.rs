@@ -49,6 +49,14 @@ pub const LAUNCHED: Role = Role {
     project_layer: true,
 };
 
+/// The role of a bot's helper (`docs/bots.md`, "Its helpers"): a worker by its name and its tools,
+/// which reads only, asks no one and ends with its report to the bot.
+pub const HELPER: Role = Role {
+    name: WORKER,
+    template: include_str!("../roles/helper.md"),
+    project_layer: true,
+};
+
 /// The role of a bot's agent (`docs/bots.md`): Flottille's fixed part, before the boundary; what
 /// the user writes of it comes after ([`bot_instructions`]).
 pub const BOT: Role = Role {

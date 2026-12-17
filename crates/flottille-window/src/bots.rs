@@ -101,6 +101,8 @@ pub enum Then {
     Shown(String),
     /// `bot.show` of this bot on its machine, read to open its settings.
     Settings(String),
+    /// `project.list` of the bot's machine, the homes its settings offer; the bot as it was read.
+    Homes(Box<Bot>),
     /// `bot.notebook` of this bot on its machine, read to show it.
     Notebook(String),
 }
@@ -396,17 +398,29 @@ impl LookChoice {
         }
     }
 
-    /// Takes the picture of the file at `path`; why not, when it cannot be read.
+    /// Takes the picture of the file at `path`, shrunk here to the square the daemon keeps: sent
+    /// whole, a large file would not fit in a frame of the link to another machine. Why not, when
+    /// it cannot be read.
     fn take(&mut self, path: &std::path::Path) -> Result<(), String> {
         use base64::Engine as _;
+        use flottille_core::images::{MAX_SIDE, Refused, is_picture, thumbnail};
         let bytes = std::fs::read(path)
             .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let mime = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+            .into_iter()
+            .find(|mime| is_picture(mime, &bytes))
+            .ok_or_else(|| format!("{name} is not a PNG, JPEG, GIF or WebP"))?;
+        let side = flottille_core::bot::PICTURE_SIDE;
+        let small = thumbnail(mime, &bytes, (side, side)).map_err(|refused| match refused {
+            Refused::TooLarge => format!("{name} is larger than {MAX_SIDE} px on a side"),
+            Refused::NotAPicture | Refused::Unreadable => format!("{name} cannot be read"),
+        })?;
         self.picture = Some((
-            base64::engine::general_purpose::STANDARD.encode(bytes),
+            base64::engine::general_purpose::STANDARD.encode(small),
             name,
         ));
         Ok(())
@@ -783,6 +797,9 @@ pub struct BotSettings {
     scope_all: bool,
     /// The projects ticked in the list, the home aside: it is always in the scope.
     scope: Vec<String>,
+    /// The projects the scope's list offers: those of the bot's machine, those of every machine
+    /// the window shows, and those its scope names (machines are one).
+    scope_projects: Vec<String>,
     look: LookChoice,
     error: Option<SharedString>,
     asking: bool,
@@ -823,6 +840,7 @@ impl BotSettings {
             home: 0,
             scope_all: false,
             scope: Vec::new(),
+            scope_projects: Vec::new(),
             look: LookChoice::new(),
             error: None,
             asking: false,
@@ -848,12 +866,21 @@ impl BotSettings {
         let home = self.chosen_home();
         let mut scope: Vec<String> = home.cloned().into_iter().collect();
         scope.extend(
-            self.projects
+            self.scope_projects
                 .iter()
                 .filter(|project| Some(*project) != home && self.scope.contains(project))
                 .cloned(),
         );
         Some(scope)
+    }
+
+    /// Offers `projects` in the scope's list too, each once: those of the other machines.
+    pub fn offer_in_scope(&mut self, projects: Vec<String>) {
+        for project in projects {
+            if !self.scope_projects.contains(&project) {
+                self.scope_projects.push(project);
+            }
+        }
     }
 
     fn tick_all(&mut self, all: bool, cx: &mut Context<Self>) {
@@ -879,6 +906,15 @@ impl BotSettings {
 
     pub fn role_field(&self) -> &Entity<TextareaState> {
         &self.role
+    }
+
+    /// The projects offered as its home: those of the bot's machine.
+    pub fn homes(&self) -> &[String] {
+        &self.projects
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// Takes the picture at `path` for the look.
@@ -922,6 +958,8 @@ impl BotSettings {
         self.look = LookChoice::of(&bot.look);
         self.scope_all = bot.scope.is_none();
         self.scope = bot.scope.clone().unwrap_or_default();
+        self.scope_projects = projects.clone();
+        self.offer_in_scope(self.scope.clone());
         self.projects = projects;
         self.bot = Some(bot);
         self.error = None;
@@ -1101,7 +1139,7 @@ fn scope_field(
     });
     let home = this.chosen_home().cloned();
     let mut list = div().flex().flex_col().gap(space::SM);
-    for project in &this.projects {
+    for project in &this.scope_projects {
         let is_home = home.as_ref() == Some(project);
         let ticked = is_home || this.scope.contains(project);
         let id = format!("bot-settings-scope-{project}");

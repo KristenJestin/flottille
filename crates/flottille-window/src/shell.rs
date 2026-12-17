@@ -10489,10 +10489,15 @@ impl Shell {
                         if let Some(mut bot) = crate::model::Bot::of(&shown["bot"]) {
                             // Its machine as this window knows it: the bot says none of its own.
                             bot.machine = listed.machine;
-                            let projects = self.project_names();
-                            self.bot_settings.update(cx, |settings, cx| {
-                                settings.open(bot, projects, window, cx)
-                            });
+                            // Its homes are the projects of its machine, read there.
+                            let machine = bot.machine.clone();
+                            self.ask_bot(
+                                "project.list",
+                                serde_json::json!({}),
+                                crate::bots::Then::Homes(Box::new(bot)),
+                                machine,
+                                cx,
+                            );
                         }
                     }
                     (Err(why), _) => toast(
@@ -10502,6 +10507,28 @@ impl Shell {
                     (Ok(_), None) => {}
                 }
             }
+            crate::bots::Then::Homes(bot) => match answer {
+                Ok(listed) => {
+                    let projects: Vec<String> = listed["projects"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|project| project["name"].as_str())
+                        .filter(|name| !self.is_hidden(name))
+                        .map(str::to_owned)
+                        .collect();
+                    // Its scope may name a project of any machine of the user's.
+                    let everywhere = self.project_names();
+                    self.bot_settings.update(cx, |settings, cx| {
+                        settings.open(*bot, projects, window, cx);
+                        settings.offer_in_scope(everywhere);
+                    });
+                }
+                Err(why) => toast(
+                    Toast::failure("The bot's settings could not be read").detail(why),
+                    cx,
+                ),
+            },
             crate::bots::Then::Notebook(id) => match answer {
                 Ok(read) => {
                     let name = self

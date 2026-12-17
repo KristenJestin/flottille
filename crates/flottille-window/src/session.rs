@@ -555,6 +555,9 @@ pub struct SessionPage {
     /// The launches of other machines it showed, by their rows' keys.
     launches: HashMap<String, (Option<String>, Launch)>,
     tree: Vec<TreeAgent>,
+    /// The lines of a bot's running helpers: each unfolds as its helper starts and folds away as
+    /// it reports.
+    helper_lines: Listing<String>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
     /// An agent was shown before the tree was read: `set_tree` checks that it is in it.
@@ -830,6 +833,7 @@ impl SessionPage {
             aside: None,
             launches: HashMap::new(),
             tree: Vec::new(),
+            helper_lines: Listing::default(),
             providers: Providers::default(),
             unchecked: false,
             statuses: HashMap::new(),
@@ -4040,6 +4044,39 @@ impl Render for SessionPage {
         let after_turn = (root && self.reloads_after_turn()).then_some(RELOADS_AFTER_TURN.into());
         let reloader = cx.entity().downgrade();
         let reloading = self.reloading;
+        // A bot's helpers: each says it reads in a quiet line over the composer, and folds away
+        // once it reported (`docs/bots.md`, "Its helpers").
+        let running: Vec<(String, String)> = match self.bot {
+            Some(_) => self
+                .tree
+                .iter()
+                .filter(|agent| !matches!(agent.state.as_str(), "ended" | "failed"))
+                .filter_map(|agent| Some((agent.id.clone(), agent.helper.clone()?)))
+                .collect(),
+            None => Vec::new(),
+        };
+        self.helper_lines
+            .sync(running, cx.background_executor().now(), cx.reduce_motion());
+        let helpers: Vec<AnyElement> = self
+            .helper_lines
+            .rows()
+            .map(|row| {
+                let said = SharedString::from(row.value.clone());
+                Item::new(
+                    SharedString::from(format!("bot-helper-{}", row.key)),
+                    row.placement,
+                    div()
+                        .id(SharedString::from(format!("bot-helper-{}-said", row.key)))
+                        .pb(space::SM)
+                        .text_size(px(12.5))
+                        .text_color(p.faint)
+                        .aria_label(said.clone())
+                        .child(said)
+                        .test_support(),
+                )
+                .into_any_element()
+            })
+            .collect();
         let dock = div()
             .flex_none()
             .w_full()
@@ -4097,6 +4134,7 @@ impl Render for SessionPage {
                         .into_any_element()
                 },
             ))
+            .children(helpers)
             // While a reload waits for the turn to end; it folds away once it ended.
             .child(presence_of(
                 "session-reload-after-turn-line",
@@ -14772,6 +14810,7 @@ mod tests {
             attention: None,
             workspace: None,
             project: String::new(),
+            helper: None,
         }
     }
 

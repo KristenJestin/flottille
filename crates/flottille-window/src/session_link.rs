@@ -99,6 +99,8 @@ pub struct TreeAgent {
     pub workspace: Option<String>,
     /// Its project.
     pub project: String,
+    /// A bot's helper: the first words of its brief, its line on the bot's page.
+    pub helper: Option<String>,
 }
 
 /// A root's wait for its quota's reset.
@@ -215,6 +217,7 @@ impl TreeAgent {
             ),
             workspace: text(&agent["workspace"]),
             project: text(&agent["project"]).unwrap_or_default(),
+            helper: text(&agent["helper"]),
             attention: match entry["attention"]["state"].as_str() {
                 Some("needs_user") => Some(crate::state::AgentState::NeedsYou),
                 Some("running") => Some(crate::state::AgentState::Running),

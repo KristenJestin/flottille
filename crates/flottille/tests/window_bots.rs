@@ -676,6 +676,146 @@ fn new_bot_is_made_on_the_machine_chosen(cx: &mut TestAppContext) {
     );
 }
 
+/// A project named `name` of `user`, in a throwaway repository.
+fn add_project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+/// Opens the settings of the bot `id` and waits until they are read from its machine.
+fn settings_opened(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(id, window, cx)
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !shell.read_with(cx, |shell, cx| {
+        shell.bot_settings_dialog().read(cx).is_open()
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "its settings never read from its machine: {:?}",
+            toasts(shell, cx)
+        );
+        step(shell, cx);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    settle(shell, cx);
+}
+
+#[gpui_kit::test]
+fn the_settings_of_a_bot_on_another_machine_list_that_machines_projects(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_project(&pc.user, "desk");
+    add_project(&server.user, "app");
+    add_project(&server.user, "docs");
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&id))
+    });
+    settle(&shell, cx);
+
+    settings_opened(&shell, &id, cx);
+    let mut homes = shell.read_with(cx, |shell, cx| {
+        shell.bot_settings_dialog().read(cx).homes().to_vec()
+    });
+    homes.sort();
+    assert_eq!(
+        homes,
+        ["app", "docs"],
+        "the server's projects, not this machine's"
+    );
+}
+
+/// A PNG of `side` px square whose every pixel differs: it does not compress.
+fn noisy_png_file(user: &User, side: u32) -> std::path::PathBuf {
+    let mut seed: u32 = 7;
+    let picture = image::RgbImage::from_fn(side, side, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [r, g, b, _] = seed.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let path = user.path("large.png");
+    picture.save(&path).unwrap();
+    path
+}
+
+#[gpui_kit::test]
+fn a_large_png_chosen_for_a_bot_on_another_machine_arrives_shrunk(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_project(&pc.user, "desk");
+    add_project(&server.user, "app");
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let picture = noisy_png_file(&pc.user, 1400);
+    assert!(
+        std::fs::metadata(&picture).unwrap().len() > 2 << 20,
+        "the picture is larger than a link's frame"
+    );
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&id))
+    });
+    settle(&shell, cx);
+
+    settings_opened(&shell, &id, cx);
+    let dialog = shell.read_with(cx, |shell, _| shell.bot_settings_dialog().clone());
+    dialog.update(cx, |dialog, cx| dialog.take_picture(&picture, cx));
+    click(&shell, cx, "bot-settings-save");
+
+    let shown = || {
+        server.user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["picture"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let data = loop {
+        if let Some(data) = shown() {
+            break data;
+        }
+        let error = dialog.read_with(cx, |dialog, _| dialog.error().map(str::to_owned));
+        assert!(
+            Instant::now() < deadline,
+            "the picture never arrived on the server: {error:?} {:?}",
+            toasts(&shell, cx)
+        );
+        step(&shell, cx);
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    let kept = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((kept.width(), kept.height()), (128, 128));
+}
+
 fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
         s.toasts()
@@ -720,6 +860,15 @@ fn height(cx: &mut VisualTestContext, id: &str) -> f32 {
     cx.update(|window, _| {
         window
             .try_find(id)
+            .map_or(0., |found| f32::from(found.bounds().size.height))
+    })
+}
+
+/// The height of the element `id`, 0 when it is not drawn.
+fn height_of(cx: &mut VisualTestContext, id: &gpui_kit::ElementId) -> f32 {
+    cx.update(|window, _| {
+        window
+            .try_find(id.clone())
             .map_or(0., |found| f32::from(found.bounds().size.height))
     })
 }
@@ -833,4 +982,79 @@ fn the_home_project_is_ticked_and_held_its_tooltip_saying_why(cx: &mut TestAppCo
     click(&shell, cx, "bot-settings-save");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(scope_of(&user, &id), json!(["app"]), "nothing changed");
+}
+
+#[gpui_kit::test]
+fn a_running_helpers_line_unfolds_on_the_bots_page_and_folds_away_when_it_reports(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "look it up", "do": [{"mcp": {"tool": "helper",
+            "arguments": {"brief": "Read the export code and say where the CSV is written."}}}]},
+        {"when": "Read the export code", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "report", "arguments": {"text": "In src/export.rs, line 40."}}}
+        ]}
+    ]}));
+    let id = made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    send_from_composer(&shell, &id, "look it up", cx);
+    let helper = || {
+        user.call("agent.tree", json!({"agent": id})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["agent"]["helper"].is_string())
+            .and_then(|entry| entry["agent"]["id"].as_str().map(str::to_owned))
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let helper = loop {
+        step(&shell, cx);
+        if let Some(helper) = helper() {
+            break helper;
+        }
+        assert!(Instant::now() < deadline, "the helper never started");
+    };
+    let line = gpui_kit::ElementId::Name(format!("bot-helper-{helper}").into());
+
+    // It unfolds: drawn through heights below its own before it stands.
+    until(&shell, cx, "the helper's line", |cx| {
+        present(cx, line.clone())
+    });
+    let mut heights = Vec::new();
+    for _ in 0..20 {
+        heights.push(height_of(cx, &line));
+        step(&shell, cx);
+    }
+    let full = *heights.last().unwrap();
+    assert!(full > 0.0, "{heights:?}");
+    assert!(
+        heights.iter().any(|height| *height < full),
+        "it appeared at once: {heights:?}"
+    );
+    let said = gpui_kit::ElementId::Name(format!("bot-helper-{helper}-said").into());
+    assert_eq!(
+        label(cx, said).as_deref(),
+        Some("Read the export code and say…")
+    );
+
+    // It reports: the line folds away through its height.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    until(&shell, cx, "the line starts to go", |cx| {
+        height_of(cx, &line) < full
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height_of(cx, &line));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds through its height: {heights:?}"
+    );
+    assert_eq!(heights.last(), Some(&0.), "it ends folded: {heights:?}");
 }
