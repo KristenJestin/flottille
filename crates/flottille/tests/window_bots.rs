@@ -825,3 +825,87 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
             .collect()
     })
 }
+
+/// The height of the element `id`, 0 when it is not drawn.
+fn height_of(cx: &mut VisualTestContext, id: &gpui_kit::ElementId) -> f32 {
+    cx.update(|window, _| {
+        window
+            .try_find(id.clone())
+            .map_or(0., |found| f32::from(found.bounds().size.height))
+    })
+}
+
+#[gpui_kit::test]
+fn a_running_helpers_line_unfolds_on_the_bots_page_and_folds_away_when_it_reports(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "look it up", "do": [{"mcp": {"tool": "helper",
+            "arguments": {"brief": "Read the export code and say where the CSV is written."}}}]},
+        {"when": "Read the export code", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "report", "arguments": {"text": "In src/export.rs, line 40."}}}
+        ]}
+    ]}));
+    let id = made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    send_from_composer(&shell, &id, "look it up", cx);
+    let helper = || {
+        user.call("agent.tree", json!({"agent": id})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["agent"]["helper"].is_string())
+            .and_then(|entry| entry["agent"]["id"].as_str().map(str::to_owned))
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let helper = loop {
+        step(&shell, cx);
+        if let Some(helper) = helper() {
+            break helper;
+        }
+        assert!(Instant::now() < deadline, "the helper never started");
+    };
+    let line = gpui_kit::ElementId::Name(format!("bot-helper-{helper}").into());
+
+    // It unfolds: drawn through heights below its own before it stands.
+    until(&shell, cx, "the helper's line", |cx| {
+        present(cx, line.clone())
+    });
+    let mut heights = Vec::new();
+    for _ in 0..20 {
+        heights.push(height_of(cx, &line));
+        step(&shell, cx);
+    }
+    let full = *heights.last().unwrap();
+    assert!(full > 0.0, "{heights:?}");
+    assert!(
+        heights.iter().any(|height| *height < full),
+        "it appeared at once: {heights:?}"
+    );
+    let said = gpui_kit::ElementId::Name(format!("bot-helper-{helper}-said").into());
+    assert_eq!(
+        label(cx, said).as_deref(),
+        Some("Read the export code and say…")
+    );
+
+    // It reports: the line folds away through its height.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    until(&shell, cx, "the line starts to go", |cx| {
+        height_of(cx, &line) < full
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height_of(cx, &line));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds through its height: {heights:?}"
+    );
+    assert_eq!(heights.last(), Some(&0.), "it ends folded: {heights:?}");
+}

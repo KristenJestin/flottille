@@ -60,6 +60,38 @@ for, its next steps. No types. The user can read it and never has to.
   store; the context keeps the copy it was given, so that its prompt cache holds.
 - **`bot.notebook`** reads it (`docs/protocol.md`), on the bot's machine.
 
+## Its helpers
+
+One-shot helpers of its own, for a short read: a lookup, a summary, reading many files
+(`docs/research/bot.md`, "Helpers"). A helper is **an agent of the bot's, not a session**.
+
+- **Started with `helper {brief, model?, effort?}`** (`docs/tools.md`, "The tree's tools"),
+  answered at once. Only a bot has the tool.
+- **Where and on what**: in the main checkout of the bot's home project, through the same runner
+  as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
+  given, else the bot's helper model (its settings), else the smallest of its provider when this
+  machine's provider offers it, else the provider's default; its effort the one given, else its
+  provider's default (the settings hold no effort yet).
+- **Read only, in every mode**: it has a worker's tools less `ask` (no one answers a helper), and
+  every call that writes (a file, a `run`, a commit, the forge, the tracker) is refused before
+  anything is asked, with the flag a read-only routine's session has.
+- **Counted in the home project's children cap**: above it, `helper` is refused with the cap's
+  sentence, never queued.
+- **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the
+  gate's requests, so it is never asked to.
+- **Ended by its `report`**: the report is delivered to the bot as its next message ("Your
+  helper … reported"), and the helper ends with its turn. **A turn that ends without a report
+  ends it too** (once nothing waits for it: a request held for the user, a message queued), and
+  the bot is told that it ended without a report, with its last message: a helper is never
+  reminded and never waits.
+- **No session**: it is its bot's child, in no list of sessions (`agent.list`, `agent.trees`, the
+  sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with `helper`, the
+  first words of its brief.
+- **Removing the bot ends its helpers**: they stop first, and their records go with the bot's.
+
+In the window, a running helper is a quiet line over the bot's composer, the first words of its
+brief; it unfolds and fades in as the helper starts, and folds away as it reports.
+
 ## Always on
 
 There is no stop and no start. When its process dies, or its agent fails past what a restart
@@ -75,7 +107,7 @@ tells it.
   never sent to an agent.
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
-- **Models**: of the sessions it launches, of its helpers (used by the steps that launch them).
+- **Models**: of the sessions it launches (used by the step that launches them), of its helpers.
 - **Home project**: the first registered when it is made.
 - **Default**: the bot the window opens at start; one at most.
 
