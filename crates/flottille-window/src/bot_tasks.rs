@@ -8,8 +8,8 @@ use std::collections::HashSet;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Icon, Item, Listing, Palette, changing, hoverable, icon, palette, presence, presence_of, space,
-    turning,
+    Icon, Item, Listing, Palette, Skeleton, awaiting, changing, hoverable, icon, palette, presence,
+    presence_of, space, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -75,10 +75,11 @@ impl TaskSession {
             title: value["title"].as_str().unwrap_or_default().to_owned(),
             state: value["state"].as_str().unwrap_or("unknown").to_owned(),
             machine: text_of(&value["machine"]),
-            pull: pull["number"].as_u64().map(|number| {
+            // The subject names it by its key (`#12`), as a session's row does.
+            pull: text_of(&pull["key"]).map(|key| {
                 match pull["state"].as_str().filter(|state| !state.is_empty()) {
-                    Some(state) => format!("#{number} {state}"),
-                    None => format!("#{number}"),
+                    Some(state) => format!("{key} {state}"),
+                    None => key,
                 }
             }),
         }
@@ -249,12 +250,16 @@ fn session_link(
     id: ElementId,
     session: &TaskSession,
     shell: WeakEntity<Shell>,
+    bot_machine: Option<String>,
     p: Palette,
 ) -> AnyElement {
     let title = SharedString::from(session.title.clone());
     let facts = SharedString::from(session_facts(session));
     let label = SharedString::from(format!("{} · {}", session.title, facts));
     let opens = session.id.clone();
+    // Its machine as the bot's machine names it, else the bot's own: a session of another machine
+    // than this one opens as its row there does.
+    let machine = session.machine.clone().or(bot_machine);
     let row = div()
         .id(id.clone())
         .flex()
@@ -288,7 +293,9 @@ fn session_link(
         ))
         .on_click(move |_, window, cx| {
             shell
-                .update(cx, |shell, cx| shell.show_session(&opens, window, cx))
+                .update(cx, |shell, cx| {
+                    shell.show_session_on(&opens, machine.as_deref(), window, cx)
+                })
                 .ok();
         });
     hoverable(row, move |d, t| {
@@ -307,6 +314,8 @@ pub struct TaskList {
     unfolded: HashSet<u64>,
     /// The sessions under each task, as they come and go.
     sessions: std::collections::HashMap<u64, Listing<TaskSession>>,
+    /// The machine the bot runs on, `None` for this one: its sessions' links open there.
+    machine: Option<String>,
 }
 
 impl TaskList {
@@ -317,7 +326,13 @@ impl TaskList {
             listing: Listing::default(),
             unfolded: HashSet::new(),
             sessions: std::collections::HashMap::new(),
+            machine: None,
         }
+    }
+
+    /// The machine the bot runs on, `None` for this one.
+    pub fn set_machine(&mut self, machine: Option<String>) {
+        self.machine = machine;
     }
 
     pub fn tasks(&self) -> &Tasks {
@@ -357,6 +372,7 @@ impl Render for TaskList {
         self.sessions
             .retain(|id, _| open.iter().any(|task| task.id == *id));
         let shell = self.shell.clone();
+        let machine = self.machine.clone();
         let rows: Vec<(Task, gpui_design_system::listing::Placement)> = self
             .listing
             .rows()
@@ -381,7 +397,13 @@ impl Render for TaskList {
                     Item::new(
                         ElementId::Name(format!("bot-task-{id}-item-{}", row.key).into()),
                         row.placement,
-                        session_link(task_session_id(id, row.key), row.value, shell.clone(), p),
+                        session_link(
+                            task_session_id(id, row.key),
+                            row.value,
+                            shell.clone(),
+                            machine.clone(),
+                            p,
+                        ),
                     )
                     .into_any_element()
                 })
@@ -413,15 +435,18 @@ impl Render for TaskList {
                             -std::f32::consts::FRAC_PI_2 * (1.0 - turn),
                         ))),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(title),
-                )
+                .child(div().flex_1().min_w_0().child(changing(
+                    task_title_fade_id(id),
+                    title,
+                    |title| {
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title)
+                            .into_any_element()
+                    },
+                )))
                 .child(changing(task_state_fade_id(id), state, move |state| {
                     div()
                         .id(task_state_id(id))
@@ -482,12 +507,15 @@ pub fn card(
     title: &str,
     sessions: &mut Listing<TaskSession>,
     shell: WeakEntity<Shell>,
+    machine: Option<String>,
     id: u64,
     cx: &mut App,
 ) -> AnyElement {
     let p = palette(cx);
     let now = cx.background_executor().now();
     let reduce = cx.reduce_motion();
+    // Until its page read the task, its state and its count are not known: skeletons say so.
+    let pending = task.is_none();
     let task = task.cloned().unwrap_or(Task {
         id,
         title: title.to_owned(),
@@ -514,7 +542,13 @@ pub fn card(
             Item::new(
                 ElementId::Name(format!("task-card-{id}-item-{}", row.key).into()),
                 row.placement,
-                session_link(card_session_id(id, row.key), row.value, shell.clone(), p),
+                session_link(
+                    card_session_id(id, row.key),
+                    row.value,
+                    shell.clone(),
+                    machine.clone(),
+                    p,
+                ),
             )
             .into_any_element()
         })
@@ -559,34 +593,56 @@ pub fn card(
                         .min_w_0()
                         .text_size(px(13.5))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(SharedString::from(task.title.clone())),
+                        .child(changing(
+                            card_title_fade_id(id),
+                            SharedString::from(task.title.clone()),
+                            |title| div().child(title).into_any_element(),
+                        )),
                 )
-                .child(changing(card_state_fade_id(id), state, move |state| {
+                .child(awaiting(
+                    ElementId::Name(format!("task-card-{id}-state-awaiting").into()),
+                    pending,
+                    Skeleton::new(card_state_pending_id(id))
+                        .w(px(64.))
+                        .h(px(12.)),
+                    changing(card_state_fade_id(id), state, move |state| {
+                        div()
+                            .id(card_state_id(id))
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(colour)
+                            .aria_label(state.clone())
+                            .child(state)
+                            .test_support()
+                            .into_any_element()
+                    }),
+                )),
+        )
+        .child(awaiting(
+            ElementId::Name(format!("task-card-{id}-sessions-awaiting").into()),
+            pending,
+            div().pt(space::SM).child(
+                Skeleton::new(ElementId::Name(
+                    format!("task-card-{id}-sessions-pending").into(),
+                ))
+                .w(px(180.))
+                .h(px(12.)),
+            ),
+            changing(
+                ElementId::NamedChild(std::sync::Arc::new(card_sessions_id(id)), "fade".into()),
+                counted,
+                move |counted| {
                     div()
-                        .id(card_state_id(id))
-                        .flex_none()
+                        .id(card_sessions_id(id))
+                        .pt(space::SM)
                         .text_size(px(12.))
-                        .text_color(colour)
-                        .aria_label(state.clone())
-                        .child(state)
+                        .text_color(p.faint)
+                        .aria_label(counted.clone())
+                        .child(counted)
                         .test_support()
                         .into_any_element()
-                })),
-        )
-        .child(changing(
-            ElementId::NamedChild(std::sync::Arc::new(card_sessions_id(id)), "fade".into()),
-            counted,
-            move |counted| {
-                div()
-                    .id(card_sessions_id(id))
-                    .pt(space::SM)
-                    .text_size(px(12.))
-                    .text_color(p.faint)
-                    .aria_label(counted.clone())
-                    .child(counted)
-                    .test_support()
-                    .into_any_element()
-            },
+                },
+            ),
         ))
         .child(div().flex().flex_col().children(lines))
         .child(fact("pull", "Pull request", task.pull.clone()))

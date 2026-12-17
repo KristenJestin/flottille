@@ -6552,6 +6552,27 @@ impl Shell {
         }
     }
 
+    /// Shows a session of the machine `machine` (`None`: this one): one of another machine than
+    /// this one is its row there, `<id>@<machine>`, as the sidebar opens it.
+    pub fn show_session_on(
+        &mut self,
+        id: &str,
+        machine: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = self
+            .machines
+            .read(cx)
+            .machines()
+            .and_then(|read| read.this.clone());
+        let row = match machine.filter(|machine| Some(*machine) != this.as_deref()) {
+            Some(machine) => crate::model::elsewhere_id(machine, id),
+            None => id.to_owned(),
+        };
+        self.show_session(&row, window, cx);
+    }
+
     /// The page shown, named for [`Shell::reopen`]: `session:<id>`, `project:<name>`,
     /// `settings:<tab>`, `project-settings:<name>`, `spec:<n>:<project>`, `services`. What's new
     /// is a dialog over the page, never the page shown: `whats-new` is a name `reopen` takes (it

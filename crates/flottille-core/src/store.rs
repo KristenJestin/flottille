@@ -5353,6 +5353,27 @@ impl Store {
         Ok(browsers.flatten().unwrap_or(0).max(0) as usize)
     }
 
+    /// The pull request the ghost of `session` of the machine of key `machine` says its session is
+    /// about: its line's `subject.pull_request`, as that machine's `agent.tree` gives it; `None`
+    /// when it has none or no ghost of it is held.
+    pub fn ghost_pull_request(&self, machine: &str, session: &str) -> Result<Option<Value>> {
+        let pull: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT (SELECT json_extract(e.value, '$.agent.subject.pull_request') \
+                 FROM json_each(g.view, '$.tree') e \
+                 WHERE json_extract(e.value, '$.agent.id') = g.session) \
+                 FROM ghosts g WHERE g.machine = ?1 AND g.session = ?2 AND g.view IS NOT NULL",
+                params![machine, session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(pull
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(Value::is_object))
+    }
+
     /// The browsers the children this machine's agents launched on other machines have open
     /// there, as their ghosts' lines say: each one's caller here and its count, those with none
     /// left out. Read from the ghosts held, never from every launch made.

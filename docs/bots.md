@@ -126,7 +126,9 @@ task, but a note, a memory or a routine.
   puts it back in the list.
 - **Its state is the bot's judgement**, no copy of its sessions': a session that ends changes
   nothing of it. Flottille draws each attached session's state and pull request from what it
-  knows of it now, on this machine or another (`bot.tasks`, `docs/protocol.md`).
+  knows of it now, on this machine or another (its ghost there), and reads them again as they
+  change, a forge's change included (`bot.tasks`, `docs/protocol.md`). A session's link opens its
+  page on the machine it runs on.
 - **Every session it launches serves a task**: `agent_launch` requires `task`, and the session is
   attached to it; `attach` adds others it works with.
 - **Its card**: the first change that starts work on it (a state past `to do`, a session
@@ -269,7 +271,8 @@ what waits for it waits there; it comes back by itself with its machine.
   done or dropped leaves it; its card stays in the conversation. The task's card in the
   conversation says its title, its state, `Sessions · 2 launched · 2 running` and each session
   with its state, a link to its page, its pull request, its proof or its reason; it updates in
-  place. A task's line unfolds and fades in, its state cross-fades, its sessions fold and unfold
+  place; until the task is read, its state and its count are skeletons. A task's line unfolds
+  and fades in, its title and its state cross-fade, its sessions fold and unfold
   under it, a task done or dropped folds away; the list comes with its first task and leaves with
   its last; the card's changed lines cross-fade.
 - **Its page has no mode, model or compaction control**: they are its settings' business.

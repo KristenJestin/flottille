@@ -430,7 +430,8 @@ fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
                     ["pull_request"]
                     .clone()
             })
-            .filter(|pull| pull["number"].is_u64());
+            // The subject names it by its key (`#12`), with its state and its link.
+            .filter(Value::is_object);
         return json!({
             "id": agent.id,
             "title": agent.title.clone().unwrap_or_else(|| agent.id.clone()),
@@ -444,12 +445,17 @@ fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
         .iter()
         .find(|away| away.session.id == id)
     {
+        // Its pull request as the ghost this machine keeps of it says it: what that machine's
+        // own tree says, as for a session of this one.
         Some(away) => json!({
             "id": id,
             "title": away.session.title,
             "state": away.session.state,
             "machine": away.name,
-            "pull_request": null,
+            "pull_request": daemon
+                .read(|store| store.ghost_pull_request(&away.machine, id))
+                .ok()
+                .flatten(),
         }),
         // Gone from every list: closed and forgotten, or its machine off.
         None => json!({"id": id, "title": id, "state": "unknown", "machine": null,

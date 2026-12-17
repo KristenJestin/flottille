@@ -3796,8 +3796,9 @@ tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest fi
 "pull", "ticket", "proof", "reason", "created_at", "updated_at"}`; each of its `sessions` is
 `{"id", "title", "state", "machine", "pull_request"}`, drawn from what Flottille knows of it now:
 its agent's state here (`starting`, `working`, `idle`, `ended`, `failed`), the state its machine
-lists (`machine` its name), or `unknown` once no list has it; `pull_request` as a session's subject
-gives it, `null` when it has none or runs on another machine. Read only: the bot makes and moves its
+lists (`machine` its name), or `unknown` once no list has it; `pull_request` as its subject gives
+it (`agent.list`: `{"key", "repository", "title", "state", "url", "checks"}`), for a session of
+another machine as the ghost this machine keeps of it says, `null` when it has none. Read only: the bot makes and moves its
 tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.send`

@@ -1032,6 +1032,10 @@ impl SessionPage {
         {
             link.for_bot();
         }
+        // Its sessions' links open on the machine the bot runs on.
+        let machine = head.as_ref().and_then(|head| head.bot.machine.clone());
+        self.bot_tasks
+            .update(cx, |list, _| list.set_machine(machine));
         self.bot = head;
         cx.notify();
     }
@@ -9574,18 +9578,20 @@ impl Row {
             Block::Answered { .. } => div().into_any_element(),
             // A bot's task's card, drawn from the task as its page last read it.
             Block::TaskCard { task, title } => {
-                let (found, shell) = match self.page.upgrade() {
+                let (found, shell, machine) = match self.page.upgrade() {
                     Some(page) => {
                         let page = page.read(cx);
-                        (page.bot_task(*task, cx), page.shell.clone())
+                        let machine = page.bot.as_ref().and_then(|head| head.bot.machine.clone());
+                        (page.bot_task(*task, cx), page.shell.clone(), machine)
                     }
-                    None => (None, WeakEntity::new_invalid()),
+                    None => (None, WeakEntity::new_invalid(), None),
                 };
                 crate::bot_tasks::card(
                     found.as_ref(),
                     title,
                     &mut self.task_sessions,
                     shell,
+                    machine,
                     *task,
                     cx,
                 )

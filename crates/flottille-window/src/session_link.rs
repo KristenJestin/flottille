@@ -1190,9 +1190,13 @@ impl Link {
                 stale.since.get_or_insert_with(Instant::now);
             }
             // A bot's task changed, or a session attached to one moved: its tasks are read again.
+            // A pull request opened, merged or checked: a forge's change, or what a session
+            // attached is about.
             if tasks_read
                 && ((name == "bot_task.changed" && data["bot"] == root)
-                    || (TREE_EVENTS.contains(&name) && attached.contains(agent))
+                    || ((TREE_EVENTS.contains(&name) || name == "agent.updated")
+                        && attached.contains(agent))
+                    || name == "workspace.forge"
                     || name == "remote.sessions")
             {
                 stale.tasks = true;
