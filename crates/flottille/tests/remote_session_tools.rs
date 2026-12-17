@@ -1089,6 +1089,7 @@ fn forged_call(caller: &str, night: &str, tree: &str, mode: &str) -> MachineMess
         mode: mode.into(),
         switch: None,
         tools: Vec::new(),
+        bot: None,
     }))
 }
 

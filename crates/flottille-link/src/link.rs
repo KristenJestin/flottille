@@ -243,6 +243,48 @@ pub struct Call {
     /// (`docs/remote.md`, "Machines are one"). Left out by a machine of before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    /// The caller is a bot (`docs/bots.md`, "Its scope"): its home and the projects it covers,
+    /// its leave on the receiver as on its own machine. Left out for a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotScope>,
+}
+
+/// A bot's scope as a call carries it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotScope {
+    /// Its home project, always covered.
+    pub home: String,
+    /// It covers every project, as they are registered.
+    #[serde(default)]
+    pub all: bool,
+    /// The projects it covers besides its home, when not all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<String>,
+}
+
+/// The most projects a bot's scope carried in a call names.
+pub const MOST_SCOPE_PROJECTS: usize = 256;
+
+impl BotScope {
+    /// Whether another machine's bot scope is one to take: within bounds, each name one line.
+    pub fn check(&self) -> Result<(), String> {
+        let line = |name: &str| {
+            !name.trim().is_empty()
+                && name.chars().count() <= 64
+                && !name.contains(char::is_control)
+        };
+        if self.projects.len() > MOST_SCOPE_PROJECTS
+            || !line(&self.home)
+            || !self.projects.iter().all(|project| line(project))
+        {
+            return Err(format!(
+                "a bot's scope names {MOST_SCOPE_PROJECTS} projects at most, each by one line of \
+                 64 characters at most"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A launch another machine asks for one of its agents.

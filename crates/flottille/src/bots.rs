@@ -256,13 +256,20 @@ fn first_project(daemon: &Daemon) -> Result<Project, Failure> {
         .ok_or_else(|| Failure::refused("a bot works in a project: add one first"))
 }
 
-/// The scope asked for, its home in it, each of its projects registered; a new bot covers its
-/// home alone.
+/// The scope asked for, its home in it, each of its projects registered on one of the user's
+/// machines; a new bot covers all projects.
 fn scope_checked(daemon: &Daemon, asked: Option<Scope>, home: &str) -> Result<Scope, Failure> {
-    let scope = asked.unwrap_or(Scope::Projects(Vec::new())).with_home(home);
+    let scope = asked.unwrap_or(Scope::All).with_home(home);
     if let Scope::Projects(projects) = &scope {
+        // A project of another machine of the user's is one of its projects as any (machines are
+        // one).
+        let elsewhere: Vec<String> = crate::link::lists_elsewhere(daemon)
+            .iter()
+            .flat_map(|list| list["projects"].as_array().cloned().unwrap_or_default())
+            .filter_map(|project| project["name"].as_str().map(str::to_owned))
+            .collect();
         for project in projects {
-            if !projects::exists(daemon, project) {
+            if !projects::exists(daemon, project) && !elsewhere.contains(project) {
                 return Err(Failure::new(
                     "not-found",
                     format!("there is no project {project}"),
@@ -389,20 +396,64 @@ pub fn of_record(daemon: &Daemon, id: &str) -> Option<Bot> {
     daemon.read(|store| store.bot(id)).ok().flatten()
 }
 
+/// The home and the scope of the bot `caller` acts as: a bot of this machine, or the stand-in of a
+/// bot of another, whose scope its call carried (`stood_in`). `None` for any other agent.
+fn scope_of(daemon: &Daemon, caller: &str) -> Option<(String, Scope)> {
+    if let Some(bot) = of_record(daemon, caller) {
+        return Some((bot.home, bot.scope));
+    }
+    crate::across::is_stand_in(caller)
+        .then(|| daemon.bots.stand_ins.lock().unwrap().get(caller).cloned())
+        .flatten()
+}
+
 /// Whether the agent `caller` is a bot whose scope covers `project`: there it reads, writes to and
-/// ends every root session with no leave of its own (`docs/bots.md`, "Its scope").
+/// ends every root session with no leave of its own (`docs/bots.md`, "Its scope"), on its machine
+/// and on every other alike.
 pub fn covers(daemon: &Daemon, caller: &str, project: &str) -> bool {
-    of_record(daemon, caller).is_some_and(|bot| bot.scope.covers(&bot.home, project))
+    scope_of(daemon, caller).is_some_and(|(home, scope)| scope.covers(&home, project))
+}
+
+/// The scope of the bot `caller`, as its calls to another machine carry it; `None` for a session.
+pub fn carried(daemon: &Daemon, caller: &str) -> Option<flottille_link::BotScope> {
+    let bot = of_record(daemon, caller)?;
+    Some(flottille_link::BotScope {
+        home: bot.home.clone(),
+        all: bot.scope == Scope::All,
+        projects: match bot.scope {
+            Scope::All => Vec::new(),
+            Scope::Projects(projects) => projects,
+        },
+    })
+}
+
+/// The stand-in `stand_in` of a caller of another machine called with `bot`: the scope its bot
+/// covers, through which this machine judges its calls as its own machine does; none for a
+/// session's.
+pub fn stood_in(daemon: &Daemon, stand_in: &str, bot: Option<&flottille_link::BotScope>) {
+    let mut stand_ins = daemon.bots.stand_ins.lock().unwrap();
+    match bot {
+        Some(bot) => {
+            let scope = match bot.all {
+                true => Scope::All,
+                false => Scope::Projects(bot.projects.clone()),
+            };
+            stand_ins.insert(stand_in.to_owned(), (bot.home.clone(), scope));
+        }
+        None => {
+            stand_ins.remove(stand_in);
+        }
+    }
 }
 
 /// The refusal of a call outside the scope.
-fn outside(bot: &Bot, project: &str) -> String {
-    let scope = match &bot.scope {
+fn outside((home, scope): &(String, Scope), project: &str) -> String {
+    let said = match scope {
         Scope::All => "all projects".to_owned(),
-        scope => scope.clone().with_home(&bot.home).said(),
+        scope => scope.clone().with_home(home).said(),
     };
     format!(
-        "refused: {project} is not in this bot's scope ({scope}): the user changes it in the \
+        "refused: {project} is not in this bot's scope ({said}): the user changes it in the \
          bot's settings"
     )
 }
@@ -421,10 +472,22 @@ fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
         .filter(|project| !project.is_empty())
 }
 
-/// Why a bot's call is refused before anything is asked: it names a project, or a session, out of
-/// its scope. `None` for every other call, and for every call of an agent that is no bot.
+/// The project of the session `id`, of this machine or of another that lists it.
+fn project_of_session(daemon: &Daemon, id: &str) -> Option<String> {
+    if let Some(session) = daemon.read(|store| store.agent(id)).ok().flatten() {
+        return Some(session.project);
+    }
+    crate::across::sessions_elsewhere(daemon, None)
+        .into_iter()
+        .find(|away| away.session.id == id)
+        .map(|away| away.session.project)
+}
+
+/// Why a bot's call is refused before anything is asked: it names a project, or a session of this
+/// machine or of another, out of its scope. `None` for every other call, and for every call of an
+/// agent that is no bot.
 pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
-    let Some(bot) = of_record(daemon, caller) else {
+    let Some(bot) = scope_of(daemon, caller) else {
         // A session acts in its own project: another is a bot's to name.
         return (matches!(tool, "forge" | "workspace" | "tickets")
             && project_named(tool, args).is_some())
@@ -435,8 +498,9 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             )
         });
     };
+    let (home, scope) = &bot;
     if let Some(project) = project_named(tool, args)
-        && !bot.scope.covers(&bot.home, project)
+        && !scope.covers(home, project)
     {
         return Some(outside(&bot, project));
     }
@@ -446,8 +510,8 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         _ => return None,
     };
     let id = args[field].as_str()?.trim();
-    let session = daemon.read(|store| store.agent(id)).ok().flatten()?;
-    (!bot.scope.covers(&bot.home, &session.project)).then(|| outside(&bot, &session.project))
+    let project = project_of_session(daemon, id)?;
+    (!scope.covers(home, &project)).then(|| outside(&bot, &project))
 }
 
 /// The call of a bot's `forge`, `workspace` or `tickets` that names another project of its scope:
@@ -520,7 +584,14 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
                 && wanted.is_none_or(|wanted| agent.project == wanted)
         })
         .collect();
-    if roots.is_empty() {
+    // Those other machines list, as theirs: a session is the same wherever it runs.
+    let mut away = crate::across::sessions_elsewhere(daemon, None);
+    away.retain(|away| {
+        bot.scope.covers(&bot.home, &away.session.project)
+            && wanted.is_none_or(|wanted| away.session.project == wanted)
+    });
+    away.sort_by_key(|away| std::cmp::Reverse(away.session.exchanged_at));
+    if roots.is_empty() && away.is_empty() {
         return Outcome::Done(match wanted {
             Some(project) => format!("No session of project {project} is open."),
             None => "No session of your scope is open.".to_owned(),
@@ -565,6 +636,10 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
         }
         text.push_str("\n- ");
         text.push_str(&line);
+    }
+    for away in &away {
+        text.push_str("\n- ");
+        text.push_str(&crate::session_name::away_line_in(daemon, away, now));
     }
     Outcome::Done(crate::mcp::masked(&text, &grant.place))
 }
@@ -835,6 +910,9 @@ pub struct Bots {
     dead: std::sync::Mutex<HashMap<String, u64>>,
     /// The state each bot was last said to be in.
     said: std::sync::Mutex<HashMap<String, BotState>>,
+    /// The stand-ins of the bots of other machines that called here, with the home and the scope
+    /// their last call carried (`stood_in`).
+    stand_ins: std::sync::Mutex<HashMap<String, (String, Scope)>>,
 }
 
 /// Follows the events of the bots' agent records and says each change of a bot's state

@@ -3047,7 +3047,12 @@ async fn session_call(
         )}));
     }
     let mode = crate::launches::mode_taken(&call.mode, member.role);
+    if let Some(bot) = &call.bot {
+        bot.check()?;
+    }
     let agent = stand_in(daemon, &call, (&machine, &name, member.role), mode)?;
+    // A bot's call is judged in its scope, its leave there as on its machine.
+    crate::bots::stood_in(daemon, &agent.id, call.bot.as_ref());
     launches_recorded(daemon, &call, &agent.id, &machine, &name).await;
     // What another machine writes, masked of the secrets of the place of whom it is aimed at, as
     // every delivery from afar is.
@@ -3454,6 +3459,7 @@ fn call_of(
         mode: mode.to_owned(),
         switch: None,
         tools,
+        bot: crate::bots::carried(daemon, &caller.id),
     }
 }
 

@@ -269,6 +269,25 @@ fn away_line(daemon: &Daemon, away: &Away, now: u64) -> String {
     )
 }
 
+/// `<title> · <id> · <project> · on <machine> · <state>, active <when> ago`: a session of another
+/// machine among those of several projects (a bot's `sessions`).
+pub(crate) fn away_line_in(daemon: &Daemon, away: &Away, now: u64) -> String {
+    let title = Some(label(&away.session.title))
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| "(untitled)".to_owned());
+    let machine = match crate::across::unreachable(daemon, away) {
+        Some(state) => format!("on {}, {state}", away.name),
+        None => format!("on {}", away.name),
+    };
+    format!(
+        "{title} · {} · {} · {machine} · {}, active {} ago",
+        away.session.id,
+        label(&away.session.project),
+        away.session.state,
+        ago(now.saturating_sub(away.session.exchanged_at))
+    )
+}
+
 /// When the session last showed a sign of life.
 fn last_sign(agent: &Agent) -> u64 {
     agent

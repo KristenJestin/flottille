@@ -1,0 +1,235 @@
+//! A bot's scope across machines (`docs/bots.md`, "Its scope"; `docs/remote.md`, "Machines are
+//! one"): a session of another machine is reached as one of this machine. Out of the scope it is
+//! refused before anything is asked, on either machine. In the scope it is reached with no leave
+//! per pair, the machine it runs on judging the call through the scope the signed call carries.
+//! `sessions` lists it, and a project of another machine may be in the scope. A hub served in the
+//! test on 127.0.0.1 and two daemons, each with its own temporary HOME and XDG folders and fake
+//! agents.
+
+use crate::common;
+use crate::remote_launch::{
+    Machine, TestHub, allowing, done, eventually, pc_and_server, prompted, refused, server_user,
+};
+
+use common::mcp::{Answer, Mcp, server_of};
+use serde_json::{Value, json};
+
+/// The session the user started on the server in its project `app`.
+const NIGHT: &str = "Night lead of the export";
+/// The session the user started on the server in its project `site`, which pc has not.
+const DOCS: &str = "Publish the docs";
+
+/// A session the user starts on `machine` in `project`, idle after its first turn, titled
+/// `title`: its id.
+fn user_session(machine: &Machine, project: &str, title: &str) -> String {
+    let started = machine
+        .user
+        .call("agent.run", json!({"project": project, "message": "hello"}))
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("the session's first turn", || {
+        machine.agent(&id)["state"] == "idle"
+    });
+    machine
+        .user
+        .call("agent.rename", json!({"agent": id, "title": title}))
+        .unwrap();
+    id
+}
+
+/// Waits until `machine`'s daemon lists the session `id` of another machine.
+fn listed_on(machine: &Machine, id: &str) {
+    eventually("the other machine's session listed", || {
+        let lists = machine.user.call("remote.sessions", json!({})).unwrap();
+        lists["machines"].as_array().unwrap().iter().any(|listed| {
+            listed["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["id"] == id)
+        })
+    });
+}
+
+/// `pc` and `server` linked. Both have `app`, and the server alone has `site`. On the server, a
+/// session the user started in each, which pc lists: their ids.
+fn machines() -> (TestHub, Machine, Machine, String, String) {
+    let (hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let folder = server.folder();
+    server.user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    server.git(&folder, &["add", "."]);
+    server.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let site = server.user.path("work/site");
+    server.user.git_init(&site);
+    std::fs::write(site.join("README.md"), "site\n").unwrap();
+    server.git(&site, &["add", "."]);
+    server.git(&site, &["commit", "--quiet", "-m", "start"]);
+    server
+        .user
+        .call("project.add", json!({"folder": site, "name": "site"}))
+        .unwrap();
+    let night = user_session(&server, "app", NIGHT);
+    let docs = user_session(&server, "site", DOCS);
+    listed_on(&pc, &night);
+    listed_on(&pc, &docs);
+    (hub, pc, server, night, docs)
+}
+
+/// The bot Ada of `pc`, at home in `app`, in `mode`, its scope `scope` (set once pc knows the
+/// projects the server has), once it answered its first message: its id and its MCP session.
+fn bot(pc: &Machine, mode: &str, scope: Value) -> (String, Mcp) {
+    let made = pc
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": mode}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("the scope taken", || {
+        pc.user
+            .call("bot.set", json!({"bot": id, "scope": scope}))
+            .is_ok()
+    });
+    let opened = pc.user.received_requests("session/new").len();
+    pc.user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&pc.user, opened);
+    eventually("the bot's answer", || pc.agent(&id)["state"] == "idle");
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+fn no_request(machine: &Machine) -> bool {
+    machine.requests().is_empty()
+}
+
+fn passed(answer: &Answer) -> &str {
+    let text = done(answer);
+    assert!(!text.contains("request #"), "held: {text}");
+    text
+}
+
+#[test]
+fn a_session_of_another_machine_out_of_the_bots_scope_is_refused_before_anything_is_asked() {
+    let (_hub, pc, server, _night, docs) = machines();
+    let (_, mcp) = bot(&pc, "full", json!(["app"]));
+    let outside =
+        "refused: site is not in this bot's scope (app): the user changes it in the bot's settings";
+
+    for (tool, args) in [
+        ("session_read", json!({"session": docs})),
+        ("session_read", json!({"project": "site", "session": DOCS})),
+        (
+            "session_send",
+            json!({"session": docs, "text": "Merge it."}),
+        ),
+        ("agent_stop", json!({"agent_id": docs})),
+    ] {
+        let answer = mcp.call(tool, args);
+        assert_eq!(refused(&answer), outside, "{tool}");
+    }
+    assert!(no_request(&server));
+    assert!(no_request(&pc));
+    // Nothing of it reached the server: its session goes on, written to by nobody.
+    assert_eq!(server.agent(&docs)["state"], "idle");
+    assert!(
+        !server
+            .prompts()
+            .iter()
+            .any(|prompt| prompt.contains("Merge it."))
+    );
+}
+
+#[test]
+fn a_bot_reaches_a_session_of_its_scope_on_another_machine_with_no_leave() {
+    let (_hub, pc, server, night, docs) = machines();
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    let read = mcp.call("session_read", json!({"session": docs}));
+    passed(&read);
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": docs, "text": "Merge it once green."}),
+    );
+    passed(&sent);
+    prompted(&server, "Merge it once green.");
+    // By its title in its project alike.
+    let sent = mcp.call(
+        "session_send",
+        json!({"project": "app", "session": NIGHT, "text": "Wrap up the export."}),
+    );
+    passed(&sent);
+    prompted(&server, "Wrap up the export.");
+    assert!(no_request(&server), "{:#?}", server.requests());
+
+    // Ending one it did not launch is judged in its mode, Full: it ends.
+    let ended = mcp.call("agent_stop", json!({"agent_id": night}));
+    passed(&ended);
+    eventually("the session ended", || {
+        server.agent(&night)["state"] == "ended"
+    });
+    assert!(no_request(&server), "{:#?}", server.requests());
+}
+
+#[test]
+fn a_bots_message_to_a_session_of_its_scope_on_another_machine_in_ask_is_judged_not_a_leave() {
+    let (_hub, pc, server, _night, docs) = machines();
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": docs, "text": "Merge it once green."}),
+    );
+
+    let text = done(&sent);
+    assert!(text.contains("request #"), "not held: {text}");
+    eventually("the server's request", || !no_request(&server));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    assert_eq!(requests[0]["tool"], "session_send");
+    assert_eq!(requests[0]["class"], "judge", "{:#?}", requests[0]);
+    let reasons = requests[0]["reasons"].to_string();
+    assert!(!reasons.contains("the user lets it"), "{reasons}");
+}
+
+#[test]
+fn sessions_lists_the_sessions_of_its_scope_on_another_machine() {
+    let (_hub, pc, _server, night, docs) = machines();
+    let (id, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    let listed = mcp.call("sessions", json!({}));
+    let text = passed(&listed);
+    assert!(
+        text.contains(&format!("{DOCS} · {docs} · site · on server")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{NIGHT} · {night} · app · on server")),
+        "{text}"
+    );
+
+    let only_app = mcp.call("sessions", json!({"project": "app"}));
+    assert!(!passed(&only_app).contains(&docs));
+
+    pc.user
+        .call("bot.set", json!({"bot": id, "scope": ["app"]}))
+        .unwrap();
+    let listed = mcp.call("sessions", json!({}));
+    assert!(!passed(&listed).contains(&docs));
+}
+
+#[test]
+fn a_project_only_another_machine_has_may_be_in_the_scope_and_an_unknown_one_may_not() {
+    let (_hub, pc, _server, _night, _docs) = machines();
+    let (id, _) = bot(&pc, "full", json!(["app", "site"]));
+
+    let shown = pc.user.call("bot.show", json!({"bot": id})).unwrap();
+    assert_eq!(shown["bot"]["scope"], json!(["app", "site"]));
+    let (code, said) = pc
+        .user
+        .call("bot.set", json!({"bot": id, "scope": ["ghost"]}))
+        .unwrap_err();
+    assert_eq!(code, "not-found", "{said}");
+}
