@@ -491,6 +491,12 @@ fn a_card_says_its_state_as_a_skeleton_until_its_task_is_read(cx: &mut TestAppCo
     let page = shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
         .unwrap();
+    // Its conversation read first: what the link reads would replace what is shown before it.
+    until(&shell, cx, "its conversation", |cx| {
+        page.read_with(cx, |page, cx| {
+            !page.conversation().read(cx).rows().is_empty()
+        })
+    });
     // A card whose task its page has not read yet.
     let card = flottille_core::protocol::Event {
         seq: 900_000,
@@ -502,9 +508,9 @@ fn a_card_says_its_state_as_a_skeleton_until_its_task_is_read(cx: &mut TestAppCo
         let token = p.token().unwrap();
         p.apply(token, SessionUpdate::Live(card), cx)
     });
+    until(&shell, cx, "the card", |cx| present(cx, card_id(77)));
     settle(&shell, cx);
 
-    assert!(present(cx, card_id(77)));
     assert!(
         present(cx, card_state_pending_id(77)),
         "a skeleton, not a state"
@@ -620,6 +626,7 @@ fn a_session_s_pull_request_opened_later_is_said_on_its_line_and_its_card(cx: &m
     until(&shell, cx, "the task's line", |cx| {
         present(cx, task_line_id(id))
     });
+    settle(&shell, cx);
     click(&shell, cx, task_line_id(id));
     until(&shell, cx, "its session on its line and its card", |cx| {
         present(cx, task_session_id(id, &session)) && present(cx, card_session_id(id, &session))

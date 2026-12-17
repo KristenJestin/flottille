@@ -544,8 +544,13 @@ fn an_attached_session_s_pull_request_is_drawn_from_what_flottille_knows() {
     );
     assert!(!answer.error, "{}", answer.text);
 
+    // What the session is about is said once the items are read with it.
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    eventually("its pull request", || {
+        task(&user, &bot, id)["sessions"][0]["pull_request"]["key"] == "#12"
+    });
     let session = &task(&user, &bot, id)["sessions"][0];
-    assert_eq!(session["pull_request"]["key"], "#12", "{session}");
     assert_eq!(
         session["pull_request"]["url"],
         "https://github.com/acme/api/pull/12"
