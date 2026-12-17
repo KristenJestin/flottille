@@ -17,6 +17,8 @@ mod remote;
 mod window;
 #[path = "../window_about_all_machines.rs"]
 mod window_about_all_machines;
+#[path = "../window_bot_questions.rs"]
+mod window_bot_questions;
 #[path = "../window_browser.rs"]
 mod window_browser;
 #[path = "../window_cards.rs"]

@@ -21,6 +21,8 @@ mod agents;
 mod approvals;
 #[path = "../bot_notebook.rs"]
 mod bot_notebook;
+#[path = "../bot_questions.rs"]
+mod bot_questions;
 #[path = "../bots.rs"]
 mod bots;
 #[path = "../bridge.rs"]

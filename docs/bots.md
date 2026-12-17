@@ -33,6 +33,17 @@ Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md
 boundary, then where it works and the user's role text. The role starts **empty**: no template, no
 preset; an empty role adds nothing. Its name, its look and its picture are never in them.
 
+## Its questions
+
+The decisions waiting for the user are the bot's own questions: its `ask`, as any root's
+(`docs/tools.md`, "Answering an ask"). It goes to the user: `agent.asked` on the bot's record, an
+entry of the inbox, a row of the notification centre that needs the user (`notifications.list`),
+the phone told of it by its kind and ids only (`docs/remote.md`, "Notifications"). It is answered
+with `agent.answer` naming the bot's id, as any ask, and the answer is the bot's next prompt, each
+question quoted with its answer. A message the user writes to the bot answers every ask open, as
+for a session. The reminder of what is unanswered reaches it once after its delay
+(`docs/design.md` §5.2).
+
 ## Its notebook
 
 The bot's own free-text working state, for itself: what it is in the middle of, why, what it waits
@@ -96,6 +107,9 @@ what waits for it waits there; it comes back by itself with its machine.
   on), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
   changed.
+- **Its questions** are the real ask card in its conversation: its options, several questions,
+  "Something else…". The bell gathers them with every other notification, grouped under the
+  bot's avatar and name, and a click opens its page; its row in the section says how many wait.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **The default bot opens at start**; with no bot, the window opens as it did.
 
