@@ -10,7 +10,7 @@
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -903,6 +903,9 @@ pub struct CommandList {
     /// The machine of each run read from another machine than the page's (`None`: this one),
     /// where its address opens (#1907).
     machines: Machines,
+    /// The runs of a machine that is off, as its ghost last said them: shown, but no Stop
+    /// reaches them (#1974).
+    held: HashSet<String>,
     /// The spinner of each running command.
     spinners: HashMap<String, Entity<StateIcon>>,
     error: Option<SharedString>,
@@ -934,6 +937,7 @@ impl CommandList {
             names: HashMap::new(),
             parents: HashMap::new(),
             machines: Machines::new(),
+            held: HashSet::new(),
             spinners: HashMap::new(),
             error: None,
             known: false,
@@ -1086,6 +1090,19 @@ impl CommandList {
             self.machines = machines;
             cx.notify();
         }
+    }
+
+    /// The runs of a machine that is off: read-only until it is back.
+    pub fn set_held(&mut self, held: HashSet<String>, cx: &mut Context<Self>) {
+        if self.held != held {
+            self.held = held;
+            cx.notify();
+        }
+    }
+
+    /// Whether `run` is of a machine that is off, which takes no Stop.
+    pub fn held(&self, run: &str) -> bool {
+        self.held.contains(run)
     }
 
     /// The daemon refused what was asked of a command, and why; none clears it.
@@ -1505,6 +1522,8 @@ pub struct CommandPanel {
     session: Option<String>,
     /// The machine of each run read from another machine than the page's (#1907).
     machines: Machines,
+    /// The runs of a machine that is off: no Stop or Restart reaches them (#1974).
+    held: HashSet<String>,
     /// Where the focus rests while it is open, so that Escape reaches the drawer.
     focus: Option<FocusHandle>,
     focused: bool,
@@ -1556,6 +1575,7 @@ impl CommandPanel {
             names: HashMap::new(),
             session: None,
             machines: Machines::new(),
+            held: HashSet::new(),
             focus: None,
             focused: false,
             renders: 0,
@@ -1725,6 +1745,19 @@ impl CommandPanel {
             self.machines = machines;
             cx.notify();
         }
+    }
+
+    /// The runs of a machine that is off: read-only until it is back.
+    pub fn set_held(&mut self, held: HashSet<String>, cx: &mut Context<Self>) {
+        if self.held != held {
+            self.held = held;
+            cx.notify();
+        }
+    }
+
+    /// Whether `run` is of a machine that is off, which takes no Stop or Restart.
+    pub fn held(&self, run: &str) -> bool {
+        self.held.contains(run)
     }
 
     /// How the agents are named, and the title of the session they belong to.
