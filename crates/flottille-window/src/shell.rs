@@ -8900,7 +8900,7 @@ impl Shell {
                 reply,
                 dock,
                 follow,
-                (None, asks),
+                (machine, asks),
                 layout,
                 cx,
             )
@@ -10289,8 +10289,13 @@ impl Shell {
             child_of: None,
         };
         let this = cx.entity().downgrade();
-        let asks = self.actions.clone();
-        let reply = self.reply_for(&bot.id, &bot.id, &bot.home, None, window, cx);
+        // Its machine's actions, taken now, as a session's page of another machine takes them:
+        // what the page reads and answers goes to the machine the bot runs on.
+        let machine = self.machine_of(&Selection::Bot(bot.id.clone()), cx);
+        let asks = self
+            .actions_of(machine.as_deref())
+            .unwrap_or_else(|| self.actions.clone());
+        let reply = self.reply_for(&bot.id, &bot.id, &bot.home, machine.clone(), window, cx);
         reply.update(cx, |reply, _| reply.to_bot());
         let dock = self
             .docks
@@ -10306,7 +10311,7 @@ impl Shell {
                 reply,
                 dock,
                 follow,
-                (None, asks),
+                (machine, asks),
                 layout,
                 cx,
             )

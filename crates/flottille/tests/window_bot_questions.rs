@@ -22,6 +22,12 @@ use serde_json::json;
 
 fn user() -> User {
     let user = User::with_fake_agent();
+    set_up(&user);
+    user
+}
+
+/// The fake agent's script, and the project `app` over a throwaway repository.
+fn set_up(user: &User) {
     user.fake_script(json!({"turns": [
         {"when": "ship it", "do": [
             {"mcp": {"tool": "ask", "arguments": {"questions": [
@@ -46,7 +52,6 @@ fn user() -> User {
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    user
 }
 
 /// The default bot Ada: its id.
@@ -150,6 +155,14 @@ fn asks(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<u64> {
             _ => None,
         })
         .collect()
+}
+
+/// The row of the conversation that holds the ask `ask`.
+fn question_row(shell: &Entity<Shell>, ask: u64, cx: &mut VisualTestContext) -> usize {
+    blocks(shell, cx)
+        .iter()
+        .position(|block| matches!(block, Block::Question { seq, .. } if *seq == ask))
+        .expect("the ask's row")
 }
 
 /// Sends `text` from the composer of the bot's page.
@@ -258,9 +271,20 @@ fn answering_the_bots_card_gives_it_one_message_and_folds_the_card(cx: &mut Test
             .iter()
             .any(|b| matches!(b, Block::Text { text } if text == "Merging."))
     });
-    until(&shell, cx, "the card folded to its answer", |cx| {
-        !has(cx, format!("ask-{ask}-question-text")) && bell_unresolved(&shell, &id, cx) == 0
+    let at = question_row(&shell, ask, cx);
+    until(&shell, cx, "the card folded to its answered form", |cx| {
+        !has(cx, format!("ask-{ask}-question-text"))
+            && has(cx, format!("row-{at}-answered-0"))
+            && bell_unresolved(&shell, &id, cx) == 0
     });
+    assert_eq!(
+        label(cx, format!("row-{at}-answered-0-answer")).as_deref(),
+        Some("Merge")
+    );
+    assert_eq!(
+        label(cx, format!("row-{at}-answered-1-answer")).as_deref(),
+        Some("CSV")
+    );
     let prompts: Vec<String> = user
         .received_requests("session/prompt")
         .iter()
@@ -309,4 +333,175 @@ fn the_bots_row_counts_its_waiting_questions(cx: &mut TestAppContext) {
     until(&shell, cx, "an answer lowers it", |cx| {
         label(cx, count.clone()).as_deref() == Some("1 question waiting")
     });
+}
+
+#[gpui_kit::test]
+fn the_bots_row_count_leaves_when_its_last_question_is_answered(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, shell, cx) = asked(&user, "ship it", 1, cx);
+    let count = flottille_window::bots::bot_questions_id(&id);
+    until(&shell, cx, "the row's count", |cx| {
+        label(cx, count.clone()).as_deref() == Some("1 question waiting")
+    });
+
+    let ask = asks(&shell, cx)[0];
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": ask, "answers": [
+            {"choices": ["Merge"]}, {"choices": ["CSV"]}
+        ]}),
+    )
+    .unwrap();
+
+    // It folds away still saying its last number, then is gone, its space with it.
+    until(&shell, cx, "the count folding away", |cx| {
+        bell_unresolved(&shell, &id, cx) == 0
+    });
+    settle(&shell, cx);
+    assert!(!has(cx, count.clone()), "the count left");
+    let row = cx.update(|window, _| {
+        window
+            .try_find(flottille_window::bots::bot_row_id(&id))
+            .map(|found| found.bounds())
+    });
+    assert!(row.is_some(), "the row stays");
+}
+
+/// The window of the pc, signing as its device the requests to its other machines.
+fn window_signing<'a>(
+    machine: &crate::remote::Machine,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let user = &machine.user;
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: Connect = Arc::new(user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(
+        user.path("state/flottille/remote"),
+    ));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1440.), px(1200.)));
+    let folder = machine.folder();
+    let sign: flottille_window::link::Sign = Arc::new(move |target, request| {
+        let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = flottille_link::Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
+    });
+    shell.update(cx, |shell, _| shell.sign_with(sign));
+    (shell, cx)
+}
+
+#[gpui_kit::test]
+fn another_machines_bot_asks_and_its_card_answered_here_reaches_it(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    set_up(&pc.user);
+    set_up(&server.user);
+    let id = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "ship it"}))
+        .unwrap();
+    let there = flottille_window::model::elsewhere_id("server", &id);
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        has(cx, flottille_window::bots::bot_row_id(&id))
+    });
+
+    // The bell here groups it under the bot's name and avatar; its row counts it.
+    until(&shell, cx, "the bell's group, under the bot", |cx| {
+        shell.read_with(cx, |s, cx| s.bell_sessions(cx)) == ["Ada"]
+    });
+    let count = flottille_window::bots::bot_questions_id(&id);
+    until(&shell, cx, "the row's count", |cx| {
+        label(cx, count.clone()).as_deref() == Some("1 question waiting")
+    });
+    click(&shell, cx, "bell");
+    until(&shell, cx, "its group's title and avatar", |cx| {
+        label(cx, flottille_window::shell::bell_group_title_id(&there)).as_deref() == Some("Ada")
+            && has(cx, format!("bell-group-{there}-avatar"))
+    });
+
+    // A click on its row opens the bot's page, its card there.
+    let row = server.user.call("notifications.list", json!({})).unwrap()["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "question")
+        .expect("the server's notification")["id"]
+        .as_u64()
+        .unwrap();
+    click(&shell, cx, format!("bell-n-{row}@server"));
+    until(&shell, cx, "the bot's page with its card", |cx| {
+        asks(&shell, cx).len() == 1
+    });
+    let ask = asks(&shell, cx)[0];
+    until(&shell, cx, "the card", |cx| {
+        has(cx, format!("ask-{ask}-question-0-option-0"))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, format!("ask-{ask}-question-0-option-0"));
+    if !has(cx, format!("ask-{ask}-question-1-option-0")) {
+        click(&shell, cx, format!("ask-{ask}-question-next"));
+    }
+    click(&shell, cx, format!("ask-{ask}-question-1-option-0"));
+    click(&shell, cx, format!("ask-{ask}-answer-send"));
+
+    // The answer reached the bot, on its machine.
+    let answered = || {
+        server
+            .user
+            .received_requests("session/prompt")
+            .iter()
+            .any(|r| {
+                r["params"]["prompt"]
+                    .to_string()
+                    .contains("Which format first?")
+            })
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !answered() {
+        assert!(
+            Instant::now() < deadline,
+            "the answer never reached the bot"
+        );
+        step(&shell, cx);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        !pc.user
+            .received_requests("session/prompt")
+            .iter()
+            .any(|r| r["params"]["prompt"]
+                .to_string()
+                .contains("Which format first?")),
+        "never on this machine"
+    );
 }
