@@ -222,6 +222,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
         "bot-menu-settings-label",
         "bot-menu-notebook-label",
         "bot-menu-tasks-label",
+        "bot-menu-memory-label",
         "bot-menu-default-label",
         "bot-menu-remove-label",
     ]
@@ -234,6 +235,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
             Some("Settings…".to_owned()),
             Some("Notebook".to_owned()),
             Some("Tasks".to_owned()),
+            Some("Memory".to_owned()),
             Some("Mark as default".to_owned()),
             Some("Remove bot…".to_owned())
         ]
@@ -1059,4 +1061,23 @@ fn a_running_helpers_line_unfolds_on_the_bots_page_and_folds_away_when_it_report
         "it folds through its height: {heights:?}"
     );
     assert_eq!(heights.last(), Some(&0.), "it ends folded: {heights:?}");
+}
+
+#[gpui_kit::test]
+fn the_removal_says_its_own_memory_goes_and_what_it_noted_in_projects_stays(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    click(&shell, cx, "bot-menu-remove");
+    until(&shell, cx, "the confirmation", |cx| {
+        present(cx, "bot-removal-sentence")
+    });
+    let said = label(cx, "bot-removal-sentence").unwrap_or_default();
+    assert!(said.contains("its own memory"), "{said}");
+    assert!(said.contains("noted in a project"), "{said}");
 }

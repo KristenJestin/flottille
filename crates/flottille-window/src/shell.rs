@@ -427,6 +427,7 @@ pub struct Shell {
     new_bot: Entity<crate::bots::NewBot>,
     bot_settings: Entity<crate::bots::BotSettings>,
     bot_notebook: Entity<crate::bots::BotNotebook>,
+    bot_memory: Entity<crate::bots::BotMemory>,
     /// A bot's task history, from its page's "⋯".
     bot_task_history: Entity<crate::bot_tasks::TaskHistory>,
     /// Each bot's state, as its page reads it, and its picture once read.
@@ -1238,6 +1239,7 @@ impl Shell {
             new_bot,
             bot_settings,
             bot_notebook: cx.new(|_| crate::bots::BotNotebook::new()),
+            bot_memory: cx.new(|_| crate::bots::BotMemory::new()),
             bot_task_history: cx.new(|_| crate::bot_tasks::TaskHistory::new()),
             bot_statuses: HashMap::new(),
             bot_pictures: HashMap::new(),
@@ -6060,6 +6062,12 @@ impl Shell {
                     memory.update(cx, |memory, cx| memory.answered(then, answer, cx));
                 }
             }
+            crate::memory::Then::Bot(bot, then) => {
+                if let Some(tab) = self.bot_memory.read(cx).tab_of(&bot) {
+                    tab.update(cx, |tab, cx| tab.answered(then, answer, window, cx));
+                }
+                return;
+            }
             crate::memory::Then::Session(session, then) => {
                 if let Some(page) = self.main.read(cx).session_page().cloned()
                     && page.read(cx).id() == session
@@ -6123,6 +6131,12 @@ impl Shell {
                 let memory = page.read(cx).memory().clone();
                 memory.update(cx, |memory, cx| memory.read(cx));
             }
+        }
+        // A bot's own memory open reads its entries again when one of them changes.
+        if let Some(tab) = self.bot_memory.read(cx).tab()
+            && tab.read(cx).owner().bot() == data["bot"].as_str()
+        {
+            tab.update(cx, |tab, cx| tab.changed(name, data, cx));
         }
         self.memory_of_sessions(name, data, cx);
     }
@@ -9366,6 +9380,7 @@ impl Render for Shell {
             .child(self.new_bot.clone())
             .child(self.bot_settings.clone())
             .child(self.bot_notebook.clone())
+            .child(self.bot_memory.clone())
             .child(self.bot_task_history.clone())
             .child(self.switcher.clone())
             .when(bell_drawn, |d| {
@@ -10314,6 +10329,10 @@ impl Shell {
         &self.bot_notebook
     }
 
+    pub fn bot_memory_dialog(&self) -> &Entity<crate::bots::BotMemory> {
+        &self.bot_memory
+    }
+
     pub fn bot_task_history_dialog(&self) -> &Entity<crate::bot_tasks::TaskHistory> {
         &self.bot_task_history
     }
@@ -10544,6 +10563,22 @@ impl Shell {
             bot.machine,
             cx,
         );
+    }
+
+    /// Opens the bot `id`'s own memory, its list asked of the machine it runs on.
+    pub fn open_bot_memory(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        // Asked as its other dialogs are: through the machine in front, signed for another.
+        let machine = bot
+            .machine
+            .clone()
+            .filter(|machine| Some(machine) != self.front.as_ref());
+        let asks = crate::commands::ShellOf::on(cx.entity().downgrade(), self.front.clone());
+        let tab = cx.new(|cx| crate::memory::MemoryTab::for_bot(asks, bot.id.clone(), machine, cx));
+        self.bot_memory
+            .update(cx, |dialog, cx| dialog.show(&bot.id, &bot.name, tab, cx));
     }
 
     /// Reads the tasks of the bot `id` on its machine, then shows its history, read only.

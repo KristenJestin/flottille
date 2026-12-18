@@ -27,15 +27,78 @@ pub enum Then {
     Project(String, project::Then),
     /// What became of the notes of a session, by its root's id.
     Session(String, session::Then),
+    /// A bot's own memory, in its page's "⋯" → Memory, by the bot's id.
+    Bot(String, tab::Then),
+}
+
+/// Whose memory a Memory tab shows (`docs/memory.md`, "A bot's memory"): a project's, with the
+/// global entries; or a bot's own, asked of the machine the bot runs on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Owner {
+    Project(String),
+    /// The bot's id, and its machine when it is not the one in front.
+    Bot {
+        id: String,
+        machine: Option<String>,
+    },
+}
+
+impl Owner {
+    /// The project of a project's tab; none for a bot's.
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            Owner::Project(project) => Some(project),
+            Owner::Bot { .. } => None,
+        }
+    }
+
+    /// The bot of a bot's memory.
+    pub fn bot(&self) -> Option<&str> {
+        match self {
+            Owner::Bot { id, .. } => Some(id),
+            Owner::Project(_) => None,
+        }
+    }
+
+    /// The request `method` of the tab or its dialogs, its answer led back to them: a bot of
+    /// another machine is asked there, signed as its other dialogs are.
+    pub fn command(&self, method: &str, params: Value, then: tab::Then) -> crate::actions::Command {
+        let method = method.to_owned();
+        match self {
+            Owner::Project(project) => crate::actions::Command::Ask {
+                method,
+                params,
+                then: crate::extensions::Then::Memory(Then::Tab(project.clone(), then)),
+            },
+            Owner::Bot { id, machine } => {
+                let then = crate::extensions::Then::Memory(Then::Bot(id.clone(), then));
+                match machine {
+                    None => crate::actions::Command::Ask {
+                        method,
+                        params,
+                        then,
+                    },
+                    Some(machine) => crate::actions::Command::Signed {
+                        machine: Some(machine.clone()),
+                        method,
+                        params,
+                        then,
+                    },
+                }
+            }
+        }
+    }
 }
 
 /// One entry, as `memory.list` and `memory.show` give it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub id: String,
-    /// `project` or `global`.
+    /// `project`, `global` or `bot`.
     pub scope: String,
     pub project: Option<String>,
+    /// The bot whose own memory it is.
+    pub bot: Option<String>,
     pub kind: String,
     pub at: u64,
     pub updated_at: u64,
@@ -71,6 +134,8 @@ pub struct Noted {
     pub note: Option<String>,
     pub session: Option<String>,
     pub title: Option<String>,
+    /// The bot that noted it, by its name.
+    pub bot: Option<String>,
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -122,12 +187,14 @@ impl Entry {
                 note: by["note"]["id"].as_str().map(str::to_owned),
                 session: by["session"].as_str().map(str::to_owned),
                 title: by["title"].as_str().map(str::to_owned),
+                bot: by["bot"].as_str().map(str::to_owned),
             })
             .collect();
         Some(Entry {
             id,
             scope: text(value, "scope"),
             project: value["project"].as_str().map(str::to_owned),
+            bot: value["bot"].as_str().map(str::to_owned),
             kind: text(value, "type"),
             at: value["at"].as_u64().unwrap_or_default(),
             updated_at: value["updated_at"].as_u64().unwrap_or_default(),
@@ -165,7 +232,8 @@ impl Entry {
         self.by == "flottille"
     }
 
-    /// Who wrote it, as its row says it: Flottille, the session whose note it was, You.
+    /// Who wrote it, as its row says it: Flottille, the session whose note it was, the bot that
+    /// noted it, You.
     pub fn author(&self) -> String {
         match self.by.as_str() {
             "flottille" => "Flottille".to_owned(),
@@ -173,7 +241,10 @@ impl Entry {
             _ => self
                 .noted
                 .iter()
-                .find_map(|noted| noted.title.clone())
+                .find_map(|noted| match &noted.bot {
+                    Some(bot) => Some(format!("noted by {bot}")),
+                    None => noted.title.clone(),
+                })
                 .unwrap_or_else(|| "The memory writer".to_owned()),
         }
     }
@@ -365,6 +436,29 @@ mod tests {
         assert_eq!(entry.author(), "Upload tests");
         assert_eq!(entry.marks(), ["pinned", "updated", "outside"]);
         assert_eq!(entry.noted[0].note.as_deref(), Some("N-1"));
+    }
+
+    #[test]
+    fn an_entry_a_bot_noted_says_noted_by_the_bot() {
+        let entry = Entry::of(&json!({"id": "M-4", "scope": "project", "project": "app",
+            "type": "lesson", "by": "writer", "title": "Build the assets first",
+            "noted_by": [{"agent": "b1", "session": "b1", "title": "Ada", "bot": "Ada",
+                "note": {"id": "N-2"}}]}))
+        .unwrap();
+        assert_eq!(entry.author(), "noted by Ada");
+        // A global entry keeps the bot's name, and nothing of the project.
+        let global = Entry::of(&json!({"id": "G-1", "scope": "global", "type": "lesson",
+            "by": "writer", "title": "Rebase before a review",
+            "noted_by": [{"role": "bot", "bot": "Ada"}]}))
+        .unwrap();
+        assert_eq!(global.author(), "noted by Ada");
+        let own = Entry::of(
+            &json!({"id": "M-5", "scope": "bot", "bot": "b1", "type": "memo",
+            "by": "user", "title": "Three lines"}),
+        )
+        .unwrap();
+        assert_eq!(own.bot.as_deref(), Some("b1"));
+        assert!(!own.global());
     }
 
     #[test]

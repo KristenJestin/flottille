@@ -4054,3 +4054,52 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_notebook(cx: &mut TestAppContext)
         "(frames drawn, frames asked)"
     );
 }
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_bots_memory_open(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = user
+        .call(
+            "memory.write",
+            json!({"scope": "bot", "bot": bot, "type": "memo",
+                "title": "Report to the user in three lines"}),
+        )
+        .unwrap()["entry"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| {
+        cx.update(|window, _| window.try_find("bot-header").is_some())
+    });
+    settle(&shell, cx);
+    for button in [
+        flottille_window::bots::bot_menu_id(),
+        flottille_window::bots::bot_memory_entry_id(),
+    ] {
+        cx.update(|window, cx| window.click(button, cx));
+        settle(&shell, cx);
+    }
+    let row = format!("memory-entry-{id}");
+    until(&shell, cx, "its entry in its memory", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}

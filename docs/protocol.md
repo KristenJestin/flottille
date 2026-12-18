@@ -4103,7 +4103,10 @@ An entry:
  "links": []}
 ```
 
-`id` is `M-<n>` for a project entry, `G-` and 8 characters for a global one. `at` is when what it
+`id` is `M-<n>` for a project entry, `G-` and 8 characters for a global one. An entry of a bot's
+own memory (`docs/memory.md`, "A bot's memory") is of the scope `bot`, with its `bot` (the bot's
+id) and no `project`, `M-<n>` as a project entry; every other entry's `bot` is `null`. An entry
+filed from a bot's note says the bot's name in its `noted_by` (`"bot": "Dev"`). `at` is when what it
 says happened (a merge's time as the forge says it), in milliseconds; `by` is `"flottille"` for a
 recorded entry. `sources` are `{kind, value}`: `session` (an agent's id), `pull` and `ticket`
 (`#212`, `api#212`, `ABC-41`), `request` (its number). `links` are `{kind, entry, way}`.
@@ -4128,11 +4131,12 @@ commits of the base after the entry's touched one of its files (`git rev-list --
 commit (removed, or not fetched yet). `stale` is whether one of them counts any. What git said is
 kept per entry and tip of the base, in the daemon's memory alone. A stale entry stays as it is.
 
-- `memory.list {project?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?,
-  by?, state?, limit?, cursor?}` answers `{"entries": [...], "cursor", "total"}`: newest first, or best matched
+- `memory.list {project?, bot?, scope?, words?, since?, until?, type?, ticket?, pull?, file?,
+  session?, by?, state?, limit?, cursor?}` answers `{"entries": [...], "cursor", "total"}`: newest first, or best matched
   first with `words` (searched in titles, bodies and fields, each word a prefix). With `project`,
   the project's entries and the global ones (`scope`: `both`, the default, `project` or `global`);
-  without, the global ones only. `since` and `until` are a day (`2026-11-01`, in UTC; `until`
+  with `bot`, that bot's own memory alone (`scope` `bot`), on the bot's machine; without either,
+  the global ones only. `since` and `until` are a day (`2026-11-01`, in UTC; `until`
   takes the whole day) or an instant (`2026-11-12T13:00Z`); `ticket` and `pull` a number
   (`212`, `#212`, `api#212`) or a key; `file` a path or a folder; `session` an agent's id;
   `by` who wrote it (`flottille`, `writer` or `user`); `state` `current` (the default) or `all`. A
@@ -4176,10 +4180,10 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
 **The user's corrections** (`docs/memory.md`, "Who writes", "Stale and wrong entries"). Each
 answers `not-found` for an entry there is none of, and emits the event it says.
 
-- `memory.write {scope, project?, type, title, body?, fields?, at?, sources?, replaces?}` writes an
-  entry of the user's, `by` `"user"`, and answers `{"entry"}` (`memory.written`). `scope` is
-  `project` (with `project`) or `global` (with none: its id is `G-` and 8 random capitals or
-  digits). The type is one the user writes (`writers` `agents` or `user`), not retired, of that
+- `memory.write {scope, project?, bot?, type, title, body?, fields?, at?, sources?, replaces?}`
+  writes an entry of the user's, `by` `"user"`, and answers `{"entry"}` (`memory.written`). `scope`
+  is `project` (with `project`), `global` (with none: its id is `G-` and 8 random capitals or
+  digits) or `bot` (with `bot`, its own memory, on the bot's machine). The type is one the user writes (`writers` `agents` or `user`), not retired, of that
   scope; `fields` are its own, each a text of 1,000 characters at most, its required ones there.
   `at` is a day or an instant, now when left out; `sources` are `{kind, value}` (`session`,
   `ticket`, `pull`, `file`, `commit`), a project entry's only. `replaces` names an entry of the

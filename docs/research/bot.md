@@ -398,14 +398,24 @@ the rest.
 
 **Each bot has its own memory** (decision 21), and it must be excellent (decision 18). 0.6's memory
 (`docs/memory.md`) is the base: entries of a project and global ones, notes filed by the memory
-writer, the digest, `recall`. For a bot (P16):
+writer, the digest, `recall`. There are **three kinds of memory, each with one role** (the
+maintainer's decision for #1967, which replaces the wording of P16):
 
-- **its entries are its own**, tagged with the bot and ranged by project, so that it recalls what
-  concerns the project it talks about; the global entries (the user's preferences, how they work)
-  are read by every bot as by any session; no bot reads another bot's entries;
-- **its note cap counts per day**, not per session: today an agent may file at most 20 notes per
-  session, and a bot lives for months;
-- **its digest is built again at each compaction**, not once at its start.
+1. **The project's memory**, shared by everything that works on the project, sessions and bots
+   alike. A bot's note about a project goes into that project's memory, tagged with who wrote it
+   ("noted by Dev"): what a bot learns about a project serves its sessions, and what the sessions
+   learn serves the bot.
+2. **The global memory** (the user's preferences, how they work), read by every session and every
+   bot, as today.
+3. **One memory per bot**: what concerns that bot's role and way of working (how the user wants it
+   to report, what it may do alone, its habits). Only that bot reads and writes it; no other bot and
+   no session reads it.
+
+The memory writer sorts a bot's note into one of the three, by what it is about. The bot recalls
+from the projects of its scope, the global memory and its own; **its note cap counts per day**, not
+per session (an agent may file at most 20 notes per session, and a bot lives for months); **its
+digest is built again at each compaction**, not once at its start. A bot's own memory is shown in
+its settings (⋯ → Memory), with the same list and actions as the Memory tab.
 
 The notebook and the tasks are not memory: memory keeps lasting facts (decisions, preferences, what
 was learned), the notebook and the tasks this bot's work in progress.
@@ -558,7 +568,8 @@ Small tickets, in this order, each usable on its own, each with its tests on the
    restart, read-only in the ⋯ menu.
 10. **Invisible compaction** (P17): at rest, memory first, the checkpoint from the notebook and the
    tasks, the user's messages word for word, `history {search}`.
-11. **Its memory** (P16): its own entries, the cap per day, the digest at each compaction.
+11. **Its memory** (P16, three kinds since #1967): a project's, the global one and its own, the cap
+    per day, the digest at each compaction.
 12. **Its routines**: a routine owned by a bot, its result waking it and becoming a task when there
     is work; its routines in its settings.
 13. **The phone**: the Bots section, the app opening on the default bot, its tasks and cards.

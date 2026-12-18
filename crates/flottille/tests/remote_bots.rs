@@ -208,3 +208,64 @@ fn the_notebook_of_a_bot_on_another_machine_is_read_on_that_machine() {
     // The pc holds no notebook of it: the text came from the bot's machine.
     assert!(pc.user.call("bot.notebook", json!({"bot": id})).is_err());
 }
+
+#[test]
+fn a_bot_on_another_machine_notes_and_recalls_through_the_same_code() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    // The user writes in the bot's own memory from the pc: carried to the server, which keeps it.
+    let written = pc.raw(&signed(
+        &pc.device(),
+        "w",
+        "server",
+        "memory.write",
+        json!({"scope": "bot", "bot": id, "type": "memo",
+            "title": "Report to the user in three lines"}),
+    ));
+    assert_eq!(written["result"]["entry"]["scope"], "bot", "{written}");
+    let listed_there = pc.raw(&signed(
+        &pc.device(),
+        "l",
+        "server",
+        "memory.list",
+        json!({"bot": id}),
+    ));
+    assert_eq!(
+        listed_there["result"]["entries"][0]["title"], "Report to the user in three lines",
+        "{listed_there}"
+    );
+    // The pc keeps nothing of it.
+    assert!(pc.user.call("memory.list", json!({"bot": id})).is_err());
+
+    // On its machine, the bot notes and recalls as it would on any.
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let noted = mcp.call(
+        "memory",
+        json!({"action": "note", "text": "The user reads reports on the phone"}),
+    );
+    assert!(!noted.error, "{}", noted.text);
+    let recalled = mcp.call("memory", json!({"action": "recall", "scope": "bot"}));
+    assert!(!recalled.error, "{}", recalled.text);
+    assert!(
+        recalled.text.contains("Report to the user in three lines"),
+        "{}",
+        recalled.text
+    );
+}

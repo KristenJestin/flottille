@@ -105,7 +105,14 @@ struct Set {
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     let daemon = &daemon;
     match method {
-        "bot.create" => create(daemon, serde_json::from_value(params)?),
+        "bot.create" => {
+            let made = create(daemon, serde_json::from_value(params)?)?;
+            // Its digest waits for its first message (`docs/memory.md`, "A bot's memory").
+            if let Some(id) = made["bot"]["id"].as_str() {
+                crate::memory::digest::give_bot(daemon, id).await;
+            }
+            Ok(made)
+        }
         "bot.list" => {
             // Every machine's bots, as a session of another machine is shown (`docs/bots.md`).
             let mut bots = list(daemon)?;

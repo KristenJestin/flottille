@@ -2264,7 +2264,7 @@ async fn fresh(
             .map(|settings| crate::compaction::kept_now(daemon, id, &settings))
             .unwrap_or(crate::compaction::KEPT);
         let resume = crate::compaction::bot::fresh_body(daemon, id, &reason, kept);
-        return renew(daemon, id, &reason, counted, None, resume, true);
+        return renew(daemon, id, &reason, counted, None, resume, true, None);
     }
     let Some(compacted) = summarised(daemon, id, orders).await else {
         return false;
@@ -2290,6 +2290,7 @@ async fn fresh(
         told.as_deref(),
         resume.clone(),
         false,
+        None,
     );
     if let Some(compacted) = &compacted {
         match goes_on {
@@ -2365,6 +2366,7 @@ fn compacted_session(
         None,
         resume,
         true,
+        compacted.digest.as_deref(),
     );
     if goes_on {
         let mut data = json!({"by": "flottille", "before": compacted.before, "after": after,
@@ -2397,6 +2399,7 @@ fn replayed(id: String, compacted: bool) -> String {
 /// A new session replaces the agent's: what its last turn did not take is given back, its first
 /// message is delivered again and `resume` after it, and its parent is told `told`. `replay`
 /// marks what is sent again as no news to the conversation (a compaction's). Whether it goes on.
+#[allow(clippy::too_many_arguments)]
 fn renew(
     daemon: &Arc<Daemon>,
     id: &str,
@@ -2405,6 +2408,7 @@ fn renew(
     told: Option<&str>,
     resume: String,
     replay: bool,
+    digest: Option<&str>,
 ) -> bool {
     let reason = secrets::mask(reason, &std::env::vars_os().collect());
     let _ = daemon.write(|store| Ok(((), store.give_back(id)?)));
@@ -2458,11 +2462,16 @@ fn renew(
     if let Some((provider, native)) = replaced {
         (provider.forget_session)(&daemon.paths, &native);
     }
-    // The digest it was given at its start, the same: no session is told of later entries.
-    let digest = daemon
-        .read(|store| store.delivery(&crate::memory::digest::id_of(id)))
-        .ok()
-        .flatten();
+    // The digest it was given at its start, the same: no session is told of later entries. A
+    // bot's is built again (`digest`).
+    let digest = match digest {
+        Some(fresh) => Some(fresh.to_owned()),
+        None => daemon
+            .read(|store| store.delivery(&crate::memory::digest::id_of(id)))
+            .ok()
+            .flatten()
+            .map(|digest| digest.body),
+    };
     if let Some(digest) = digest {
         deliveries::deliver(
             daemon,
@@ -2472,7 +2481,7 @@ fn renew(
                 format!("{}-{id}-{}", crate::memory::digest::KIND, agent.epoch),
                 replay,
             )),
-            &digest.body,
+            &digest,
             approval::BETWEEN_TURNS,
         );
     }
