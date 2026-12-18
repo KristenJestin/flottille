@@ -657,6 +657,14 @@ agent wrote is data.
    (70 % by default, 50 % to 95 %): #405 asked for its own, at 90 %, and was built on this one
    rather than add a second. The triggers around the cache's expiry stay the compactor's, when
    one is chosen: a handoff would read the whole history again at full price.
+8. **A bot** is compacted its own way, invisibly (`docs/bots.md`, "Its compaction"): with
+   **Automatic** on, past the threshold or the maximum size of 1, but only at rest at the end of a
+   turn with nothing waiting for it, never in a turn, and with no compaction model needed: a
+   turn of its own that nobody sees files its memory, updates its notebook and its tasks and
+   writes its checkpoint in fixed sections; its new session starts from its instructions and
+   notebook, the checkpoint, every message the user wrote to it word for word and its latest
+   messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
+   and a failure changes nothing.
 
 ### 5.9 A spent quota
 

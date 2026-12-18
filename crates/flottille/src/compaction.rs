@@ -13,8 +13,13 @@
 //! Flottille holds of the agent. The CLI's own compaction is then off where it can be, and a
 //! handoff that fails still starts a new session, from Flottille's state and the user's last
 //! message.
+//!
+//! A bot is compacted its own way (`bot`): at rest, after a turn of its own that files its memory
+//! and writes its checkpoint, and nothing of it is shown.
 
-use std::collections::HashMap;
+pub mod bot;
+
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -876,7 +881,12 @@ pub struct Live {
     /// The handoffs asked, by agent.
     handoffs: crate::locks::Lock<HashMap<String, Handoff>>,
     /// The agents whose turn Flottille cut to ask for their handoff.
-    cut: crate::locks::Lock<std::collections::HashSet<String>>,
+    cut: crate::locks::Lock<HashSet<String>>,
+    /// The memory-first turns asked of bots, by bot.
+    remembering: crate::locks::Lock<HashMap<String, Handoff>>,
+    /// The bots in a turn of their compaction's, which nobody sees: what they say and do is kept
+    /// and marked `quiet`.
+    quiet: crate::locks::Lock<HashSet<String>>,
 }
 
 /// A handoff asked of an agent: the message that asks it, and the context it had then.
@@ -894,6 +904,22 @@ enum Phase {
     Running,
     /// The agent writes its handoff: the message that asks for it is its only prompt.
     Handing,
+    /// A bot files its memory and writes its checkpoint: the message that asks for it is its only
+    /// prompt.
+    Remembering,
+}
+
+/// `data`, an event of the agent's, marked `quiet` while the agent is a bot in a turn of its
+/// compaction's: kept in the store, never shown (`agent.show`, the events a client follows).
+pub fn hush(daemon: &Daemon, agent: &str, data: &mut Value) {
+    if daemon.compactions.quiet.lock().unwrap().contains(agent) {
+        data["quiet"] = true.into();
+    }
+}
+
+/// Whether an event is one nobody is shown: a bot's compaction's.
+pub fn is_quiet(event: &Event) -> bool {
+    event.data["quiet"] == true
 }
 
 /// Whether the agent's prompts wait: its compaction is under way.
@@ -930,6 +956,10 @@ pub fn finish(daemon: &Arc<Daemon>, agent: &str) {
 /// `agent.compact`: the user asks for a compaction now, or at the end of the turn that runs.
 /// Whether it waits for the turn's end.
 pub fn ask(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent) -> Result<bool, Failure> {
+    // A bot writes its own checkpoint: no compaction model is needed.
+    if crate::bots::is_bot(daemon, &agent.id) {
+        return bot::ask(daemon, agent);
+    }
     let settings = settings(daemon)?;
     if !settings.by_agent && settings.compactor.is_none() {
         return Err(Failure::refused(
@@ -940,7 +970,7 @@ pub fn ask(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent) -> Result
     let in_turn = agent.state == AgentState::Working;
     let mut phases = daemon.compactions.phases.lock().unwrap();
     match phases.get(&agent.id) {
-        Some(Phase::Running | Phase::Handing) => {
+        Some(Phase::Running | Phase::Handing | Phase::Remembering) => {
             return Err(Failure::refused(
                 "a compaction runs for this agent already: its new session follows it",
             ));
@@ -973,6 +1003,11 @@ fn begin(daemon: &Arc<Daemon>, phases: &mut HashMap<String, Phase>, agent: &str,
 /// grew by a margin past the size its session started at or its last compaction failed at. Not
 /// while the compactor was picked and the user has not seen it said.
 pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
+    // Its end was the last of the turn's events.
+    daemon.compactions.quiet.lock().unwrap().remove(agent);
+    if crate::bots::is_bot(daemon, agent) {
+        return bot::turn_ended(daemon, agent);
+    }
     let asked = daemon
         .compactions
         .phases
@@ -981,7 +1016,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
         .get(agent)
         .copied();
     match asked {
-        Some(Phase::Running) => return,
+        Some(Phase::Running | Phase::Remembering) => return,
         Some(Phase::Handing) => return handed(daemon, agent),
         Some(Phase::Asked) => {}
         None => {
@@ -1133,7 +1168,9 @@ fn expires_at(lifetime: Option<u64>, last: u64) -> Option<u64> {
 /// before its cache expires (never once it expired), when the user asked for it, and once expired,
 /// the event that tells the window to offer its composer's toggle.
 pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
+    // A bot is compacted its own way, at the end of a turn while its cache is warm.
     if agent.state != AgentState::Idle
+        || agent.role == crate::roles::BOT.name
         || daemon
             .compactions
             .phases
@@ -1181,12 +1218,13 @@ pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
 /// message's sender or the setting asks for it. The prompt waits for the new session.
 pub fn before_turn(daemon: &Arc<Daemon>, agent: &str) {
     let chosen = daemon.compactions.choices.lock().unwrap().remove(agent);
-    if daemon
-        .compactions
-        .phases
-        .lock()
-        .unwrap()
-        .contains_key(agent)
+    if crate::bots::is_bot(daemon, agent)
+        || daemon
+            .compactions
+            .phases
+            .lock()
+            .unwrap()
+            .contains_key(agent)
     {
         return;
     }
@@ -1471,7 +1509,8 @@ pub fn reported(daemon: &Arc<Daemon>, agent: &str, used: u64, size: Option<u64>)
         .ok()
         .flatten()
         .is_some_and(|found| found.state == AgentState::Working);
-    if !working {
+    // A bot's turn is never cut: it is compacted at rest.
+    if !working || crate::bots::is_bot(daemon, agent) {
         return;
     }
     {
@@ -1748,6 +1787,8 @@ impl Read {
                 self.previous = Some(text("summary"));
                 self.entries.clear();
             }
+            // A bot's turn of its compaction's: its memory, not its conversation.
+            _ if data["quiet"] == true => {}
             // The new session's first prompt holds the summary and the messages kept: they are
             // the previous summary's, not news.
             "agent.prompted"
@@ -1926,7 +1967,9 @@ pub fn kept_now(daemon: &Daemon, agent: &str, settings: &Settings) -> u64 {
 /// handoff (or the user's last message when it failed) and what Flottille holds of it. Its size in
 /// tokens, with the brief's.
 pub fn resumed(daemon: &Daemon, agent: &str, compacted: &Compacted, kept: u64) -> (String, u64) {
+    let bot = crate::bots::is_bot(daemon, agent);
     let body = match (compacted.by_agent, &compacted.summary) {
+        (true, Some(checkpoint)) if bot => bot::body(daemon, agent, checkpoint, kept),
         (true, summary) => handed_body(daemon, agent, summary.as_deref(), compacted.interrupted),
         (false, summary) => {
             compactor_body(daemon, agent, summary.as_deref().unwrap_or_default(), kept)
@@ -2048,9 +2091,9 @@ pub fn fresh_body(
     )
 }
 
-/// `opening`, the summary framed as data when there is one, then the latest messages word for
-/// word, oldest first, as many as fit in `kept` tokens.
-fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept: u64) -> String {
+/// The agent's latest messages since its last compaction, each under who said it, oldest first,
+/// as many as fit in `kept` tokens.
+fn latest(daemon: &Daemon, agent: &str, kept: u64) -> Vec<String> {
     let read = Read::of(daemon, agent).unwrap_or(Read {
         previous: None,
         entries: Vec::new(),
@@ -2066,6 +2109,13 @@ fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept
         latest.push(format!("[{who}]\n{text}"));
     }
     latest.reverse();
+    latest
+}
+
+/// `opening`, the summary framed as data when there is one, then the latest messages word for
+/// word, oldest first, as many as fit in `kept` tokens.
+fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept: u64) -> String {
+    let latest = latest(daemon, agent, kept);
     let mut body = opening.to_owned();
     if let Some(summary) = summary {
         body.push_str(&format!(

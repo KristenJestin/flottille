@@ -3780,7 +3780,9 @@ machine, `offline` while that machine is not linked.
 
 #### `bot.show`
 
-`{"bot"}` → `{"bot"}`, with `picture` (base64 PNG) when its look is one.
+`{"bot"}` → `{"bot"}`, with `picture` (base64 PNG) when its look is one, and `compacted_at`, when
+it was last compacted (milliseconds since the epoch; `null` before its first compaction): its
+conversation never shows it (`docs/bots.md`, "Its compaction").
 
 #### `bot.notebook`
 

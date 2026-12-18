@@ -18,22 +18,23 @@ const BOUNDARY: &str = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
 /// A value of the daemon's environment, which every text an agent stores is masked of.
 const SECRET: &str = "s3cr3t-notebook-value-5150";
 
-/// What the scripted compactor answers.
-const SUMMARY: &str = "## Goal\nAnswer the user.\n## Next steps\nWait for their next message.";
+/// The checkpoint the bot writes in the memory-first turn of its compaction.
+const CHECKPOINT: &str = "## Goal\nAnswer the user.\n## Next\nWait for their next message.";
 
 fn user() -> User {
     with_app(base())
 }
 
 /// A bot's fake agent: `FULL` reports a context past 70 % of its window, which
-/// Flottille's compaction takes at the end of the turn.
+/// Flottille's compaction takes at rest after the turn, first asking the bot for its checkpoint.
 fn base() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_BOT_BACK_MS", "1500");
-    // The new session after a compaction opens on the summary and the latest messages: its turn
-    // comes first, before those the latest messages would match.
+    // The new session after a compaction opens on the checkpoint and the latest messages: its
+    // turn comes first, before those the latest messages would match.
     user.fake_script(json!({"turns": [
-        {"when": "earlier_conversation_summary", "do": [{"say": "Picking up."},
+        {"when": "<checkpoint>", "do": [{"say": "Picking up."},
             {"usage": {"used": 25_000, "size": 200_000}}]},
+        {"when": "Before Flottille compacts your conversation", "do": [{"say": CHECKPOINT}]},
         {"when": "hello", "do": [{"say": "Hello from the bot."}]},
         {"when": "again", "do": [{"say": "Here again."}]},
         {"when": "FULL", "do": [{"say": "A long piece of work."},
@@ -338,7 +339,7 @@ fn the_size_in_a_writes_answer_is_counted_after_masking() {
 
 #[test]
 fn after_a_compaction_the_bots_new_process_opens_with_its_notebook_after_the_boundary() {
-    let user = with_app(base().with_compactor(json!([{"say": SUMMARY}]), ""));
+    let user = user();
     let id = bot(&user);
     let mcp = talked_to(&user, &id);
     let written = mcp.call(
@@ -351,16 +352,12 @@ fn after_a_compaction_the_bots_new_process_opens_with_its_notebook_after_the_bou
     user.call("bot.send", json!({"bot": id, "message": "FULL"}))
         .unwrap();
     eventually("the compaction", || {
-        user.call("agent.show", json!({"agent": id})).unwrap()["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|event| event["name"] == "agent.compacted")
+        !user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["compacted_at"].is_null()
     });
-    user.call("bot.send", json!({"bot": id, "message": "go on"}))
+    user.call("bot.send", json!({"bot": id, "message": "again"}))
         .unwrap();
     eventually("its answer after the compaction", || {
-        said(&user, &id).contains("Picking up.")
+        said(&user, &id).contains("Here again.")
     });
 
     let sessions = opened(&user);

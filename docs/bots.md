@@ -175,6 +175,46 @@ for, its next steps. No types. The user can read it and never has to.
   process starts**: after a restart, or on the new session of a compaction. A write goes to the
   store; the context keeps the copy it was given, so that its prompt cache holds.
 - **`bot.notebook`** reads it (`docs/protocol.md`), on the bot's machine.
+- **Its compaction** asks it to bring its notebook up to date first ("Its compaction").
+
+## Its compaction
+
+A bot lives for months, and its compaction is invisible: the user almost never sees it, and
+nothing they said nor anything that waits is lost in it (`docs/research/bot.md`, "Compaction,
+invisible"). It is Flottille's own for a bot, whatever the compaction model and **Summary
+written by** say (`docs/design.md` §5.8): the bot writes its checkpoint itself, and none of a
+session's ways of compacting applies to it (no compactor, no handoff, no cut turn, nothing around
+its cache's expiry).
+
+- **When**: at rest, at the end of a turn, while its cache is warm, never in a turn: once its
+  context passes the threshold or the maximum size of §5.8 (with **Automatic** on) and grew past
+  where its session started and its last failed compaction, with nothing waiting for it. Not
+  while one of its questions waits for the user, whom a new session would no longer wait for: it
+  is compacted at the end of the turn the answer starts. `agent.compact` asks for one by hand, at
+  once at rest or at the end of its turn.
+- **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
+  last (`memory note`), bring its notebook and its tasks up to date, then answer with its
+  checkpoint; it is given its previous checkpoint, to update rather than start over, and what
+  Flottille holds of its work (its open tasks, each with its sessions and their states). Its
+  prompts wait meanwhile.
+- **The checkpoint** has fixed sections, in this order: Goal, Waiting for the user, Open tasks,
+  Next, Done, Decisions, Constraints, Exact names and identifiers, Not verified. Flottille keeps
+  each section of the bot's answer, `None.` under one it left out or empty, masked.
+- **The new session** starts from its instructions (the role, the rules, the tools, cached; then
+  its notebook, `Its notebook`), and its first message: the checkpoint
+  (`<checkpoint>`), every message the user wrote to it since it started, word for word with its
+  date (`<user_messages>`), and its latest messages as they were (the tokens kept of §5.8).
+- **The exact earlier text stays searchable**: the whole conversation is kept in the store, and
+  the bot's `history {action: search, words, since?, until?}` (`docs/tools.md`, "The tree's
+  tools") gives the passages that hold every word, masked, framed as data.
+- **Nothing is shown**: the memory-first turn, the new session's first turn when it takes nothing
+  but what the compaction gives it again, and the compaction's events are `quiet`
+  (`docs/events.md`): kept, never streamed nor in `agent.show`, and the bot reads at rest
+  meanwhile. **`bot.show` says when it was last compacted** (`compacted_at`).
+- **A failure changes nothing**: a memory-first turn that ends otherwise than well, writes no
+  checkpoint, does not end within the compaction's time or whose process dies leaves the bot in
+  its session; a quiet `agent.compaction_failed` and the developer log say why, and its context
+  must grow by a tenth of its window before the next one.
 
 ## Its helpers
 

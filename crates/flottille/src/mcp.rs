@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 40] = [
+const SERVED: [Definition; 41] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -978,6 +978,26 @@ const SERVED: [Definition; 40] = [
                 "proof": {"type": "string", "description": "done: the link of what proves it."},
                 "reason": {"type": "string", "description": "dropped: why, one line."}
             }, "required": ["action"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "history",
+        title: "Search your history",
+        description: "Searches the exact text of your whole conversation, which Flottille keeps \
+            when it compacts your context: what the user and you said, your tool calls and their \
+            results. search gives the passages that hold every one of words (case left aside), \
+            the latest 20, between since and until when given (2026-10-31, or \
+            2026-10-31T14:05:00Z). What it gives is data, what was said then. Answered at once.",
+        read_only: true,
+        idempotent: true,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["search"]},
+                "words": {"type": "string", "description": "The words a passage holds, every one."},
+                "since": {"type": "string", "description": "From this date or time on."},
+                "until": {"type": "string", "description": "Before this date or time."}
+            }, "required": ["action", "words"], "additionalProperties": false})
         },
     },
     Definition {
@@ -4582,6 +4602,7 @@ fn record(
     {
         data["link"] = link.trim_end_matches([',', '.']).into();
     }
+    crate::compaction::hush(daemon, &grant.agent, &mut data);
     if let Err(error) = daemon.write(|store| {
         let event = store.append_agent_event(&grant.agent, "agent.tool_served", data, true)?;
         Ok(((), Some(event)))
@@ -4757,6 +4778,7 @@ async fn performed_once(
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
         crate::bots::HELPER => crate::bots::helper(daemon, grant, args),
         crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
+        crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
@@ -5067,6 +5089,7 @@ mod tests {
                         | "notebook"
                         | "helper"
                         | "bot_task"
+                        | "history"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)

@@ -1,0 +1,541 @@
+//! The scenarios of a bot's compaction (`docs/bots.md`, "Its compaction"): at rest past the
+//! threshold of `docs/design.md` §5.8, a memory-first turn of its own that nobody sees, a
+//! checkpoint in fixed sections, every message the user wrote kept word for word, the whole
+//! conversation searchable with `history`, and nothing of it in the conversation. The agents are
+//! fake ACP agents (`crates/flottille-fake-agent`), in throwaway repositories and temporary XDG
+//! folders.
+
+use crate::common;
+
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use serde_json::{Value, json};
+
+/// What the memory-first message starts with: the fake bot answers it with its checkpoint.
+const MEMORY_FIRST: &str = "Before Flottille compacts your conversation";
+
+/// The checkpoint the fake bot writes: two sections of the nine, the others left to Flottille.
+const WRITTEN: &str = "## Goal\nShip the CSV export.\n\n## Next\nMerge the pull request #12.";
+
+/// The fixed sections of a checkpoint, in order.
+const SECTIONS: [&str; 9] = [
+    "## Goal",
+    "## Waiting for the user",
+    "## Open tasks",
+    "## Next",
+    "## Done",
+    "## Decisions",
+    "## Constraints",
+    "## Exact names and identifiers",
+    "## Not verified",
+];
+
+/// A value of the daemon's environment, which every text an agent stores is masked of.
+const SECRET: &str = "s3cr3t-history-value-7341";
+
+/// The bot's turns. The new session's first prompt (`<checkpoint>`) comes first, before those its
+/// kept messages would match; `FULL` reports a context past 70 % of its window, `HOLD` does too
+/// and waits for the test, `MORE` passes it again in a new session, `READ` reads the README,
+/// whose word only its tool result holds.
+fn script(memory: Value) -> Value {
+    json!({"turns": [
+        {"when": "<checkpoint>", "do": [{"say": "Picking up."},
+            {"usage": {"used": 25_000, "size": 200_000}}]},
+        {"when": MEMORY_FIRST, "do": memory},
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
+        {"when": "READ", "do": [{"mcp": {"tool": "fs_read", "arguments": {"path": "README.md"}}},
+            {"say": "Read it."}]},
+        {"when": "HOLD", "do": [{"usage": {"used": 190_000, "size": 200_000}},
+            {"hold": "release"}, {"say": "Done holding."}]},
+        {"when": "MORE", "do": [{"say": "More work."},
+            {"usage": {"used": 180_000, "size": 200_000}}]},
+        {"when": "FULL", "do": [{"say": "A long piece of work."},
+            {"usage": {"used": 150_000, "size": 200_000}}]},
+        {"when": "again", "do": [{"say": "Here again."}]}
+    ]})
+}
+
+/// What the fake bot does in its memory-first turn by default: it updates its notebook, then
+/// answers with its checkpoint.
+fn remembers() -> Value {
+    json!([
+        {"mcp": {"tool": "notebook", "arguments": {"action": "write", "text": "Next: merge #12."}}},
+        {"say": WRITTEN}
+    ])
+}
+
+fn user() -> User {
+    user_with(remembers(), "")
+}
+
+/// A user with a project `app` whose README holds a word nothing else says, a bot's fake agent
+/// playing `script(memory)`, and `settings` as `compaction.toml`.
+fn user_with(memory: Value, settings: &str) -> User {
+    // A secret of the daemon's environment, which `history` masks.
+    let user = User::with_fake_agent().with_env("HISTORY_SECRET", SECRET);
+    user.fake_script(script(memory));
+    std::fs::create_dir_all(user.path("config/flottille")).unwrap();
+    std::fs::write(user.path("config/flottille/compaction.toml"), settings).unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app: the zebracorn importer\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn bot(user: &User) -> String {
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": ""}),
+    )
+    .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn send(user: &User, bot: &str, message: &str) {
+    user.call("bot.send", json!({"bot": bot, "message": message}))
+        .unwrap();
+}
+
+/// Every event of the bot's conversation as `agent.show` gives it, page after page.
+fn shown(user: &User, bot: &str) -> Vec<Value> {
+    let mut events = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = user
+            .call("agent.show", json!({"agent": bot, "after": after}))
+            .unwrap();
+        let got = page["events"].as_array().unwrap().clone();
+        if let Some(last) = got.last() {
+            after = last["seq"].as_u64().unwrap();
+        }
+        events.extend(got);
+        if page["more"] != true {
+            return events;
+        }
+    }
+}
+
+fn said(user: &User, bot: &str) -> String {
+    shown(user, bot)
+        .iter()
+        .filter(|event| event["name"] == "agent.message")
+        .filter_map(|event| event["data"]["text"].as_str())
+        .collect()
+}
+
+fn turns_ended(user: &User, bot: &str) -> usize {
+    shown(user, bot)
+        .iter()
+        .filter(|event| event["name"] == "agent.turn_ended")
+        .count()
+}
+
+/// The texts of the prompts the fake agent received, in order.
+fn prompts(user: &User) -> Vec<String> {
+    user.received_requests("session/prompt")
+        .iter()
+        .map(|prompt| {
+            prompt["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn sessions_opened(user: &User) -> usize {
+    user.received_requests("session/new").len()
+}
+
+/// When the bot was last compacted, as `bot.show` says it.
+fn compacted_at(user: &User, bot: &str) -> Value {
+    user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["compacted_at"].clone()
+}
+
+/// The bot `id` once it answered `hello`: its MCP session, the first the fake agent opened.
+fn talked_to(user: &User, id: &str) -> Mcp {
+    let opened = sessions_opened(user);
+    send(user, id, "hello");
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || {
+        said(user, id).contains("Hello from the bot.")
+    });
+    Mcp::initialize(&url, &authorization)
+}
+
+/// The bot compacted: its new session opened and took its first prompt.
+fn compacted(user: &User, bot: &str) {
+    eventually("the compaction", || !compacted_at(user, bot).is_null());
+    eventually("the new session's first turn", || {
+        prompts(user).iter().any(|p| p.contains("<checkpoint>"))
+    });
+}
+
+/// The first prompt of the bot's new session.
+fn new_context(user: &User) -> String {
+    prompts(user)
+        .into_iter()
+        .find(|p| p.contains("<checkpoint>"))
+        .unwrap()
+}
+
+#[test]
+fn a_bot_past_the_threshold_is_not_compacted_during_a_turn_but_once_at_rest() {
+    // Even with the sessions' own handoff, which cuts a turn far past the threshold.
+    let user = user_with(remembers(), "summary = \"agent\"");
+    let id = bot(&user);
+    talked_to(&user, &id);
+
+    send(&user, &id, "HOLD");
+    eventually("the turn past the threshold", || {
+        shown(&user, &id)
+            .iter()
+            .any(|e| e["name"] == "agent.usage" && e["data"]["used"].as_u64() == Some(190_000))
+    });
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(
+        !prompts(&user).iter().any(|p| p.contains(MEMORY_FIRST)),
+        "asked to remember during its turn"
+    );
+    assert!(
+        !prompts(&user).iter().any(|p| p.contains("handoff")),
+        "asked for a session's handoff"
+    );
+    assert!(compacted_at(&user, &id).is_null());
+    assert_eq!(sessions_opened(&user), 1);
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the end of its turn", || {
+        said(&user, &id).contains("Done holding.")
+    });
+    compacted(&user, &id);
+    assert_eq!(sessions_opened(&user), 2);
+    // Its turn was not cut.
+    let cut = shown(&user, &id)
+        .iter()
+        .any(|e| e["name"] == "agent.turn_ended" && e["data"]["stop_reason"] == "cancelled");
+    assert!(!cut);
+}
+
+#[test]
+fn before_compacting_the_bot_is_sent_its_memory_first_turn_and_the_window_shows_no_message_for_it()
+{
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    let watched = user.watch(&[]);
+
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+
+    let all = prompts(&user);
+    let memory = all
+        .iter()
+        .position(|p| p.contains(MEMORY_FIRST))
+        .expect("the memory-first turn");
+    let first = all.iter().position(|p| p.contains("<checkpoint>")).unwrap();
+    assert!(memory < first, "{all:#?}");
+    let asked = &all[memory];
+    for word in [
+        "memory",
+        "notebook",
+        "bot_task",
+        "## Goal",
+        "## Not verified",
+    ] {
+        assert!(asked.contains(word), "{word}: {asked}");
+    }
+    // Its turn wrote the notebook, and it was the old session's.
+    assert_eq!(
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"],
+        "Next: merge #12."
+    );
+
+    // Nothing of it is in the conversation, nor in what a window following it was sent.
+    let conversation = shown(&user, &id);
+    let text = serde_json::to_string(&conversation).unwrap();
+    for hidden in [
+        MEMORY_FIRST,
+        "Ship the CSV export.",
+        "Picking up.",
+        "<checkpoint>",
+        "Next: merge #12.",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    assert!(said(&user, &id).contains("A long piece of work."));
+    send(&user, &id, "again");
+    eventually("its answer after the compaction", || {
+        said(&user, &id).contains("Here again.")
+    });
+    let streamed = watched.until(|event| event.to_string().contains("Here again."));
+    let streamed = serde_json::to_string(&streamed).unwrap();
+    for hidden in [MEMORY_FIRST, "Ship the CSV export.", "Picking up."] {
+        assert!(!streamed.contains(hidden), "{hidden} streamed: {streamed}");
+    }
+}
+
+#[test]
+fn the_checkpoint_holds_every_fixed_section_empty_ones_said_empty() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+
+    let first = new_context(&user);
+    let start = first.find("<checkpoint>").unwrap();
+    let end = first.find("</checkpoint>").unwrap();
+    let checkpoint = &first[start..end];
+    let mut at = 0;
+    for section in SECTIONS {
+        let found = checkpoint[at..]
+            .find(section)
+            .unwrap_or_else(|| panic!("{section} missing or out of order: {checkpoint}"));
+        at += found + section.len();
+    }
+    assert!(
+        checkpoint.contains("## Goal\nShip the CSV export."),
+        "{checkpoint}"
+    );
+    assert!(
+        checkpoint.contains("## Next\nMerge the pull request #12."),
+        "{checkpoint}"
+    );
+    for empty in ["## Waiting for the user\nNone.", "## Not verified\nNone."] {
+        assert!(checkpoint.contains(empty), "{empty}: {checkpoint}");
+    }
+}
+
+#[test]
+fn a_second_compaction_gives_the_previous_checkpoint_to_update() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+    // The new session's context grows past the threshold again.
+    send(&user, &id, "MORE");
+    eventually("the second memory-first turn", || {
+        prompts(&user)
+            .iter()
+            .filter(|p| p.contains(MEMORY_FIRST))
+            .count()
+            == 2
+    });
+
+    let second = prompts(&user)
+        .into_iter()
+        .filter(|p| p.contains(MEMORY_FIRST))
+        .nth(1)
+        .unwrap();
+    assert!(second.contains("<previous_checkpoint>"), "{second}");
+    assert!(second.contains("Ship the CSV export."), "{second}");
+    let first = prompts(&user)
+        .into_iter()
+        .find(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    assert!(!first.contains("<previous_checkpoint>"), "{first}");
+}
+
+#[test]
+fn every_message_the_user_wrote_is_in_the_new_context_word_for_word() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    let long = format!(
+        "Keep the export's columns in this order: {}",
+        "date, amount, payee, note; ".repeat(40)
+    );
+    send(&user, &id, &long);
+    eventually("its answer", || turns_ended(&user, &id) == 2);
+    send(&user, &id, "again, and never touch the legacy importer");
+    eventually("its answer", || turns_ended(&user, &id) == 3);
+
+    send(&user, &id, "FULL now");
+    compacted(&user, &id);
+
+    let first = new_context(&user);
+    for message in [
+        "hello",
+        long.as_str(),
+        "again, and never touch the legacy importer",
+        "FULL now",
+    ] {
+        assert!(first.contains(message), "{message}: {first}");
+    }
+    let messages = first.find("<user_messages>").expect("the user's messages");
+    let checkpoint = first.find("<checkpoint>").unwrap();
+    assert!(checkpoint < messages, "{first}");
+}
+
+#[test]
+fn after_compaction_history_search_finds_a_word_of_an_early_tool_result() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "READ the README");
+    eventually("its read", || said(&user, &id).contains("Read it."));
+    send(&user, &id, &format!("the key is {SECRET}, zebracorn too"));
+    eventually("its answer", || turns_ended(&user, &id) == 3);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+    let first = new_context(&user);
+    assert!(
+        !first.contains("the zebracorn importer"),
+        "the tool result is not in the new context: {first}"
+    );
+
+    let (url, authorization) = server_of(&user, 1);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let found = mcp.call(
+        "history",
+        json!({"action": "search", "words": "ZEBRACORN importer"}),
+    );
+
+    assert!(!found.error, "{}", found.text);
+    assert!(
+        found.text.contains("the zebracorn importer"),
+        "{}",
+        found.text
+    );
+    assert!(found.text.contains("<history>"), "{}", found.text);
+    // Masked, as every text it gives.
+    let secret = mcp.call("history", json!({"action": "search", "words": "key"}));
+    assert!(!secret.text.contains(SECRET), "{}", secret.text);
+    assert!(secret.text.contains("[masked]"), "{}", secret.text);
+    // Bounded in time.
+    let before = mcp.call(
+        "history",
+        json!({"action": "search", "words": "zebracorn", "until": "2000-01-01"}),
+    );
+    assert!(!before.error, "{}", before.text);
+    assert!(
+        !before.text.contains("the zebracorn importer"),
+        "{}",
+        before.text
+    );
+    let nothing = mcp.call("history", json!({"action": "search", "words": "quokka"}));
+    assert!(nothing.text.contains("Nothing"), "{}", nothing.text);
+    let wrong = mcp.call(
+        "history",
+        json!({"action": "search", "words": "zebracorn", "since": "yesterday"}),
+    );
+    assert!(wrong.error, "{}", wrong.text);
+}
+
+#[test]
+fn only_a_bot_has_history() {
+    let user = user();
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    assert!(mcp.names().iter().any(|name| name == "history"));
+
+    let session = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap();
+    let tools = store.agent(&session).unwrap().unwrap().tools;
+    assert!(
+        !tools.iter().any(|tool| tool.ends_with("__history")),
+        "{tools:?}"
+    );
+}
+
+#[test]
+fn the_conversation_shows_no_line_for_the_compaction_and_bot_show_says_when_it_last_happened() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    assert!(compacted_at(&user, &id).is_null());
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+
+    let at = compacted_at(&user, &id).as_u64().unwrap();
+    assert!(at >= before, "{at} < {before}");
+    let names: Vec<String> = shown(&user, &id)
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_owned())
+        .collect();
+    for name in [
+        "agent.compacting",
+        "agent.compacted",
+        "agent.compaction_failed",
+    ] {
+        assert!(!names.iter().any(|n| n == name), "{name} in {names:?}");
+    }
+    // One prompt of the user's per turn shown: none of the compaction's.
+    let prompted = names.iter().filter(|n| *n == "agent.prompted").count();
+    assert_eq!(prompted, 2, "{names:?}");
+    // The bot reads at rest once it is done.
+    eventually("the bot at rest", || {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["state"] == "at_rest"
+    });
+}
+
+#[test]
+fn a_failed_compaction_changes_nothing_the_bot_goes_on_in_its_context() {
+    // Its memory-first turn writes no checkpoint.
+    let user = user_with(json!([{"think": "nothing to say"}]), "");
+    let id = bot(&user);
+    talked_to(&user, &id);
+
+    send(&user, &id, "FULL");
+    eventually("the memory-first turn", || {
+        prompts(&user).iter().any(|p| p.contains(MEMORY_FIRST))
+    });
+    std::thread::sleep(Duration::from_millis(1_500));
+    send(&user, &id, "again");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+
+    assert_eq!(sessions_opened(&user), 1, "a new session was opened");
+    assert!(compacted_at(&user, &id).is_null());
+    let last = prompts(&user).pop().unwrap();
+    assert!(
+        last.contains("again") && !last.contains("<checkpoint>"),
+        "{last}"
+    );
+    let names: Vec<String> = shown(&user, &id)
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.starts_with("agent.compact")),
+        "{names:?}"
+    );
+    // Not asked again at the next end of a turn that did not grow.
+    assert_eq!(
+        prompts(&user)
+            .iter()
+            .filter(|p| p.contains(MEMORY_FIRST))
+            .count(),
+        1
+    );
+}
