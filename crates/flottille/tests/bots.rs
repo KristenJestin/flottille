@@ -554,3 +554,61 @@ fn a_change_of_the_home_project_gives_a_live_bot_its_tools_now() {
     });
     assert!(!tools(&user).contains("approval_answer"));
 }
+
+#[test]
+fn bot_set_look_gives_a_bot_a_face_of_a_head_and_a_colour_of_the_palette() {
+    let user = user();
+    project(&user, "app");
+    let made = user.run(&["bot", "create", "Ada", "--look", "face:dome:teal", "--json"]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let made: Value = serde_json::from_slice(&made.stdout).unwrap();
+    assert_eq!(
+        made["bot"]["look"],
+        json!({"face": {"head": "dome", "colour": "teal"}})
+    );
+
+    let set = user.run(&["bot", "set", "Ada", "--look", "face:cloud:purple"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let shown = user.call("bot.show", json!({"bot": "Ada"})).unwrap();
+    assert_eq!(
+        shown["bot"]["look"],
+        json!({"face": {"head": "cloud", "colour": "purple"}})
+    );
+    assert_eq!(
+        listed(&user)[0]["look"],
+        json!({"face": {"head": "cloud", "colour": "purple"}}),
+        "the list says it as the bot does"
+    );
+
+    // A head that is not one of the ten, a free colour: refused, with the reason, unchanged.
+    for refused in ["face:star:teal", "face:dome:#39c5bb", "face:dome"] {
+        let set = user.run(&["bot", "set", "Ada", "--look", refused]);
+        assert!(!set.status.success(), "{refused} is refused");
+        assert!(
+            String::from_utf8_lossy(&set.stderr).contains("face"),
+            "{refused}: {}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+    }
+    let refused = user.call(
+        "bot.set",
+        json!({"bot": "Ada", "look": {"face": {"head": "dome", "colour": "pink"}}}),
+    );
+    assert!(
+        refused.is_err(),
+        "the daemon refuses a colour off the palette"
+    );
+    let shown = user.call("bot.show", json!({"bot": "Ada"})).unwrap();
+    assert_eq!(
+        shown["bot"]["look"],
+        json!({"face": {"head": "cloud", "colour": "purple"}})
+    );
+}

@@ -328,8 +328,10 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 ## Its settings
 
 - **Name**, one line of 40 characters at most.
-- **Look**: a colour, an icon of the window's set, or a picture, kept as a 128 px square PNG and
-  never sent to an agent.
+- **Look**: a colour, an icon of the window's set, a picture, kept as a 128 px square PNG and
+  never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
+  bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
+  teal, blue, purple; no free colour), drawn by the window ("Its face").
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
 - **Models**: of the sessions it launches, of its helpers.
@@ -338,6 +340,33 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
   ("Tasks that do not move").
 - **Default**: the bot the window opens at start; one at most.
+
+## Its face
+
+A bot whose look is a face has round eyes on its head, in its colour, and no mouth; the face is the
+window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
+expression follows the bot's state:
+
+| The bot | Its face |
+|---|---|
+| at rest | asleep |
+| in a turn | thinking |
+| a question of its waits for the user | asking |
+| offline | offline |
+| its state not read yet | loading |
+
+Its compaction is not seen, so it does not change the face. A face is still wherever a bot is
+shown: in the sidebar's rows (22 px), on its page's header (22 px) and beside a bell's group or a
+session's row it leads (14 px, the slot's own size). It blinks, now and then glances with its head
+following, and changes; asleep or offline, it draws no frame. Each face is a view of its own, so
+that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's built
+drawing when its pose did not change. The header's face is not alive (breathing, sways): GPUI
+draws the view around a face again from its last frame only where nothing in it is deferred and it
+is in no layer, and a page with a composer is not such a view, so a face alive there would build
+the whole page on every frame. With reduced motion an expression is a still and a change jumps. New bot and its
+settings choose the head in a picker and the colour in the palette's swatches, the face chosen
+shown beside them, still too: a dialog is drawn in a layer, around which GPUI never draws from the
+last frame.
 
 ## Machines are one
 
@@ -358,7 +387,7 @@ what waits for it waits there; it comes back by itself with its machine.
 
 - A **"Bots" section heads the sidebar**, above the projects: one row per bot, its avatar and name
   and its state (in a turn, at rest, offline); "New bot" at its end. It folds as the others do.
-- **New bot** asks a name, a look (a colour, an icon, or a picture of the user's) and the role, an
+- **New bot** asks a name, a look (a colour, an icon, a face, or a picture of the user's) and the role, an
   empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another

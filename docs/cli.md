@@ -1642,10 +1642,14 @@ $ flottille bot list
 Its line, then its mode, its scope (the projects it covers, or `all projects`), the models of
 what it launches, and its role (`(empty)` until written).
 
-### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file>] [--role <text>]`
+### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--role <text>]`
 
-Makes a bot. Its look is a colour (the default), an icon of the window's set, or a picture, kept
-as a 128 px square and never given to an agent. Its role starts empty; its home project is the
+Makes a bot. Its look is a colour (the default), an icon of the window's set, a picture, kept
+as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
+the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `egg`, `eared`,
+`cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
+`purple`), as `face:dome:teal` (`docs/bots.md`, "Its face"). Another head or colour is refused
+with the list. Its role starts empty; its home project is the
 first registered, its mode the one new sessions start in: `bot set` changes them.
 
 ### `flottille bot send <bot> <message>`
@@ -1653,7 +1657,7 @@ first registered, its mode the one new sessions start in: `bot set` changes them
 Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
 its answer, which is its conversation.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--home <project>] [--scope all|<project>,…] [--stale-days N] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--home <project>] [--scope all|<project>,…] [--stale-days N] [--default | --not-default]`
 
 Changes what is given and nothing else. `--default` marks the bot the window opens at start and
 unmarks the one that was. A new role or home project is taken by its next process, on its same

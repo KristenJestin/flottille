@@ -27,14 +27,17 @@ pub enum BotAction {
     Create {
         name: String,
         /// Its colour, `#rrggbb`
-        #[arg(long, conflicts_with_all = ["icon", "picture"])]
+        #[arg(long, conflicts_with_all = ["icon", "picture", "look"])]
         colour: Option<String>,
         /// An icon of the window's set, by its name
-        #[arg(long, conflicts_with = "picture")]
+        #[arg(long, conflicts_with_all = ["picture", "look"])]
         icon: Option<String>,
         /// A picture (PNG, JPEG, GIF or WebP), kept as a 128 px square
-        #[arg(long)]
+        #[arg(long, conflicts_with = "look")]
         picture: Option<std::path::PathBuf>,
+        /// A face, `face:<head>:<colour>`: a head of ten in a colour of the palette
+        #[arg(long)]
+        look: Option<String>,
         /// What it may do alone, and what it asks you first
         #[arg(long)]
         role: Option<String>,
@@ -57,12 +60,15 @@ pub enum BotAction {
         name: Option<String>,
         #[arg(long)]
         role: Option<String>,
-        #[arg(long, conflicts_with_all = ["icon", "picture"])]
+        #[arg(long, conflicts_with_all = ["icon", "picture", "look"])]
         colour: Option<String>,
-        #[arg(long, conflicts_with = "picture")]
+        #[arg(long, conflicts_with_all = ["picture", "look"])]
         icon: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "look")]
         picture: Option<std::path::PathBuf>,
+        /// A face, `face:<head>:<colour>`: a head of ten in a colour of the palette
+        #[arg(long)]
+        look: Option<String>,
         /// ask, auto or full
         #[arg(long, value_parser = ["ask", "auto", "full"])]
         mode: Option<String>,
@@ -103,8 +109,13 @@ fn look_of(
     colour: Option<String>,
     icon: Option<String>,
     picture: Option<std::path::PathBuf>,
+    look: Option<String>,
 ) -> Result<Option<(Value, Option<String>)>> {
     use base64::Engine as _;
+    if let Some(look) = look {
+        let face = flottille_core::bot::Look::face_of(&look)?;
+        return Ok(Some((serde_json::to_value(face)?, None)));
+    }
     Ok(match (colour, icon, picture) {
         (Some(colour), _, _) => Some((json!({"colour": colour}), None)),
         (_, Some(icon), _) => Some((json!({"icon": icon}), None)),
@@ -142,10 +153,11 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             colour,
             icon,
             picture,
+            look,
             role,
             json,
         } => {
-            let (look, picture) = look_of(colour, icon, picture)?
+            let (look, picture) = look_of(colour, icon, picture, look)?
                 .unwrap_or_else(|| (json!({"colour": "#6366f1"}), None));
             let mut params = json!({"name": name, "look": look, "role": role.unwrap_or_default()});
             if let Some(picture) = picture {
@@ -172,6 +184,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             colour,
             icon,
             picture,
+            look,
             mode,
             sessions_model,
             helpers_model,
@@ -194,7 +207,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     params.insert(key.into(), json!(value));
                 }
             }
-            if let Some((look, picture)) = look_of(colour, icon, picture)? {
+            if let Some((look, picture)) = look_of(colour, icon, picture, look)? {
                 params.insert("look".into(), look);
                 if let Some(picture) = picture {
                     params.insert("picture".into(), json!(picture));

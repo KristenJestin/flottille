@@ -90,6 +90,12 @@ pub enum BotLook {
     Icon(String),
     /// Read with `bot.show`.
     Picture,
+    /// A face: its head and its colour, by the names of `flottille_core::bot::FACE_HEADS` and
+    /// `FACE_COLOURS`.
+    Face {
+        head: String,
+        colour: String,
+    },
 }
 
 impl Bot {
@@ -102,6 +108,14 @@ impl Bot {
             BotLook::Icon(icon.to_owned())
         } else if look.get("picture").is_some() {
             BotLook::Picture
+        } else if let (Some(head), Some(colour)) = (
+            look["face"]["head"].as_str(),
+            look["face"]["colour"].as_str(),
+        ) {
+            BotLook::Face {
+                head: head.to_owned(),
+                colour: colour.to_owned(),
+            }
         } else {
             BotLook::Colour("#808080".to_owned())
         };

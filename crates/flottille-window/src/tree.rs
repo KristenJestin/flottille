@@ -2914,6 +2914,8 @@ impl PartialEq for RowBot {
         self.bot.id == other.bot.id
             && self.bot.name == other.bot.name
             && self.bot.look == other.bot.look
+            // A face follows its bot's state.
+            && self.bot.state == other.bot.state
             && match (&self.picture, &other.picture) {
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -2956,6 +2958,7 @@ impl SessionRow {
                     &shown.bot,
                     BOT_WIDTH,
                     shown.picture.clone(),
+                    window,
                     cx,
                 ))
                 .test_support()

@@ -27,6 +27,8 @@ mod window_compaction;
 mod window_exceptions;
 #[path = "../window_expired_login.rs"]
 mod window_expired_login;
+#[path = "../window_face.rs"]
+mod window_face;
 #[path = "../window_items.rs"]
 mod window_items;
 #[path = "../window_kept_state.rs"]
