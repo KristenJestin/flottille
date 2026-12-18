@@ -3688,12 +3688,21 @@ impl Render for SettingsPage {
                     .registry(cx)
                     .map(|registry| registry.read(cx).list().to_vec())
                     .unwrap_or_default();
+                // Its fields are made once; then its sections are drawn from it read (#2019).
+                if !self.all_settings.read(cx).has_fields() {
+                    self.all_settings
+                        .update(cx, |all, cx| all.make_fields(window, cx));
+                }
                 let mut blocks = vec![("about", self.about.clone().into_any_element())];
                 blocks.extend(crate::all_settings::SECTIONS.map(|section| {
-                    let models = models.clone();
-                    let drawn = self.all_settings.update(cx, |all, cx| {
-                        all.section(section, models, &offered, window, cx)
-                    });
+                    let drawn = AllSettings::section(
+                        &self.all_settings,
+                        section,
+                        models.clone(),
+                        &offered,
+                        window,
+                        cx,
+                    );
                     (section, drawn)
                 }));
                 blocks
