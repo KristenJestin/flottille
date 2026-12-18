@@ -96,6 +96,8 @@ struct Set {
     #[serde(default)]
     scope: Option<Scope>,
     #[serde(default)]
+    stale_days: Option<u32>,
+    #[serde(default)]
     default: Option<bool>,
 }
 
@@ -754,6 +756,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         scope,
         machine: None,
         default: asked.default,
+        stale_days: bot::STALE_DAYS,
         created_at: now,
         updated_at: now,
     };
@@ -810,6 +813,12 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     }
     if let Some(models) = asked.models {
         bot.models = models;
+    }
+    if let Some(days) = asked.stale_days {
+        if let Some(why) = bot::stale_days_refusal(days) {
+            return Err(Failure::new("invalid-params", why));
+        }
+        bot.stale_days = days;
     }
     if let Some(default) = asked.default {
         bot.default = default;

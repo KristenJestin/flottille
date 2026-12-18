@@ -32,7 +32,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 14] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 15] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
@@ -47,6 +47,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 14] = [
     crate::quota::KIND,
     "workspace-base",
     "unfollowed",
+    crate::bot_tasks::STALE,
 ];
 
 const MARK: &str = "[flottille:";
@@ -241,10 +242,12 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
             .as_ref()
             .is_some_and(|pilot| crate::tree::written_by(id, pilot))
     };
+    // What a compaction gives a new session again is no news: it answers nothing.
     let answering = found.waiting_on_answer
-        && taken
-            .iter()
-            .any(|(k, id)| k == "parent" || k == "user" || (k == "session" && from_pilot(id)));
+        && taken.iter().any(|(k, id)| {
+            !flottille_core::prompt::is_replay(id)
+                && (k == "parent" || k == "user" || (k == "session" && from_pilot(id)))
+        });
     let open =
         |to| crate::tree::unanswered_to(daemon, agent, to).is_ok_and(|open| !open.is_empty());
     let still = answering && found.parent_here().is_none() && (open("user") || open("pilot"));

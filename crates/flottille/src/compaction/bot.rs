@@ -91,8 +91,8 @@ pub(super) fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
 
 /// Whether Flottille compacts the bot now: compaction automatic, its context past the threshold or
 /// the maximum size and grown past where it started or last failed, and the bot at rest, with
-/// nothing waiting for it and no question of its waiting for the user (which a new session would
-/// no longer wait for). No compaction model is needed: the bot writes its own checkpoint.
+/// nothing waiting for it. A question of its waiting for the user does not hold it back: its new
+/// session waits on it. No compaction model is needed: the bot writes its own checkpoint.
 fn due(daemon: &Daemon, agent: &str) -> bool {
     let Ok(settings) = Settings::load(&daemon.paths) else {
         return false;
@@ -112,11 +112,7 @@ fn due(daemon: &Daemon, agent: &str) -> bool {
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
         return false;
     };
-    queued.is_empty() && !found.state.is_final() && !waits_for_the_user(daemon, &found)
-}
-
-fn waits_for_the_user(daemon: &Daemon, agent: &Agent) -> bool {
-    crate::tree::open_questions(daemon, agent).is_ok_and(|open| !open.is_empty())
+    queued.is_empty() && !found.state.is_final()
 }
 
 /// Sends the bot its memory-first message, its next prompt alone. Called with its phase

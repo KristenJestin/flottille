@@ -12,6 +12,12 @@ pub const PICTURE_SIDE: u32 = 128;
 /// The longest name a bot takes, in characters.
 pub const NAME_MAX: usize = 40;
 
+/// The days without movement after which a task wakes its bot, until its settings say otherwise
+/// (`docs/bots.md`, "Tasks that do not move").
+pub const STALE_DAYS: u32 = 3;
+/// The most days a bot's setting takes: a task is blocked a few days at most, never months.
+pub const STALE_DAYS_MAX: u32 = 30;
+
 /// A bot as the store keeps it and the protocol shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bot {
@@ -34,6 +40,10 @@ pub struct Bot {
     pub machine: Option<String>,
     /// The bot the window opens at start: one at most.
     pub default: bool,
+    /// The days an open task goes without movement before it wakes the bot, and again at each
+    /// such period while it still does not move.
+    #[serde(default = "stale_days")]
+    pub stale_days: u32,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -168,6 +178,17 @@ impl BotState {
     }
 }
 
+fn stale_days() -> u32 {
+    STALE_DAYS
+}
+
+/// What is wrong with a bot's days without movement, when something is.
+pub fn stale_days_refusal(days: u32) -> Option<String> {
+    (!(1..=STALE_DAYS_MAX).contains(&days)).then(|| {
+        format!("a task counts as not moving after 1 to {STALE_DAYS_MAX} days, not {days}")
+    })
+}
+
 /// What is wrong with a bot's name, when something is.
 pub fn name_refusal(name: &str) -> Option<String> {
     let name = name.trim();
@@ -201,6 +222,12 @@ pub struct BotTask {
     pub reason: Option<String>,
     /// Its card was posted in the bot's conversation: work on it started.
     pub carded: bool,
+    /// When Flottille last woke the bot because the task had not moved; written by the watch
+    /// alone, never by a change of the task.
+    pub woken_at: Option<u64>,
+    /// The last turn seen of each session attached, by its id: what it counts from once no
+    /// machine lists it any more. Written by the watch alone.
+    pub seen: std::collections::BTreeMap<String, u64>,
     pub created_at: u64,
     pub updated_at: u64,
 }

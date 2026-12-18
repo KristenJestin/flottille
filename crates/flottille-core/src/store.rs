@@ -1796,6 +1796,18 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "bot_stale_tasks",
+        r#"
+    -- Tasks that do not move (`docs/bots.md`): after `stale_days` days without movement, a task
+    -- wakes its bot, and again at each such period; `woken_at` is when it last did. `seen` is a
+    -- JSON object of the last turn seen of each session attached, by its id: what a session no
+    -- machine lists any more counts from.
+    ALTER TABLE bots ADD COLUMN stale_days INTEGER NOT NULL DEFAULT 3;
+    ALTER TABLE bot_tasks ADD COLUMN woken_at INTEGER;
+    ALTER TABLE bot_tasks ADD COLUMN seen TEXT NOT NULL DEFAULT '{}';
+"#,
+    ),
+    (
         "memory_bot",
         r#"
     -- A bot's own memory (`docs/memory.md`, "A bot's memory"): an entry of no project whose `bot`
@@ -2966,6 +2978,18 @@ impl Store {
         )?;
         let rows = statement.query_map(params![agent, name, limit as u64], event_row)?;
         rows.map(|row| row?).collect()
+    }
+
+    /// The number of the agent's last event that closed its open questions: an `agent.resumed`,
+    /// or an `agent.replaced` that did not keep them. 0 when none did.
+    pub fn questions_closed_at(&self, agent: &str) -> Result<u64> {
+        Ok(self.connection.query_row(
+            "SELECT coalesce(max(a.seq), 0) FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND (a.name = 'agent.resumed' OR (a.name = 'agent.replaced' \
+             AND coalesce(json_extract(e.data, '$.questions_kept'), 0) = 0))",
+            params![agent],
+            |row| row.get(0),
+        )?)
     }
 
     /// Whether a turn of the agent ended normally: one that did not end `interrupted`, `failed`
@@ -6640,20 +6664,23 @@ impl Store {
 
     /// A new session of the agent replaces the one it had, with its `agent.replaced` event: its
     /// epoch grows, its ACP session is forgotten (the next process opens a new one), and it
-    /// starts again. `counted` says the replacement counts against its limit.
+    /// starts again. `counted` says the replacement counts against its limit. Its open questions
+    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them.
     pub fn replace_agent(
         &mut self,
         id: &str,
         reason: &str,
         counted: bool,
+        keeps_questions: bool,
     ) -> Result<(Agent, Option<Event>)> {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
         let changed = transaction.execute(
             "UPDATE agents SET epoch = epoch + 1, native_id = NULL, state = 'starting', \
-             state_reason = ?2, reported_at = NULL, quiet_turns = 0, waiting_on_answer = 0, \
+             state_reason = ?2, reported_at = NULL, quiet_turns = 0, \
+             waiting_on_answer = CASE WHEN ?4 THEN waiting_on_answer ELSE 0 END, \
              updated_at = ?3 WHERE id = ?1 AND state NOT IN ('ended', 'failed')",
-            params![id, reason, now],
+            params![id, reason, now, keeps_questions],
         )?;
         let event = if changed == 0 {
             None
@@ -6668,11 +6695,16 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, now, epoch, reason, counted],
             )?;
+            let mut data =
+                json!({"agent": id, "epoch": epoch, "reason": reason, "counted": counted});
+            if keeps_questions {
+                data["questions_kept"] = true.into();
+            }
             Some(append_agent_event(
                 &transaction,
                 id,
                 "agent.replaced",
-                json!({"agent": id, "epoch": epoch, "reason": reason, "counted": counted}),
+                data,
             )?)
         };
         transaction.commit()?;
@@ -10994,10 +11026,10 @@ mod tests {
             .unwrap();
 
         let (replaced, event) = store
-            .replace_agent(&agent.id, "its agent stopped", true)
+            .replace_agent(&agent.id, "its agent stopped", true, false)
             .unwrap();
         store
-            .replace_agent(&agent.id, "Flottille restarted", false)
+            .replace_agent(&agent.id, "Flottille restarted", false, false)
             .unwrap();
 
         assert_eq!(replaced.epoch, 1);
@@ -11008,6 +11040,39 @@ mod tests {
         assert_eq!(
             store.replacements_since(&agent.id, now_ms() + 1).unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn a_replacement_that_keeps_questions_leaves_them_open() {
+        let mut store = Store::open_in_memory().unwrap();
+        let agent = an_agent();
+        store
+            .create_agent(&agent, ("agent.created", json!({})))
+            .unwrap();
+        let (_, closing) = store
+            .replace_agent(&agent.id, "its agent stopped", true, false)
+            .unwrap();
+        store
+            .change_agent(
+                &agent.id,
+                AgentChange {
+                    waiting_on_answer: Some(true),
+                    ..AgentChange::default()
+                },
+                None,
+            )
+            .unwrap();
+
+        let (kept, event) = store
+            .replace_agent(&agent.id, "its conversation was compacted", false, true)
+            .unwrap();
+
+        assert!(kept.waiting_on_answer);
+        assert_eq!(event.unwrap().data["questions_kept"], true);
+        assert_eq!(
+            store.questions_closed_at(&agent.id).unwrap(),
+            closing.unwrap().seq
         );
     }
 
