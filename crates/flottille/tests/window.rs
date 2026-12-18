@@ -496,6 +496,46 @@ fn one_session_changing_state_redraws_its_row_and_not_the_others(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn the_shell_drawn_again_leaves_the_project_s_composer_as_it_is(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    until(&shell, cx, "the page has its details", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).project_page().is_some_and(|page| {
+                let page = page.read(cx);
+                page.chips() == ["atlas · main"] && page.tasks().read(cx).tasks().is_some()
+            })
+        })
+    });
+    let composer = composer_of(&shell, "atlas", cx);
+    let renders = |cx: &mut VisualTestContext| composer.read_with(cx, |c, _| c.renders());
+    // At rest first: what the daemon still says is drawn before the count is taken.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline, "the window never came to rest");
+        settle(cx);
+        let counted = renders(cx);
+        let until_then = Instant::now() + Duration::from_millis(1200);
+        until(&shell, cx, "a period of the details passes", |_| {
+            Instant::now() >= until_then
+        });
+        settle(cx);
+        if renders(cx) == counted {
+            break;
+        }
+    }
+    let before = renders(cx);
+
+    // The shell is drawn again at each change of the sessions, its sidebar's rows: the composer
+    // inside the project's page reads nothing of it while it draws.
+    shell.update(cx, |_, cx| cx.notify());
+    settle(cx);
+
+    assert_eq!(renders(cx), before, "the composer is not drawn again");
+}
+
+#[gpui_kit::test]
 fn when_the_daemon_is_restarted_the_window_reconnects_and_catches_up_without_a_gap(
     cx: &mut TestAppContext,
 ) {

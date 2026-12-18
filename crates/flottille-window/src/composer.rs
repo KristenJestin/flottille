@@ -225,6 +225,9 @@ pub struct Composer {
     /// The mode the next session starts in: the machine's default each time the composer is shown
     /// and after each start, so that a choice for one session never carries over to the next.
     mode: Entity<ModeSwitch>,
+    /// The machines that have the project, as the shell last said them: read while drawing, the
+    /// shell and its machines would draw the composer again at each of their changes (#2006).
+    machines: Vec<crate::machines::Choice>,
     /// How many times it was drawn: the tests count them.
     renders: usize,
     _subscriptions: Vec<Subscription>,
@@ -303,6 +306,7 @@ impl Composer {
             error: None,
             blocked: None,
             mode,
+            machines: Vec::new(),
             renders: 0,
             _subscriptions: subscriptions,
         }
@@ -905,19 +909,11 @@ impl Composer {
 
     /// The machines that have the project, when there are several: this one first, each with its
     /// state.
-    fn machine_choices(&self, cx: &App) -> Vec<crate::machines::Choice> {
-        let Some(shell) = self.shell.upgrade() else {
-            return Vec::new();
-        };
-        let shown = crate::machines::shown_machine(cx);
-        let shell = shell.read(cx);
-        let homes = shell.project_homes(&self.project);
-        shell
-            .machines()
-            .read(cx)
-            .machines()
-            .map(|read| crate::machines::project_choices(read, &homes, shown.as_deref()))
-            .unwrap_or_default()
+    pub fn set_machines(&mut self, machines: Vec<crate::machines::Choice>, cx: &mut Context<Self>) {
+        if self.machines != machines {
+            self.machines = machines;
+            cx.notify();
+        }
     }
 
     /// The picker of the machine the session starts on, beside the agent's: only a project that
@@ -931,7 +927,7 @@ impl Composer {
         // Once the project is on one machine only, the picker narrows and fades away with the
         // choices it had.
         let (choices, present) =
-            crate::machines::kept("machine-picker-kept", self.machine_choices(cx), window, cx);
+            crate::machines::kept("machine-picker-kept", self.machines.clone(), window, cx);
         if choices.is_empty() {
             return None;
         }

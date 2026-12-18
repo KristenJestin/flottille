@@ -1315,6 +1315,8 @@ impl Shell {
                 self.show(merged, window, cx);
             }
         }
+        // A machine that went off or came back is said by the composer's picker.
+        self.share_composer_machines(cx);
     }
 
     /// What the pages read of the launches on other machines, less those the user is closing: a
@@ -1944,6 +1946,27 @@ impl Shell {
             .find(|project| project.name == row)
             .map(|project| project.homes.clone())
             .unwrap_or_default()
+    }
+
+    /// Tells the composer of the open project's page the machines that have its project: it
+    /// draws them from what it is told, reading neither the shell nor the machines (#2006).
+    fn share_composer_machines(&self, cx: &mut Context<Self>) {
+        let Some(page) = self.main.read(cx).project_page() else {
+            return;
+        };
+        let name = page.read(cx).name().to_owned();
+        let Some(composer) = self.composer_of(&name).cloned() else {
+            return;
+        };
+        let shown = crate::machines::shown_machine(cx);
+        let homes = self.project_homes(&name);
+        let choices = self
+            .machines
+            .read(cx)
+            .machines()
+            .map(|read| crate::machines::project_choices(read, &homes, shown.as_deref()))
+            .unwrap_or_default();
+        composer.update(cx, |composer, cx| composer.set_machines(choices, cx));
     }
 
     /// The machine of the page shown, when it is not this one.
@@ -6245,6 +6268,7 @@ impl Shell {
                 );
             });
         }
+        self.share_composer_machines(cx);
         if self
             .details_of
             .as_ref()
