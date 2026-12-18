@@ -662,8 +662,8 @@ agent wrote is data.
    turn with nothing waiting for it, never in a turn, and with no compaction model needed: a
    turn of its own that nobody sees files its memory, updates its notebook and its tasks and
    writes its checkpoint in fixed sections; its new session starts from its instructions and
-   notebook, the checkpoint, every message the user wrote to it word for word and its latest
-   messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
+   notebook, the checkpoint, the user's most recent messages word for word within a budget (a
+   share of its window) and its latest messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
    and a failure changes nothing.
 
 ### 5.9 A spent quota

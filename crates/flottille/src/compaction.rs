@@ -1945,17 +1945,26 @@ fn state(daemon: &Daemon, agent: &flottille_core::agent::Agent, with_brief: bool
 /// of the size that compacts it (the threshold's share of its window, the maximum size), so that a
 /// new session never starts near it.
 pub fn kept_now(daemon: &Daemon, agent: &str, settings: &Settings) -> u64 {
-    let window = daemon
+    let compacts_at = compacts_at(window(daemon, agent), settings);
+    compacts_at.map_or(settings.kept, |at| settings.kept.min(at / 4))
+}
+
+/// The agent's context window at its last report, when known.
+fn window(daemon: &Daemon, agent: &str) -> Option<u64> {
+    daemon
         .read(|store| store.last_agent_events(agent, "agent.usage", 1))
         .ok()
         .and_then(|events| events.into_iter().next())
-        .and_then(|report| report.data["size"].as_u64());
-    let compacts_at = window
+        .and_then(|report| report.data["size"].as_u64())
+}
+
+/// The size that compacts an agent of `window`: the threshold's share of it, the maximum size.
+fn compacts_at(window: Option<u64>, settings: &Settings) -> Option<u64> {
+    window
         .map(|size| size * settings.threshold / 100)
         .into_iter()
         .chain(settings.maximum)
-        .min();
-    compacts_at.map_or(settings.kept, |at| settings.kept.min(at / 4))
+        .min()
 }
 
 /// What the new session is sent after the brief: the summary, then the latest messages word for
