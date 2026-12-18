@@ -4,7 +4,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import java.time.Instant
@@ -16,7 +17,6 @@ import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,18 +60,11 @@ class BotFaceTest {
         return phone
     }
 
-    /** The face of Ada, once on screen, saying [said]; what was found when it is not. */
-    private fun face(said: String) {
-        val found = rule.onAllNodesWithTag("bot-face:b1", useUnmergedTree = true).fetchSemanticsNodes()
-        val descriptions = found.map { it.config.getOrNull(SemanticsProperties.ContentDescription) }
-        assertEquals("one face of Ada, saying $said: $descriptions", 1, found.size)
-        assertEquals(listOf(said), descriptions.single())
-        val node = found.single()
-        assertTrue(
-            "Ada's face saying $said is on screen: placed ${node.layoutInfo.isPlaced}, at ${node.boundsInRoot}, " +
-                "its bounds in the window ${node.boundsInWindow}",
-            node.layoutInfo.isPlaced && node.boundsInRoot.width > 0f && node.boundsInRoot.height > 0f,
-        )
+    /** Ada's face in [where] (its row, or its page's top bar), on screen, saying [said]. */
+    private fun face(said: String, where: String = "bot:server:b1") {
+        val face = rule.onNode(hasTestTag("bot-face:b1") and hasAnyAncestor(hasTestTag(where)), useUnmergedTree = true)
+        face.assertIsDisplayed()
+        assertEquals(listOf(said), face.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
     }
 
     @Test
@@ -85,7 +78,7 @@ class BotFaceTest {
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("page-title").assertIsDisplayed()
-        face("Asleep")
+        face("Asleep", where = "top-bar")
     }
 
     @Test
@@ -108,10 +101,10 @@ class BotFaceTest {
         // On its page too.
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
-        face("Asleep")
+        face("Asleep", where = "top-bar")
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working")))
         rule.waitForIdle()
-        face("Thinking")
+        face("Thinking", where = "top-bar")
     }
 
     @Test
