@@ -112,9 +112,11 @@
 //! With `open` among its arguments (and no `mcp`), it plays `agent-browser open <url>`: its log line
 //! `open` says its arguments and folder, and it empties the form, as a page loaded afresh does;
 //! `open_fail` in `login` makes it fail instead. It keeps the address of the page it lands on
-//! beside the form (`lands_on` in `login`: a page that redirects there), and `auth login
-//! --no-navigate` checks that page's origin against `--url`'s, as agent-browser does, failing
-//! before the plugin is asked. `asks_for` in `login` asks the plugin for that URL instead of
+//! beside the form (`lands_on` in `login`: a page that redirects there), and in the browser that
+//! runs, whose page is the one open for the server and the command line alike; `get url` prints
+//! that page's address (`about:blank` without one, logged `get_url`); `auth login --no-navigate`
+//! checks that page's origin against `--url`'s, as agent-browser does, failing before the plugin
+//! is asked; and `after` in `login` moves the page there once the form is sent. `asks_for` in `login` asks the plugin for that URL instead of
 //! `--url`'s. `--url` and `--item` are read as `--url <url>` or
 //! `--url=<url>`. Its log line, `login`, says its
 //! arguments, its folder and what the plugin answered, never a password. The lines `start`, `login`
@@ -228,6 +230,13 @@ fn main() {
         .any(|pair| pair[0] == "auth" && pair[1] == "login")
     {
         return agent_browser::login(&args, &script, &log);
+    }
+    if !serves
+        && args
+            .windows(2)
+            .any(|pair| pair[0] == "get" && pair[1] == "url")
+    {
+        return agent_browser::get_url(&args, &script, &log);
     }
     if !serves && args.iter().any(|arg| arg == "eval") {
         return agent_browser::eval(&args, &script, &log);

@@ -1817,30 +1817,42 @@ the browser itself.
 - **`login`** signs in with a vault entry bound to the connection, as before: only an entry of
   the calling agent's project (else no such entry), bound to this connection, with a URL that is
   a web address (`https`, or `http` on this machine), a username and a secret; the connection's
-  `env` setting a proxy refuses it (the session and the password would go through it). An entry
-  of several URLs opens the one `url` names (one of its own, else refused), or its first; a page
-  of the origin of any of them is the entry's own, and nothing is typed into another. Under the
-  connection's turn, the daemon:
+  `env` setting a proxy refuses it (the session and the password would go through it). **It signs
+  in on the page the agent is on** (#2028): the agent goes to the application, follows it to the
+  page that asks it to sign in (an identity provider's sign-on, often on another origin), and
+  calls `login` there, at any moment it is asked again (a session that expired mid-task), with no
+  other condition and no step before. The entry is the sign-on: its URL is the provider's, never
+  the application's. A page of the origin of any of the entry's URLs is the entry's own, and
+  nothing is typed into another: on a page of another origin, `login` types nothing and says so,
+  naming the entry's origins (`the page is on https://app.example.invalid, not on the vault entry
+  id-test's https://id.example.invalid: go to the page that asks you to sign in first…`), before
+  the server is stopped or the secret read. With no web page open, it opens the entry's URL (an
+  entry of several URLs, the one `url` names, one of its own, else refused; or its first). Under
+  the connection's turn, the daemon:
   1. reads the entry again, its secret masked everywhere from then on;
   2. keeps this visit's session cookies (below), stops the server, and starts it again with the
      secret alone among its own: `PLAYWRIGHT_MCP_SECRETS_FILE` names a FIFO of the vault folder
      (0600) the daemon writes `FLOTTILLE_LOGIN_SECRET='<secret>'` to as the server reads it at its
      start, never a file on disk (quoted with a quote the secret does not hold; one that holds
      all three, or a line's end, is refused). The pipe is removed once the server answered;
-  3. opens the entry's own URL, and refuses if the page landed on another origin (scheme, host and
-     port) than the entry's: nothing is typed. The page's address is always read by the daemon's
+  3. opens the page again, its address whole, its query included (a sign-on page carries the way
+     back to its application there), so the form reloaded is the same sign-in; and refuses if the
+     page landed on another origin (scheme, host and port) than the entry's: nothing is typed. The page's address is always read by the daemon's
      own `browser_run_code_unsafe` (`page.url()`, as JSON), never from an answer's text, which
      the page writes into (its title, its console, an address that holds `](`); the form is
      found in the main frame, whose address that is;
   4. looks at the form with its own call of `browser_evaluate` (the agent's stays locked), the
      same look as before (the first password field shown, the username field before it in its
-     form, its submit button; each selector guarded so that a page that moved matches nothing);
+     form, its submit button; each selector guarded so that a page that moved matches nothing).
+     A page that shows no password field asks for no sign-in (the browser is signed in already):
+     nothing is typed, and the answer, no error, says where the page is (without its query);
   5. types the username, checks the page's origin again, types the secret's
      **name**, which the server fills with its value (its answer shows
      `fill(process.env['FLOTTILLE_LOGIN_SECRET'])`, never the value), and clicks the submit;
-  6. after a failure, loads the entry's page again (a password field is not restored);
+  6. after a failure, loads the page the form was on again (a password field is not restored);
   7. keeps the visit as it is now, stops the server and starts it again **without the secret**,
-     carries the visit across, and goes back to the page the login ended on.
+     carries the visit across, and goes back to the page the login ended on: the application the
+     provider sent the browser back to.
 
   The secret is in no answer, event, store, log or file, and the agent never has a turn while the
   server holds it; a login dropped while it does (the call cancelled, the daemon stopping) ends
@@ -1995,9 +2007,12 @@ way in:
   of sites: the configuration it writes holds no `allowedDomains`, so an agent opens any page, an
   administration console on another host than the entry's included, as agent-browser does by
   default. What is kept is the secret: **the vault gives an entry's secret only to a page of that
-  entry's own site**, in two places. `login` first loads the entry's own URL itself (`open`, on
-  the session it signs in), then runs `auth login --no-navigate --url <the entry's URL>`: in that
-  mode agent-browser checks, before it fills the username, before it fills the password and
+  entry's own site**, in two places. `login` signs in on the page the agent is on, as Playwright's
+  does (#2028): it reads the page open (`get url`, on the session it signs in); a page of the
+  origin of one of the entry's URLs is filled where it is, its address whole; a page of another
+  origin is refused with nothing typed nor loaded, naming the entry's origins; with no web page
+  open, it loads the entry's own URL itself (`open`). Then it runs `auth login --no-navigate --url
+  <that page>`: in that mode agent-browser checks, before it fills the username, before it fills the password and
   before it clicks submit, that the page open is of that URL's origin (scheme, host and port),
   and fails otherwise, so a page that redirects the login elsewhere (an open redirect, a single
   sign-on on another host) gets no secret. Its normal mode, which navigates itself, checks
@@ -2005,8 +2020,8 @@ way in:
   the entry's host: agent-browser 0.43.0 sends the plugin the URL of the login (`request.url`,
   the command's `--url`), **not the address of the page open** (it asks before it navigates), so
   that check holds the request to the entry's site and the page itself is agent-browser's check
-  above. A sign-in whose form lives on another host than the entry's URL (a single sign-on's)
-  fails: the user binds the entry to the URL of the form itself.
+  above. The entry of a single sign-on is the provider's: its URL is the sign-on page's, and the
+  agent calls `login` on the provider's page the application sent it to.
   **What the open browser accepts** (the risks the list answered): a page of the entry's site
   can send what is in it, the session's cookies included, to any host (the list blocked the
   sub-resources, WebSocket, EventSource, `sendBeacon` and WebRTC to other domains); a page an
@@ -2274,10 +2289,12 @@ way in:
   search, by the names and ids it assumes, takes the first text field of the page (a search box)
   when the form's username field has none of them. A page that lacks one of them (looked at again
   for 5 seconds, as a page's script may draw its form after the load) fails the login before
-  anything is asked of the vault, saying what it lacks and the page's host alone: `no password field
-  on <host>`, `no username or email field before the password field on <host>`, `no submit button in
-  the sign-in form on <host>`. A sign-in in two steps (the username on one page, the password on the
-  next), a form in a frame or in a shadow root therefore says `no password field`. A look that
+  anything is asked of the vault, saying what it lacks and the page's host alone: `no username or
+  email field before the password field on <host>`, `no submit button in the sign-in form on
+  <host>`. A page with no password field asks for no sign-in (#2028): nothing is typed, and the
+  answer, no error, says where the page is (without its query): `Nothing to sign in: the page is on
+  <page> … shows no sign-in form (no password field)`. A sign-in in two steps (the username on one
+  page, the password on the next), a form in a frame or in a shadow root therefore says so too. A look that
   cannot run (an option of the user's refuses scripts) or does not end within 10 seconds leaves the
   search to agent-browser, as before. agent-browser asks the plugin before it looks for any field,
   and says of a plugin that failed only "exited unsuccessfully": when nothing reached the login's

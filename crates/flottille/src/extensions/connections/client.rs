@@ -2616,9 +2616,11 @@ fn copies_said(
 }
 
 /// A login of the adapter's (`adapters::perform`), the entry checked: under the connection's
-/// turn, the server started again with the entry's secret among its own, the entry's page opened,
-/// its origin checked, its form looked at, the username typed, the origin checked again, the
-/// secret's name typed for the server to fill, the form sent; then the server started again
+/// turn, on the page the agent is on when it is of one of the entry's origins (the entry's own
+/// page when none is open, refused on another origin before the secret is read), the server
+/// started again with the entry's secret among its own, that page opened again, its address
+/// whole, its origin checked, its form looked at, the username typed, the origin checked again,
+/// the secret's name typed for the server to fill, the form sent; then the server started again
 /// without the secret, this visit's session cookies carried across both, on the page the login
 /// ended on. What the browser said, or why it did not sign in.
 pub(super) async fn login(
@@ -2655,14 +2657,19 @@ pub(super) async fn login(
         return Err(Failed::Refused(why));
     }
     let pin = row.pin.clone().expect("a ready connection is pinned");
-    let secret = super::adapters::secret_of(daemon, login)
-        .await
-        .map_err(Failed::Refused)?;
-    let headed = turn.as_ref().is_some_and(|running| running.headed);
     let saved = match turn.as_ref() {
         Some(running) => saved_state(daemon, &key, running).await,
         None => Saved::default(),
     };
+    // Read before the server is stopped: a page of another origin keeps the agent's browser as
+    // it is, and the server never holds the secret for it.
+    let page = super::adapters::sign_in_page(saved.url.as_deref(), &login.entry, &login.urls)
+        .unwrap_or_else(|| Ok(login.url.clone()))
+        .map_err(Failed::Refused)?;
+    let secret = super::adapters::secret_of(daemon, login)
+        .await
+        .map_err(Failed::Refused)?;
+    let headed = turn.as_ref().is_some_and(|running| running.headed);
     // Its tabs' agents go to the page it reopens.
     server.owners.lock().unwrap().carry("");
     if let Some(running) = turn.take() {
@@ -2699,10 +2706,12 @@ pub(super) async fn login(
                     // The snapshot its click linked given inline, as every answer's is.
                     let output =
                         vault_of(daemon, &key).map(|vault| super::adapters::output(vault.path()));
-                    signed_in(running, login).await.map(|said| match &output {
-                        Ok(output) => super::adapters::inlined(&said, output),
-                        Err(_) => said,
-                    })
+                    signed_in(running, login, &page)
+                        .await
+                        .map(|said| match &output {
+                            Ok(output) => super::adapters::inlined(&said, output),
+                            Err(_) => said,
+                        })
                 }
             }
         }
@@ -2856,13 +2865,14 @@ async fn login_call(running: &Running, action: &str, arguments: Value) -> Result
 /// The daemon's script that reads the address of the page open, as JSON.
 const PAGE_ADDRESS: &str = "async (page) => JSON.stringify({ url: page.url() })";
 
-/// `login`'s steps on the server holding the secret.
+/// `login`'s steps on the server holding the secret, on `page`.
 async fn signed_in(
     running: &Running,
     login: &super::adapters::Login,
+    page: &str,
 ) -> Result<String, super::adapters::Failed> {
-    use super::adapters::{Failed, chosen, fields_of, same_origin};
-    let host = url::Url::parse(&login.url)
+    use super::adapters::{Failed, asks_a_password, chosen, fields_of, same_origin};
+    let host = url::Url::parse(page)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_default();
@@ -2896,9 +2906,9 @@ async fn signed_in(
             ))
         })
     };
-    login_call(running, super::adapters::OPEN, json!({"url": login.url}))
+    login_call(running, super::adapters::OPEN, json!({"url": page}))
         .await
-        .map_err(|why| Failed::Failed(format!("Flottille could not load {}: {why}", login.url)))?;
+        .map_err(|why| Failed::Failed(format!("Flottille could not load {page}: {why}")))?;
     if let Some(refused) = elsewhere(&page_now().await, "nothing") {
         return Err(refused);
     }
@@ -2917,6 +2927,9 @@ async fn signed_in(
         };
         match chosen(&fields, &host) {
             Ok(found) => break found,
+            Err(_) if tokio::time::Instant::now() >= deadline && !asks_a_password(&fields) => {
+                return Err(Failed::Unneeded(page_now().await));
+            }
             Err(why) if tokio::time::Instant::now() >= deadline => {
                 return Err(Failed::Failed(why));
             }
@@ -2958,11 +2971,10 @@ async fn signed_in(
             // The page loaded afresh, by Flottille and not by an agent: a secret typed into its
             // form does not stay there (a browser does not restore a password field).
             if let Err(failed) =
-                login_call(running, super::adapters::OPEN, json!({"url": login.url})).await
+                login_call(running, super::adapters::OPEN, json!({"url": page})).await
             {
                 why.push_str(&format!(
-                    "; Flottille could not load {} again to clear the form: {failed}",
-                    login.url
+                    "; Flottille could not load {page} again to clear the form: {failed}"
                 ));
             }
             Err(Failed::Failed(why))

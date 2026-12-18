@@ -186,18 +186,23 @@ pub static PLAYWRIGHT: Adapter = Adapter {
     actions: &[
         Own {
             name: LOGIN,
-            description: "Signs in to a site in the browser with a vault entry of the user's: \
-                      Flottille opens the entry's own URL, and types the entry's username and \
-                      secret into the page's login form, and you never see the secret. entry is \
-                      the name of a vault entry bound to this connection, with the URL of its \
-                      site: an entry without a URL, a username or a secret cannot be used.",
+            description: "Signs in with a vault entry of the user's on the page you are on: \
+                      go to the application first, follow it to the page that asks you to sign \
+                      in (its sign-on, often another site), and call login there, at any moment \
+                      it asks again. When that page is of the origin of one of the entry's URLs, \
+                      Flottille types the entry's username and secret into its form, and you \
+                      never see the secret; on a page of another origin nothing is typed, and \
+                      with no page open it opens the entry's URL first. entry is the name of a \
+                      vault entry bound to this connection, its URL the sign-on's, never the \
+                      application's: an entry without a URL, a username or a secret cannot be \
+                      used.",
             schema: login_schema,
             switched: false,
         },
         RESPONSES_OWN,
     ],
-    line: "To sign in to a site, use the action login with the name of a vault entry. The \
-           browser is headless: browser_navigate takes headed, Flottille's own argument, true to \
+    line: "To sign in to a site, use the action login with the name of a vault entry, on the \
+           page that asks you to sign in. The browser is headless: browser_navigate takes headed, Flottille's own argument, true to \
            show it on the user's screen, only when the user must act in the page (sign in, a \
            captcha) or see it, never to read a page; left out or false it runs headless, and \
            the next browser_navigate without headed hides it again. The browser keeps its \
@@ -405,7 +410,7 @@ pub(super) const SECRET_NAME: &str = "FLOTTILLE_LOGIN_SECRET";
 fn login_schema() -> Value {
     json!({"type": "object", "properties": {
         "entry": {"type": "string", "description": "The name of a vault entry bound to this connection."},
-        "url": {"type": "string", "description": "Which of the entry's URLs to open, when it has several (vault lists them); left out, its first."},
+        "url": {"type": "string", "description": "With no page open, which of the entry's URLs to open first, when it has several (vault lists them); left out, its first."},
         "session": {"type": "string", "description": SESSION_SAID},
     }, "required": ["entry"], "additionalProperties": false})
 }
@@ -2407,6 +2412,59 @@ pub(super) fn secrets_line(value: &str) -> Option<String> {
     Some(format!("{SECRET_NAME}={quote}{value}{quote}\n"))
 }
 
+/// The page a login fills, from `on`, the address the browser is on (#2028): that very address,
+/// its query included (a sign-on page carries the way back to its application there), when it is
+/// of the origin of one of `urls`, the entry `entry`'s; why nothing is typed when it is of another
+/// origin; and `None` when no web page is open, where the login opens the entry's own URL.
+pub(super) fn sign_in_page(
+    on: Option<&str>,
+    entry: &str,
+    urls: &[String],
+) -> Option<Result<String, String>> {
+    let page = on.and_then(web_address)?;
+    if urls.iter().any(|own| same_origin(&page, own)) {
+        return Some(Ok(page));
+    }
+    let origin = |url: &str| {
+        url::Url::parse(url)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default()
+    };
+    let mut own: Vec<String> = urls.iter().map(|url| origin(url)).collect();
+    own.dedup();
+    Some(Err(format!(
+        "the page is on {}, not on the vault entry {entry}'s {}: go to the page that asks you to \
+         sign in first (the application sends you to it), then call login there. Flottille typed \
+         nothing",
+        origin(&page),
+        own.join(", ")
+    )))
+}
+
+/// What login answers when the page it was on, `page`, asked for no sign-in: the page without
+/// its query and fragment, which may carry what the agent does not see (the entry's own URL's).
+pub(super) fn unneeded_said(entry: &str, page: &str) -> String {
+    let page = match url::Url::parse(page) {
+        Ok(mut url) => {
+            url.set_query(None);
+            url.set_fragment(None);
+            url.to_string()
+        }
+        Err(_) => page.to_owned(),
+    };
+    format!(
+        "Nothing to sign in: the page is on {page}, of the vault entry {entry}'s site, and shows \
+         no sign-in form (no password field), so Flottille typed nothing. This browser may be \
+         signed in already: go on from there"
+    )
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed::Failed(why)
+    }
+}
+
 /// What the pipe of a login's secret is named after, in the vault folder.
 pub(super) const SECRETS_PIPE: &str = "secrets-";
 
@@ -2562,13 +2620,21 @@ pub async fn perform(
             "the login with the vault entry {entry} failed: {}",
             super::framed(&crate::mcp::masked_cut(&why, &grant.place, 1_500))
         )),
+        Err(Failed::Unneeded(page)) => Outcome::Done(unneeded_said(
+            &entry,
+            &crate::mcp::masked(&page, &grant.place),
+        )),
     }
 }
 
-/// Why a login did not sign in: refused before anything was typed, or failed.
+/// Why a login did not sign in: refused before anything was typed, or failed; or the page it
+/// was on asked for no sign-in (its address), so nothing was typed.
+// `Failed::Failed` names the one that failed, beside the two that did not.
+#[allow(clippy::enum_variant_names)]
 pub(super) enum Failed {
     Refused(String),
     Failed(String),
+    Unneeded(String),
 }
 
 /// The entry's secret, for the login `login`, read under the connection's turn: the entry may have
@@ -2705,6 +2771,14 @@ pub(super) fn fields_of(said: &str) -> Option<Vec<Field>> {
 /// before it in its form (said so by its type, its autocomplete, its label or its name, else the
 /// nearest text field), and the submit button of that form after it. What is missing is said with
 /// the page's host alone.
+/// Whether the page shows a password field at all: a page of the entry's site without one asks
+/// for no sign-in (its browser is signed in already), which is no failure of the login's.
+pub(super) fn asks_a_password(fields: &[Field]) -> bool {
+    fields
+        .iter()
+        .any(|field| field.shown && field.tag == "input" && field.kind == "password")
+}
+
 pub(super) fn chosen(fields: &[Field], host: &str) -> Result<SignIn, String> {
     // The page can answer in place of Flottille's script: a selector is used only when it is the
     // path the script makes, ending on the field's own tag.

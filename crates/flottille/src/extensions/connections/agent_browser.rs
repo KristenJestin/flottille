@@ -20,9 +20,9 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 use super::adapters::{
-    Adapter, FORM_WAIT, Field, Kind, Own, SignIn, at_turn, chosen, command_sets, emptied, folder,
-    in_clear, in_clear_refused, lacks, private, search_path, sets_a_folder, site, web_address,
-    written,
+    Adapter, FORM_WAIT, Failed, Field, Kind, Own, SignIn, asks_a_password, at_turn, chosen,
+    command_sets, emptied, folder, in_clear, in_clear_refused, lacks, private, search_path,
+    sets_a_folder, sign_in_page, site, unneeded_said, web_address, written,
 };
 use super::network::{self, Network};
 use super::{Declaration, Reach};
@@ -297,21 +297,25 @@ pub static AGENT_BROWSER: Adapter = Adapter {
     actions: &[
         Own {
             name: LOGIN,
-            description: "Signs in to a site in the browser with a vault entry of the user's: \
-                      Flottille has agent-browser type the entry's username and secret into the \
-                      page's login form, and you never see the secret. entry is the name of a \
-                      vault entry bound to this connection, with the URL of its site: login \
-                      opens that URL, and an entry without a URL, a username or a secret \
-                      cannot be used. session is the name of a session of agent-browser's open \
-                      in this browser, which login signs in; left out, the server's own \
-                      session.",
+            description: "Signs in with a vault entry of the user's on the page you are on: \
+                      go to the application first, follow it to the page that asks you to sign \
+                      in (its sign-on, often another site), and call login there, at any moment \
+                      it asks again. When that page is of the origin of one of the entry's URLs, \
+                      Flottille has agent-browser type the entry's username and secret into its \
+                      form, and you never see the secret; on a page of another origin nothing \
+                      is typed, and with no page open it opens the entry's URL first. entry is \
+                      the name of a vault entry bound to this connection, its URL the \
+                      sign-on's, never the application's: an entry without a URL, a username or \
+                      a secret cannot be used. session is the name of a session of \
+                      agent-browser's open in this browser, which login signs in; left out, the \
+                      server's own session.",
             schema: login_schema,
             switched: false,
         },
         super::adapters::RESPONSES_OWN,
     ],
-    line: "To sign in to a site, use the action login with the name of a vault entry; \
-           agent-browser's own logins are off. The browser is headless: agent_browser_open takes \
+    line: "To sign in to a site, use the action login with the name of a vault entry, on the \
+           page that asks you to sign in; agent-browser's own logins are off. The browser is headless: agent_browser_open takes \
            headed, true to show it on the user's screen, only when the user must act in the page \
            (sign in, a captcha) or see it, never to read a page; left out or false it runs \
            headless, and the next open without headed hides it again. The browser keeps its \
@@ -435,9 +439,10 @@ impl Adapter {
             config.display()
         ));
         said.push(
-            "login loads the entry's own URL itself, then agent-browser fills the form only while \
-             the page is of that URL's origin, and the vault gives the secret only for a page of \
-             the entry's host; the browser itself goes wherever the agent takes it"
+            "login fills the page the agent is on when it is of the entry's origin (the entry's \
+             own URL, loaded by Flottille, when no page is open), then agent-browser fills the \
+             form only while the page is of that origin, and the vault gives the secret only for \
+             a page of the entry's host; the browser itself goes wherever the agent takes it"
                 .to_owned(),
         );
         said.push(
@@ -1282,6 +1287,11 @@ pub async fn perform(
             entry: entry_of.name.clone(),
             project: grant.place.project.clone(),
             session,
+            urls: entry_of
+                .urls
+                .iter()
+                .filter_map(|url| web_address(url))
+                .collect(),
         };
         // A login uses its Chrome as a call does, and may start the one stopped for its idle
         // time again: its time counts from its end, and no call is told (#1865).
@@ -1307,12 +1317,20 @@ pub async fn perform(
                     1_500
                 ))
             )),
-            Err(why) => Outcome::Failed(format!(
+            Err(Failed::Refused(why)) => Outcome::Refused(format!(
+                "refused: {}",
+                crate::mcp::masked(&why, &grant.place)
+            )),
+            Err(Failed::Failed(why)) => Outcome::Failed(format!(
                 "the login with the vault entry {entry} failed: {}",
                 super::framed(&crate::mcp::cut(
                     &crate::mcp::masked(&why, &grant.place),
                     1_500
                 ))
+            )),
+            Err(Failed::Unneeded(page)) => Outcome::Done(unneeded_said(
+                &entry,
+                &crate::mcp::masked(&page, &grant.place),
             )),
         }
     })
@@ -1401,13 +1419,17 @@ struct Login {
     project: String,
     /// The session of agent-browser's it signs in, else the server's.
     session: Option<String>,
+    /// Each of the entry's URLs, as web addresses: a page of the origin of any is its own.
+    urls: Vec<String>,
 }
 
-/// Loads the entry's page (`agent-browser open`), then runs `agent-browser auth login
-/// --no-navigate` on it with Flottille as its credential provider, and answers the plugin's
-/// request for this run alone: what it printed, or why it failed. On the login's session, else
-/// the server's. `served` is the display of the server that runs, if it shows its
-/// browser, else the display of the browser that runs, if any.
+/// Signs in on the page open (`agent-browser get url`) when it is of one of the entry's origins,
+/// else loads the entry's page `url` (`agent-browser open`) when no web page is open, and refuses
+/// on a page of another origin (#2028); then runs `agent-browser auth login --no-navigate` on that
+/// page with Flottille as its credential provider, and answers the plugin's request for this run
+/// alone: what it printed, or why it did not sign in. On the login's session, else the server's.
+/// `served` is the display of the server that runs, if it shows its browser, else the display of
+/// the browser that runs, if any.
 async fn run(
     daemon: &Arc<Daemon>,
     declaration: &Declaration,
@@ -1416,7 +1438,7 @@ async fn run(
     url: &str,
     served: Option<crate::display::Shown>,
     network: &Network,
-) -> Result<String, String> {
+) -> Result<String, Failed> {
     let folder = folder(daemon, &declaration.name);
     flottille_core::paths::ensure_private_dir(&folder).map_err(|error| error.to_string())?;
     // The server's display folder, one browser for both: the server's own while it runs, else
@@ -1473,21 +1495,47 @@ async fn run(
     }
     // Last: the connection's own variables never move the browser's folders.
     display(&mut env, shown.as_ref().map(|shown| &shown.env), &vault)?;
-    // Loaded first, then filled without navigating: agent-browser then checks, before each field
-    // and the submit, that the page is still of the URL's origin (scheme, host and port), so a
-    // page that redirects elsewhere gets no secret. Its own navigation checks nothing after it.
-    reload(program, &options, &env, &reached, &folder, url, network)
-        .await
-        .map_err(|failed| format!("Flottille could not load {url}: {failed}"))?;
+    // The page the agent is on, which login fills when it is of the entry's origin: read before
+    // anything is loaded, and nothing typed on a page of another origin.
+    let open = browse(
+        program,
+        &options,
+        &env,
+        &reached,
+        &folder,
+        network,
+        &["get", "url"],
+        LOOK_LIMIT,
+    )
+    .await
+    .ok();
+    let on = open
+        .as_deref()
+        .and_then(|said| said.lines().rev().find_map(|line| web_address(line.trim())));
+    let page = match sign_in_page(on.as_deref(), &login.entry, &login.urls) {
+        Some(Ok(page)) => page,
+        Some(Err(why)) => return Err(Failed::Refused(why)),
+        // Loaded first, then filled without navigating: agent-browser then checks, before each
+        // field and the submit, that the page is still of the URL's origin (scheme, host and
+        // port), so a page that redirects elsewhere gets no secret. Its own navigation checks
+        // nothing after it.
+        None => {
+            reload(program, &options, &env, &reached, &folder, url, network)
+                .await
+                .map_err(|failed| format!("Flottille could not load {url}: {failed}"))?;
+            url.to_owned()
+        }
+    };
+    let url = page.as_str();
     // The browser the page loaded in is the one the login fills: in the network, as every other
     // that answers on the socket folder.
     if !outside(network, &vault).await.is_empty() {
-        return Err(
+        return Err(Failed::Failed(
             "a browser of this connection runs outside its network, where runs reach its \
              DevTools: Flottille fills no password into it. Restarting the connection's server \
              starts it again inside"
                 .to_owned(),
-        );
+        ));
     }
     // The sign-in form looked at before anything is asked of the vault: a page without one says
     // what it lacks, and agent-browser is given the fields Flottille found.
@@ -1495,7 +1543,16 @@ async fn run(
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_default();
-    let found = sign_in_form(program, &options, &env, &reached, &folder, network, &host).await?;
+    let found = sign_in_form(
+        program,
+        &options,
+        &env,
+        &reached,
+        &folder,
+        network,
+        (&host, url),
+    )
+    .await?;
     // Written once the page is loaded, which needs no token: it asks for no secret.
     let token_file = socket.with_file_name(TOKEN_FILE);
     written(&token_file, token.as_bytes()).map_err(|error| format!("{error}"))?;
@@ -1594,7 +1651,7 @@ async fn run(
                 program, &options, &env, &reached, &folder, url, network, &mut why,
             )
             .await;
-            return Err(why);
+            return Err(why.into());
         }
     };
     // Not its session once it ended: the browser it may have started serves the server too, and
@@ -1637,7 +1694,7 @@ async fn run(
         program, &options, &env, &reached, &folder, url, network, &mut why,
     )
     .await;
-    Err(why)
+    Err(why.into())
 }
 
 /// After a login that failed, the entry's page loaded afresh on the same session, by Flottille
@@ -1785,8 +1842,8 @@ async fn sign_in_form(
     reached: &Reached<'_>,
     folder: &Path,
     network: &Network,
-    host: &str,
-) -> Result<Option<SignIn>, String> {
+    (host, page): (&str, &str),
+) -> Result<Option<SignIn>, Failed> {
     let deadline = tokio::time::Instant::now() + FORM_WAIT;
     loop {
         let words = ["--json", "eval", FIELDS_SCRIPT];
@@ -1801,7 +1858,11 @@ async fn sign_in_form(
         };
         match chosen(&fields, host) {
             Ok(found) => return Ok(Some(found)),
-            Err(why) if tokio::time::Instant::now() >= deadline => return Err(why),
+            // A page of the entry's site that asks for no sign-in: nothing to type.
+            Err(_) if tokio::time::Instant::now() >= deadline && !asks_a_password(&fields) => {
+                return Err(Failed::Unneeded(page.to_owned()));
+            }
+            Err(why) if tokio::time::Instant::now() >= deadline => return Err(Failed::Failed(why)),
             Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
         }
     }

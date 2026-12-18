@@ -6465,11 +6465,12 @@ fn the_secret_is_gone_once_the_login_is_done() {
     ));
     assert!(said.contains("FLOTTILLE_LOGIN_SECRET"), "{said}");
     assert_eq!(logged(&user, "browser", "type").len(), typed);
-    // The visit came across both restarts, and the browser is on the page the login ended on.
+    // The visit came across both restarts, and the browser is on the page the login ended on:
+    // the agent's own, of the entry's site, which it filled (#2028).
     let running = browser_running(&user).unwrap();
     assert_eq!(running["visit"], "sess=s9-carried", "{running}");
     assert_eq!(
-        running["page"]["url"], "https://shop.example.com/login",
+        running["page"]["url"], "https://shop.example.com/products",
         "{running}"
     );
     server_card(&user, &id);
@@ -6683,18 +6684,10 @@ fn a_page_without_a_password_field_is_said_and_nothing_is_typed() {
             "shown": true, "selector": "html > body:nth-child(2) > input:nth-child(1)"}]}),
     );
     let (_, mcp) = signed_up(&user);
-    let answer = mcp.call(
-        "conn_browser",
-        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
-    );
-    assert!(answer.error, "{}", answer.text);
-    assert!(
-        answer
-            .text
-            .contains("no password field on shop.example.com"),
-        "{}",
-        answer.text
-    );
+    // Already signed in (#2028): no failure, the answer says where the page is.
+    let said = done(login(&mcp));
+    assert!(said.contains("no password field"), "{said}");
+    assert!(said.contains("https://shop.example.com/login"), "{said}");
     assert!(logged(&user, "browser", "type").is_empty());
 }
 
@@ -6726,6 +6719,232 @@ fn a_failed_login_reloads_the_entrys_page() {
         logged(&user, "browser", "start").last().unwrap()["secrets"],
         json!([])
     );
+}
+
+/// The application of the sign-on tests, and its identity provider, the entry's site (#2028).
+const APP: &str = "https://app.example.invalid";
+const ID: &str = "https://id.example.invalid";
+
+/// The provider's sign-in page the application at `path` sends the browser to: the way back to
+/// the application is in its query.
+fn sign_on_page(path: &str) -> String {
+    format!(
+        "{ID}/realms/demo/protocol/openid-connect/auth?client_id=app&state=x7&\
+         redirect_uri=https%3A%2F%2Fapp.example.invalid%2F{path}"
+    )
+}
+
+/// The connection `browser` whose fake page plays `login`, the application's `/reports` sending a
+/// browser that is not signed in to its provider, and its `/export` sending it there again, as an
+/// application whose session expired does; and the vault entry `id-test`, the provider's account
+/// page; the agent's session with its browser actions passed, the server started afresh.
+fn sign_on_ready(user: &User, login: Value) -> Mcp {
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"][format!("{APP}/reports")] = json!({"title": "Sign in · Demo",
+        "lands_on": sign_on_page("reports"), "until_signed_in": true});
+    script["pages"][format!("{APP}/export")] =
+        json!({"title": "Sign in · Demo", "lands_on": sign_on_page("export")});
+    browser(user, &script, login);
+    let (_, mcp) = signed_up(user);
+    user.call(
+        "vault.set",
+        json!({"name": "id-test", "secret": PASSWORD, "username": "tester@example.com",
+            "url": format!("{ID}/realms/demo/account"), "for": "connection:browser",
+            "description": "The test account of the demo realm."}),
+    )
+    .unwrap();
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_click": "passes",
+            "browser_navigate": "passes", "browser_snapshot": "passes"}}),
+    )
+    .unwrap();
+    restart(user, "browser");
+    mcp
+}
+
+fn login_with(mcp: &Mcp, entry: &str) -> Answer {
+    mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": entry}}),
+    )
+}
+
+/// The addresses the server was asked to open, in order.
+fn navigated(user: &User) -> Vec<String> {
+    logged(user, "browser", "call")
+        .into_iter()
+        .filter(|line| line["tool"] == "browser_navigate")
+        .map(|line| {
+            line["arguments"]["url"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The password fields typed into, each with the page it was on.
+fn secrets_typed(user: &User) -> Vec<String> {
+    logged(user, "browser", "type")
+        .into_iter()
+        .filter(|line| line["field"] == "password")
+        .map(|line| line["page"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn login_fills_the_sign_on_form_the_agent_was_sent_to() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({"after": format!("{APP}/reports")}));
+    act_navigate(&mcp, &format!("{APP}/reports"));
+    let said = done(login_with(&mcp, "id-test"));
+    assert!(said.contains("id-test"), "{said}");
+    // Typed on the provider's page the application sent the browser to.
+    let filled = form(&user).expect("the form was filled");
+    assert_eq!(filled["password"], PASSWORD);
+    assert_eq!(filled["sent"], true, "{filled}");
+    assert_eq!(secrets_typed(&user), [sign_on_page("reports")]);
+    // The entry's own page was never opened, and the visit is back on the application.
+    let opened = navigated(&user);
+    assert!(
+        !opened
+            .iter()
+            .any(|url| url.ends_with("/realms/demo/account")),
+        "{opened:?}"
+    );
+    eventually("the browser is back on the application", || {
+        browser_running(&user).is_some_and(|held| held["page"]["url"] == format!("{APP}/reports"))
+    });
+}
+
+#[test]
+fn login_keeps_the_sign_on_page_query_across_the_restart() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({}));
+    act_navigate(&mcp, &format!("{APP}/reports"));
+    done(login_with(&mcp, "id-test"));
+    // The server started with the secret opened the sign-in page whole, its way back included.
+    let opened = navigated(&user);
+    assert_eq!(opened[0], format!("{APP}/reports"), "{opened:?}");
+    assert_eq!(opened[1], sign_on_page("reports"), "{opened:?}");
+    // A login that fails reloads the page its form was on, query included, never the entry's:
+    // opened to fill it, loaded again to clear it, and reopened once the secret left the server.
+    let user = self::user();
+    let mcp = sign_on_ready(&user, json!({"type_fail": "the field is gone"}));
+    act_navigate(&mcp, &format!("{APP}/reports"));
+    let answer = refused(login_with(&mcp, "id-test"));
+    assert!(answer.contains("the field is gone"), "{answer}");
+    let opened = navigated(&user);
+    assert_eq!(
+        opened[1..],
+        [
+            sign_on_page("reports"),
+            sign_on_page("reports"),
+            sign_on_page("reports")
+        ],
+        "{opened:?}"
+    );
+    assert!(
+        !opened
+            .iter()
+            .any(|url| url.ends_with("/realms/demo/account")),
+        "{opened:?}"
+    );
+    assert_eq!(form(&user).unwrap()["typed"], json!({}));
+}
+
+#[test]
+fn login_on_a_page_already_signed_in_types_nothing() {
+    let user = user();
+    let mcp = sign_on_ready(
+        &user,
+        json!({"fields": [{"tag": "input", "type": "text", "name": "q", "form": -1,
+            "shown": true, "selector": "html > body:nth-child(2) > input:nth-child(1)"}]}),
+    );
+    let account = format!("{ID}/realms/demo/account?tab=profile");
+    act_navigate(&mcp, &account);
+    let said = done(login_with(&mcp, "id-test"));
+    assert!(said.contains("Nothing to sign in"), "{said}");
+    assert!(
+        said.contains(&format!("{ID}/realms/demo/account")),
+        "{said}"
+    );
+    assert!(!said.contains("tab=profile"), "{said}");
+    assert!(logged(&user, "browser", "type").is_empty());
+}
+
+#[test]
+fn login_on_another_origin_types_nothing_and_names_the_entry_origins() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({}));
+    act_navigate(&mcp, &format!("{APP}/home"));
+    let answer = refused(login_with(&mcp, "id-test"));
+    assert!(
+        answer.contains("the page is on https://app.example.invalid"),
+        "{answer}"
+    );
+    assert!(answer.contains("https://id.example.invalid"), "{answer}");
+    assert!(
+        answer.contains("go to the page that asks you to sign in first"),
+        "{answer}"
+    );
+    assert!(logged(&user, "browser", "type").is_empty());
+    // The server never held the secret, and the page stayed where the agent left it.
+    let starts = logged(&user, "browser", "start");
+    assert!(
+        starts
+            .iter()
+            .all(|start| start["secrets"] != json!(["FLOTTILLE_LOGIN_SECRET"])),
+        "{starts:?}"
+    );
+    assert_eq!(navigated(&user), [format!("{APP}/home")]);
+}
+
+#[test]
+fn login_with_no_page_opens_the_entry_as_before() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({}));
+    done(login_with(&mcp, "id-test"));
+    assert_eq!(navigated(&user)[0], format!("{ID}/realms/demo/account"));
+    assert_eq!(form(&user).unwrap()["password"], PASSWORD);
+}
+
+#[test]
+fn login_again_mid_task_when_the_session_expired() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({"after": format!("{APP}/reports")}));
+    act_navigate(&mcp, &format!("{APP}/reports"));
+    done(login_with(&mcp, "id-test"));
+    // Later in the task, the application's session ended: it sends the browser to its provider
+    // again, and the agent signs in there again, as it did the first time.
+    act_navigate(&mcp, &format!("{APP}/export"));
+    let said = done(login_with(&mcp, "id-test"));
+    assert!(said.contains("id-test"), "{said}");
+    assert_eq!(
+        secrets_typed(&user),
+        [sign_on_page("reports"), sign_on_page("export")]
+    );
+    eventually("the browser is back on the application", || {
+        browser_running(&user).is_some_and(|held| held["page"]["url"] == format!("{APP}/reports"))
+    });
+}
+
+#[test]
+fn login_tool_description_says_go_to_the_application_first() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({}));
+    let login = done(mcp.call("conn_browser", json!({"action": "help", "for": "login"})));
+    assert!(login.contains("go to the application first"), "{login}");
+    assert!(login.contains("on the page you are on"), "{login}");
+    assert!(login.contains("never the application's"), "{login}");
+    let vault = mcp
+        .tools()
+        .into_iter()
+        .find(|t| t["name"] == "vault")
+        .unwrap();
+    let said = vault.to_string();
+    assert!(said.contains("never an application's"), "{said}");
 }
 
 #[test]

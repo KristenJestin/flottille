@@ -15,7 +15,8 @@
 //! Its tools, as the script's `tools` list them, behave as Playwright's when the script gives them
 //! no answer of their own (`answers`, which still apply, `error` among them):
 //! - `browser_navigate` opens `url` (`pages` of the script: `{url: {"title", "lands_on"}}`, a page
-//!   that redirects to `lands_on`);
+//!   that redirects to `lands_on`; with `until_signed_in`, only while the profile keeps no sign-in,
+//!   as an application sends a browser to its sign-on page);
 //! - `browser_tabs` lists the tabs, the current one marked, and takes `new` (selected), `select`
 //!   and `close` by `index` (#1801); an answer's `opens_tab` (`{"url", "title"}`) opens a tab the
 //!   action does not select, as a link with `target=_blank` does;
@@ -214,7 +215,13 @@ impl Playwright {
                     .unwrap_or("about:blank")
                     .to_owned();
                 let page = &script["pages"][&url];
-                let landed = page["lands_on"].as_str().unwrap_or(&url).to_owned();
+                let redirects =
+                    page["until_signed_in"] != true || !self.profile.join("signed_in").exists();
+                let landed = page["lands_on"]
+                    .as_str()
+                    .filter(|_| redirects)
+                    .unwrap_or(&url)
+                    .to_owned();
                 let title = page["title"].as_str().unwrap_or("Page").to_owned();
                 held["page"] = json!({"url": landed, "title": title});
                 if page["no_frames"] == true {

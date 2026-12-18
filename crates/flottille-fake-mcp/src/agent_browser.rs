@@ -1,7 +1,9 @@
 //! agent-browser 0.43.0 as the tests play it (the browser connection's other adapter): its
 //! session daemon and Chrome, its command line (`auth login`, `open`, `eval`, `close`), and the
 //! page and visit of its browser, kept in `browser.json` of `AGENT_BROWSER_SOCKET_DIR`. What each
-//! does is said in `main.rs`.
+//! does is said in `main.rs`. The page open is one for the server and the command line
+//! (`open_page`): `open` moves it, `get url` prints it, `auth login --no-navigate` checks it, and a
+//! login's `after` is where the page goes once the form is sent (#2028).
 
 use std::io::Write;
 use std::time::Duration;
@@ -420,10 +422,7 @@ pub fn login(args: &[String], script: &Value, log: &Option<String>) {
     // `--no-navigate`, as agent-browser 0.43.0 does it: the page that is open must be of the
     // origin of `--url`, or nothing is asked nor filled.
     if args.iter().any(|arg| arg == "--no-navigate") {
-        let page = behaviour["form"]
-            .as_str()
-            .and_then(|form| std::fs::read_to_string(page_file(form)).ok())
-            .unwrap_or_default();
+        let page = open_page(args, behaviour).unwrap_or_default();
         let expected = option("--url").unwrap_or_default();
         if page.is_empty() || origin(&page) != origin(&expected) {
             write_log(
@@ -572,6 +571,10 @@ pub fn login(args: &[String], script: &Value, log: &Option<String>) {
     if let Some(form) = behaviour["form"].as_str() {
         std::fs::write(form, credential.to_string()).unwrap();
     }
+    // The provider sends the browser back to its application.
+    if let Some(after) = behaviour["after"].as_str() {
+        moved_to(args, after);
+    }
     if behaviour["echo"] == true {
         println!(
             "typed {}",
@@ -611,9 +614,54 @@ pub fn open(args: &[String], script: &Value, log: &Option<String>) {
                     .cloned()
             })
             .unwrap_or_default();
-        std::fs::write(page_file(form), url).unwrap();
+        std::fs::write(page_file(form), &url).unwrap();
+        moved_to(args, &url);
     }
     println!("✓ opened");
+}
+
+/// The browser of the command line's session (`--session`), else the server's, as its file
+/// holds it: `None` while it does not run.
+fn held_of(args: &[String]) -> Option<(std::path::PathBuf, Value)> {
+    let session = args
+        .iter()
+        .position(|arg| arg == "--session")
+        .and_then(|at| args.get(at + 1));
+    let (file, held) = match session {
+        Some(session) => session_file(session)?,
+        None => browser_file()?,
+    };
+    file.is_file().then_some((file, held))
+}
+
+/// The page that is open: the browser's, else the one the last `open` loaded.
+fn open_page(args: &[String], behaviour: &Value) -> Option<String> {
+    held_of(args)
+        .and_then(|(_, held)| held["page"]["url"].as_str().map(str::to_owned))
+        .or_else(|| {
+            behaviour["form"]
+                .as_str()
+                .and_then(|form| std::fs::read_to_string(page_file(form)).ok())
+        })
+}
+
+/// The browser that runs moved to `url`.
+fn moved_to(args: &[String], url: &str) {
+    if let Some((file, mut held)) = held_of(args) {
+        held["page"]["url"] = json!(url);
+        let written = file.with_extension("json.new");
+        if std::fs::write(&written, held.to_string()).is_ok() {
+            let _ = std::fs::rename(&written, &file);
+        }
+    }
+}
+
+/// `agent-browser get url`: the address of the page that is open, `about:blank` without one
+/// (logged `get_url`).
+pub fn get_url(args: &[String], script: &Value, log: &Option<String>) {
+    write_log(log, json!({"event": "get_url", "args": args}));
+    let page = open_page(args, &script["login"]).unwrap_or_else(|| "about:blank".to_owned());
+    println!("{page}");
 }
 
 /// `agent-browser --json eval <script>`: the fields of the page that is open, as Flottille's

@@ -740,7 +740,8 @@ const SERVED: [Definition; 36] = [
         description: "The secrets the user keeps for agents: list gives each entry's \
             name, group, URLs and username, never a secret (a tool that needs one takes the \
             entry's name; pick it by its group and use, never by guessing from its name); ask offers the user the form of an entry the vault lacks; propose shows them \
-            your edit of one that is almost right (its name, group, URLs…), propose_remove and \
+            your edit of one that is almost right (its name, group, URLs…; a login's URL is the \
+            sign-on page's, never an application's nor one only a branch has), propose_remove and \
             propose_merge a removal or a merge of entries, never a secret. {\"action\": \
             \"ask\", \"name\": \"staging-login\", \"why\": \"to sign in to staging\"}.",
         read_only: true,
