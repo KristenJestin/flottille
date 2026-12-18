@@ -48,8 +48,18 @@ pub struct Bot {
     pub updated_at: u64,
 }
 
-/// A bot's avatar: a colour, an icon of the kit, or the user's picture, kept apart (a 128 px
-/// square PNG) and never sent to an agent.
+/// The heads a face look may have, by the name the store keeps (`docs/bots.md`, "Its settings").
+pub const FACE_HEADS: [&str; 10] = [
+    "squircle", "dome", "pill", "circle", "hexagon", "tv", "bean", "egg", "eared", "cloud",
+];
+
+/// The palette a face look takes its colour from, by name: the window's swatches. No free colour.
+pub const FACE_COLOURS: [&str; 8] = [
+    "grey", "red", "orange", "yellow", "green", "teal", "blue", "purple",
+];
+
+/// A bot's avatar: a colour, an icon of the kit, the user's picture, kept apart (a 128 px square
+/// PNG) and never sent to an agent, or a face Flottille draws.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Look {
@@ -59,6 +69,9 @@ pub enum Look {
     Icon(String),
     /// Its picture, read with `bot.show`.
     Picture(bool),
+    /// A face: one of [`FACE_HEADS`] in one of [`FACE_COLOURS`], whose expression follows the
+    /// bot's state.
+    Face { head: String, colour: String },
 }
 
 impl Look {
@@ -73,6 +86,38 @@ impl Look {
             Look::Icon(name) => (name.trim().is_empty() || name.len() > 64)
                 .then(|| "an icon is named by the kit's name for it".to_owned()),
             Look::Picture(_) => None,
+            Look::Face { head, colour } => {
+                if !FACE_HEADS.contains(&head.as_str()) {
+                    Some(format!(
+                        "a face's head is one of {}, not {head}",
+                        FACE_HEADS.join(", ")
+                    ))
+                } else if !FACE_COLOURS.contains(&colour.as_str()) {
+                    Some(format!(
+                        "a face's colour is one of {}, not {colour}",
+                        FACE_COLOURS.join(", ")
+                    ))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The face look `face:<head>:<colour>` says, as the command line writes it; why not, when it
+    /// is not one.
+    pub fn face_of(said: &str) -> Result<Look, String> {
+        let mut parts = said.split(':');
+        let look = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("face"), Some(head), Some(colour), None) => Look::Face {
+                head: head.trim().to_lowercase(),
+                colour: colour.trim().to_lowercase(),
+            },
+            _ => return Err(format!("a look is face:<head>:<colour>, not {said}")),
+        };
+        match look.refusal() {
+            Some(why) => Err(why),
+            None => Ok(look),
         }
     }
 }
@@ -297,6 +342,61 @@ mod tests {
         );
         assert!(Look::Colour("blue".into()).refusal().is_some());
         assert!(Look::Colour("#3b82f6".into()).refusal().is_none());
+    }
+
+    #[test]
+    fn a_face_look_is_a_head_and_a_colour_of_the_palette() {
+        let face = Look::Face {
+            head: "dome".into(),
+            colour: "teal".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&face).unwrap(),
+            serde_json::json!({"face": {"head": "dome", "colour": "teal"}})
+        );
+        assert_eq!(
+            serde_json::from_value::<Look>(
+                serde_json::json!({"face": {"head": "dome", "colour": "teal"}})
+            )
+            .unwrap(),
+            face
+        );
+        assert!(face.refusal().is_none());
+        for head in FACE_HEADS {
+            for colour in FACE_COLOURS {
+                let look = Look::Face {
+                    head: head.into(),
+                    colour: colour.into(),
+                };
+                assert!(look.refusal().is_none(), "{head} {colour}");
+            }
+        }
+        assert_eq!(FACE_HEADS.len(), 10);
+        let refused = |head: &str, colour: &str| {
+            Look::Face {
+                head: head.into(),
+                colour: colour.into(),
+            }
+            .refusal()
+        };
+        assert!(
+            refused("star", "teal").is_some(),
+            "a head is one of the ten"
+        );
+        assert!(refused("dome", "#39c5bb").is_some(), "no free colour");
+        assert!(refused("dome", "pink").is_some(), "a colour of the palette");
+    }
+
+    #[test]
+    fn a_face_look_is_written_and_read_as_face_head_colour() {
+        let face = Look::Face {
+            head: "cloud".into(),
+            colour: "purple".into(),
+        };
+        assert_eq!(Look::face_of("face:cloud:purple"), Ok(face));
+        assert!(Look::face_of("face:cloud").is_err());
+        assert!(Look::face_of("face:star:purple").is_err());
+        assert!(Look::face_of("colour:#3b82f6").is_err());
     }
 
     #[test]
