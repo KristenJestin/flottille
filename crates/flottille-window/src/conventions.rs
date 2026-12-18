@@ -423,14 +423,22 @@ impl Convention {
 impl Convention {
     /// The dialog it is typed in, drawn beside the project's settings: open while editing. A
     /// refusal is said under its field, and the dialog stays.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let p = palette(cx);
-        let field = match self.field.clone() {
-            Some(field) => field,
-            None => self.make_field(window, cx),
-        };
-        let (project, kind) = (self.project.clone(), self.kind);
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let (project, kind, open) = (s.project.clone(), s.kind, s.editing);
         let id = |part: &str| element(kind, &project, part);
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(id("dialog"), kind.title(), open, this, cx).on_close(
+            move |_, cx| {
+                closed.update(cx, |this, cx| this.close(cx)).ok();
+            },
+        );
+        let s = this.read(cx);
+        // Made as it opens (`edit`): a dialog never opened has nothing to show.
+        let Some(field) = s.field.clone() else {
+            return modal;
+        };
+        let p = palette(cx);
         let control = match field {
             Text::Line(field) => field_frame(id("input"), &field, cx).into_any_element(),
             Text::Area(field) => {
@@ -450,21 +458,17 @@ impl Convention {
                 growing(id("text-height"), text).into_any_element()
             }
         };
-        let this = cx.entity().downgrade();
-        crate::dialogs::modal(id("dialog"), kind.title(), self.editing, cx)
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close(cx)).ok();
-            })
+        modal
             .child(
                 Field::new(id("input-field"), kind.label(), control)
                     .optional()
                     .hint(kind.hint())
-                    .error(self.problem.clone()),
+                    .error(s.problem.clone()),
             )
             .action(
                 Button::primary(id("save"), "Save")
-                    .disabled(!self.savable(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .disabled(!s.savable(cx))
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
 }

@@ -11,6 +11,7 @@
 //! each forge against its remote and keeps the file's comments.
 
 use crate::glyphs;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -530,7 +531,9 @@ pub struct ProjectSettingsPage {
     vault_read: bool,
     /// The repository dialog's base branches and dependencies, as edited and not yet saved.
     bases: Vec<String>,
-    base_rows: Listing<String>,
+    /// What the base branches' list drew: brought up to date as the dialog draws, the page read,
+    /// never updated (#2019).
+    base_rows: RefCell<Listing<String>>,
     base_error: Option<SharedString>,
     depends: Vec<String>,
     /// The dialog's "Delete the branch on merge", as edited and not yet saved.
@@ -697,7 +700,7 @@ impl ProjectSettingsPage {
             vault_rows: Listing::default(),
             vault_read: false,
             bases: Vec::new(),
-            base_rows: Listing::default(),
+            base_rows: RefCell::default(),
             base_error: None,
             depends: Vec::new(),
             delete_branch: false,
@@ -1353,7 +1356,7 @@ impl ProjectSettingsPage {
         self.depends = form.depends_on.clone();
         self.delete_branch = form.delete_branch_on_merge;
         // The rows of another repository's dialog are not this one's to fold away.
-        self.base_rows = Listing::default();
+        self.base_rows = RefCell::default();
         self.base_error = None;
         self.dialog = Some(Dialog::Repository(path.to_owned()));
         self.dialog_error = None;
@@ -2158,18 +2161,27 @@ impl ProjectSettingsPage {
     }
 
     /// The branch prefix's dialog, drawn beside the settings' modal: open while editing.
-    fn branch_prefix_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let field = self.prefix_field(window, cx);
-        let id = |part: &str| ElementId::Name(format!("branch-prefix-{part}-{}", self.name).into());
-        let typed = self.branch_prefix_typed(cx);
-        let warning = Self::refused_by_format(typed.trim(), &self.branch_format, cx);
-        let this = cx.entity().downgrade();
-        crate::dialogs::modal(id("dialog"), "Branch prefix", self.prefix_editing, cx)
+    fn branch_prefix_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let s = this.read(cx);
+        let name = s.name.clone();
+        let id = |part: &str| ElementId::Name(format!("branch-prefix-{part}-{name}").into());
+        let open = s.prefix_editing;
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(id("dialog"), "Branch prefix", open, this, cx)
             .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close_branch_prefix(cx))
+                closed
+                    .update(cx, |this, cx| this.close_branch_prefix(cx))
                     .ok();
             })
-            .sentence("How new workspaces name their branch.")
+            .sentence("How new workspaces name their branch.");
+        let s = this.read(cx);
+        // Made as it opens (`edit_branch_prefix`): a dialog never opened has nothing to show.
+        let Some(field) = s.prefix_field.clone() else {
+            return modal.into_any_element();
+        };
+        let typed = s.branch_prefix_typed(cx);
+        let warning = Self::refused_by_format(typed.trim(), &s.branch_format, cx);
+        modal
             .child(
                 Field::new(
                     id("input-field"),
@@ -2179,12 +2191,14 @@ impl ProjectSettingsPage {
                 .optional()
                 .hint(Self::prefix_said(&typed))
                 .warning(warning)
-                .error(self.prefix_error.clone()),
+                .error(s.prefix_error.clone()),
             )
             .action(
                 Button::primary(id("save"), "Save")
-                    .disabled(!self.branch_prefix_savable(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.save_branch_prefix(cx))),
+                    .disabled(!s.branch_prefix_savable(cx))
+                    .on_click(
+                        window.listener_for(this, |this, _, _, cx| this.save_branch_prefix(cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -2273,20 +2287,20 @@ impl ProjectSettingsPage {
 
     /// The base branches of the repository's dialog: a list of branches in order of preference
     /// (moved, removed, and added from the line under it).
-    fn base_field(&mut self, branch: &Entity<InputState>, cx: &mut Context<Self>) -> Field {
+    fn base_field(&self, this: WeakEntity<Self>, branch: &Entity<InputState>, cx: &App) -> Field {
         let now = cx.background_executor().now();
-        self.base_rows.sync(
+        self.base_rows.borrow_mut().sync(
             self.bases.iter().map(|base| (base.clone(), base.clone())),
             now,
             cx.reduce_motion(),
         );
         let drawn: Vec<_> = self
             .base_rows
+            .borrow()
             .rows()
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
             .collect();
         let p = palette(cx);
-        let this = cx.entity().downgrade();
         let last = self.bases.len().saturating_sub(1);
         let mut list = ListCard::new("base-list");
         for (key, placement, branch_name) in drawn {
@@ -2362,7 +2376,6 @@ impl ProjectSettingsPage {
                 row,
             );
         }
-        let this = cx.entity().downgrade();
         let add = Button::secondary("base-add", "Add")
             .leading(Icon::Plus)
             .on_click(move |_, window, cx| {
@@ -2496,13 +2509,14 @@ impl ProjectSettingsPage {
         })
     }
 
-    fn dialog_modal(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let this = cx.entity().downgrade();
-        let (title, sentence) = match &self.dialog {
+    /// The dialog of a repository or of the tracker, made from the page read: it writes nothing
+    /// of it (#2019).
+    fn dialog_modal(section: &Entity<Self>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let s = section.read(cx);
+        let (title, sentence) = match &s.dialog {
             Some(Dialog::Repository(path)) => {
-                let label = repository_label(&self.name, path);
-                let form = self.forms.iter().find(|form| &form.path == path);
+                let label = repository_label(&s.name, path);
+                let form = s.forms.iter().find(|form| &form.path == path);
                 let place = if path == "." {
                     "The project folder itself".to_owned()
                 } else {
@@ -2513,10 +2527,7 @@ impl ProjectSettingsPage {
                         url: Some(url),
                         remote,
                         ..
-                    }) => format!(
-                        "; its remote {remote} is {}",
-                        short_remote(url, &self.folder)
-                    ),
+                    }) => format!("; its remote {remote} is {}", short_remote(url, &s.folder)),
                     Some(form) => format!("; it has no remote {}", form.remote),
                     None => String::new(),
                 };
@@ -2527,49 +2538,49 @@ impl ProjectSettingsPage {
                 "Where the project's tickets are.".to_owned(),
             ),
         };
-        let modal = crate::dialogs::modal("settings-modal", title, self.dialog.is_some(), cx)
+        let open = s.dialog.is_some();
+        let closed = section.downgrade();
+        let modal = crate::dialogs::modal_of("settings-modal", title, open, section, cx)
             .sentence(sentence)
             .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close_dialog(cx)).ok();
+                closed.update(cx, |this, cx| this.close_dialog(cx)).ok();
             });
-        let Some(fields) = self.fields.clone() else {
+        let s = section.read(cx);
+        let p = palette(cx);
+        let Some(fields) = s.fields.clone() else {
             return modal;
         };
         // Made before the lines that borrow `cx` for as long as they live.
-        let lists = match self.dialog.clone() {
+        let lists = match s.dialog.clone() {
             Some(Dialog::Repository(path)) => {
-                let bases = self.base_field(&fields.branch, cx);
-                let this = cx.entity().downgrade();
+                let bases = s.base_field(section.downgrade(), &fields.branch, cx);
                 Some((
                     bases,
-                    self.depends_picker(&path, &fields.depends, this.clone(), cx),
-                    self.delete_branch_switch(this),
+                    s.depends_picker(&path, &fields.depends, section.downgrade(), cx),
+                    s.delete_branch_switch(section.downgrade()),
                 ))
             }
             _ => None,
         };
-        let worklog = self.key_field(&fields, cx);
-        let error = problem_line(
-            "settings-modal-error",
-            self.dialog_error.clone(),
-            px(0.),
-            cx,
-        );
+        let worklog = s.key_field(section.downgrade(), &fields, cx);
+        let error = problem_line("settings-modal-error", s.dialog_error.clone(), px(0.), cx);
         let save = Button::primary("save-settings-modal", "Save")
-            .disabled(self.saving.is_some())
-            .on_click(cx.listener(|this, _, window, cx| this.save_dialog(window, cx)));
-        match self.dialog.clone() {
+            .disabled(s.saving.is_some())
+            .on_click(
+                window.listener_for(section, |this, _, window, cx| this.save_dialog(window, cx)),
+            );
+        match s.dialog.clone() {
             None => modal,
             Some(Dialog::Repository(path)) => {
-                let form = self.forms.iter().find(|form| form.path == path).cloned();
+                let form = s.forms.iter().find(|form| form.path == path).cloned();
                 let options = ForgeKind::ALL
                     .into_iter()
                     .map(|kind| SelectOption::new(kind.word(), kind.label()).line(kind.line()));
                 let chosen = ForgeKind::ALL
                     .iter()
-                    .position(|kind| *kind == self.forge_kind)
+                    .position(|kind| *kind == s.forge_kind)
                     .unwrap_or(0);
-                let this = cx.entity().downgrade();
+                let this = section.downgrade();
                 let select =
                     Select::new("forge-kind", options, chosen).on_choose(move |index, _, cx| {
                         this.update(cx, |this, cx| this.choose_forge(ForgeKind::ALL[index], cx))
@@ -2580,7 +2591,7 @@ impl ProjectSettingsPage {
                         && form
                             .proposal
                             .as_ref()
-                            .is_some_and(|proposal| ForgeKind::of(proposal) == self.forge_kind)
+                            .is_some_and(|proposal| ForgeKind::of(proposal) == s.forge_kind)
                 });
                 let hint = if from_remote {
                     format!(
@@ -2588,7 +2599,7 @@ impl ProjectSettingsPage {
                         form.as_ref().map_or("origin", |form| form.remote.as_str())
                     )
                 } else {
-                    format!("As {}.", self.forge_kind.shape())
+                    format!("As {}.", s.forge_kind.shape())
                 };
                 let disagrees = form.as_ref().and_then(|form| form.disagrees.clone());
                 let (bases, depends, delete_branch) =
@@ -2629,7 +2640,7 @@ impl ProjectSettingsPage {
                                             .child(
                                 presence(
                                     "forge-host-block",
-                                    self.forge_kind == ForgeKind::BitbucketDataCenter,
+                                    s.forge_kind == ForgeKind::BitbucketDataCenter,
                                     Field::new(
                                         "forge-host-field",
                                         "Host",
@@ -2641,7 +2652,7 @@ impl ProjectSettingsPage {
                             .child(
                                 presence(
                                     "forge-repository-block",
-                                    self.forge_kind != ForgeKind::None,
+                                    s.forge_kind != ForgeKind::None,
                                     Field::new(
                                         "forge-repository-field",
                                         "Repository on the forge",
@@ -2687,9 +2698,9 @@ impl ProjectSettingsPage {
                     .map(|kind| SelectOption::new(kind.word(), kind.label()).line(kind.line()));
                 let chosen = TrackerKind::ALL
                     .iter()
-                    .position(|kind| *kind == self.tracker_kind)
+                    .position(|kind| *kind == s.tracker_kind)
                     .unwrap_or(0);
-                let this = cx.entity().downgrade();
+                let this = section.downgrade();
                 let select =
                     Select::new("tracker-kind", options, chosen).on_choose(move |index, _, cx| {
                         this.update(cx, |this, cx| {
@@ -2697,13 +2708,13 @@ impl ProjectSettingsPage {
                         })
                         .ok();
                     });
-                let paths = self.github_paths();
-                let chosen_path = self
+                let paths = s.github_paths();
+                let chosen_path = s
                     .tracker_repository
                     .as_ref()
                     .and_then(|path| paths.iter().position(|p| p == path))
                     .unwrap_or(0);
-                let forges: HashMap<String, String> = self
+                let forges: HashMap<String, String> = s
                     .forms
                     .iter()
                     .filter_map(|form| {
@@ -2718,12 +2729,12 @@ impl ProjectSettingsPage {
                         SharedString::from(path.clone()),
                         SharedString::from(format!(
                             "{} · {}",
-                            repository_label(&self.name, path),
+                            repository_label(&s.name, path),
                             forges.get(path).cloned().unwrap_or_default()
                         )),
                     )
                 });
-                let this = cx.entity().downgrade();
+                let this = section.downgrade();
                 let picked = paths.clone();
                 let repository = Select::new("tracker-repository", repositories, chosen_path)
                     .on_choose(move |index, _, cx| {
@@ -2756,7 +2767,7 @@ impl ProjectSettingsPage {
                             .child(
                                 presence(
                                     "tracker-github-block",
-                                    self.tracker_kind == TrackerKind::Github,
+                                    s.tracker_kind == TrackerKind::Github,
                                     github,
                                 )
                                 .space(space::LG),
@@ -2764,7 +2775,7 @@ impl ProjectSettingsPage {
                             .child(
                                 presence(
                                     "tracker-jira-block",
-                                    self.tracker_kind == TrackerKind::Jira,
+                                    s.tracker_kind == TrackerKind::Jira,
                                     div()
                                         .flex()
                                         .flex_col()
@@ -2798,7 +2809,12 @@ impl ProjectSettingsPage {
 
     /// The tracker's key (`docs/vault.md`, "Feature keys"): the account and the masked key, the
     /// key's state beside them, and "Lend it to agents too", which makes a vault entry of it.
-    fn key_field(&self, fields: &Fields, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn key_field(
+        &self,
+        this: WeakEntity<Self>,
+        fields: &Fields,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let p = palette(cx);
         let state = self.tracker_key_state().to_owned();
         let set = state != "missing";
@@ -2823,7 +2839,6 @@ impl ProjectSettingsPage {
         }
         let uses = self.lend_uses(cx);
         let lend_use = self.lend_use.min(uses.len().saturating_sub(1));
-        let this = cx.entity().downgrade();
         let chosen = this.clone();
         let lend_for = match uses.is_empty() {
             true => div()
@@ -3272,14 +3287,21 @@ impl ProjectSettingsPage {
     /// Whose settings of the project these are, on the title's line (#1266): the machines that
     /// have it, this one first, each with its state; choosing one shows its settings of the
     /// project (`Shell::choose_machine`). None while the project is on one machine only.
-    fn machine_chooser(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn machine_chooser(
+        this: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
         let shown = crate::machines::shown_machine(cx);
-        let choices = self
-            .shell
+        let (name, shell, machine_menu) = {
+            let page = this.read(cx);
+            (page.name.clone(), page.shell.clone(), page.machine_menu)
+        };
+        let choices = shell
             .upgrade()
             .and_then(|shell| {
                 let shell = shell.read(cx);
-                let homes = shell.project_homes(&self.name);
+                let homes = shell.project_homes(&name);
                 let machines = shell.machines().read(cx).machines()?;
                 Some(crate::machines::project_choices(
                     machines,
@@ -3294,7 +3316,7 @@ impl ProjectSettingsPage {
             .iter()
             .position(|choice| choice.name == shown)
             .unwrap_or(0);
-        let (page, shell) = (cx.entity().downgrade(), self.shell.clone());
+        let page = this.downgrade();
         let toggle = page.clone();
         let picker = (!choices.is_empty()).then(|| {
             crate::machines::picker(
@@ -3302,7 +3324,7 @@ impl ProjectSettingsPage {
                 "project-settings-machine",
                 &choices,
                 chosen,
-                self.machine_menu,
+                machine_menu,
                 move |_, cx| {
                     toggle
                         .update(cx, |page, cx| {
@@ -3345,13 +3367,16 @@ impl ProjectSettingsPage {
 impl ProjectSettingsPage {
     /// What the modal's header holds beside the project's name: its folder under it, and its
     /// menu and the machine's picker on its right.
+    /// Made with the page read: the main area draws it and writes nothing of the page (#2019).
     pub fn modal_header(
-        &mut self,
+        this: &Entity<Self>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> (AnyElement, Vec<AnyElement>) {
         let p = palette(cx);
-        let folder = SharedString::from(shown_folder(&self.folder));
+        let page = this.read(cx);
+        let (folder, more) = (shown_folder(&page.folder), page.more.clone());
+        let folder = SharedString::from(folder);
         let path = div()
             .id("project-settings-header-path")
             .aria_label(folder.clone())
@@ -3363,10 +3388,9 @@ impl ProjectSettingsPage {
             .child(folder)
             .test_support()
             .into_any_element();
-        let actions = self
-            .machine_chooser(window, cx)
+        let actions = Self::machine_chooser(this, window, cx)
             .into_iter()
-            .chain(std::iter::once(self.more.clone().into_any_element()))
+            .chain(std::iter::once(more.into_any_element()))
             .collect();
         (path, actions)
     }
@@ -3566,42 +3590,36 @@ impl Render for ProjectSettingsPage {
 impl ProjectSettingsPage {
     /// Its dialogs: drawn by the window beside its modal, after it, so that they open over it
     /// and under the dialogs of the window's host (a vault entry the tracker's dialog adds).
-    pub fn dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let workspaces = self
-            .workspaces
-            .update(cx, |section, cx| section.dialog(window, cx))
-            .into_any_element();
-        let message_checks = self
-            .message_checks
-            .update(cx, |section, cx| section.dialog(window, cx))
-            .into_any_element();
-        let commit_checks = self
-            .commit_checks
-            .update(cx, |section, cx| section.dialog(window, cx))
-            .into_any_element();
-        let memory = self
-            .memory
-            .update(cx, |section, cx| section.dialog(window, cx))
-            .into_any_element();
+    pub fn dialogs(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+        let page = this.read(cx);
+        let (workspaces, message_checks, commit_checks, memory) = (
+            page.workspaces.clone(),
+            page.message_checks.clone(),
+            page.commit_checks.clone(),
+            page.memory.clone(),
+        );
+        let (repositories, removal) = (page.repositories.clone(), page.removal.clone());
         let conventions = [
-            self.branch_format.clone(),
-            self.pull_request_template.clone(),
-            self.title_rule.clone(),
-        ]
-        .map(|convention| {
-            convention
-                .update(cx, |section, cx| section.dialog(window, cx))
-                .into_any_element()
-        });
+            page.branch_format.clone(),
+            page.pull_request_template.clone(),
+            page.title_rule.clone(),
+        ];
+        // Each drawn from what it belongs to read, never updated (#2019).
+        let workspaces = WorkspacesFolder::dialog(&workspaces, window, cx).into_any_element();
+        let message_checks = MessageChecks::dialog(&message_checks, window, cx).into_any_element();
+        let commit_checks = CommitChecks::dialog(&commit_checks, window, cx).into_any_element();
+        let memory = crate::memory::ProjectMemory::dialog(&memory, window, cx).into_any_element();
+        let conventions = conventions
+            .map(|convention| Convention::dialog(&convention, window, cx).into_any_element());
         vec![
-            self.dialog_modal(cx).into_any_element(),
+            Self::dialog_modal(this, window, cx).into_any_element(),
             workspaces,
-            self.branch_prefix_dialog(window, cx),
+            Self::branch_prefix_dialog(this, window, cx),
             message_checks,
             commit_checks,
             memory,
-            self.repositories.clone().into_any_element(),
-            self.removal.clone().into_any_element(),
+            repositories.into_any_element(),
+            removal.into_any_element(),
         ]
         .into_iter()
         .chain(conventions)

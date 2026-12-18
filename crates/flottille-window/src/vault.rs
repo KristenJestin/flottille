@@ -4,6 +4,7 @@
 //! and never shown again: editing an entry keeps its secret unless a new one is typed. The window
 //! writes nothing itself, and shows the list the daemon gives next.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::{
@@ -16,7 +17,8 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div,
+    px,
 };
 use serde_json::Value;
 
@@ -306,8 +308,9 @@ pub struct VaultSection {
     bound: Vec<String>,
     /// The uses the entry had when the dialog opened on it: a use added widens who reads it.
     bound_before: Vec<String>,
-    /// The use rows as drawn: one removed folds away, one added unfolds.
-    use_rows: Listing<String>,
+    /// The use rows as drawn: one removed folds away, one added unfolds. Brought up to date as
+    /// the dialog draws, the section read, never updated (#2019), as the other rows drawn.
+    use_rows: RefCell<Listing<String>>,
     /// The fields of the URLs after the first, each with its key, in order.
     more_urls: Vec<(u64, Entity<InputState>)>,
     /// The key of the first URL's row, whose field is `fields.url`: removed or moved, another
@@ -318,7 +321,7 @@ pub struct VaultSection {
     /// Every URL's row as drawn, the first's included: one removed folds away, one added
     /// unfolds, one made first slides.
     /// Each with whether it is the first: a row that leaves keeps the lines it had.
-    url_rows: Listing<(u64, Entity<InputState>, bool)>,
+    url_rows: RefCell<Listing<(u64, Entity<InputState>, bool)>>,
     /// The URLs the entry had when the dialog opened on it: one added widens where it goes.
     urls_before: Vec<String>,
     /// Why an agent asked for the new entry, when the dialog was opened from its request.
@@ -349,7 +352,7 @@ pub struct VaultSection {
     shared_name: String,
     /// The machines it offers: the user's others that are online, `None` until they are read.
     machines: Option<Result<Vec<String>, String>>,
-    machine_rows: Listing<String>,
+    machine_rows: RefCell<Listing<String>>,
     /// A share the daemon has not answered yet.
     share_busy: bool,
     _subscriptions: Vec<Subscription>,
@@ -458,11 +461,11 @@ impl VaultSection {
             project: None,
             bound: Vec::new(),
             bound_before: Vec::new(),
-            use_rows: Listing::default().at_rest(),
+            use_rows: RefCell::new(Listing::default().at_rest()),
             more_urls: Vec::new(),
             first_url: 0,
             next_url: 1,
-            url_rows: Listing::default().at_rest(),
+            url_rows: RefCell::new(Listing::default().at_rest()),
             urls_before: Vec::new(),
             why: None,
             host: None,
@@ -478,7 +481,7 @@ impl VaultSection {
             sharing: None,
             shared_name: String::new(),
             machines: None,
-            machine_rows: Listing::default(),
+            machine_rows: RefCell::default(),
             share_busy: false,
             _subscriptions: Vec::new(),
             keys: None,
@@ -915,14 +918,14 @@ impl VaultSection {
         self.more_urls.clear();
         self.first_url = 0;
         self.next_url = 1;
-        self.url_rows = Listing::default().at_rest();
+        self.url_rows = RefCell::new(Listing::default().at_rest());
         for url in entry
             .map(|entry| entry.more_urls.clone())
             .unwrap_or_default()
         {
             self.url_field_made(&url, window, cx);
         }
-        self.use_rows = Listing::default().at_rest();
+        self.use_rows = RefCell::new(Listing::default().at_rest());
         self.why = None;
         self.host = None;
         self.connection = None;
@@ -1208,31 +1211,33 @@ impl VaultSection {
 
     /// The dialog that shares an entry: the user's other machines that are online, one row each;
     /// choosing one shares the entry with it.
-    pub fn share_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let modal = crate::dialogs::modal(
-            SHARE_MODAL,
-            format!("Share the entry {} with…", self.shared_name),
-            self.sharing.is_some(),
-            cx,
-        )
-        .on_close(move |_, cx| {
-            this.update(cx, |this, cx| this.close_share(cx)).ok();
-        })
-        .sentence(SHARE_SENTENCE);
-        let names = match &self.machines {
+    pub fn share_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let (title, open) = (
+            format!("Share the entry {} with…", s.shared_name),
+            s.sharing.is_some(),
+        );
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(SHARE_MODAL, title, open, this, cx)
+            .on_close(move |_, cx| {
+                closed.update(cx, |this, cx| this.close_share(cx)).ok();
+            })
+            .sentence(SHARE_SENTENCE);
+        let s = this.read(cx);
+        let names = match &s.machines {
             Some(Ok(names)) => names.clone(),
             _ => Vec::new(),
         };
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        self.machine_rows.sync(
+        s.machine_rows.borrow_mut().sync(
             names.into_iter().map(|name| (name.clone(), name)),
             now,
             reduce,
         );
-        let drawn: Vec<_> = self
+        let drawn: Vec<_> = s
             .machine_rows
+            .borrow()
             .rows()
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
             .collect();
@@ -1246,15 +1251,15 @@ impl VaultSection {
             )
             .leading(icon(Icon::Service).size(px(14.)).text_color(faint))
             .line("Online")
-            .on_click(cx.listener(move |this, _, _, cx| this.share_to(&to, cx)));
+            .on_click(window.listener_for(this, move |this, _, _, cx| this.share_to(&to, cx)));
             list = list.item(
                 ElementId::Name(format!("share-item-{key}").into()),
                 placement,
                 row,
             );
         }
-        let none = matches!(&self.machines, Some(Ok(names)) if names.is_empty());
-        let problem = match &self.machines {
+        let none = matches!(&s.machines, Some(Ok(names)) if names.is_empty());
+        let problem = match &s.machines {
             Some(Err(why)) => Some(SharedString::from(why.clone())),
             _ => None,
         };
@@ -1264,7 +1269,7 @@ impl VaultSection {
                 .flex_col()
                 .child(presence(
                     "vault-share-list-block",
-                    !self.machine_rows.is_empty(),
+                    !s.machine_rows.borrow().is_empty(),
                     list,
                 ))
                 .child(
@@ -1375,7 +1380,7 @@ impl VaultSection {
         })
     }
 
-    fn project_select(&self, cx: &mut Context<Self>) -> Select {
+    fn project_select(&self, this: WeakEntity<Self>, cx: &App) -> Select {
         let mut names: Vec<String> = self
             .shell
             .upgrade()
@@ -1415,7 +1420,6 @@ impl VaultSection {
             .iter()
             .position(|choice| *choice == self.project)
             .unwrap_or(0);
-        let this = cx.entity().downgrade();
         Select::new("vault-project", options, chosen)
             .disabled(self.saving)
             .on_choose(move |index, _, cx| {
@@ -1430,7 +1434,7 @@ impl VaultSection {
 
     /// The groups that exist, offered under the Group field in a menu: a pick fills the field.
     /// Shown while the vault has one.
-    fn groups_offered(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn groups_offered(&self, this: WeakEntity<Self>, cx: &App) -> impl IntoElement + use<> {
         let groups = self.groups();
         let typed = self
             .fields
@@ -1438,7 +1442,6 @@ impl VaultSection {
             .map(|fields| fields.group.read(cx).value().trim().to_owned())
             .unwrap_or_default();
         let field = self.fields.as_ref().map(|fields| fields.group.clone());
-        let this = cx.entity().downgrade();
         let items: Vec<MenuItem> = groups
             .iter()
             .map(|group| {
@@ -1461,7 +1464,7 @@ impl VaultSection {
                 })
             })
             .collect();
-        let toggle = cx.entity().downgrade();
+        let toggle = this.clone();
         let dropdown = Dropdown::new("vault-groups", "Existing groups")
             .leading(Icon::Lucide("folder"))
             .open(self.groups_open && !groups.is_empty())
@@ -1488,40 +1491,62 @@ impl VaultSection {
     /// added unfolds, one made first slides); "New URL" under them at the field's left, and the
     /// line a URL added says.
     fn urls_block(
-        &mut self,
+        section: &Entity<Self>,
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        let Some(first) = self.fields.as_ref().map(|fields| fields.url.clone()) else {
+        // Read first: the fades below write the window's state, not the section's.
+        let s = section.read(cx);
+        let Some(first) = s.fields.as_ref().map(|fields| fields.url.clone()) else {
             return div().into_any_element();
         };
-        let all: Vec<(u64, Entity<InputState>)> = std::iter::once((self.first_url, first))
-            .chain(self.more_urls.iter().cloned())
+        let all: Vec<(u64, Entity<InputState>)> = std::iter::once((s.first_url, first))
+            .chain(s.more_urls.iter().cloned())
             .collect();
-        self.url_rows.sync(
+        s.url_rows.borrow_mut().sync(
             all.iter()
                 .enumerate()
                 .map(|(at, (key, field))| (key.to_string(), (*key, field.clone(), at == 0))),
             now,
             reduce,
         );
-        let saving = self.saving;
+        let saving = s.saving;
         let many = all.len() > 1;
+        let drawn: Vec<_> = s
+            .url_rows
+            .borrow()
+            .rows()
+            .map(|row| {
+                let ((key, field, was_first), placement) = (row.value.clone(), row.placement);
+                let at = all.iter().position(|(own, _)| *own == key);
+                // Every row draws the first's lines, said only while it is first.
+                let marked = match at {
+                    Some(_) => at == Some(0),
+                    None => was_first,
+                };
+                let goes_to = s
+                    .goes_to(key, marked, at == Some(0), &field, cx)
+                    .into_any_element();
+                (key, field, at, marked, goes_to, placement)
+            })
+            .collect();
+        let typed: Vec<String> = all
+            .iter()
+            .map(|(_, field)| field.read(cx).value().trim().to_owned())
+            .filter(|url| !url.is_empty())
+            .collect();
+        let widens = (matches!(s.form, Form::Editing(Some(_)))
+            && typed.iter().any(|url| !s.urls_before.contains(url)))
+        .then(|| SharedString::from(URL_WIDENS));
         let button = look().sizes.icon_button;
         // The buttons' room comes and goes in every row at once: the inputs keep one width.
         let room = fade("vault-url-buttons", many, PANEL, window, cx);
         let mute = palette(cx).mute;
         let mut rows = div().id("vault-urls").flex().flex_col().gap(space::SM);
-        let drawn: Vec<_> = self
-            .url_rows
-            .rows()
-            .map(|row| (row.value.clone(), row.placement))
-            .collect();
-        for ((key, field, was_first), placement) in drawn {
+        for (key, field, at, marked, goes_to, placement) in drawn {
             // A row folding away keeps its field as it was, and no button.
-            let at = all.iter().position(|(own, _)| *own == key);
             let is_first = at == Some(0);
             let id = match is_first {
                 true => SharedString::from("vault-url"),
@@ -1534,7 +1559,7 @@ impl VaultSection {
                 window,
                 cx,
             );
-            let this = cx.entity().downgrade();
+            let this = section.downgrade();
             let make_first = (lifted > 0.).then(|| {
                 Button::icon(
                     SharedString::from(format!("vault-url-make-first-{key}")),
@@ -1547,7 +1572,7 @@ impl VaultSection {
                         .ok();
                 })
             });
-            let this = cx.entity().downgrade();
+            let this = section.downgrade();
             let remove = (room > 0. && at.is_some()).then(|| {
                 Button::icon(
                     SharedString::from(format!("vault-url-remove-{key}")),
@@ -1589,38 +1614,32 @@ impl VaultSection {
                 .flex()
                 .flex_col()
                 .child(line);
-            // Every row draws the first's lines, said only while it is first: they fold out of
-            // the row that stops being first, which keeps its height while it folds or slides.
-            // A row folding away keeps them as they were, and folds them with it.
-            let marked = match at {
-                Some(_) => is_first,
-                None => was_first,
-            };
+            // The first's lines fold out of the row that stops being first, which keeps its
+            // height while it folds or slides. A row folding away keeps them as they were, and
+            // folds them with it.
             let said =
                 (marked && (many || at.is_none())).then(|| SharedString::from("Shown first"));
             let first_id = match is_first {
                 true => SharedString::from("vault-url-first"),
                 false => SharedString::from(format!("vault-url-first-{key}")),
             };
-            content = content
-                .child(self.goes_to(key, marked, is_first, &field, cx))
-                .child(
-                    presence_of(
-                        SharedString::from(format!("vault-url-first-block-{key}")),
-                        said,
-                        move |said| {
-                            div()
-                                .id(first_id.clone())
-                                .aria_label(said.clone())
-                                .text_size(px(12.5))
-                                .text_color(mute)
-                                .child(said)
-                                .test_support()
-                                .into_any_element()
-                        },
-                    )
-                    .space(space::XS),
-                );
+            content = content.child(goes_to).child(
+                presence_of(
+                    SharedString::from(format!("vault-url-first-block-{key}")),
+                    said,
+                    move |said| {
+                        div()
+                            .id(first_id.clone())
+                            .aria_label(said.clone())
+                            .text_size(px(12.5))
+                            .text_color(mute)
+                            .child(said)
+                            .test_support()
+                            .into_any_element()
+                    },
+                )
+                .space(space::XS),
+            );
             rows = rows.child(
                 Item::new(
                     SharedString::from(format!("vault-url-item-{key}")),
@@ -1630,15 +1649,7 @@ impl VaultSection {
                 .gap(space::SM),
             );
         }
-        let typed: Vec<String> = all
-            .iter()
-            .map(|(_, field)| field.read(cx).value().trim().to_owned())
-            .filter(|url| !url.is_empty())
-            .collect();
-        let widens = (matches!(self.form, Form::Editing(Some(_)))
-            && typed.iter().any(|url| !self.urls_before.contains(url)))
-        .then(|| SharedString::from(URL_WIDENS));
-        let this = cx.entity().downgrade();
+        let this = section.downgrade();
         Field::new(
             "vault-url-field",
             "URL",
@@ -1707,11 +1718,11 @@ impl VaultSection {
     /// with the entry, and its Remove: a row folds away, one added unfolds), "Not used yet" when
     /// there is none, the menu that adds one under them, and the line a use added says.
     /// Removing the last row unbinds the entry.
-    fn binding(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn binding(&self, this: WeakEntity<Self>, cx: &App) -> impl IntoElement + use<> {
         let p = palette(cx);
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        self.use_rows.sync(
+        self.use_rows.borrow_mut().sync(
             self.bound
                 .iter()
                 .map(|bound| (bound.clone(), bound.clone())),
@@ -1722,9 +1733,9 @@ impl VaultSection {
         let servers = self.servers(cx);
         let entry = self.entry_name(cx);
         let mut card = ListCard::new("vault-uses");
-        for row in self.use_rows.rows() {
+        for row in self.use_rows.borrow().rows() {
             let bound = row.value.clone();
-            let this = cx.entity().downgrade();
+            let this = this.clone();
             let mut list_row = ListRow::new(
                 SharedString::from(format!("vault-use-{bound}")),
                 SharedString::from(use_title(&bound)),
@@ -1763,7 +1774,7 @@ impl VaultSection {
         let mut items: Vec<MenuItem> = offered
             .iter()
             .map(|bound| {
-                let this = cx.entity().downgrade();
+                let this = this.clone();
                 let chosen = bound.clone();
                 MenuItem::new(
                     SharedString::from(format!("vault-use-add-{bound}")),
@@ -1792,7 +1803,7 @@ impl VaultSection {
                     }),
             );
         }
-        let toggle = cx.entity().downgrade();
+        let toggle = this.clone();
         let add = Dropdown::new("vault-use-add", "Add a use")
             .leading(Icon::Plus)
             .open(self.uses_open && !saving)
@@ -1863,7 +1874,7 @@ impl VaultSection {
         said: bool,
         first: bool,
         field: &Entity<InputState>,
-        cx: &mut Context<Self>,
+        cx: &App,
     ) -> impl IntoElement + use<> {
         let mute = palette(cx).mute;
         let url = field.read(cx).value().trim().to_owned();
@@ -1885,30 +1896,36 @@ impl VaultSection {
     }
 
     /// The entry's dialog, open or closing: the window's host draws it over the page shown.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let p = palette(cx);
-        let this = cx.entity().downgrade();
-        let open = self.form != Form::Closed;
-        let title = self.form_title().unwrap_or_else(|| "New entry".to_owned());
-        let modal = crate::dialogs::modal(MODAL, title, open, cx).on_close(move |window, cx| {
-            this.update(cx, |this, cx| this.close(window, cx)).ok();
-        });
-        let Form::Editing(original) = self.form.clone() else {
+        let s = this.read(cx);
+        let open = s.form != Form::Closed;
+        let title = s.form_title().unwrap_or_else(|| "New entry".to_owned());
+        let closed = this.downgrade();
+        let modal =
+            crate::dialogs::modal_of(MODAL, title, open, this, cx).on_close(move |window, cx| {
+                closed.update(cx, |this, cx| this.close(window, cx)).ok();
+            });
+        if !matches!(this.read(cx).form, Form::Editing(_)) {
+            return modal;
+        }
+        let urls = Self::urls_block(this, window, cx);
+        let s = this.read(cx);
+        let Form::Editing(original) = s.form.clone() else {
             return modal;
         };
-        let select = self.project_select(cx);
-        let binding = self.binding(cx);
-        let urls = self.urls_block(window, cx);
-        let groups = self.groups_offered(cx);
-        let error = problem_line("vault-error", self.form_error.clone(), space::LG, cx);
-        let fields = self.fields.as_ref().expect("made when the form opens");
+        let select = s.project_select(this.downgrade(), cx);
+        let binding = s.binding(this.downgrade(), cx);
+        let groups = s.groups_offered(this.downgrade(), cx);
+        let error = problem_line("vault-error", s.form_error.clone(), space::LG, cx);
+        let fields = s.fields.as_ref().expect("made when the form opens");
         let description = Field::new(
             "vault-description-field",
             "What it is for",
             boxed("vault-description", Input::new(&fields.description), cx),
         )
         .optional();
-        let description = match &self.why {
+        let description = match &s.why {
             Some(why) => description.hint(SharedString::from(format!("Why the agent asks: {why}"))),
             None => description,
         };
@@ -1991,7 +2008,7 @@ impl VaultSection {
                     .child(
                         presence_of(
                             "vault-connection-note-block",
-                            self.connection
+                            s.connection
                                 .as_deref()
                                 .map(|connection| SharedString::from(connection_note(connection))),
                             move |note| {
@@ -2010,7 +2027,7 @@ impl VaultSection {
                     .child(
                         presence_of(
                             "vault-every-project-note-block",
-                            (self.every_project && self.project.is_none())
+                            (s.every_project && s.project.is_none())
                                 .then(|| SharedString::from(EVERY_PROJECT_NOTE)),
                             move |note| {
                                 div()
@@ -2038,8 +2055,8 @@ impl VaultSection {
                     "save-vault-entry",
                     if original.is_some() { "Save" } else { "Add" },
                 )
-                .disabled(self.saving)
-                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                .disabled(s.saving)
+                .on_click(window.listener_for(this, |this, _, window, cx| this.save(window, cx))),
             )
     }
 }

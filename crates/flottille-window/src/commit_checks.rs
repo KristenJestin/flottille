@@ -7,6 +7,7 @@
 //! reads nothing itself: the daemon reads the hooks (`project.commit_checks`) and saves
 //! (`project.set_commit_checks`), and the page shows what it says next.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gpui_design_system::{
@@ -62,12 +63,15 @@ impl Proposal {
 /// One repository's checks: its two fields, what was saved, what its hooks propose.
 pub struct RepositoryChecks {
     pub path: String,
-    /// Made when first drawn, since a text field needs a window: pre-commit, then commit-msg.
+    /// Made when its dialog opens (`edit`), since a text field needs a window: pre-commit, then
+    /// commit-msg.
     fields: [Option<Entity<TextareaState>>; 2],
     /// The lines as the daemon last said them, by hook.
     saved: [Vec<String>; 2],
     proposals: Vec<Proposal>,
-    rows: Listing<Proposal>,
+    /// What the dialog's list drew: brought up to date as it draws, the section read, never
+    /// updated (#2019).
+    rows: RefCell<Listing<Proposal>>,
     waiting: bool,
     /// Why the last save was refused, under the fields until the text changes.
     problem: Option<SharedString>,
@@ -101,7 +105,7 @@ impl RepositoryChecks {
             fields: [None, None],
             saved: [lines(HOOKS[0].1), lines(HOOKS[1].1)],
             proposals,
-            rows: Listing::default(),
+            rows: RefCell::default(),
             waiting: false,
             problem: None,
         }
@@ -539,58 +543,57 @@ impl CommitChecks {
     /// The dialog of the repository being edited, drawn beside the project's settings: its two
     /// fields, what its hooks propose with Add, and Save. A refusal is said under the field of
     /// the hook it names, and the dialog stays.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let project = self.project.clone();
-        let open = self.editing.clone();
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let project = s.project.clone();
+        let open = s.editing.clone();
         let title = match &open {
-            Some(path) => format!("Commit checks of {}", repository_label(&self.project, path)),
+            Some(path) => format!("Commit checks of {}", repository_label(&s.project, path)),
             None => "Commit checks".to_owned(),
         };
         let body = open
             .as_deref()
-            .map(|path| self.dialog_body(path, window, cx));
-        let this = cx.entity().downgrade();
-        let mut modal = crate::dialogs::modal(
+            .map(|path| Self::dialog_body(this, path, cx));
+        let closed = this.downgrade();
+        let mut modal = crate::dialogs::modal_of(
             ElementId::Name(format!("commit-checks-dialog-{project}").into()),
             title,
             open.is_some(),
+            this,
             cx,
         )
         .on_close(move |_, cx| {
-            this.update(cx, |this, cx| this.close(cx)).ok();
+            closed.update(cx, |this, cx| this.close(cx)).ok();
         })
         .sentence(SENTENCE);
         if let (Some(body), Some(path)) = (body, open) {
-            let savable = self
+            let savable = this
+                .read(cx)
                 .repository(&path)
                 .is_some_and(|repository| repository.savable(cx));
             let id = ElementId::Name(format!("commit-checks-save-{project}-{path}").into());
-            modal = modal.child(body).action(
-                Button::primary(id, "Save")
-                    .disabled(!savable)
-                    .on_click(cx.listener(move |this, _, _, cx| this.save(&path, cx))),
-            );
+            modal =
+                modal
+                    .child(body)
+                    .action(Button::primary(id, "Save").disabled(!savable).on_click(
+                        window.listener_for(this, move |this, _, _, cx| this.save(&path, cx)),
+                    ));
         }
         modal
     }
 
     /// What the dialog of `path` holds: its two fields and what its hooks propose.
-    fn dialog_body(
-        &mut self,
-        path: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The dialog of `path`'s checks, made from the section read: it writes nothing of it.
+    fn dialog_body(this: &Entity<Self>, path: &str, cx: &App) -> AnyElement {
         let p = palette(cx);
-        let project = self.project.clone();
+        let s = this.read(cx);
+        let project = s.project.clone();
         let id =
             |part: &str| ElementId::Name(format!("commit-checks-{part}-{project}-{path}").into());
         let mut texts = Vec::new();
         for (at, _) in HOOKS.iter().enumerate() {
-            let field = match self.repository(path).and_then(|r| r.fields[at].clone()) {
-                Some(field) => Some(field),
-                None => self.make_field(path, at, window, cx),
-            };
+            // Made as it opens (`edit`).
+            let field = s.repository(path).and_then(|r| r.fields[at].clone());
             let hook = HOOKS[at].0;
             let text = div()
                 .id(id(&format!("{hook}-text")))
@@ -607,7 +610,7 @@ impl CommitChecks {
             // The field grows by a line as a check is added, and its height eases there.
             texts.push(growing(id(&format!("{hook}-height")), text));
         }
-        let Some(repository) = self.repository(path) else {
+        let Some(repository) = s.repository(path) else {
             return div().into_any_element();
         };
         // A refusal is said under the field of the hook it names, the commit-msg one otherwise.
@@ -625,22 +628,14 @@ impl CommitChecks {
         let reduce = cx.reduce_motion();
         let shown = repository.shown(cx);
         let mut list = ListCard::new(id("proposals-list"));
-        if let Some(repository) = self
-            .repositories
-            .as_mut()
-            .and_then(|all| all.iter_mut().find(|r| r.path == path))
-        {
-            repository.rows.sync(
-                shown.into_iter().map(|proposal| (proposal.key(), proposal)),
-                now,
-                reduce,
-            );
-        }
-        let Some(repository) = self.repository(path) else {
-            return div().into_any_element();
-        };
+        repository.rows.borrow_mut().sync(
+            shown.into_iter().map(|proposal| (proposal.key(), proposal)),
+            now,
+            reduce,
+        );
         let drawn: Vec<_> = repository
             .rows
+            .borrow()
             .rows()
             .map(|row| (row.value.id(), row.placement, row.value.clone()))
             .collect();
@@ -673,8 +668,7 @@ impl CommitChecks {
                     );
                 }
                 None => {
-                    let (this, path, added) =
-                        (cx.entity().downgrade(), path.to_owned(), proposal.clone());
+                    let (this, path, added) = (this.downgrade(), path.to_owned(), proposal.clone());
                     row = row
                         .line(SharedString::from(format!("From {}", proposal.from)))
                         .trailing(Button::secondary(row_id("add"), "Add").on_click(

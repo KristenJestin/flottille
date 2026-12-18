@@ -518,7 +518,16 @@ impl SignInSection {
     /// What a row offers: its state, said once (its ink and text cross-fade when it changes),
     /// the line to type when it signs in only in a terminal, and its buttons. `line` is false
     /// where the row already says that line (a provider's own sign-in block).
-    pub fn controls(&self, program: &str, line: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Made with the section read, `this` its entity: what draws it writes nothing of it, as a
+    /// provider's row of Settings draws it (#2019).
+    pub fn controls(
+        &self,
+        this: &Entity<Self>,
+        program: &str,
+        line: bool,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let p = palette(cx);
         let Some(row) = self.row(program).cloned() else {
             return div().into_any_element();
@@ -556,7 +565,7 @@ impl SignInSection {
                 .disabled(pending)
                 .on_click({
                     let program = program.to_owned();
-                    cx.listener(move |this, _, window, cx| {
+                    window.listener_for(this, move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.start(&program, window, cx)
                     })
@@ -572,7 +581,7 @@ impl SignInSection {
                 .disabled(pending)
                 .on_click({
                     let program = program.to_owned();
-                    cx.listener(move |this, _, _, cx| {
+                    window.listener_for(this, move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.sign_out(&program, cx)
                     })
@@ -588,7 +597,7 @@ impl SignInSection {
                 .disabled(row.checking)
                 .on_click({
                     let program = program.to_owned();
-                    cx.listener(move |this, _, _, cx| {
+                    window.listener_for(this, move |this, _, _, cx| {
                         cx.stop_propagation();
                         if this.row(&program).is_some_and(|row| !row.checking) {
                             this.check(&program, cx)
@@ -676,22 +685,24 @@ impl SignInSection {
     }
 
     /// The dialog of a sign-in, drawn by the window's host: open while a sign-in is shown.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let flow = s.flow.clone().unwrap_or_else(|| s.shown.clone());
+        let open = s.flow.is_some();
+        let closed = this.downgrade();
+        let modal =
+            crate::dialogs::modal_of(MODAL, format!("Sign {} in", flow.title), open, this, cx)
+                .on_close(move |window, cx| {
+                    closed.update(cx, |this, cx| this.close(window, cx)).ok();
+                })
+                .sentence(DIALOG_SENTENCE);
+        let s = this.read(cx);
+        // Made as it opens (`start`): a dialog never opened has nothing to show.
+        let Some(field) = s.pasted.clone() else {
+            return modal;
+        };
         let p = palette(cx);
-        let this = cx.entity().downgrade();
-        let flow = self.flow.clone().unwrap_or_else(|| self.shown.clone());
-        let field = self.field(window, cx);
-        let modal = crate::dialogs::modal(
-            MODAL,
-            format!("Sign {} in", flow.title),
-            self.flow.is_some(),
-            cx,
-        )
-        .on_close(move |window, cx| {
-            this.update(cx, |this, cx| this.close(window, cx)).ok();
-        })
-        .sentence(DIALOG_SENTENCE);
-        let shell = self.shell.clone();
+        let shell = s.shell.clone();
         let address = flow.address.clone().map(SharedString::from);
         let link = presence_of("sign-in-address-block", address, move |address| {
             let opened = address.to_string();
@@ -782,7 +793,9 @@ impl SignInSection {
             true => modal.action(
                 Button::primary("sign-in-send-code", "Send code")
                     .disabled(flow.sent)
-                    .on_click(cx.listener(|this, _, window, cx| this.send_code(window, cx))),
+                    .on_click(
+                        window.listener_for(this, |this, _, window, cx| this.send_code(window, cx)),
+                    ),
             ),
             false => modal,
         }
@@ -792,8 +805,9 @@ impl SignInSection {
 impl Render for SignInSection {
     /// The section of the forges and trackers: a card of rows, a skeleton until the daemon said
     /// them, and the confirmation of a sign-out.
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let this = cx.entity();
         let forges: Vec<SignInRow> = self
             .listed
             .iter()
@@ -826,7 +840,7 @@ impl Render for SignInSection {
             if let Some(host) = &row.host {
                 item = item.tag(SharedString::from(host.clone()));
             }
-            let controls = self.controls(&key, true, cx);
+            let controls = self.controls(&this, &key, true, window, cx);
             list = list.item(
                 ElementId::Name(format!("sign-in-item-{key}").into()),
                 placement,

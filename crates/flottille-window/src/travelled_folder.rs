@@ -247,13 +247,22 @@ impl TravelledFolder {
 impl TravelledFolder {
     /// The dialog the folder is typed in, drawn by the window's host: open while editing. A
     /// refusal is said under its field, and the dialog stays.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let p = palette(cx);
-        let field = match self.field.clone() {
-            Some(field) => field,
-            None => self.make_field(window, cx),
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let open = this.read(cx).editing;
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(MODAL, "Projects from other machines", open, this, cx)
+            .on_close(move |_, cx| {
+                closed.update(cx, |this, cx| this.close(cx)).ok();
+            })
+            .sentence(
+                "Where this machine makes a project that comes with another machine's launch.",
+            );
+        let s = this.read(cx);
+        // Made as it opens (`edit`): a dialog never opened has nothing to show.
+        let Some(field) = s.field.clone() else {
+            return modal;
         };
-        let this = cx.entity().downgrade();
+        let p = palette(cx);
         let path = Field::new(
             "travelled-folder-field",
             "Folder",
@@ -262,7 +271,7 @@ impl TravelledFolder {
         .hint(REACH);
         let problem = presence_of(
             "travelled-folder-problem-block",
-            self.problem.clone(),
+            s.problem.clone(),
             move |problem| {
                 div()
                     .id("travelled-folder-problem")
@@ -275,18 +284,12 @@ impl TravelledFolder {
             },
         )
         .space(space::MD);
-        crate::dialogs::modal(MODAL, "Projects from other machines", self.editing, cx)
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close(cx)).ok();
-            })
-            .sentence(
-                "Where this machine makes a project that comes with another machine's launch.",
-            )
+        modal
             .child(div().flex().flex_col().child(path).child(problem))
             .action(
                 Button::primary("travelled-folder-save", "Save")
-                    .disabled(!self.savable(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .disabled(!s.savable(cx))
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
 }

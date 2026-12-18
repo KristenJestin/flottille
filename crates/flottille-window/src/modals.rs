@@ -53,30 +53,16 @@ pub struct Modals {
     _watching: Vec<Subscription>,
 }
 
-/// The modal of a section, drawn by the host: a view of its own that asks the section for it.
+/// The modal of a section, drawn by the host: a view of its own that draws it from the section
+/// read, never updated: a view written while the window draws has every view that read it drawn
+/// again (#2016).
 struct Part<S: 'static> {
-    section: Entity<S>,
-    draw: fn(&mut S, &mut Window, &mut Context<S>) -> Modal,
-    _watching: Subscription,
-}
-
-impl<S: 'static> Render for Part<S> {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let draw = self.draw;
-        self.section
-            .update(cx, |section, cx| draw(section, window, cx))
-    }
-}
-
-/// The modal of a section drawn from the section read, never updated: a view written while the
-/// window draws has every view that read it drawn again (#2016).
-struct ReadPart<S: 'static> {
     section: Entity<S>,
     draw: fn(&Entity<S>, &mut Window, &mut App) -> Modal,
     _watching: Subscription,
 }
 
-impl<S: 'static> Render for ReadPart<S> {
+impl<S: 'static> Render for Part<S> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         (self.draw)(&self.section, window, cx)
     }
@@ -89,28 +75,6 @@ impl Modals {
             fallback: None,
             _watching: Vec::new(),
         }
-    }
-
-    /// A modal that belongs to the entity `section`: `draw` makes it each frame (open or closing),
-    /// `open` says whether it is open, `focus` where the focus goes when it is on top again.
-    pub fn add<S: 'static>(
-        &mut self,
-        id: &'static str,
-        section: &Entity<S>,
-        draw: fn(&mut S, &mut Window, &mut Context<S>) -> Modal,
-        open: fn(&S) -> bool,
-        focus: fn(&S, &App) -> Option<FocusHandle>,
-        cx: &mut Context<Self>,
-    ) {
-        let view = {
-            let section = section.clone();
-            cx.new(|cx| Part {
-                _watching: cx.observe(&section, |_, _, cx| cx.notify()),
-                section,
-                draw,
-            })
-        };
-        self.push(id, section, view.into(), open, focus, cx);
     }
 
     /// The slot of the modal `view` of `section`.
@@ -137,8 +101,10 @@ impl Modals {
             .push(cx.observe(section, |_, _, cx| cx.notify()));
     }
 
-    /// As [`Modals::add`], with a `draw` that reads the section and writes nothing of it.
-    pub fn add_read<S: 'static>(
+    /// A modal that belongs to the entity `section`: `draw` makes it each frame (open or closing)
+    /// from the section read, never updated, `open` says whether it is open, `focus` where the
+    /// focus goes when it is on top again.
+    pub fn add<S: 'static>(
         &mut self,
         id: &'static str,
         section: &Entity<S>,
@@ -149,7 +115,7 @@ impl Modals {
     ) {
         let view = {
             let section = section.clone();
-            cx.new(|cx| ReadPart {
+            cx.new(|cx| Part {
                 _watching: cx.observe(&section, |_, _, cx| cx.notify()),
                 section,
                 draw,

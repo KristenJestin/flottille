@@ -207,6 +207,11 @@ impl MemorySettings {
     }
 
     /// Reads it all the first time the tab is shown.
+    /// Whether it asked the daemon already ([`Self::ensure`]).
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
     pub fn ensure(&mut self, cx: &mut Context<Self>) {
         if !self.started {
             self.started = true;
@@ -554,7 +559,8 @@ impl MemorySettings {
             .unwrap_or(Value::Null)
     }
 
-    fn open_keep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens how long the memory keeps what it holds, its fields made as it opens.
+    pub fn open_keep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.keep_fields.is_none() {
             self.keep_fields = Some(KeepFields {
                 recorded: line_field("365", window, cx),
@@ -621,7 +627,8 @@ impl MemorySettings {
         cx.notify();
     }
 
-    fn open_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens what a session is given, its field made as it opens.
+    pub fn open_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.given_field.is_none() {
             self.given_field = Some(line_field("600", window, cx));
         }
@@ -660,7 +667,8 @@ impl MemorySettings {
         cx.notify();
     }
 
-    fn open_type(&mut self, kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a type's form, `kind` to edit or a new one, its fields made as it opens.
+    pub fn open_type(&mut self, kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) {
         if self.type_fields.is_none() {
             self.type_fields = Some(TypeFields {
                 name: line_field("runbook", window, cx),
@@ -772,21 +780,24 @@ impl MemorySettings {
     }
 
     /// The dialog of how long it is kept, drawn by the window's host.
-    pub fn keep_dialog(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let modal = crate::dialogs::modal(KEEP_MODAL, "How long it is kept", self.keep_open, cx)
+    pub fn keep_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let closed = this.downgrade();
+        let open = this.read(cx).keep_open;
+        let modal = crate::dialogs::modal_of(KEEP_MODAL, "How long it is kept", open, this, cx)
             .sentence(
                 "This machine's: what the memory drops on its own, about once an hour. A pinned \
                  entry, and one another entry links to, are never dropped.",
             )
             .on_close(move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.keep_open = false;
-                    cx.notify();
-                })
-                .ok();
+                closed
+                    .update(cx, |this, cx| {
+                        this.keep_open = false;
+                        cx.notify();
+                    })
+                    .ok();
             });
-        let Some(fields) = &self.keep_fields else {
+        let s = this.read(cx);
+        let Some(fields) = &s.keep_fields else {
             return modal;
         };
         let field = |id: &'static str,
@@ -825,24 +836,26 @@ impl MemorySettings {
             ))
             .child(crate::commands::problem_line(
                 "memory-keep-problem",
-                self.keep_problem.clone(),
+                s.keep_problem.clone(),
                 space::MD,
                 cx,
             ));
         modal.child(body).action(
             Button::primary("memory-keep-save", "Save")
-                .disabled(self.saving)
-                .on_click(cx.listener(|this, _, _, cx| this.save_keep(cx))),
+                .disabled(s.saving)
+                .on_click(window.listener_for(this, |this, _, _, cx| this.save_keep(cx))),
         )
     }
 
     /// The dialog of the digest's size, drawn by the window's host.
-    pub fn given_dialog(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let modal = crate::dialogs::modal(
+    pub fn given_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let closed = this.downgrade();
+        let open = this.read(cx).given_open;
+        let modal = crate::dialogs::modal_of(
             GIVEN_MODAL,
             "What a session is given",
-            self.given_open,
+            open,
+            this,
             cx,
         )
         .sentence(
@@ -850,13 +863,15 @@ impl MemorySettings {
              never an agent's reading.",
         )
         .on_close(move |_, cx| {
-            this.update(cx, |this, cx| {
-                this.given_open = false;
-                cx.notify();
-            })
-            .ok();
+            closed
+                .update(cx, |this, cx| {
+                    this.given_open = false;
+                    cx.notify();
+                })
+                .ok();
         });
-        let Some(field) = &self.given_field else {
+        let s = this.read(cx);
+        let Some(field) = &s.given_field else {
             return modal;
         };
         modal
@@ -871,63 +886,64 @@ impl MemorySettings {
                     ),
                 )
                 .hint("600 by default, about 15 lines; 0 gives none.")
-                .error(self.given_problem.clone()),
+                .error(s.given_problem.clone()),
             )
             .action(
                 Button::primary("memory-given-save", "Save")
-                    .disabled(self.saving)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_given(cx))),
+                    .disabled(s.saving)
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save_given(cx))),
             )
     }
 
     /// A type's dialog, New type or its edit, drawn by the window's host.
-    pub fn type_dialog(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let editing = self.type_editing.clone();
+    pub fn type_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let closed = this.downgrade();
+        let open = this.read(cx).type_open;
+        let editing = this.read(cx).type_editing.clone();
         let title = match &editing {
             Some(kind) => format!("Edit {}", kind.name),
             None => "New type".to_owned(),
         };
-        let modal = crate::dialogs::modal(TYPE_MODAL, title, self.type_open, cx)
+        let modal = crate::dialogs::modal_of(TYPE_MODAL, title, open, this, cx)
             .sentence(
                 "What an entry is, and when to use it: the memory writer chooses a type by \
                  reading its sentence.",
             )
             .on_close(move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.type_open = false;
-                    cx.notify();
-                })
-                .ok();
+                closed
+                    .update(cx, |this, cx| {
+                        this.type_open = false;
+                        cx.notify();
+                    })
+                    .ok();
             });
-        let Some(fields) = &self.type_fields else {
+        let s = this.read(cx);
+        let Some(fields) = &s.type_fields else {
             return modal;
         };
         let built_in = editing.as_ref().is_some_and(|kind| kind.by == "built-in");
         let named = editing.is_some();
         let writers = {
-            let this = cx.entity().downgrade();
+            let this = this.downgrade();
             let mut radios = RadioChoices::new("memory-type-writers", "Who writes it");
             for (key, title, line) in WRITERS {
                 radios = radios.choice(key, title, line);
             }
-            radios
-                .chosen(self.type_writers)
-                .on_choose(move |at, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.type_writers = at;
-                        cx.notify();
-                    })
-                    .ok();
+            radios.chosen(s.type_writers).on_choose(move |at, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.type_writers = at;
+                    cx.notify();
                 })
+                .ok();
+            })
         };
         let scopes = {
-            let this = cx.entity().downgrade();
+            let this = this.downgrade();
             let mut radios = RadioChoices::new("memory-type-scopes", "Where it is kept");
             for (key, title, line) in SCOPES {
                 radios = radios.choice(key, title, line);
             }
-            radios.chosen(self.type_scopes).on_choose(move |at, _, cx| {
+            radios.chosen(s.type_scopes).on_choose(move |at, _, cx| {
                 this.update(cx, |this, cx| {
                     this.type_scopes = at;
                     cx.notify();
@@ -956,7 +972,7 @@ impl MemorySettings {
             ));
         let ready = !Self::typed(&fields.name, cx).is_empty()
             && !Self::typed(&fields.when, cx).is_empty()
-            && !self.saving;
+            && !s.saving;
         let body = stack(space::MD)
             .child(
                 presence("memory-type-name-block", !named, {
@@ -989,21 +1005,21 @@ impl MemorySettings {
             .child(presence("memory-type-own-block", !built_in, own).space(space::MD))
             .child(crate::commands::problem_line(
                 "memory-type-problem",
-                self.type_problem.clone(),
+                s.type_problem.clone(),
                 space::MD,
                 cx,
             ));
         modal.child(body).action(
             Button::primary(
                 "memory-type-save",
-                match (self.saving, named) {
+                match (s.saving, named) {
                     (true, _) => "Saving…",
                     (false, true) => "Save",
                     (false, false) => "Create",
                 },
             )
             .disabled(!ready)
-            .on_click(cx.listener(|this, _, _, cx| this.save_type(cx))),
+            .on_click(window.listener_for(this, |this, _, _, cx| this.save_type(cx))),
         )
     }
 }

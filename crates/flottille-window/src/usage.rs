@@ -227,6 +227,11 @@ impl UsageSection {
     }
 
     /// Reads the statistics the first time the tab is shown.
+    /// Whether it asked the daemon already ([`Self::ensure`]).
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
     pub fn ensure(&mut self, cx: &mut Context<Self>) {
         if !self.started {
             self.started = true;
