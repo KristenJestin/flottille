@@ -642,12 +642,13 @@ given again once it changes.
 
 ### `memory.cut`
 
-The cut of the memory's retention removed entries of a project (`docs/memory.md`, "On disk"): said
-once a cut, so that the window can say how many went.
+The cut of the memory's retention removed entries of a project or of a bot's own memory
+(`docs/memory.md`, "On disk"): said once a cut, so that the window can say how many went.
 
 | Field | |
 |---|---|
-| `project` | The project. |
+| `project` | The project; absent for a bot's own memory. |
+| `bot` | The bot whose own memory lost them; absent for a project. |
 | `aged` | How many went for being older than their days. |
 | `over_cap` | How many went for the project being above its entries. |
 

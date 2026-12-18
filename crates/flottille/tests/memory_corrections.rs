@@ -774,6 +774,101 @@ fn above_the_cap_the_oldest_recorded_go_first_then_the_oldest_written() {
     assert_eq!(cut[0]["data"]["over_cap"], 6, "{cut:?}");
 }
 
+/// An entry of the bot `bot`'s own memory, written `days` ago: of no project, by the writer.
+fn bot_stored(db: &rusqlite::Connection, bot: &str, days: u64, title: &str) -> String {
+    let at = now() - days * DAY;
+    let n: i64 = db
+        .query_row(
+            "INSERT INTO memory_entries (id, project, bot, type, at, written_at, updated_at, by, \
+             title) VALUES ('M-new', NULL, ?1, 'memo', ?2, ?2, ?2, '\"writer\"', ?3) RETURNING n",
+            rusqlite::params![bot, at, title],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])
+        .unwrap();
+    format!("M-{n}")
+}
+
+/// The ids of the bot `bot`'s own entries, read from the store.
+fn bot_ids(user: &User, bot: &str) -> Vec<String> {
+    let db = db(user);
+    let mut statement = db
+        .prepare("SELECT id FROM memory_entries WHERE bot = ?1 ORDER BY n")
+        .unwrap();
+    statement
+        .query_map([bot], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn past_the_period_a_bot_s_own_unpinned_entry_retires() {
+    let user = user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.call("memory.set", json!({"keep": {"written_days": 730}}))
+        .unwrap();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    let old = bot_stored(&db, "b-dev", 800, "old habit");
+    let pinned = bot_stored(&db, "b-dev", 800, "pinned habit");
+    db.execute(
+        "UPDATE memory_entries SET pinned = 1 WHERE id = ?1",
+        [&pinned],
+    )
+    .unwrap();
+    let young = bot_stored(&db, "b-dev", 100, "young habit");
+    drop(db);
+    user.status();
+    eventually("the cut", || !events_named(&user, "memory.cut").is_empty());
+    assert_eq!(
+        bot_ids(&user, "b-dev"),
+        [pinned, young],
+        "{old} alone retires"
+    );
+    let cut = events_named(&user, "memory.cut");
+    assert_eq!(cut.len(), 1, "said once: {cut:?}");
+    assert_eq!(cut[0]["data"]["bot"], "b-dev");
+    assert_eq!(cut[0]["data"]["aged"], 1);
+    assert_eq!(cut[0]["data"]["over_cap"], 0);
+}
+
+#[test]
+fn past_the_cap_a_bot_s_oldest_unpinned_entry_retires() {
+    let user = user();
+    user.status();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = db(&user);
+    // The oldest of all, pinned: it stays whatever the cap.
+    let pinned = bot_stored(&db, "b-dev", 300, "pinned habit");
+    db.execute(
+        "UPDATE memory_entries SET pinned = 1 WHERE id = ?1",
+        [&pinned],
+    )
+    .unwrap();
+    // With the pinned one, 1,002: two over the cap, the oldest unpinned two go.
+    let habits: Vec<String> = (0..1_001)
+        .map(|n| bot_stored(&db, "b-dev", 250 - n / 5, &format!("habit {n}")))
+        .collect();
+    // Another bot's few are not counted with them.
+    let other = bot_stored(&db, "b-ops", 290, "another bot's habit");
+    drop(db);
+    user.status();
+    eventually("the cut", || !events_named(&user, "memory.cut").is_empty());
+    let kept = bot_ids(&user, "b-dev");
+    assert_eq!(kept.len(), 1_000);
+    for gone in &habits[..2] {
+        assert!(!kept.contains(gone), "{gone} retires");
+    }
+    assert!(kept.contains(&pinned), "the pinned one stays");
+    assert!(kept.contains(&habits[2]));
+    assert_eq!(bot_ids(&user, "b-ops"), [other]);
+    let cut = events_named(&user, "memory.cut");
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert_eq!(cut[0]["data"]["bot"], "b-dev");
+    assert_eq!(cut[0]["data"]["over_cap"], 2, "{cut:?}");
+}
+
 #[test]
 fn the_command_line_corrects_the_memory_and_its_types() {
     let user = user();
