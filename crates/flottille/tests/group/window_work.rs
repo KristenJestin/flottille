@@ -15,6 +15,8 @@ mod remote;
 
 #[path = "../window_at_rest.rs"]
 mod window_at_rest;
+#[path = "../window_bot_routines.rs"]
+mod window_bot_routines;
 #[path = "../window_commands.rs"]
 mod window_commands;
 #[path = "../window_compaction.rs"]

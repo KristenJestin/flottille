@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_design_system::{
-    Button, CheckState, Checkbox, Field, Icon, Item, Listing, Menu, Select, SelectOption, Swatch,
-    Swatches, TreeRow, changed, changing, fade, icon, palette, presence, presence_of, space,
-    tipped,
+    Button, CheckState, Checkbox, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Select,
+    SelectOption, Swatch, Swatches, TreeRow, Type as _, changed, changing, fade, icon, palette,
+    presence, presence_of, space, tipped,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -107,6 +107,8 @@ pub enum Then {
     Notebook(String),
     /// `bot.tasks` of this bot on its machine, read to show its task history.
     Tasks(String),
+    /// `routine.list` of the bot's machine, read for the routines its settings list.
+    Routines(String),
 }
 
 /// The `#rrggbb` of a colour of the swatches.
@@ -807,6 +809,9 @@ pub struct BotSettings {
     asking: bool,
     /// The removal's confirmation is open.
     removing: bool,
+    /// The routines it owns, read from its machine once the dialog opened.
+    routines: Vec<crate::routines::Routine>,
+    routine_rows: Listing<()>,
 }
 
 /// The modes, as the select offers them.
@@ -847,11 +852,36 @@ impl BotSettings {
             error: None,
             asking: false,
             removing: false,
+            routines: Vec::new(),
+            routine_rows: Listing::default(),
         }
     }
 
     pub fn is_open(&self) -> bool {
         self.bot.is_some() && !self.removing
+    }
+
+    /// The id of the bot whose settings are open.
+    pub fn bot_id(&self) -> Option<&str> {
+        self.bot
+            .as_ref()
+            .filter(|_| !self.removing)
+            .map(|bot| bot.id.as_str())
+    }
+
+    /// Takes what `routine.list` answered on the bot's machine: the routines it owns.
+    pub fn set_routines(&mut self, listed: &Value, cx: &mut Context<Self>) {
+        let Some(bot) = &self.bot else {
+            return;
+        };
+        self.routines = listed["routines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|routine| routine["bot"]["id"] == bot.id.as_str())
+            .filter_map(crate::routines::Routine::of)
+            .collect();
+        cx.notify();
     }
 
     /// The home project as chosen in the dialog.
@@ -963,6 +993,9 @@ impl BotSettings {
         self.scope_projects = projects.clone();
         self.offer_in_scope(self.scope.clone());
         self.projects = projects;
+        // Its routines are read from its machine now: their rows unfold as they come.
+        self.routines.clear();
+        self.routine_rows = Listing::default();
         self.bot = Some(bot);
         self.error = None;
         self.asking = false;
@@ -1114,6 +1147,94 @@ impl BotSettings {
     }
 }
 
+/// The routines the bot owns (`docs/bots.md`, "Its routines"): one row each, its name, its
+/// schedule or event and its last result, unfolding and fading in as it is read, opening the
+/// routine's page; a quiet sentence while it owns none.
+fn routines_field(this: &mut BotSettings, cx: &mut Context<BotSettings>) -> AnyElement {
+    let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
+    let routines = this.routines.clone();
+    this.routine_rows
+        .sync(routines.iter().map(|r| (r.id.clone(), ())), now, reduce);
+    let drawn: Vec<_> = this
+        .routine_rows
+        .rows()
+        .map(|row| (row.key.to_owned(), row.placement))
+        .collect();
+    let p = palette(cx);
+    let mut card = ListCard::new("bot-settings-routines");
+    for (key, placement) in drawn {
+        let Some(routine) = routines.iter().find(|r| r.id == key) else {
+            continue;
+        };
+        let row_id = format!("bot-routine-{}", routine.name);
+        let last = match &routine.last {
+            Some(last) => format!(
+                "{} · {}",
+                crate::session::said_at(last.started_at),
+                last.said()
+            ),
+            None => "Not run yet".to_owned(),
+        };
+        let meta = div()
+            .id(ElementId::Name(format!("{row_id}-meta").into()))
+            .aria_label(SharedString::from(last.clone()))
+            .mono(11.)
+            .text_color(p.faint)
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(SharedString::from(last))
+            .test_support();
+        let (shell, closes) = (this.shell.clone(), cx.entity().downgrade());
+        let (project, id) = (routine.project.clone(), routine.id.clone());
+        let row = ListRow::new(ElementId::Name(row_id.into()), routine.name.clone())
+            .line(routine.trigger())
+            .trailing(meta)
+            .on_click(move |_, window, cx| {
+                closes.update(cx, |this, cx| this.close(cx)).ok();
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.open_routine(&project, &id, window, cx)
+                    })
+                    .ok();
+            });
+        card = card.item(
+            ElementId::Name(format!("bot-routine-item-{}", routine.name).into()),
+            placement,
+            row,
+        );
+    }
+    let none = div()
+        .id("bot-settings-routines-none")
+        .text_size(px(12.5))
+        .text_color(p.mute)
+        .aria_label(NO_ROUTINES)
+        .child(NO_ROUTINES)
+        .test_support();
+    Field::new(
+        "bot-settings-routines-field",
+        "Routines",
+        div()
+            .flex()
+            .flex_col()
+            .child(presence(
+                "bot-settings-routines-none-block",
+                routines.is_empty(),
+                none,
+            ))
+            .child(presence(
+                "bot-settings-routines-block",
+                !routines.is_empty(),
+                card,
+            )),
+    )
+    .into_any_element()
+}
+
+/// What a bot's settings say while it owns no routine.
+pub const NO_ROUTINES: &str =
+    "None yet: ask the bot for one, and each run's result comes back to it.";
+
 /// The scope's control: "All projects", and under it, unfolding when it is unticked, a box per
 /// project, the home's ticked and held, its tooltip saying why.
 fn scope_field(
@@ -1243,6 +1364,7 @@ impl Render for BotSettings {
                 .ok();
         });
         let scope = scope_field(self, window, cx);
+        let routines = routines_field(self, cx);
         let p = palette(cx);
         let settings = crate::dialogs::modal(
             "bot-settings",
@@ -1283,6 +1405,7 @@ impl Render for BotSettings {
                 ))
                 .child(Field::new("bot-settings-home-field", "Home project", homes))
                 .child(scope)
+                .child(routines)
                 .child(look)
                 .child(Field::new(
                     "bot-settings-machine-field",

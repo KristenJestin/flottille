@@ -380,6 +380,14 @@ impl RoutinesTab {
         cx.notify();
     }
 
+    /// Opens the page of the routine `id`, the list read again first: a bot's settings ask it.
+    pub fn show_routine(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.at = Where::Routine(id.to_owned());
+        self.status = None;
+        self.read(cx);
+        cx.notify();
+    }
+
     /// Opens a run's result: it is read by the user from now on, which the daemon is told.
     pub fn open_result(&mut self, routine: &str, run: u64, cx: &mut Context<Self>) {
         self.at = Where::Result(routine.to_owned(), run);
@@ -875,6 +883,7 @@ impl RoutinesTab {
             })
             .space(LINE_GAP)
         };
+        let owned_by = by("routine-owned-by", "Owned by", routine.bot.clone());
         let made_by = by("routine-made-by", "Made by", routine.made_by.clone());
         let edited_by = by("routine-edited-by", "Edited by", routine.edited_by.clone());
         let facts = stack(LINE_GAP)
@@ -910,6 +919,7 @@ impl RoutinesTab {
                     _ => "When it has something to say".to_owned(),
                 },
             ))
+            .child(owned_by)
             .child(made_by)
             .child(edited_by);
         let prompt = div()
