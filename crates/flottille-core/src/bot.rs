@@ -225,6 +225,9 @@ pub struct BotTask {
     /// When Flottille last woke the bot because the task had not moved; written by the watch
     /// alone, never by a change of the task.
     pub woken_at: Option<u64>,
+    /// The last turn seen of each session attached, by its id: what it counts from once no
+    /// machine lists it any more. Written by the watch alone.
+    pub seen: std::collections::BTreeMap<String, u64>,
     pub created_at: u64,
     pub updated_at: u64,
 }

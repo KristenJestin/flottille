@@ -9,7 +9,7 @@ use crate::agent::GateMode;
 use crate::bot::{Bot, BotTask, Look, Models, Scope, TaskState};
 
 const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
-    created_at, updated_at, woken_at";
+    created_at, updated_at, woken_at, seen";
 
 fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
     let state: String = row.get(3)?;
@@ -28,6 +28,7 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
         woken_at: row.get(12)?,
+        seen: serde_json::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
     })
 }
 
@@ -292,6 +293,20 @@ impl Store {
         self.connection.execute(
             "UPDATE bot_tasks SET woken_at = ?2 WHERE id = ?1",
             params![id, at],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the last turn seen of each session attached to the task `id`: nothing else of the
+    /// task changes, its time of change included.
+    pub fn bot_task_seen(
+        &mut self,
+        id: u64,
+        seen: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bot_tasks SET seen = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(seen)?],
         )?;
         Ok(())
     }

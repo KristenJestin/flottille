@@ -6,8 +6,8 @@
 
 use crate::remote_deliveries::script;
 use crate::remote_launch::{
-    Machine, a_while, allowing, done, eventually, id_in, launched, pc_and_server, prompted,
-    server_user,
+    Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
+    pc_and_server_with, prompted, runner_user, server_user, sign_in,
 };
 
 use crate::common::mcp::{Mcp, server_of};
@@ -319,4 +319,204 @@ fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
             "said by the bot Ada (agent {ada} of pc), with session_send"
         ))
     });
+}
+
+// Tasks that do not move (`docs/bots.md`, "Tasks that do not move"): a session of another machine
+// attached to a task moves it as one of this machine does.
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+/// `pc` and `server`, each on the test clock, which [`advance`] moves on both alike.
+fn clocked() -> (TestHub, Machine, Machine) {
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    sign_in(&pc_user);
+    let server = server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1");
+    pc_and_server_with("runner", pc_user, server, Some(""))
+}
+
+fn advance(machines: &[&Machine], ms: u64) {
+    for machine in machines {
+        machine
+            .user
+            .call("test.advance", json!({"ms": ms}))
+            .unwrap();
+    }
+}
+
+/// The wakes about a task that has not moved stored for the bot on `pc`.
+fn stale_wakes(pc: &Machine, bot: &str) -> Vec<String> {
+    Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries(bot, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == "task-stale")
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+/// The session `session` of `server` as `pc` last kept its list: its state and its last exchange.
+fn listed(pc: &Machine, session: &str) -> Option<(String, u64)> {
+    Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .machine_sessions()
+        .unwrap()
+        .into_iter()
+        .flat_map(|(_, _, list, _)| list["sessions"].as_array().cloned().unwrap_or_default())
+        .find(|listed| listed["id"] == session)
+        .map(|listed| {
+            (
+                listed["state"].as_str().unwrap_or_default().to_owned(),
+                listed["exchanged_at"].as_u64().unwrap_or_default(),
+            )
+        })
+}
+
+fn turns_there(server: &Machine, session: &str) -> usize {
+    Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_agent_events(session, "agent.turn_ended", 200)
+        .unwrap()
+        .len()
+}
+
+/// The bot of `pc`, its task "Finish the export" in progress, and the session it handed for it on
+/// `server`, its first turn ended: the session's id there and the task's id.
+fn handed_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64) {
+    let task = task_for(mcp, "Finish the export");
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task, "state": "in_progress"}),
+    );
+    assert!(!moved.error, "{}", moved.text);
+    let answer = launched(
+        mcp,
+        json!({"kind": "handed", "machine": "server", "task": task,
+            "title": "Finish the export", "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(server, "Finish the export.");
+    eventually("its first turn there", || {
+        turns_there(server, &session) == 1
+    });
+    eventually("its turn in pc's list", || {
+        listed(pc, &session).is_some_and(|(state, _)| state == "idle")
+    });
+    (session, task)
+}
+
+/// Another turn of `session` on `server`, which `pc` hears of in its list.
+fn another_turn(pc: &Machine, server: &Machine, session: &str) {
+    let before = listed(pc, session).unwrap().1;
+    let turns = turns_there(server, session);
+    server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Cover the logout."}),
+        )
+        .unwrap();
+    eventually("its turn there", || {
+        turns_there(server, session) == turns + 1
+    });
+    eventually("its turn in pc's list", || {
+        listed(pc, session).is_some_and(|(state, at)| state == "idle" && at > before)
+    });
+}
+
+#[test]
+fn a_turn_of_a_session_on_another_machine_attached_to_a_task_counts_as_movement() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "do": [{"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+        ]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+
+    advance(&[&pc, &server], 2 * DAY);
+    another_turn(&pc, &server, &session);
+    advance(&[&pc, &server], DAY + 60_000);
+
+    assert!(stale_wakes(&pc, &bot).is_empty());
+    // Three days after its turn, it has not moved.
+    advance(&[&pc, &server], 2 * DAY);
+    assert_eq!(stale_wakes(&pc, &bot).len(), 1);
+}
+
+#[test]
+fn a_session_on_another_machine_that_ended_keeps_its_last_turn_as_the_task_s_movement() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "do": [{"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+        ]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    advance(&[&pc, &server], 2 * DAY);
+    another_turn(&pc, &server, &session);
+    // Its turn seen, then it ends there and leaves the list.
+    advance(&[&pc], 60_000);
+    server
+        .user
+        .call("agent.stop", json!({"agent": session}))
+        .unwrap();
+    eventually("it leaves pc's list", || listed(&pc, &session).is_none());
+
+    advance(&[&pc, &server], DAY + 60_000);
+    assert!(stale_wakes(&pc, &bot).is_empty());
+
+    advance(&[&pc, &server], 2 * DAY);
+    let woken = stale_wakes(&pc, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(
+        woken[0].contains("\"Finish the export\" has not moved for 3 days"),
+        "{}",
+        woken[0]
+    );
+}
+
+#[test]
+fn a_session_running_on_a_machine_that_went_off_counts_from_its_last_turn() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "do": [{"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [{"hang": true}]}
+        ]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Cover the logout."}),
+        )
+        .unwrap();
+    eventually("it runs in pc's list", || {
+        listed(&pc, &session).is_some_and(|(state, _)| state == "running")
+    });
+
+    // Its machine goes off: pc keeps its last list, which says it runs.
+    let stopped = server.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", server.log());
+    a_while();
+    assert_eq!(listed(&pc, &session).unwrap().0, "running");
+
+    advance(&[&pc], 3 * DAY + 60_000);
+
+    // The sweep that runs every few seconds finds it once the link knows the machine off.
+    eventually("the wake", || !stale_wakes(&pc, &bot).is_empty());
+    assert_eq!(stale_wakes(&pc, &bot).len(), 1);
 }
