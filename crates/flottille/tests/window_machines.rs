@@ -18,12 +18,17 @@ use flottille_link::Hello;
 use flottille_window::Shell;
 use flottille_window::device::Device;
 use flottille_window::link::Connect;
+use flottille_window::machines::Remote;
 use flottille_window::machines::{Machine as Seen, how_it_failed};
-use flottille_window::machines_page::Removal;
+use flottille_window::machines_page::{MachinesSection, Removal, RemovalDialog};
+use flottille_window::modals::Modals;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, VisualTestContext, Window, div, px, size,
+};
 use serde_json::{Value, json};
 
 /// How long a link, or the hub's news, may take: the daemons try again every second.
@@ -696,6 +701,95 @@ fn remove_asks_once_and_removes_the_row(cx: &mut TestAppContext) {
     assert!(pc.member("laptop").is_none());
     assert!(present(cx, "member-pc"));
     assert!(toasts(&shell, cx).iter().any(|t| t == "Removed laptop"));
+}
+
+/// A view that reads the machines while it draws, as the composer did (#2006): it counts its
+/// renders.
+struct ReadsMachines {
+    section: Entity<MachinesSection>,
+    renders: usize,
+}
+
+impl Render for ReadsMachines {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let asked = self.section.read(cx).removal().is_some();
+        div().child(if asked { "asked" } else { "not asked" })
+    }
+}
+
+/// What the shell is to the dialog and the views that read the machines: the view around them,
+/// drawn again at each change of the sessions.
+struct Around {
+    reader: Entity<ReadsMachines>,
+    dialog: Entity<RemovalDialog>,
+}
+
+impl Render for Around {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(self.reader.clone())
+            .child(self.dialog.clone())
+    }
+}
+
+#[gpui_kit::test]
+fn the_removal_dialog_drawn_again_leaves_the_views_that_read_the_machines_as_they_are(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    // No daemon: the dialog and what reads the machines are all this needs.
+    let connect: Connect = Arc::new(|| Err(std::io::Error::other("no daemon in this test")));
+    let (updates, _kept) = futures::channel::mpsc::unbounded();
+    let remote = Remote::spawn(connect, None, updates);
+    let (around, cx) = cx.add_window_view(|_, cx| {
+        let modals = cx.new(|_| Modals::new());
+        let section = cx.new(|_| MachinesSection::new(modals, remote));
+        let reader = cx.new(|_| ReadsMachines {
+            section: section.clone(),
+            renders: 0,
+        });
+        let dialog = cx.new(|cx| RemovalDialog::new(section, cx));
+        Around { reader, dialog }
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    let (reader, dialog) = around.read_with(cx, |a, _| (a.reader.clone(), a.dialog.clone()));
+    let section = reader.read_with(cx, |r, _| r.section.clone());
+    let frame = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    section.update(cx, |s, cx| s.ask_removal(Removal::Remote, cx));
+    for _ in 0..60 {
+        frame(cx);
+    }
+    assert!(present(cx, "member-removal-action"));
+    let renders = |cx: &mut VisualTestContext| reader.read_with(cx, |r, _| r.renders);
+    let before = renders(cx);
+
+    // The dialog is drawn again, as its buttons' hover does, then the view around it, as the
+    // shell is at each change of the sessions: the dialog wrote nothing of the machines, so the
+    // view that read them is left as it is (#2014).
+    for _ in 0..3 {
+        dialog.update(cx, |_, cx| cx.notify());
+        frame(cx);
+        around.update(cx, |_, cx| cx.notify());
+        frame(cx);
+    }
+
+    assert_eq!(
+        renders(cx),
+        before,
+        "the view that reads the machines is not drawn again"
+    );
 }
 
 #[gpui_kit::test]

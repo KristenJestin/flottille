@@ -13,8 +13,8 @@ use std::collections::HashMap;
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Confirm, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, RadioChoices, Section,
-    Select, SelectOption, Swatch, Swatches, Switch, Toast, changed, changing, enter, fade, palette,
+    Button, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, RadioChoices, Section, Select,
+    SelectOption, Swatch, Swatches, Switch, Toast, changed, changing, enter, fade, palette,
     presence, presence_of, space, tipped_when_cut, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
@@ -1181,8 +1181,9 @@ impl MachinesSection {
             .child(spaced(space::LG, choices))
     }
 
-    fn removal_confirm(&self, cx: &mut Context<Self>) -> Confirm {
-        let (question, sentence, action) = match &self.removal_said {
+    /// What the confirmation of a removal says: its question, its sentence and its action.
+    fn removal_words(&self) -> (String, &'static str, &'static str) {
+        match &self.removal_said {
             Removal::Member(name)
                 if self.read.as_ref().and_then(|read| read.this.as_deref()) == Some(name) =>
             {
@@ -1204,17 +1205,7 @@ impl MachinesSection {
                 "The links close; this machine stays paired with your hub.",
                 "Turn off",
             ),
-        };
-        let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        crate::dialogs::confirm("member-removal", question, self.removal.is_some(), cx)
-            .sentence(sentence)
-            .action(action)
-            .on_confirm(move |_, cx| {
-                this.update(cx, |this, cx| this.confirm_removal(cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again.update(cx, |this, cx| this.cancel_removal(cx)).ok();
-            })
+        }
     }
 
     /// The sections of the tab, top to bottom, each entering on its own: whether remote is on, then
@@ -1331,8 +1322,21 @@ impl RemovalDialog {
 
 impl Render for RemovalDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.section
-            .update(cx, |section, cx| section.removal_confirm(cx))
+        // Read, never updated: a view written while the window draws has every view that read it
+        // drawn again (#2014).
+        let section = self.section.read(cx);
+        let (question, sentence, action) = section.removal_words();
+        let open = section.removal.is_some();
+        let (this, again) = (self.section.downgrade(), self.section.downgrade());
+        crate::dialogs::confirm("member-removal", question, open, cx)
+            .sentence(sentence)
+            .action(action)
+            .on_confirm(move |_, cx| {
+                this.update(cx, |this, cx| this.confirm_removal(cx)).ok();
+            })
+            .on_cancel(move |_, cx| {
+                again.update(cx, |this, cx| this.cancel_removal(cx)).ok();
+            })
     }
 }
 
