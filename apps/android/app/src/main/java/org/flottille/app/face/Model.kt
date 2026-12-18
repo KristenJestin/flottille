@@ -13,8 +13,9 @@ import kotlin.math.sin
  * The face's numbers, the window's (`crates/flottille-window/src/face/model.rs`), which are the
  * prototype's (`docs/research/face.html`, "The model"): the outlines of the eyes and of the heads,
  * the expressions, the timing, the glint and the tuning of each size. Everything is in a square of
- * 32 units, y down. A test of the window (`model.rs`, `the_phones_numbers_are_the_windows`) reads
- * this file and holds its numbers to the window's.
+ * 32 units, y down. Both faces are held to one fixture the window makes,
+ * `crates/flottille-window/src/face/phone.txt`: every number of the model and the drawings of
+ * scenarios through each expression (the window's `face/phone.rs`, the phone's `FaceFixtureTest`).
  */
 
 /** A point of an outline, in units of the 32-unit square. */
@@ -162,8 +163,7 @@ internal object Timing {
 
     /** A still face's glance, the window's: every 3 to 8 s, the head following and tilting. */
     val STILL_GLANCE_EVERY = doubleArrayOf(3.0, 8.0)
-    val STILL_GLANCE_AREA_X = doubleArrayOf(-0.45, 0.45)
-    val STILL_GLANCE_AREA_Y = doubleArrayOf(-0.3, 0.25)
+    val STILL_GLANCE_AREA = arrayOf(doubleArrayOf(-0.45, 0.45), doubleArrayOf(-0.3, 0.25))
     const val STILL_GLANCE_ROLL = 5.0
 
     const val WAKE = 0.6
@@ -184,7 +184,7 @@ internal object Timing {
 // ── Eyes ────────────────────────────────────────────────────────────────────────────────────────
 
 /** Points on the top edge of an eye's outline, left to right; the bottom edge has `TOP - 1`. */
-private const val TOP = 12
+internal const val TOP = 12
 
 /** The points of an eye's outline. */
 internal const val EYE_POINTS = 2 * TOP
@@ -269,8 +269,8 @@ internal sealed interface HeadKind {
  */
 internal data class HeadDef(val kind: HeadKind, val cx: Double, val cy: Double, val eyesY: Double, val spread: Double, val base: Double)
 
-private val HEXAGON = listOf(P(-6.2, -9.2), P(6.2, -9.2), P(11.0, 0.0), P(6.2, 9.2), P(-6.2, 9.2), P(-11.0, 0.0))
-private val TV = listOf(P(-9.2, -8.4), P(9.2, -8.4), P(10.4, 7.8), P(-10.4, 7.8))
+internal val HEXAGON = listOf(P(-6.2, -9.2), P(6.2, -9.2), P(11.0, 0.0), P(6.2, 9.2), P(-6.2, 9.2), P(-11.0, 0.0))
+internal val TV = listOf(P(-9.2, -8.4), P(9.2, -8.4), P(10.4, 7.8), P(-10.4, 7.8))
 
 internal fun headDef(head: Head): HeadDef =
     when (head) {

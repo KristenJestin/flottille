@@ -9,8 +9,6 @@ mod common;
 
 #[path = "../android_apk.rs"]
 mod android_apk;
-#[path = "../android_face.rs"]
-mod android_face;
 #[path = "../appearance.rs"]
 mod appearance;
 #[path = "../apt_install.rs"]

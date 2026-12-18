@@ -39,34 +39,6 @@ class FaceModelTest {
     }
 
     @Test
-    fun the_phone_draws_what_the_window_draws() {
-        // The window's model, run with these very calls (`face/life.rs`), drew these numbers.
-        assertEquals(386248004, seedOf("golden"))
-        val life = Life(seedOf("golden"), Expression.Busy, Head.Cloud, teal, FaceSize.Large)
-        for (t in listOf(0.0, 0.5, 1.0)) life.draw(t, false, true)
-        life.set(Expression.Asking, 1.0, true, false)
-        val d = life.draw(1.37, false, true)
-        val p = d.place(d.head[5])
-        assertEquals(13.917141258, p.x, 1e-6)
-        assertEquals(0.551553980, p.y, 1e-6)
-        assertEquals(14.559586901, d.eyes[0][3].x, 1e-6)
-        assertEquals(16.652635666, d.eyes[0][3].y, 1e-6)
-        assertEquals(-8.394488529, d.roll, 1e-6)
-        assertEquals(4, d.glints.size)
-
-        val loading = Life(seedOf("x"), Expression.Loading, Head.Bean, teal, FaceSize.Small).draw(0.73, false, false)
-        assertEquals(17.802066219, loading.eyes[1][0].y, 1e-6)
-        assertEquals(16, loading.shimmer.size)
-
-        val still = Life(seedOf("y"), Expression.Thinking, Head.Hexagon, teal, FaceSize.Small)
-        for (i in 0 until 400) still.draw(i * 0.05, false, false)
-        val at = still.draw(20.0, false, false).let { it.place(it.head[17]) }
-        assertEquals(22.534333995, at.x, 1e-6)
-        assertEquals(3.762816028, at.y, 1e-6)
-        assertEquals(20.03520377287641, still.nextEvent()!!, 1e-9)
-    }
-
-    @Test
     fun every_head_has_its_points_clockwise_from_the_top_centre() {
         for (head in Head.entries) {
             val points = headDef(head).outline()
