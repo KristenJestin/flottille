@@ -61,10 +61,17 @@ impl Client {
     /// is signed with this device's key, which the daemon never holds, and carried by it
     /// (`docs/remote.md`, "Requests from another machine's clients").
     pub fn connect(paths: &Paths) -> Result<Option<Client>> {
+        Client::connect_on(paths, aimed())
+    }
+
+    /// [`Client::connect`], each request carried to the machine `machine` when one is named, as
+    /// `--machine` does: a bot's memory is asked of the bot's machine (`docs/cli.md`, "The
+    /// memory").
+    pub fn connect_on(paths: &Paths, machine: Option<&str>) -> Result<Option<Client>> {
         match UnixStream::connect(paths.socket()) {
             Ok(stream) => {
                 let mut connection = Connection::new(stream);
-                if let Some(machine) = aimed() {
+                if let Some(machine) = machine {
                     let key = crate::remote_command::device_key(paths)?;
                     let machine = machine.to_owned();
                     connection = connection.signing(Box::new(move |request| {

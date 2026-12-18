@@ -1751,12 +1751,14 @@ Forgets the routine and its history; the sessions of its runs stay, as any sessi
 The memory of the work (`docs/memory.md`): what Flottille records of each project's sessions,
 pull requests, tickets, requests and answers, dated, with no agent and no token.
 
-### `flottille memory list [--project <project>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
+### `flottille memory list [--project <project> | --bot <bot>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
 
 The entries, newest first (best matched first with `--words`), each on a line: its id, its date
 in local time, its type and its title, then `(stale)` when a commit of its base changed one of its
 files since, or `(its commit is gone or not fetched yet)`. With `--project`, the project's entries and the global
-ones (`--global` alone: the global ones only); without, the global ones. `--since` and `--until`
+ones (`--global` alone: the global ones only); with `--bot` (its name or its id), that bot's own
+memory alone (`docs/memory.md`, "A bot's memory"), asked of the machine the bot runs on, whichever
+machine you type it on; without either, the global ones. `--since` and `--until`
 take a day (`2026-11-01`, in UTC) or an instant (`2026-11-12T13:00Z`); `--all` adds the replaced
 entries. A page holds 50 entries (`--limit`, 200 at most); the next page's cursor is said under
 it.
@@ -1773,10 +1775,11 @@ One entry whole: its scope, type, date and author, its title and body, its sourc
 its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
 since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
-### `flottille memory write (--project <project> | --global) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
+### `flottille memory write (--project <project> | --global | --bot <bot>) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
 
 Writes an entry of your own, of any type you write (`memo`, `decision`, `lesson`, `preference`,
-or one added), in a project or global. `--field` gives a field of its type (`why=…`,
+or one added), in a project, global, or in a bot's own memory (`--bot`, its name or its id: on the
+bot's machine, wherever you type it). `--field` gives a field of its type (`why=…`,
 `set_aside=…`, `user_said=…`), `--source` what it is about (`ticket=#208`, `pull=#212`,
 `file=src/upload/retry.ts`, `commit=4e1c9a0`, `session=<agent>`), a project entry's only.
 `--replaces` names the decision it changes, which is then replaced.
@@ -1791,10 +1794,12 @@ Written: M-231  2026-11-15 10:12  memo     The demo is on Fridays
 Corrects an entry: what it said is kept as a revision (`memory show --json` gives them), and the
 memory writer no longer updates it. An entry Flottille recorded is never edited: remove it.
 
-### `flottille memory move <id> (--project <project> | --global) [--json]`
+### `flottille memory move <id> (--project <project> | --global | --to-bot <bot>) [--json]`
 
 Moves an entry you or the memory writer wrote to another project, or to the global entries, or
-back. It leaves its sources, files and links, which were its old place's; to the other scope it
+back; `--to-bot` (its name or its id) moves it into that bot's own memory, on the bot's machine:
+`<id>` is then an entry of that machine. An entry of a bot's own memory moves out with `--project`
+or `--global`. It leaves its sources, files and links, which were its old place's; to the other scope it
 takes a new id, and the old one still shows it.
 
 ### `flottille memory rm <id> [--json]`
