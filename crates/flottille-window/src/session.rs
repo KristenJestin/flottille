@@ -6631,6 +6631,7 @@ fn is_delivery(kind: &str) -> bool {
             | STARTED_SESSION_KIND
             | COMPACTION_FAILED_KIND
             | crate::conversation::TASK_KIND
+            | crate::conversation::CREATED_KIND
     )
 }
 
@@ -9375,7 +9376,10 @@ impl Row {
                     .mono(12.)
                     .text_color(if failed { p.fail } else { p.faint })
                     .aria_label(SharedString::from(text.clone()))
-                    .child(div().flex_none().child(SharedString::from(kind.clone())))
+                    // `Created by Ada` says its kind in its own words.
+                    .when(kind != crate::conversation::CREATED_KIND, |d| {
+                        d.child(div().flex_none().child(SharedString::from(kind.clone())))
+                    })
                     .child(
                         div()
                             .id(id("notice-text"))
