@@ -913,3 +913,103 @@ fn a_machine_s_own_section_says_so_beside_its_heading(cx: &mut TestAppContext) {
         settle(&shell, cx);
     }
 }
+
+/// A view that reads All machines' settings while it draws, as a view of its own would: it counts
+/// its renders.
+struct ReadsAll {
+    all: Option<Entity<AllSettings>>,
+    renders: usize,
+}
+
+impl gpui_kit::Render for ReadsAll {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        self.renders += 1;
+        if let Some(all) = &self.all {
+            let _ = all.read(cx);
+        }
+        gpui_kit::div()
+    }
+}
+
+/// The shell beside the view that reads.
+struct Around {
+    shell: Entity<Shell>,
+    reader: Entity<ReadsAll>,
+}
+
+impl gpui_kit::Render for Around {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _};
+        gpui_kit::div()
+            .size_full()
+            .child(self.reader.clone())
+            .child(self.shell.clone())
+    }
+}
+
+/// #2031: Settings on All machines draws without writing (#2019), so a view that reads what its
+/// sections are drawn from is not drawn again each time the page is, as a hover draws it.
+#[gpui_kit::test]
+fn the_settings_page_on_all_machines_draws_without_writing(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    let (_hub, pc, _server) = pc_and_server();
+    let env = gpui_design_system::omarchy::Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (around, cx) = cx.add_window_view(|window, cx| Around {
+        shell: cx.new(|cx| Shell::new_polled_with(connect, device, window, cx)),
+        reader: cx.new(|_| ReadsAll {
+            all: None,
+            renders: 0,
+        }),
+    });
+    let shell = around.read_with(cx, |a, _| a.shell.clone());
+    until(&shell, cx, "the server is read", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).read()
+                && s.machines()
+                    .read(cx)
+                    .machines()
+                    .and_then(|read| read.machine("server"))
+                    .is_some_and(|server| server.online())
+        })
+    });
+    all_machines(&shell, cx);
+    let all = all_settings(&shell, cx);
+    let reader = around.read_with(cx, |a, _| a.reader.clone());
+    reader.update(cx, |reader, cx| {
+        reader.all = Some(all);
+        cx.notify();
+    });
+    settle(&shell, cx);
+    let renders = |cx: &mut VisualTestContext| reader.read_with(cx, |r, _| r.renders);
+    let before = renders(cx);
+
+    // The pointer moved as the platform moves it, over a control of All machines and away.
+    let control = bounds_of(cx, "all-appearance-shade-light").center();
+    for _ in 0..3 {
+        cx.simulate_mouse_move(control, None, Default::default());
+        settle(&shell, cx);
+        cx.simulate_mouse_move(gpui_kit::point(px(1.), px(1.)), None, Default::default());
+        settle(&shell, cx);
+    }
+
+    assert_eq!(
+        renders(cx) - before,
+        0,
+        "the view that reads All machines' settings is not drawn again"
+    );
+}
