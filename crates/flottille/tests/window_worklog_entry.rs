@@ -454,6 +454,73 @@ fn the_vault_s_list_holds_no_feature_key_its_section_lists_it_read_only_with_its
     );
 }
 
+#[gpui_kit::test]
+fn the_tracker_s_link_followed_before_the_project_is_read_reveals_its_section_once_it_is(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the window has read the daemon", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_none())
+    });
+    // The window has not read the project yet when its tracker's link is followed: the vault's
+    // "Open its setting", a click answered before the daemon's last read reached the window.
+    shell.update_in(cx, |s, window, cx| {
+        s.open_project_settings_at("app", Reveal::Tracker, window, cx)
+    });
+    jira(&user);
+    until(&shell, cx, "the project's settings are open", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).project_settings_page().is_some()
+        })
+    });
+    settle(cx);
+    let settings = shell
+        .read_with(cx, |s, cx| {
+            s.main().read(cx).project_settings_page().cloned()
+        })
+        .unwrap();
+    assert_eq!(
+        settings.read_with(cx, |page, _| page.revealed().cloned()),
+        Some(Reveal::Tracker)
+    );
+}
+
+#[gpui_kit::test]
+fn a_link_left_for_another_page_before_the_project_is_read_reveals_nothing_later(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the window has read the daemon", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_none())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.open_project_settings_at("app", Reveal::Tracker, window, cx);
+        // The user went elsewhere before the project was read.
+        s.open(Selection::Settings, window, cx);
+    });
+    jira(&user);
+    // Its settings opened later, from anywhere, start at their top.
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::ProjectSettings("app".into()), window, cx)
+    });
+    until(&shell, cx, "the project's settings are open", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).project_settings_page().is_some()
+        })
+    });
+    let settings = shell
+        .read_with(cx, |s, cx| {
+            s.main().read(cx).project_settings_page().cloned()
+        })
+        .unwrap();
+    assert_eq!(
+        settings.read_with(cx, |page, _| page.revealed().cloned()),
+        None
+    );
+}
+
 fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
         s.toasts()
