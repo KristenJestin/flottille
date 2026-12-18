@@ -723,7 +723,7 @@ fn settings_of(
         modals.add(
             crate::about::MODAL,
             &about,
-            |about, window, cx| about.dialog(window, cx),
+            crate::about::AboutEditor::dialog,
             crate::about::AboutEditor::is_open,
             crate::about::AboutEditor::focus_handle,
             cx,
@@ -731,7 +731,7 @@ fn settings_of(
         modals.add(
             crate::conventions::GLOBAL_TITLE_RULE_MODAL,
             &title_rule,
-            |section, window, cx| section.dialog(window, cx),
+            crate::conventions::Convention::dialog,
             crate::conventions::Convention::is_open,
             crate::conventions::Convention::focus_handle,
             cx,
@@ -739,7 +739,7 @@ fn settings_of(
         modals.add(
             crate::travelled_folder::MODAL,
             &travelled,
-            |section, window, cx| section.dialog(window, cx),
+            crate::travelled_folder::TravelledFolder::dialog,
             crate::travelled_folder::TravelledFolder::is_open,
             crate::travelled_folder::TravelledFolder::focus_handle,
             cx,
@@ -747,7 +747,7 @@ fn settings_of(
         modals.add(
             crate::workspaces_folder::MODAL,
             &workspaces,
-            |section, window, cx| section.dialog(window, cx),
+            WorkspacesFolder::dialog,
             WorkspacesFolder::is_open,
             WorkspacesFolder::focus_handle,
             cx,
@@ -755,7 +755,7 @@ fn settings_of(
         modals.add(
             crate::vault::MODAL,
             &vault,
-            |vault, window, cx| vault.dialog(window, cx),
+            VaultSection::dialog,
             VaultSection::is_open,
             VaultSection::focus_handle,
             cx,
@@ -763,7 +763,7 @@ fn settings_of(
         modals.add(
             crate::sign_in::MODAL,
             &sign_in,
-            |section, window, cx| section.dialog(window, cx),
+            crate::sign_in::SignInSection::dialog,
             crate::sign_in::SignInSection::is_open,
             crate::sign_in::SignInSection::focus_handle,
             cx,
@@ -771,7 +771,7 @@ fn settings_of(
         modals.add(
             crate::accounts::MODAL,
             &accounts,
-            |section, window, cx| section.dialog(window, cx),
+            crate::accounts::AccountsSection::dialog,
             crate::accounts::AccountsSection::is_open,
             crate::accounts::AccountsSection::focus_handle,
             cx,
@@ -779,7 +779,7 @@ fn settings_of(
         modals.add(
             crate::vault::SHARE_MODAL,
             &vault,
-            |vault, window, cx| vault.share_dialog(window, cx),
+            VaultSection::share_dialog,
             VaultSection::is_sharing,
             |_, _| None,
             cx,
@@ -787,7 +787,7 @@ fn settings_of(
         modals.add(
             crate::extensions::connections::FORM_MODAL,
             &connections,
-            |section, _, cx| section.form_dialog(cx),
+            ConnectionsSection::form_dialog,
             ConnectionsSection::form_is_open,
             ConnectionsSection::form_focus,
             cx,
@@ -795,7 +795,7 @@ fn settings_of(
         modals.add(
             crate::extensions::connections::REVIEW_MODAL,
             &connections,
-            |section, window, cx| section.review_dialog(window, cx),
+            ConnectionsSection::review_dialog,
             ConnectionsSection::review_is_open,
             |_, _| None,
             cx,
@@ -803,7 +803,7 @@ fn settings_of(
         modals.add(
             crate::extensions::connections::SHARE_MODAL,
             &connections,
-            |section, window, cx| section.share_dialog(window, cx),
+            ConnectionsSection::share_dialog,
             ConnectionsSection::is_sharing,
             |_, _| None,
             cx,
@@ -811,7 +811,7 @@ fn settings_of(
         modals.add(
             crate::memory::settings::KEEP_MODAL,
             &memory,
-            |section, window, cx| section.keep_dialog(window, cx),
+            crate::memory::MemorySettings::keep_dialog,
             crate::memory::MemorySettings::keep_is_open,
             crate::memory::MemorySettings::keep_focus,
             cx,
@@ -819,7 +819,7 @@ fn settings_of(
         modals.add(
             crate::memory::settings::GIVEN_MODAL,
             &memory,
-            |section, window, cx| section.given_dialog(window, cx),
+            crate::memory::MemorySettings::given_dialog,
             crate::memory::MemorySettings::given_is_open,
             crate::memory::MemorySettings::given_focus,
             cx,
@@ -827,7 +827,7 @@ fn settings_of(
         modals.add(
             crate::memory::settings::TYPE_MODAL,
             &memory,
-            |section, window, cx| section.type_dialog(window, cx),
+            crate::memory::MemorySettings::type_dialog,
             crate::memory::MemorySettings::type_is_open,
             crate::memory::MemorySettings::type_focus,
             cx,
@@ -1022,7 +1022,7 @@ impl Shell {
                 ConnectionRequest::is_open,
                 cx,
             );
-            modals.add_read(
+            modals.add(
                 crate::machines_page::CONNECT_MODAL,
                 &machines,
                 MachinesSection::connect_dialog,
@@ -1030,7 +1030,7 @@ impl Shell {
                 MachinesSection::connect_focus,
                 cx,
             );
-            modals.add_read(
+            modals.add(
                 crate::machines_page::RENAME_MODAL,
                 &machines,
                 MachinesSection::rename_dialog,
@@ -1038,7 +1038,7 @@ impl Shell {
                 MachinesSection::rename_focus,
                 cx,
             );
-            modals.add_read(
+            modals.add(
                 crate::machines_page::LOOK_MODAL,
                 &machines,
                 MachinesSection::look_dialog,
@@ -3725,6 +3725,11 @@ impl Shell {
     }
 
     /// How many dialogs the window holds, open or not: each machine's Settings has its own.
+    /// How many times the window's host drew the dialog `id` ([`Modals::draws`]).
+    pub fn dialog_draws(&self, id: &str, cx: &App) -> usize {
+        self.shared.modals.read(cx).draws(id)
+    }
+
     pub fn dialogs_held(&self, cx: &App) -> usize {
         self.shared.modals.read(cx).held()
     }

@@ -411,17 +411,19 @@ impl AccountsSection {
 
     /// The dialog an account is added in, drawn by the window's host: open while adding. A
     /// refusal is said under its fields, and the dialog stays.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let modal = crate::dialogs::modal(MODAL, "New account", self.open, cx)
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let open = this.read(cx).open;
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(MODAL, "New account", open, this, cx)
             .sentence(DIALOG_SENTENCE)
             .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close(cx)).ok();
+                closed.update(cx, |this, cx| this.close(cx)).ok();
             });
-        if !self.open {
+        let s = this.read(cx);
+        // Made as it opens (`add`).
+        let Some(fields) = s.fields.as_ref().filter(|_| s.open) else {
             return modal;
-        }
-        let fields = self.fields(window, cx);
+        };
         let (name, folder) = (fields.name.clone(), fields.folder.clone());
         modal
             .child(
@@ -449,15 +451,15 @@ impl AccountsSection {
                     )
                     .child(problem_line(
                         "account-error",
-                        self.form_error.clone(),
+                        s.form_error.clone(),
                         space::LG,
                         cx,
                     )),
             )
             .action(
                 Button::primary("account-add", "Add")
-                    .disabled(self.writing.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .disabled(s.writing.is_some())
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
 }

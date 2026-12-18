@@ -3247,9 +3247,15 @@ impl SettingsPage {
         // Its own sign-in, as the daemon of the machine read it: its state, Sign in or Sign out,
         // and the line to type when it signs in only in a terminal and the row does not say it.
         let says_line = !provider.needs_sign_in();
-        let controls = div().child(self.sign_in.update(cx, |section, cx| {
-            section.controls(&provider.name, says_line, cx)
-        }));
+        // Drawn from the section read: a view written while the page draws has every view that
+        // read it drawn again (#2019).
+        let controls = div().child(self.sign_in.read(cx).controls(
+            &self.sign_in,
+            &provider.name,
+            says_line,
+            window,
+            cx,
+        ));
         // What to do about it unfolds under the line: the command that signs it in, in a block to
         // copy, or the page that says how to install it.
         let sign_in = presence_of(
@@ -3624,19 +3630,23 @@ impl Render for SettingsPage {
             .position(|(key, _)| *key == "general")
             .expect("Settings has a General tab");
         let tab = if all { general } else { tab };
-        if SECTIONS[tab].0 == "general" {
+        // What it tells its sections is read first and written only on a change: a view written
+        // while the page draws has every view that read it drawn again (#2019).
+        if SECTIONS[tab].0 == "general" && !self.check.read(cx).is_started() {
             self.check.update(cx, |check, cx| check.ensure(cx));
         }
-        if SECTIONS[tab].0 == "usage" {
+        if SECTIONS[tab].0 == "usage" && !self.usage.read(cx).is_started() {
             self.usage.update(cx, |usage, cx| usage.ensure(cx));
         }
-        if SECTIONS[tab].0 == "memory" {
+        if SECTIONS[tab].0 == "memory" && !self.memory.read(cx).is_started() {
             self.memory.update(cx, |memory, cx| memory.ensure(cx));
         }
         let hub = self.has_hub(cx);
-        self.about.update(cx, |about, cx| {
-            about.place(all, hub, self.of.clone(), window, cx)
-        });
+        if !self.about.read(cx).is_placed(all, hub, &self.of) {
+            self.about.update(cx, |about, cx| {
+                about.place(all, hub, self.of.clone(), window, cx)
+            });
+        }
         // The sections its views draw say their scope themselves, beside their heading.
         let scopes = (
             self.scope("workspaces", cx),
@@ -3645,16 +3655,19 @@ impl Render for SettingsPage {
             self.scope("version", cx),
             self.scope("title-rule", cx),
         );
-        self.title_rule
-            .update(cx, |view, cx| view.scope.set(scopes.4, cx));
-        self.workspaces
-            .update(cx, |view, cx| view.scope.set(scopes.0, cx));
-        self.rules
-            .update(cx, |view, cx| view.scope.set(scopes.1, cx));
-        self.judge_guidance
-            .update(cx, |view, cx| view.scope.set(scopes.2, cx));
-        self.version
-            .update(cx, |view, cx| view.scope.set(scopes.3, cx));
+        macro_rules! scoped {
+            ($view:expr, $scope:expr) => {{
+                let scope = $scope;
+                if !$view.read(cx).scope.holds(&scope) {
+                    $view.update(cx, |view, cx| view.scope.set(scope, cx));
+                }
+            }};
+        }
+        scoped!(self.title_rule, scopes.4);
+        scoped!(self.workspaces, scopes.0);
+        scoped!(self.rules, scopes.1);
+        scoped!(self.judge_guidance, scopes.2);
+        scoped!(self.version, scopes.3);
         let only = (
             self.scope("forges", cx),
             self.scope("vault", cx),
@@ -3662,14 +3675,11 @@ impl Render for SettingsPage {
             self.scope("travelled", cx),
             self.scope("check", cx),
         );
-        self.sign_in
-            .update(cx, |view, cx| view.scope.set(only.0, cx));
-        self.vault.update(cx, |view, cx| view.scope.set(only.1, cx));
-        self.hidden
-            .update(cx, |view, cx| view.scope.set(only.2, cx));
-        self.travelled
-            .update(cx, |view, cx| view.scope.set(only.3, cx));
-        self.check.update(cx, |view, cx| view.scope.set(only.4, cx));
+        scoped!(self.sign_in, only.0);
+        scoped!(self.vault, only.1);
+        scoped!(self.hidden, only.2);
+        scoped!(self.travelled, only.3);
+        scoped!(self.check, only.4);
         let blocks: Vec<(&str, AnyElement)> = match SECTIONS[tab].0 {
             // Only what every machine may share.
             _ if all => {

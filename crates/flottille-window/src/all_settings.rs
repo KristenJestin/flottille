@@ -1584,14 +1584,18 @@ impl ScopeSlot {
         self.scope.as_ref()
     }
 
-    /// Sets the scope of the view `cx` is of; nothing happens when it is the same.
-    pub fn set<V: 'static>(&mut self, scope: Option<Scope>, cx: &mut Context<V>) {
-        let same = match (&self.scope, &scope) {
+    /// Whether it holds `scope` already.
+    pub fn holds(&self, scope: &Option<Scope>) -> bool {
+        match (&self.scope, scope) {
             (Some(was), Some(is)) => was.same(is),
             (None, None) => true,
             _ => false,
-        };
-        if same {
+        }
+    }
+
+    /// Sets the scope of the view `cx` is of; nothing happens when it is the same.
+    pub fn set<V: 'static>(&mut self, scope: Option<Scope>, cx: &mut Context<V>) {
+        if self.holds(&scope) {
             return;
         }
         self._observed = scope

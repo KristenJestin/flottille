@@ -185,6 +185,11 @@ impl AboutEditor {
         }
     }
 
+    /// Whether it is placed as [`AboutEditor::place`] would place it: nothing to change.
+    pub fn is_placed(&self, on_all: bool, hub: bool, of: &Option<String>) -> bool {
+        self.on_all == on_all && self.hub == hub && self.of == *of
+    }
+
     /// Whether the section is drawn on All machines.
     pub fn on_all(&self) -> bool {
         self.on_all
@@ -515,18 +520,26 @@ impl AboutEditor {
 
 impl AboutEditor {
     /// The dialog About you is typed in, drawn by the window's host: open while editing.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let p = palette(cx);
-        let fields = match self.fields.clone() {
-            Some(fields) => fields,
-            None => self.make_fields(window, cx),
-        };
-        let limit = self.shown.as_ref().map_or(8_000, |shown| shown.limit);
-        let this = cx.entity().downgrade();
-        let title = match self.on_all {
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let title = match s.on_all {
             true => "About you, for all machines",
             false => "About you",
         };
+        let open = s.editing;
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(MODAL, title, open, this, cx)
+            .on_close(move |_, cx| {
+                closed.update(cx, |this, cx| this.close(cx)).ok();
+            })
+            .sentence(SENTENCE);
+        let s = this.read(cx);
+        // Made as it opens (`edit`): a dialog never opened has nothing to show.
+        let Some(fields) = s.fields.clone() else {
+            return modal;
+        };
+        let p = palette(cx);
+        let limit = s.shown.as_ref().map_or(8_000, |shown| shown.limit);
         let name = Field::new(
             "about-name-field",
             "Name",
@@ -560,11 +573,7 @@ impl AboutEditor {
         )
         .optional()
         .hint(format!("At most {limit} characters."));
-        crate::dialogs::modal(MODAL, title, self.editing, cx)
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close(cx)).ok();
-            })
-            .sentence(SENTENCE)
+        modal
             .child(
                 stack(space::MD)
                     .child(spaced(space::MD, name))
@@ -573,8 +582,8 @@ impl AboutEditor {
             )
             .action(
                 Button::primary("about-save", "Save")
-                    .disabled(self.waiting || !self.is_edited(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .disabled(s.waiting || !s.is_edited(cx))
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
 

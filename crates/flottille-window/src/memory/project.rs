@@ -184,12 +184,14 @@ impl ProjectMemory {
     }
 
     /// Its dialog, drawn with the project's settings' others.
-    pub fn dialog(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let modal = crate::dialogs::modal(
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let closed = this.downgrade();
+        let open = this.read(cx).editing;
+        let modal = crate::dialogs::modal_of(
             "project-memory-private-form",
             "Private words",
-            self.editing,
+            open,
+            this,
             cx,
         )
         .sentence(
@@ -197,13 +199,15 @@ impl ProjectMemory {
              that names one is refused, as one naming the project is.",
         )
         .on_close(move |_, cx| {
-            this.update(cx, |this, cx| {
-                this.editing = false;
-                cx.notify();
-            })
-            .ok();
+            closed
+                .update(cx, |this, cx| {
+                    this.editing = false;
+                    cx.notify();
+                })
+                .ok();
         });
-        let Some(field) = &self.field else {
+        let s = this.read(cx);
+        let Some(field) = &s.field else {
             return modal;
         };
         modal
@@ -214,12 +218,12 @@ impl ProjectMemory {
                     boxed("project-memory-private-words-box", Input::new(field), cx),
                 )
                 .hint("Separated by commas.")
-                .error(self.problem.clone()),
+                .error(s.problem.clone()),
             )
             .action(
                 Button::primary("project-memory-private-save", "Save")
-                    .disabled(self.saving)
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .disabled(s.saving)
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
 }
