@@ -1,9 +1,10 @@
 package org.flottille.app
 
-import androidx.compose.ui.test.assert
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import java.time.Instant
@@ -14,6 +15,7 @@ import org.flottille.core.Entry
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,8 +59,14 @@ class BotFaceTest {
         return phone
     }
 
-    private fun face(said: String) =
-        rule.onNodeWithTag("bot-face:b1", useUnmergedTree = true).assertIsDisplayed().assert(hasContentDescription(said))
+    /** The face of Ada, once on screen, saying [said]; what was found when it is not. */
+    private fun face(said: String) {
+        val found = rule.onAllNodesWithTag("bot-face:b1", useUnmergedTree = true).fetchSemanticsNodes()
+        val descriptions = found.map { it.config.getOrNull(SemanticsProperties.ContentDescription) }
+        assertEquals("one face of Ada, saying $said: $descriptions", 1, found.size)
+        assertEquals(listOf(said), descriptions.single())
+        rule.onNodeWithTag("bot-face:b1", useUnmergedTree = true).assertIsDisplayed()
+    }
 
     @Test
     fun a_bot_with_a_face_shows_it_in_its_row_and_on_its_page() {
