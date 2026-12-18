@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -99,6 +100,7 @@ class FaceComposeTest {
         assertTrue("it blinked or glanced: ${drawings.size}", drawings.size > 5)
         assertTrue("it blinked", drawings.any { it.blink > 0.5 })
         shown = false
+        Snapshot.sendApplyNotifications()
         advance(0.1)
         val drawn = drawings.size
         advance(20.0)
@@ -119,6 +121,7 @@ class FaceComposeTest {
 
         // Turned off while it lives: it stops, on its expression at rest.
         scale.scaleFactor = 0f
+        Snapshot.sendApplyNotifications()
         advance(0.1)
         val drawn = drawings.size
         val rest = Life(1, Expression.Busy, Head.Pill, doubleArrayOf(87.0, 171.0, 90.0), FaceSize.Small).draw(0.0, true, false)
@@ -129,6 +132,7 @@ class FaceComposeTest {
 
         // A change jumps.
         expression = Expression.Asking
+        Snapshot.sendApplyNotifications()
         advance(0.1)
         rule.onNode(SemanticsMatcher.expectValue(FaceExpressionKey, "Asking")).assertExists()
         assertTrue("a frame of the change", drawings.size > drawn)
