@@ -18,8 +18,8 @@ use flottille_link::Hello;
 use flottille_window::Shell;
 use flottille_window::device::Device;
 use flottille_window::link::Connect;
-use flottille_window::machines::Remote;
 use flottille_window::machines::{Machine as Seen, how_it_failed};
+use flottille_window::machines::{News, Remote};
 use flottille_window::machines_page::{MachinesSection, Removal, RemovalDialog};
 use flottille_window::modals::Modals;
 use gpui_design_system::motion::PANEL;
@@ -788,6 +788,177 @@ fn the_removal_dialog_drawn_again_leaves_the_views_that_read_the_machines_as_the
     assert_eq!(
         renders(cx),
         before,
+        "the view that reads the machines is not drawn again"
+    );
+}
+
+/// The machines' dialogs as the shell hosts them, beside a view that reads the machines.
+struct AroundDialogs {
+    reader: Entity<ReadsMachines>,
+    modals: Entity<Modals>,
+}
+
+impl Render for AroundDialogs {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(self.reader.clone())
+            .child(self.modals.clone())
+    }
+}
+
+/// A machine's dialog opened by `open`, then its save button hovered and left, which draws the
+/// dialog again, and the view around it drawn again, as the shell is at
+/// each change of the sessions: how many times the view that reads the machines was drawn
+/// meanwhile.
+fn renders_while_a_dialog_is_drawn_again(
+    cx: &mut TestAppContext,
+    open: impl FnOnce(&mut MachinesSection, &mut Window, &mut Context<MachinesSection>),
+    save: &str,
+) -> usize {
+    let user = User::new();
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    // No daemon: the dialogs and what reads the machines are all this needs.
+    let connect: Connect = Arc::new(|| Err(std::io::Error::other("no daemon in this test")));
+    let (updates, _kept) = futures::channel::mpsc::unbounded();
+    let remote = Remote::spawn(connect, None, updates);
+    let (around, cx) = cx.add_window_view(|_, cx| {
+        let modals = cx.new(|_| Modals::new());
+        let section = cx.new(|_| MachinesSection::new(modals.clone(), remote));
+        modals.update(cx, |modals, cx| {
+            modals.add_read(
+                flottille_window::machines_page::CONNECT_MODAL,
+                &section,
+                MachinesSection::connect_dialog,
+                MachinesSection::connect_is_open,
+                MachinesSection::connect_focus,
+                cx,
+            );
+            modals.add_read(
+                flottille_window::machines_page::RENAME_MODAL,
+                &section,
+                MachinesSection::rename_dialog,
+                MachinesSection::rename_is_open,
+                MachinesSection::rename_focus,
+                cx,
+            );
+            modals.add_read(
+                flottille_window::machines_page::LOOK_MODAL,
+                &section,
+                MachinesSection::look_dialog,
+                MachinesSection::look_is_open,
+                |_, _| None,
+                cx,
+            );
+        });
+        let reader = cx.new(|_| ReadsMachines {
+            section,
+            renders: 0,
+        });
+        AroundDialogs { reader, modals }
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    let reader = around.read_with(cx, |a, _| a.reader.clone());
+    let section = reader.read_with(cx, |r, _| r.section.clone());
+    let frame = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    let laptop = flottille_window::machines::Member {
+        name: "laptop".to_owned(),
+        key: Value::Null,
+        fingerprint: String::new(),
+        role: "runner".to_owned(),
+        added_by: "desk".to_owned(),
+        machine: None,
+        icon: None,
+        colour: None,
+        kind: None,
+    };
+    let read = flottille_window::machines::Machines {
+        members: vec![laptop],
+        ..Default::default()
+    };
+    section.update_in(cx, |s, window, cx| {
+        s.fields(window, cx);
+        s.news(News::Read(Box::new(read)), window, cx);
+        open(s, window, cx);
+    });
+    for _ in 0..60 {
+        frame(cx);
+    }
+    assert!(present(cx, save), "{save} is drawn");
+    let renders = |cx: &mut VisualTestContext| reader.read_with(cx, |r, _| r.renders);
+    let before = renders(cx);
+
+    // The pointer moved as the platform moves it: the kit's `hover` draws the whole window
+    // first, which would draw the reader too.
+    let on_save = cx.update(|window, _| window.find(save.to_owned()).bounds().center());
+    for _ in 0..3 {
+        cx.simulate_mouse_move(on_save, None, Default::default());
+        for _ in 0..20 {
+            frame(cx);
+        }
+        cx.simulate_mouse_move(gpui_kit::point(px(1.), px(1.)), None, Default::default());
+        for _ in 0..20 {
+            frame(cx);
+        }
+        around.update(cx, |_, cx| cx.notify());
+        frame(cx);
+    }
+    renders(cx) - before
+}
+
+#[gpui_kit::test]
+fn the_connect_dialog_drawn_again_leaves_the_views_that_read_the_machines_as_they_are(
+    cx: &mut TestAppContext,
+) {
+    let renders = renders_while_a_dialog_is_drawn_again(
+        cx,
+        |s, window, cx| s.open_connect(window, cx),
+        "connect-save",
+    );
+
+    assert_eq!(
+        renders, 0,
+        "the view that reads the machines is not drawn again"
+    );
+}
+
+#[gpui_kit::test]
+fn the_rename_dialog_drawn_again_leaves_the_views_that_read_the_machines_as_they_are(
+    cx: &mut TestAppContext,
+) {
+    let renders = renders_while_a_dialog_is_drawn_again(
+        cx,
+        |s, window, cx| s.ask_rename("laptop".to_owned(), window, cx),
+        "member-rename-save",
+    );
+
+    assert_eq!(
+        renders, 0,
+        "the view that reads the machines is not drawn again"
+    );
+}
+
+#[gpui_kit::test]
+fn the_look_dialog_drawn_again_leaves_the_views_that_read_the_machines_as_they_are(
+    cx: &mut TestAppContext,
+) {
+    let renders = renders_while_a_dialog_is_drawn_again(
+        cx,
+        |s, _, cx| s.ask_look("laptop".to_owned(), cx),
+        "member-look-save",
+    );
+
+    assert_eq!(
+        renders, 0,
         "the view that reads the machines is not drawn again"
     );
 }

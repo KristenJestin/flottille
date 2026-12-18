@@ -1022,7 +1022,7 @@ impl Shell {
                 ConnectionRequest::is_open,
                 cx,
             );
-            modals.add(
+            modals.add_read(
                 crate::machines_page::CONNECT_MODAL,
                 &machines,
                 MachinesSection::connect_dialog,
@@ -1030,7 +1030,7 @@ impl Shell {
                 MachinesSection::connect_focus,
                 cx,
             );
-            modals.add(
+            modals.add_read(
                 crate::machines_page::RENAME_MODAL,
                 &machines,
                 MachinesSection::rename_dialog,
@@ -1038,7 +1038,7 @@ impl Shell {
                 MachinesSection::rename_focus,
                 cx,
             );
-            modals.add(
+            modals.add_read(
                 crate::machines_page::LOOK_MODAL,
                 &machines,
                 MachinesSection::look_dialog,

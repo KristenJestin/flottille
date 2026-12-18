@@ -119,6 +119,8 @@ mod window_selection;
 mod window_services;
 #[path = "../window_settings.rs"]
 mod window_settings;
+#[path = "../window_settings_drawn_again.rs"]
+mod window_settings_drawn_again;
 #[path = "../window_setup_output.rs"]
 mod window_setup_output;
 #[path = "../window_sidebar.rs"]
