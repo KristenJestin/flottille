@@ -29,6 +29,7 @@ pub mod drawn_blocks;
 pub mod end_led;
 pub mod exceptions;
 pub mod extensions;
+pub mod face;
 pub mod findings;
 pub mod glyphs;
 pub mod group_name;

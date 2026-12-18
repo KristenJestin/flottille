@@ -685,6 +685,8 @@ pub struct BotHead {
     pub bot: crate::model::Bot,
     pub picture: Option<Arc<gpui_kit::Image>>,
     pub menu: Entity<gpui_design_system::Menu>,
+    /// Whether a question of the bot's waits for the user: its face asks.
+    pub waiting: bool,
 }
 
 /// Emitted when the user chooses the conversation of an agent of the session.
@@ -1023,6 +1025,16 @@ impl SessionPage {
 
     pub fn id(&self) -> &str {
         &self.opened.id
+    }
+
+    /// Whether a question of the bot whose page this is waits for the user.
+    pub fn set_bot_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if let Some(head) = &mut self.bot
+            && head.waiting != waiting
+        {
+            head.waiting = waiting;
+            cx.notify();
+        }
     }
 
     /// The bot whose page this is, as its header draws it.
@@ -4202,6 +4214,7 @@ impl Render for SessionPage {
                 .child(crate::bots::header(
                     &head.bot,
                     head.picture,
+                    head.waiting,
                     Some(head.menu),
                     window,
                     cx,
