@@ -171,10 +171,6 @@ pub(crate) mod timing {
     pub(crate) const BREATH_PERIOD: f64 = 4.3;
     pub(crate) const BREATH_DRIFT: f64 = 1.4;
 
-    /// A new head or colour eases in over this; with reduced motion, stills cross-fade over it.
-    pub(crate) const VARIANT: f64 = 0.4;
-    pub(crate) const CROSS_FADE: f64 = 0.4;
-
     pub(crate) const WAVE_PERIOD: f64 = 1.2;
     pub(crate) const WAVE_AMPLITUDE: f64 = 1.1;
     pub(crate) const WAVE_RIGHT_LAG: f64 = 0.15;

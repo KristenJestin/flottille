@@ -1,8 +1,8 @@
 //! The bot's face (`flottille_window::face`): round eyes on a chosen head, whose expression
 //! follows a state. Each expression draws at each size; a change animates; with reduced motion it
-//! cross-fades between stills; a still face is at rest once its change is over, but for its
+//! jumps to a still; a still face is at rest once its change is over, but for its
 //! blinks and a small movement of its head now and then; an alive one keeps its idle life; a new
-//! head morphs from the old. On GPUI's test platform, with a desktop of temporary files. The
+//! head morphs from the old; a list of faces builds a face again only when it moved. On GPUI's test platform, with a desktop of temporary files. The
 //! geometry (nothing leaves the head, the glints, the prototype's numbers) is held by the unit
 //! tests of `crates/flottille-window/src/face`.
 
@@ -175,21 +175,15 @@ fn the_offline_head_is_greyed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn reduced_motion_jumps_or_cross_fades(cx: &mut TestAppContext) {
+fn reduced_motion_jumps_to_a_still(cx: &mut TestAppContext) {
+    // The window's rule: with reduced motion, what moves jumps (`docs/reference/gpui.md`).
     let (_desktop, view, cx) = faced(Expression::Thinking, true, true, cx);
-    assert_eq!(seen("face-fade"), Some(1.0), "nothing to fade from");
     assert_eq!(pending_frames(cx), 0, "no idle life with reduced motion");
 
     show(&view, Expression::Error, cx);
     assert_eq!(progress(), 1.0, "the new expression is a still, at once");
-    advance(cx, Duration::from_millis(200));
-    let fading = seen("face-fade").expect("a cross-fade");
-    assert!(0.0 < fading && fading < 1.0, "cross-fading: {fading}");
-
-    advance(cx, Duration::from_millis(400));
-    assert_eq!(seen("face-fade"), Some(1.0));
-    assert_eq!(pending_frames(cx), 0, "at rest once faded");
-    assert_eq!(frames_asked(300, cx), 0, "and no blink, no life after");
+    assert_eq!(pending_frames(cx), 0, "and no frame after it");
+    assert_eq!(frames_asked(300, cx), 0, "no blink, no life after");
 }
 
 #[gpui_kit::test]
@@ -439,6 +433,64 @@ fn a_still_face_woken_before_its_blink_is_woken_again(cx: &mut TestAppContext) {
         let starts = blink_starts(&lids);
         assert!(starts.len() >= 3, "row {row} keeps blinking: {starts:?}");
     }
+}
+
+/// Twenty rows of still faces in one view, as the sidebar's bots: the view is drawn again
+/// whenever one of them blinks or moves.
+struct List;
+
+impl Render for List {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().flex_col().children((0..20).map(|row| {
+            Face::new(
+                format!("bot-{row}"),
+                Head::ALL[row % Head::ALL.len()],
+                teal(),
+                Expression::Thinking,
+            )
+        }))
+    }
+}
+
+fn builds() -> f32 {
+    (0..20)
+        .map(|row| seen(format!("bot-{row}-builds")).unwrap_or(0.0))
+        .sum()
+}
+
+#[gpui_kit::test]
+fn a_list_of_faces_rebuilds_a_face_only_when_its_pose_changed(cx: &mut TestAppContext) {
+    let _desktop = init(cx);
+    let (view, cx) = cx.add_window_view(|_, _| List);
+    cx.simulate_resize(size(px(200.), px(800.)));
+    cx.update(|window, cx| window.render_frame(cx));
+    let first = builds();
+    assert!(first >= 20.0, "each face built once: {first}");
+
+    // The view drawn again with nothing moved: no face is built again.
+    for _ in 0..10 {
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+    assert_eq!(builds(), first, "nothing moved, nothing built");
+
+    // Ten seconds of a list at rest but for blinks and glances: the view is drawn for each, a
+    // face built only for its own.
+    let (mut drawn, mut built) = (0usize, 0.0f32);
+    for _ in 0..625 {
+        let before = builds();
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        if pending_frames(cx) > 0 {
+            drawn += 1;
+        }
+        built += builds() - before;
+    }
+    assert!(drawn > 0, "the faces moved");
+    assert!(
+        (built as usize) < drawn * 20 / 4,
+        "a face is built only when it moved: {built} for {drawn} frames of 20 faces"
+    );
 }
 
 /// The runs of consecutive steps in `steps`, as (first, last).

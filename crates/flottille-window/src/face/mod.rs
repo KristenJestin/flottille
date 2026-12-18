@@ -10,8 +10,11 @@
 //! A face asks for frames only while something moves. An alive face (`.alive()`, a page's
 //! header) has an idle life, seeded by its id, that never loops visibly, and so draws every
 //! frame; a still face (a row of a list) only blinks and changes, and draws no frame at rest:
-//! a timer wakes it for its next blink. With reduced motion, the expressions are stills, and a
-//! change cross-fades from one to the next over [`CROSS_FADE`](model::timing::CROSS_FADE).
+//! a timer wakes it for its next blink, or for a glance of its head now and then (the fume of a
+//! blocked face). A list of faces in one view is drawn again whenever one of them moves: a face
+//! whose pose did not change keeps its built drawing, and only paints it, so twenty rows at rest
+//! cost twenty fills a blink, not twenty faces built. With reduced motion, the expressions are
+//! stills, and a change jumps to the next, as everything in the window does.
 //!
 //! The face is drawn with GPUI's paths on a canvas: every outline a polygon, an eye's stroke its
 //! outline grown with round joins, a glint cut to its eye and the shimmer to the head.
@@ -30,8 +33,8 @@ use gpui_kit::{
     canvas, div, point, px,
 };
 
-use life::{Drawing, Life, Rgb, seed_of};
-use model::{EYE_INK, clamp01, timing::CROSS_FADE};
+use life::{Drawing, Life, Rgb, Sketch, seed_of};
+use model::EYE_INK;
 use seen::{note, note_colour, part};
 
 /// The shape of a head.
@@ -167,9 +170,10 @@ impl FaceSize {
 /// it. Two faces with the same `id` in two rows with their own ids are two faces, out of step.
 ///
 /// The element is `<id>`, labelled with its expression. For the tests, it notes in [`seen`]
-/// how far its change is under `<id>`, its cross-fade under `<id>-fade` (1 when none), its blink
-/// under `<id>-blink`, its head's tilt in degrees under `<id>-tilt`, and its head's morph and the
-/// colour of its head under `<id>-head`.
+/// how far its change is under `<id>`, its blink under `<id>-blink`, its head's tilt in degrees
+/// under `<id>-tilt`, its head's morph and the colour of its head under `<id>-head`, how many
+/// drawings it built under `<id>-builds`, and its head, by its place in [`Head::ALL`], under
+/// `<id>-shape`.
 #[derive(IntoElement)]
 pub struct Face {
     id: ElementId,
@@ -210,8 +214,10 @@ struct FaceState {
     /// Its time 0.
     epoch: Instant,
     life: Life,
-    /// With reduced motion, the still on screen before the change, and when the change came.
-    fade: Option<(Life, f64)>,
+    /// The drawing on screen and what it was built from: built again only when that changed.
+    drawn: Option<(Sketch, Arc<Drawing>)>,
+    /// How many drawings it built, for the tests.
+    builds: u32,
     /// The timer that wakes a still face for its next event, and when it is due.
     wake: Option<(f64, Task<()>)>,
 }
@@ -243,42 +249,38 @@ impl RenderOnce for Face {
         let state = window.use_keyed_state(key, cx, move |_, _| FaceState {
             epoch: now,
             life: Life::new(seed, expression, head, rgb, size),
-            fade: None,
+            drawn: None,
+            builds: 0,
             wake: None,
         });
 
-        let (layers, t, moving, next, notes) = state.update(cx, |face, _| {
+        let (drawing, t, moving, next, notes) = state.update(cx, |face, _| {
             let t = now.saturating_duration_since(face.epoch).as_secs_f64();
             if face.life.size() != size {
                 face.life = Life::new(seed, expression, head, rgb, size);
-                face.fade = None;
+                face.drawn = None;
             }
-            let changed = face.life.state() != expression
-                || face.life.head() != head
-                || face.life.rgb() != rgb;
-            if changed && reduce {
-                // The still on screen fades out over the new one.
-                face.fade = Some((face.life.clone(), t));
-            }
+            // With reduced motion, what changes jumps: the new expression, head or colour is a
+            // still at once.
             face.life.set(expression, t, alive && !reduce, reduce);
             face.life.set_head(head, t, reduce);
             face.life.set_colour(rgb, t, reduce);
 
-            let faded = face
-                .fade
-                .as_ref()
-                .map_or(1.0, |(_, from)| clamp01((t - from) / CROSS_FADE));
-            if faded >= 1.0 {
-                face.fade = None;
-            }
-            let mut layers = Vec::with_capacity(2);
-            if let Some((old, _)) = &mut face.fade {
-                layers.push((old.draw(t, true, false), 1.0 - faded));
-            }
-            let drawing = face.life.draw(t, reduce, alive && !reduce);
+            // Every face of a list is drawn again whenever its view is (one face's blink, a
+            // row's hover): its outlines are built again only when what they are built from
+            // moved.
+            let sketch = face.life.sketch(t, reduce, alive && !reduce);
+            let drawing = match &face.drawn {
+                Some((drawn, drawing)) if *drawn == sketch => drawing.clone(),
+                _ => {
+                    let drawing = Arc::new(face.life.build(&sketch));
+                    face.builds += 1;
+                    face.drawn = Some((sketch, drawing.clone()));
+                    drawing
+                }
+            };
             let notes = Notes {
                 progress: if reduce { 1.0 } else { face.life.progress(t) },
-                fade: faded,
                 blink: drawing.blink,
                 tilt: drawing.tilt(),
                 head: if reduce {
@@ -287,17 +289,14 @@ impl RenderOnce for Face {
                     face.life.head_progress(t)
                 },
                 colour: hsla_of(drawing.rgb, drawing.alpha * f64::from(self.colour.a)),
+                builds: face.builds,
+                shape: Head::ALL.iter().position(|h| *h == head).unwrap_or(0),
             };
-            layers.push((drawing, faded));
-            let moving = if reduce {
-                face.fade.is_some()
-            } else {
-                face.life.moving(t, alive)
-            };
+            let moving = !reduce && face.life.moving(t, alive);
             let next = (!reduce && !moving)
                 .then(|| face.life.next_event())
                 .flatten();
-            (layers, t, moving, next, notes)
+            (drawing, t, moving, next, notes)
         });
 
         if moving {
@@ -306,11 +305,12 @@ impl RenderOnce for Face {
         wake_for_event(&state, next, t, window, cx);
 
         note(&self.id, notes.progress as f32);
-        note(&part(&self.id, "fade"), notes.fade as f32);
         note(&part(&self.id, "blink"), notes.blink as f32);
         note(&part(&self.id, "tilt"), notes.tilt as f32);
         note(&part(&self.id, "head"), notes.head as f32);
         note_colour(&part(&self.id, "head"), notes.colour);
+        note(&part(&self.id, "builds"), notes.builds as f32);
+        note(&part(&self.id, "shape"), notes.shape as f32);
 
         let alpha = f64::from(self.colour.a);
         div()
@@ -322,9 +322,7 @@ impl RenderOnce for Face {
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), window, _| {
-                        for (drawing, opacity) in &layers {
-                            paint(bounds, drawing, opacity * alpha, window);
-                        }
+                        paint(bounds, &drawing, alpha, window);
                     },
                 )
                 .size_full(),
@@ -336,11 +334,12 @@ impl RenderOnce for Face {
 /// What a face notes for the tests.
 struct Notes {
     progress: f64,
-    fade: f64,
     blink: f64,
     tilt: f64,
     head: f64,
     colour: Hsla,
+    builds: u32,
+    shape: usize,
 }
 
 /// A still face at rest draws no frame: a timer redraws it when its next event (a blink, a
@@ -413,7 +412,7 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
     for eye in &drawing.eyes {
         fill(eye, hsla_of(EYE_INK, alpha), window);
     }
-    for (glint, share) in &drawing.glints {
+    for (glint, share, _) in &drawing.glints {
         fill(glint, hsla_of(white, share * alpha), window);
     }
 }

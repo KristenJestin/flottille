@@ -3,6 +3,8 @@
 //! since the face was first drawn. [`Life::draw`] gives the outlines to paint, in the 32-unit
 //! square of the head, and the head's transform.
 
+use gpui_design_system::motion::{COVER, ease_out_cubic};
+
 use super::geometry::{band, circle, clip, grow, smooth};
 use super::model::{
     CLOSED_WEIGHT, Detail, EYE_POINTS, ExpressionDef, HEAD_POINTS, Idle, NEUTRAL, P, Rng, bump,
@@ -100,7 +102,7 @@ fn target(expression: Expression, d: &Detail) -> Target {
 }
 
 /// The head's outline and where its eyes sit, mixed as a whole when the head changes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
     points: [P; HEAD_POINTS],
     eyes_y: f64,
@@ -133,7 +135,13 @@ impl Shape {
     }
 }
 
-/// A value that eases to a new one over [`VARIANT`], from wherever it was.
+/// A value that eases to a new one from wherever it was: a head that morphs, a colour that
+/// changes. They move as the window's palette does when the theme changes (the kit's
+/// [`COVER`](gpui_design_system::motion::COVER), on its ease-out), so a colour that follows the
+/// theme moves with it, never behind. The kit's `Motion` holds one number on the executor's
+/// clock; a face's life is a pure function of its own seconds, which its tests drive, so it
+/// takes the kit's duration and curve and not the struct. It replaces the prototype's 0.4 s
+/// smoothstep.
 #[derive(Clone, Copy, Debug)]
 struct Tween<T> {
     from: T,
@@ -150,12 +158,15 @@ impl<T: Copy> Tween<T> {
         }
     }
 
+    /// How far it is at `t`, eased, 0 to 1.
     fn share(&self, t: f64) -> f64 {
-        clamp01((t - self.t0) / VARIANT)
+        f64::from(ease_out_cubic(
+            clamp01((t - self.t0) / COVER.as_secs_f64()) as f32
+        ))
     }
 
     fn running(&self, t: f64) -> bool {
-        t - self.t0 < VARIANT
+        t - self.t0 < COVER.as_secs_f64()
     }
 }
 
@@ -258,6 +269,19 @@ pub(crate) struct Life {
     colour: Tween<[f64; 3]>,
 }
 
+/// What a face's drawing is built from at one time: two equal sketches build the same drawing,
+/// so a face whose sketch did not change keeps the drawing it has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sketch {
+    pose: Pose,
+    eye: EyeShape,
+    blink: f64,
+    shape: Shape,
+    rgb: Rgb,
+    /// The time, while the loading's wave and shimmer move with it.
+    wave: Option<f64>,
+}
+
 /// What the face is drawn as at one time: outlines in the 32-unit square of the head, before the
 /// head's transform, which [`Drawing::place`] applies.
 #[derive(Clone, Debug, Default)]
@@ -268,9 +292,9 @@ pub(crate) struct Drawing {
     pub alpha: f64,
     /// The loading's shimmer: slices of the head and their white's opacity.
     pub shimmer: Vec<(Vec<P>, f64)>,
-    /// Each eye as filled and stroked, and its glints with their white's opacity.
+    /// Each eye as filled and stroked, and its glints with their white's opacity and their eye.
     pub eyes: [Vec<P>; 2],
-    pub glints: Vec<(Vec<P>, f64)>,
+    pub glints: Vec<(Vec<P>, f64, usize)>,
     /// The blink's lid, for the tests.
     pub blink: f64,
     translate: [f64; 2],
@@ -341,18 +365,6 @@ impl Life {
         }
     }
 
-    pub(crate) fn state(&self) -> Expression {
-        self.state
-    }
-
-    pub(crate) fn head(&self) -> Head {
-        self.head_now
-    }
-
-    pub(crate) fn rgb(&self) -> Rgb {
-        self.colour.to
-    }
-
     pub(crate) fn size(&self) -> FaceSize {
         self.size
     }
@@ -382,10 +394,7 @@ impl Life {
             return;
         }
         self.head_now = head;
-        let now = self
-            .head
-            .from
-            .mix(&self.head.to, smoothstep(self.head.share(t)));
+        let now = self.head.from.mix(&self.head.to, self.head.share(t));
         self.head = Tween {
             from: now,
             to: Shape::of(head),
@@ -397,7 +406,7 @@ impl Life {
         if rgb == self.colour.to {
             return;
         }
-        let k = smoothstep(self.colour.share(t));
+        let k = self.colour.share(t);
         let now = [0, 1, 2].map(|i| lerp(self.colour.from[i], self.colour.to[i], k));
         self.colour = Tween {
             from: now,
@@ -693,25 +702,60 @@ impl Life {
     }
 
     /// The face at `t`. `still` draws the expression at rest (reduced motion: no blink, no
-    /// life, the loading at rest); `alive` adds the idle life.
+    /// life, the loading at rest); `alive` adds the idle life. The window sketches and builds
+    /// apart, to keep a drawing whose sketch did not change.
+    #[cfg(test)]
     pub(crate) fn draw(&mut self, t: f64, still: bool, alive: bool) -> Drawing {
-        let (q, eye_shape) = self.pose(t, still, alive);
-        let d = self.detail;
+        let sketch = self.sketch(t, still, alive);
+        self.build(&sketch)
+    }
+
+    /// What the face is at `t`, cheaply: the numbers its drawing is built from. The life moves
+    /// on (blinks drawn, glances retargeted) as it is asked.
+    pub(crate) fn sketch(&mut self, t: f64, still: bool, alive: bool) -> Sketch {
+        let (pose, eye) = self.pose(t, still, alive);
         let blink = if still { 0.0 } else { self.blink_at(t) };
-        let lid = clamp01(q.lid + blink);
         let shape = if still {
             self.head.to
         } else {
-            self.head
-                .from
-                .mix(&self.head.to, smoothstep(self.head.share(t)))
+            self.head.from.mix(&self.head.to, self.head.share(t))
         };
         let rgb = if still {
             self.colour.to
         } else {
-            let k = smoothstep(self.colour.share(t));
+            let k = self.colour.share(t);
             [0, 1, 2].map(|i| lerp(self.colour.from[i], self.colour.to[i], k))
         };
+        // The time moves the drawing only through the loading's wave and shimmer.
+        let wave = if still || clamp01(pose.load) < 0.001 {
+            None
+        } else {
+            Some(t)
+        };
+        Sketch {
+            pose,
+            eye,
+            blink,
+            shape,
+            rgb,
+            wave,
+        }
+    }
+
+    /// The drawing of `sketch`: the outlines, smoothed, stroked and clipped, which costs.
+    pub(crate) fn build(&self, sketch: &Sketch) -> Drawing {
+        let Sketch {
+            pose: q,
+            eye: eye_shape,
+            blink,
+            shape,
+            rgb,
+            wave: waving,
+        } = *sketch;
+        let still = waving.is_none();
+        let t = waving.unwrap_or(0.0);
+        let d = self.detail;
+        let lid = clamp01(q.lid + blink);
         let grey = clamp01(q.grey);
         let rgb = [0, 1, 2].map(|i| lerp(rgb[i], NEUTRAL[i], grey));
 
@@ -773,7 +817,7 @@ impl Life {
                     gcx + rx * (glint::AT[0] - fx),
                     gcy + ry * (glint::AT[1] - fy),
                 ];
-                glints.push((clip(&circle(main, r), &outline), show));
+                glints.push((clip(&circle(main, r), &outline), show, slot));
                 if d.glint2 {
                     let second = [
                         gcx + rx * (glint::SECOND_AT[0] - fx),
@@ -782,11 +826,12 @@ impl Life {
                     glints.push((
                         clip(&circle(second, r * glint::SECOND_RADIUS), &outline),
                         show * glint::SECOND_OPACITY,
+                        slot,
                     ));
                 }
             }
         }
-        glints.retain(|(points, _)| !points.is_empty());
+        glints.retain(|(points, _, _)| !points.is_empty());
 
         // The shimmer: a soft band along the diagonal that crosses the head, cut to it.
         let mut shimmer = Vec::new();
@@ -1009,51 +1054,120 @@ mod tests {
     ];
     const TEAL: Rgb = [46.0, 196.0, 182.0];
 
-    /// The first point of `drawing` drawn outside its head, if any: an eye with its stroke (one
-    /// point in four, less than half a unit apart on the eye's round edge), or a glint. The
-    /// shimmer is the head's own outline cut by a band, inside it by construction.
-    fn outside(drawing: &Drawing) -> Option<P> {
-        drawing
-            .eyes
-            .iter()
-            .flat_map(|eye| eye.iter().step_by(4))
-            .chain(drawing.glints.iter().flat_map(|(points, _)| points))
-            .copied()
-            .find(|&p| !inside(p, &drawing.head))
+    #[test]
+    fn a_new_colour_eases_as_the_theme_cross_fades() {
+        use gpui_design_system::motion::{COVER, Motion};
+        // The theme's palette moves over COVER with the kit's easing: a face's colour that
+        // follows it moves on the same curve, never behind it.
+        let red: Rgb = [229.0, 83.0, 75.0];
+        let mut life = Life::new(7, Expression::Asleep, Head::Dome, TEAL, FaceSize::Small);
+        let at = 10.0;
+        life.set_colour(red, at, false);
+        let start = std::time::Instant::now();
+        let mut theme = Motion::settled(0.0);
+        theme.animate(1.0, COVER, start, false);
+        for step in 0..=10 {
+            let gone = COVER.mul_f64(f64::from(step) / 10.0);
+            let k = f64::from(theme.value(start + gone));
+            let drawn = life.draw(at + gone.as_secs_f64(), false, false).rgb;
+            for i in 0..3 {
+                let theirs = TEAL[i] + (red[i] - TEAL[i]) * k;
+                assert!(
+                    (drawn[i] - theirs).abs() < 0.5,
+                    "{step}/10 of COVER: {drawn:?}, the theme's curve says {k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_head_eases_as_the_kits_motion_does() {
+        use gpui_design_system::motion::{COVER, ease_out_cubic};
+        let mut life = Life::new(7, Expression::Asleep, Head::Dome, TEAL, FaceSize::Small);
+        let at = 10.0;
+        life.set_head(Head::Cloud, at, false);
+        for step in 0..=10 {
+            let x = f64::from(step) / 10.0;
+            let share = life.head_progress(at + x * COVER.as_secs_f64());
+            assert!(
+                (share - f64::from(ease_out_cubic(x as f32))).abs() < 1e-3,
+                "{step}/10 of COVER: {share}"
+            );
+        }
+    }
+
+    /// What of `drawing` is drawn outside its head, if anything: a point of an eye with its
+    /// stroke, a point of the head inside an eye (a concave head's edge cutting through it, its
+    /// points all inside), or a point of a glint outside its own eye. The shimmer is the head's
+    /// own outline cut by a band, inside it by construction.
+    fn outside(drawing: &Drawing) -> Option<(&'static str, P)> {
+        let bounds = |points: &[P]| {
+            points.iter().fold(
+                [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+                |[x0, y0, x1, y1], p| [x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1])],
+            )
+        };
+        for eye in &drawing.eyes {
+            if let Some(&p) = eye.iter().find(|&&p| !inside(p, &drawing.head)) {
+                return Some(("an eye", p));
+            }
+            let [x0, y0, x1, y1] = bounds(eye);
+            if let Some(&p) = drawing.head.iter().find(|p| {
+                (x0..=x1).contains(&p[0]) && (y0..=y1).contains(&p[1]) && inside(**p, eye)
+            }) {
+                return Some(("the head's edge through an eye", p));
+            }
+        }
+        for (points, _, eye) in &drawing.glints {
+            if let Some(&p) = points.iter().find(|&&p| !inside(p, &drawing.eyes[*eye])) {
+                return Some(("a glint", p));
+            }
+        }
+        None
     }
 
     #[test]
     fn nothing_ever_leaves_the_heads_outline() {
+        // Each change of each head at each size, from a face in motion and then for ten seconds
+        // after it, long enough for its idle events to come again (glances, fumes, blinks):
+        // alive and still in turn, and a seed of several in turn, so that the whole matrix is
+        // covered in minutes, not hours.
+        const SEEDS: [&str; 4] = ["bounds", "ada", "row-7", "page"];
         let mut checked = 0;
+        let mut combo = 0usize;
         for head in Head::ALL {
             for size in SIZES {
                 for from in Expression::ALL {
                     for to in Expression::ALL {
-                        let mut life = Life::new(seed_of("bounds"), from, head, TEAL, size);
-                        // Some life first, so that the change starts from a face in motion.
+                        combo += 1;
+                        let seed = seed_of(SEEDS[combo % SEEDS.len()]);
+                        let alive = combo.is_multiple_of(2);
+                        let mut life = Life::new(seed, from, head, TEAL, size);
                         let mut t = 0.0;
                         while t < 1.0 {
-                            life.draw(t, false, true);
+                            life.draw(t, false, alive);
                             t += 0.1;
                         }
-                        life.set(to, t, true, false);
-                        let end = t + 1.8;
-                        while t < end {
-                            let drawing = life.draw(t, false, true);
-                            if let Some(p) = outside(&drawing) {
+                        life.set(to, t, alive, false);
+                        let change = t;
+                        while t < change + 10.0 {
+                            let drawing = life.draw(t, false, alive);
+                            if let Some((what, p)) = outside(&drawing) {
                                 panic!(
-                                    "{head:?} at {size:?}, {from:?} to {to:?}, {:.2} s in: {p:?}",
-                                    t - 1.0
+                                    "{what} at {p:?}: {head:?} at {size:?}, {from:?} to {to:?}, \
+                                     {:.2} s in, alive {alive}",
+                                    t - change
                                 );
                             }
                             checked += 1;
-                            t += 0.05;
+                            // Each frame's worth through the change, coarser once it is over.
+                            t += if t - change < 1.8 { 0.05 } else { 0.2 };
                         }
                     }
                 }
             }
         }
-        assert!(checked > 100_000, "{checked}");
+        assert!(checked > 200_000, "{checked}");
     }
 
     #[test]
@@ -1064,7 +1178,7 @@ mod tests {
                     let mut life = Life::new(1, expression, from, TEAL, FaceSize::Tiny);
                     life.set_head(to, 0.0, false);
                     for step in 0..=8 {
-                        let t = VARIANT * step as f64 / 8.0;
+                        let t = COVER.as_secs_f64() * step as f64 / 8.0;
                         let drawing = life.draw(t, false, true);
                         assert_eq!(outside(&drawing), None, "{from:?} to {to:?} at {t}");
                         if step == 8 {
@@ -1110,7 +1224,7 @@ mod tests {
         let main = |expression| {
             let mut life = Life::new(3, expression, Head::Circle, TEAL, FaceSize::Large);
             let drawing = life.draw(0.0, true, false);
-            let (points, opacity) = &drawing.glints[0];
+            let (points, opacity, _) = &drawing.glints[0];
             let xs = points.iter().map(|p| p[0]);
             let width = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min);
             (width, *opacity)
