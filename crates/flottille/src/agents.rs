@@ -2243,7 +2243,7 @@ fn cut_message(daemon: &Daemon, id: &str) -> Option<String> {
 /// could not be loaded, or it was stuck (`reason`). It starts from its first message, a summary
 /// of its conversation when a compactor is set, and its latest messages word for word; its parent
 /// is told when `tell` (a stuck agent's was told already). A bot's starts from its last
-/// checkpoint and every message the user wrote, unseen, as after its compaction. Past the limit of
+/// checkpoint and the user's most recent messages, unseen, as after its compaction. Past the limit of
 /// new starts, when `counted`, it fails instead. Whether it goes on.
 async fn fresh(
     daemon: &Arc<Daemon>,

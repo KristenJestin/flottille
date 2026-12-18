@@ -249,8 +249,13 @@ its cache's expiry).
   each section of the bot's answer, `None.` under one it left out or empty, masked.
 - **The new session** starts from its instructions (the role, the rules, the tools, cached; then
   its notebook, `Its notebook`), and its first message: the checkpoint
-  (`<checkpoint>`), every message the user wrote to it since it started, word for word with its
+  (`<checkpoint>`), the messages the user wrote to it since it started, word for word with their
   date (`<user_messages>`), and its latest messages as they were (the tokens kept of §5.8).
+- **The user's messages have a budget**: a tenth of its context window (20k tokens while the
+  window is not known), never more than a quarter of the size that compacts it, so that a bot of
+  many months does not start each session near its threshold. The most recent whole messages
+  that fit are kept word for word, oldest first; the earlier ones are left to `history`, and the
+  message says how many are not there and that `history` finds them.
 - **The exact earlier text stays searchable**: the whole conversation is kept in the store, and
   the bot's `history {action: search, words, since?, until?}` (`docs/tools.md`, "The tree's
   tools") gives the passages that hold every word, masked, framed as data.
@@ -265,8 +270,8 @@ its cache's expiry).
 - **A lost session comes back the same way**: a bot whose session cannot be loaded or is stuck
   (`docs/design.md` §5.5) starts a new one as after its compaction, with no compactor and no
   memory-first turn: its instructions (its notebook in them), the checkpoint of its last
-  compaction (none when it was never compacted), every message the user wrote to it and its
-  latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
+  compaction (none when it was never compacted), the most recent messages the user wrote to it
+  within their budget and its latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
 
 ## Its helpers
 

@@ -1,6 +1,6 @@
 //! The scenarios of a bot's compaction (`docs/bots.md`, "Its compaction"): at rest past the
 //! threshold of `docs/design.md` §5.8, a memory-first turn of its own that nobody sees, a
-//! checkpoint in fixed sections, every message the user wrote kept word for word, the whole
+//! checkpoint in fixed sections, the user's most recent messages kept word for word, the whole
 //! conversation searchable with `history`, and nothing of it in the conversation. The agents are
 //! fake ACP agents (`crates/flottille-fake-agent`), in throwaway repositories and temporary XDG
 //! folders.
@@ -387,6 +387,56 @@ fn every_message_the_user_wrote_is_in_the_new_context_word_for_word() {
     let messages = first.find("<user_messages>").expect("the user's messages");
     let checkpoint = first.find("<checkpoint>").unwrap();
     assert!(checkpoint < messages, "{first}");
+}
+
+#[test]
+fn past_their_budget_the_new_context_keeps_the_most_recent_user_messages_and_history_finds_older() {
+    // Nothing of the latest messages is given again: only the user's messages block holds them.
+    // The fake bot's window is 200k tokens: a tenth of it, the budget, is 80k characters.
+    let user = user_with(remembers(), "kept = 0");
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "never ship on a Friday, the quokka rule");
+    eventually("its answer", || turns_ended(&user, &id) == 2);
+    let long = |n: usize| format!("Notes {n}: {}", "date, amount, payee, note; ".repeat(1_400));
+    for n in 1..=3 {
+        send(&user, &id, &long(n));
+        eventually("its answer", || turns_ended(&user, &id) == 2 + n);
+    }
+
+    send(&user, &id, "FULL now");
+    compacted(&user, &id);
+
+    let first = new_context(&user);
+    let start = first.find("<user_messages>").expect("the user's messages");
+    let end = first.find("</user_messages>").unwrap();
+    let messages = &first[start..end];
+    // The most recent, word for word, within the budget.
+    for kept in ["FULL now", long(3).as_str(), long(2).as_str()] {
+        assert!(messages.contains(kept), "{kept}: {messages}");
+    }
+    assert!(messages.len() <= 20_000 * 4, "{}", messages.len());
+    // The older ones are left to history, and the new context says so.
+    for left in [long(1).as_str(), "the quokka rule", "\nhello\n"] {
+        assert!(!first.contains(left), "{left} kept");
+    }
+    assert!(first.contains("history"), "{first}");
+    assert!(first.contains("earlier messages"), "{first}");
+
+    let (url, authorization) = server_of(&user, 1);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let found = mcp.call(
+        "history",
+        json!({"action": "search", "words": "quokka rule"}),
+    );
+    assert!(!found.error, "{}", found.text);
+    assert!(
+        found
+            .text
+            .contains("never ship on a Friday, the quokka rule"),
+        "{}",
+        found.text
+    );
 }
 
 #[test]
@@ -874,4 +924,36 @@ fn a_bot_never_compacted_whose_session_is_lost_restarts_with_every_message_the_u
     for hidden in [STARTED_AGAIN, "<user_messages>"] {
         assert!(!text.contains(hidden), "{hidden} in {text}");
     }
+}
+
+#[test]
+fn a_bot_whose_session_is_lost_restarts_with_the_most_recent_user_messages_within_the_budget() {
+    // Nothing of the latest messages is given again: only the user's messages block holds them.
+    // The window is not known yet: the budget is 20k tokens, 80k characters.
+    let user = losing(false);
+    std::fs::create_dir_all(user.path("config/flottille")).unwrap();
+    std::fs::write(user.path("config/flottille/compaction.toml"), "kept = 0").unwrap();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "never ship on a Friday, the quokka rule");
+    eventually("its answer", || turns_ended(&user, &id) == 2);
+    let long = |n: usize| format!("Notes {n}: {}", "date, amount, payee, note; ".repeat(1_400));
+    for n in 1..=3 {
+        send(&user, &id, &long(n));
+        eventually("its answer", || turns_ended(&user, &id) == 2 + n);
+    }
+
+    let first = lost(&user, &id);
+
+    let start = first.find("<user_messages>").expect("the user's messages");
+    let end = first.find("</user_messages>").unwrap();
+    let messages = &first[start..end];
+    for kept in [long(3).as_str(), long(2).as_str()] {
+        assert!(messages.contains(kept), "{kept}: {messages}");
+    }
+    assert!(messages.len() <= 20_000 * 4, "{}", messages.len());
+    for left in [long(1).as_str(), "the quokka rule", "\nhello\n"] {
+        assert!(!first.contains(left), "{left} kept");
+    }
+    assert!(first.contains("earlier messages"), "{first}");
 }

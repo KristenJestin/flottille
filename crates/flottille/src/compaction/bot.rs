@@ -2,7 +2,7 @@
 //! threshold of `docs/design.md` §5.8, the bot is sent a turn of its own that files its memory,
 //! brings its notebook and its tasks up to date, and answers with its checkpoint in fixed
 //! sections; its new session starts from its instructions (its notebook in them), that checkpoint,
-//! every message the user wrote and its latest messages. Nothing of it is shown: its events are
+//! the user's most recent messages within a budget and its latest messages. Nothing of it is shown: its events are
 //! kept, marked `quiet`, for `history` and for the next compaction. A compaction that fails
 //! changes nothing: the bot goes on in its session.
 
@@ -12,7 +12,10 @@ use flottille_core::agent::Agent;
 use flottille_core::store::now_ms;
 use serde_json::{Value, json};
 
-use super::{Compacted, Handoff, Phase, Settings, escaped, finish, grown_past, over};
+use super::{
+    CHARS_PER_TOKEN, Compacted, Handoff, Phase, Settings, compacts_at, escaped, finish, grown_past,
+    over, window,
+};
 use crate::agents::{self, Order};
 use crate::daemon::Daemon;
 use crate::deliveries;
@@ -35,6 +38,13 @@ pub const SECTIONS: [&str; 9] = [
 
 /// What a section with nothing in it says.
 const EMPTY: &str = "None.";
+
+/// The share of the bot's context window, in percent, that the user's messages given again word
+/// for word may take: a share rather than a size, so that a small window is not filled by them
+/// and a large one keeps more.
+const MESSAGES_PERCENT: u64 = 10;
+/// Their budget when the window is not known, in tokens: the share of a 200k window.
+const MESSAGES_TOKENS: u64 = 20_000;
 
 /// Whether the bot is asked for its memory-first turn: that message is its only prompt.
 pub fn remembering(daemon: &Daemon, agent: &str) -> bool {
@@ -196,8 +206,9 @@ fn asked(daemon: &Daemon, agent: &str) -> String {
     format!(
         "Before Flottille compacts your conversation, this turn is for your memory, and the user \
          sees nothing of it. Your next session starts from your instructions, your notebook, the \
-         checkpoint you write now, every message the user wrote to you and your latest messages; \
-         the exact earlier text stays searchable with history.\n\n\
+         checkpoint you write now, the most recent messages the user wrote to you and your latest \
+         messages; the exact earlier text, the user's earlier messages included, stays searchable \
+         with history.\n\n\
          1. File with memory note what should last beyond this work (a decision of the user's, a \
          convention, a fact you checked), when you have the memory tool.\n\
          2. Bring your notebook up to date (notebook write): what you are in the middle of, why, \
@@ -435,15 +446,16 @@ pub fn died(daemon: &Arc<Daemon>, agent: &str, reason: &str) {
     }
 }
 
-/// What the bot's new session is sent after its compaction: its checkpoint, every message the
-/// user wrote to it, word for word, and its latest messages as they were.
+/// What the bot's new session is sent after its compaction: its checkpoint, the most recent
+/// messages the user wrote to it, word for word, within their budget, and its latest messages as
+/// they were.
 pub(super) fn body(daemon: &Daemon, agent: &str, checkpoint: &str, kept: u64) -> String {
     opened(
         daemon,
         agent,
         "Your conversation was compacted by Flottille: this new session starts from your \
          instructions (your notebook is in them), the checkpoint you wrote at the end of your \
-         last session, every message the user wrote to you and your latest messages.",
+         last session, the most recent messages the user wrote to you and your latest messages.",
         Some(checkpoint),
         kept,
     )
@@ -463,16 +475,16 @@ pub fn fresh_body(daemon: &Daemon, agent: &str, reason: &str, kept: u64) -> Stri
         agent,
         &format!(
             "Flottille started you again in a new session: {reason}. It starts from your \
-             instructions (your notebook is in them), {from}, every message the user wrote to \
-             you and your latest messages."
+             instructions (your notebook is in them), {from}, the most recent messages the user \
+             wrote to you and your latest messages."
         ),
         checkpoint.as_deref(),
         kept,
     )
 }
 
-/// `opening`, then the checkpoint when there is one, every message the user wrote to the bot and
-/// its latest messages.
+/// `opening`, then the checkpoint when there is one, the most recent messages the user wrote to
+/// the bot within their budget, and its latest messages.
 fn opened(
     daemon: &Daemon,
     agent: &str,
@@ -495,21 +507,30 @@ fn opened(
             "\n\nYou have no checkpoint yet: check the real state of your work before you act.",
         ),
     }
-    let messages = user_messages(daemon, agent);
-    body.push_str(
-        "\n\nEvery message the user wrote to you, word for word, oldest first:\n\n<user_messages>\n",
-    );
-    match messages.is_empty() {
-        true => body.push_str("None yet.\n"),
-        false => {
-            for (at, text) in &messages {
-                body.push_str(&format!(
-                    "[{}]\n{}\n\n",
-                    crate::session_read::shown_date(*at),
-                    escaped(text)
-                ));
-            }
-        }
+    let shown: Vec<String> = user_messages(daemon, agent)
+        .iter()
+        .map(|(at, text)| {
+            format!(
+                "[{}]\n{}\n\n",
+                crate::session_read::shown_date(*at),
+                escaped(text)
+            )
+        })
+        .collect();
+    let (left, kept_messages) = within(&shown, budget(daemon, agent) * CHARS_PER_TOKEN as u64);
+    match left {
+        0 => body
+            .push_str("\n\nEvery message the user wrote to you, word for word, oldest first:\n\n"),
+        left => body.push_str(&format!(
+            "\n\nThe user's most recent messages to you, word for word, oldest first. The {left} \
+             earlier messages the user wrote to you are not here: search them with history.\n\n"
+        )),
+    }
+    body.push_str("<user_messages>\n");
+    match kept_messages.is_empty() {
+        true if left == 0 => body.push_str("None yet.\n"),
+        true => {}
+        false => body.push_str(&kept_messages.concat()),
     }
     body.push_str("</user_messages>");
     let latest = super::latest(daemon, agent, kept);
@@ -522,6 +543,32 @@ fn opened(
          next one.",
     );
     body
+}
+
+/// The tokens the user's messages may take in the bot's new session: a share of its window, never
+/// more than a quarter of the size that compacts it, so that they alone never bring it near.
+fn budget(daemon: &Daemon, agent: &str) -> u64 {
+    let window = window(daemon, agent);
+    let share = window.map_or(MESSAGES_TOKENS, |size| size * MESSAGES_PERCENT / 100);
+    let compacts_at = Settings::load(&daemon.paths)
+        .ok()
+        .and_then(|settings| compacts_at(window, &settings));
+    compacts_at.map_or(share, |at| share.min(at / 4))
+}
+
+/// The most recent of `texts` (oldest first) whose characters fit in `room`, oldest first, and
+/// how many older ones are left out.
+fn within(texts: &[String], room: u64) -> (usize, &[String]) {
+    let mut used = 0;
+    let mut from = texts.len();
+    for text in texts.iter().rev() {
+        used += text.len() as u64;
+        if used > room {
+            break;
+        }
+        from -= 1;
+    }
+    (from, &texts[from..])
 }
 
 /// Every message the user wrote to the bot since it started, as they wrote it, with when it was
@@ -569,6 +616,16 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n\n");
         assert_eq!(kept, expected);
+    }
+
+    #[test]
+    fn the_most_recent_messages_are_kept_within_the_budget_and_the_older_counted() {
+        let texts: Vec<String> = ["aaaa", "bb", "cc", "d"].map(str::to_owned).to_vec();
+        assert_eq!(within(&texts, 5), (1, &texts[1..]));
+        assert_eq!(within(&texts, 4), (2, &texts[2..]));
+        assert_eq!(within(&texts, 100), (0, &texts[..]));
+        // A newest message larger than the budget leaves every one to history.
+        assert_eq!(within(&texts, 0), (4, &texts[4..]));
     }
 
     #[test]
