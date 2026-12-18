@@ -3,8 +3,8 @@
 //! children run while nothing happens is told how they are; a child that reported and stays in
 //! its turn is stopped; a led session's integration check that had to wait, or found its work
 //! not integrated yet, runs again; an agent whose request is still unanswered past the delay is
-//! reminded once (`unanswered`); an ended
-//! root's session kept 7 days is forgotten. It never wakes an agent by itself: what it finds is delivered.
+//! reminded once (`unanswered`); a bot's task that has not moved for its days wakes the bot; an
+//! ended root's session kept 7 days is forgotten. It never wakes an agent by itself: what it finds is delivered.
 //!
 //! Every time is read from the store's clock, which a test moves ahead (`test.advance`).
 
@@ -58,6 +58,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::routines::check(daemon);
     crate::bots::bring_back(daemon);
     crate::bot_sessions::remind_idle(daemon);
+    crate::bot_tasks::watch(daemon);
     crate::unanswered::check(daemon);
     crate::models::check(daemon);
     forget_runs(daemon);

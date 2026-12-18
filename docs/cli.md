@@ -1653,13 +1653,15 @@ first registered, its mode the one new sessions start in: `bot set` changes them
 Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
 its answer, which is its conversation.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--home <project>] [--scope all|<project>,…] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--home <project>] [--scope all|<project>,…] [--stale-days N] [--default | --not-default]`
 
 Changes what is given and nothing else. `--default` marks the bot the window opens at start and
 unmarks the one that was. A new role or home project is taken by its next process, on its same
 conversation. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
 `all`, which follows the projects as they are registered, or their names, comma-separated; its
-home project is always in it, and a project that is not registered is refused.
+home project is always in it, and a project that is not registered is refused. `--stale-days` is
+the days after which a task of the bot's that has not moved wakes it, 1 to 30, 3 until set
+(`docs/bots.md`, "Tasks that do not move").
 
 ### `flottille bot remove <bot>`
 

@@ -3,9 +3,13 @@
 //! it launches is attached to the task it serves; the user reads them (`bot.tasks`) and never
 //! manages one. Flottille draws each attached session's state and pull request from what it knows,
 //! posts the task's card in the bot's conversation when work on it starts, and says a drop there.
+//! The sweep watches every open task: one that has not moved for the bot's days wakes it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
+use flottille_core::agent::AgentState;
+use flottille_core::approval;
 use flottille_core::bot::{BotTask, TaskState};
 use flottille_core::store::now_ms;
 use serde_json::{Value, json};
@@ -23,6 +27,10 @@ const TITLE_MAX: usize = 120;
 pub const CARD: &str = "bot.task_card";
 /// The line of the bot's conversation that says a task was dropped, and why.
 pub const DROPPED: &str = "bot.task_dropped";
+/// The delivery that wakes a bot about one of its tasks that has not moved.
+pub const STALE: &str = "task-stale";
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 const NO_PROOF: &str = "refused: a task is done only with the link of what proves it (a merged \
     pull request, a green run, a closed ticket): give it as proof, then say done";
@@ -145,6 +153,8 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
                 proof: None,
                 reason: None,
                 carded: false,
+                woken_at: None,
+                seen: Default::default(),
                 created_at: now_ms(),
                 updated_at: now_ms(),
             }
@@ -479,6 +489,7 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "ticket": task.ticket,
         "proof": task.proof,
         "reason": task.reason,
+        "stuck_days": stuck_days(daemon, task, drawn),
         "created_at": task.created_at,
         "updated_at": task.updated_at,
     })
@@ -501,4 +512,143 @@ pub fn listed(daemon: &Daemon, bot: &str) -> Result<Value, crate::projects::Fail
         .map(|task| shown(daemon, task, &mut drawn))
         .collect();
     Ok(json!({"bot": bot, "open": open, "history": history}))
+}
+
+// Tasks that do not move (`docs/bots.md`, "Tasks that do not move").
+
+/// Where a session attached stands, wherever it runs: its last exchange (the end of its last
+/// turn, or the user's last message to it), and whether a turn of it runs now. A turn that a
+/// machine off last said running counts from its last exchange, as one that ended would. `None`
+/// once no machine lists it.
+fn session_turn(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Option<(u64, bool)> {
+    if let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) {
+        let running = matches!(agent.state, AgentState::Starting | AgentState::Working);
+        return Some((agent.exchanged_at.unwrap_or(0), running));
+    }
+    let away = drawn
+        .elsewhere(daemon)
+        .iter()
+        .find(|away| away.session.id == id)?
+        .clone();
+    let running =
+        away.session.state == "running" && crate::across::unreachable(daemon, &away).is_none();
+    Some((away.session.exchanged_at, running))
+}
+
+/// When the task last moved: its own last change, or the last turn of a session attached to it,
+/// on this machine or another, as found now or, once no machine lists it, as last seen; a
+/// session in a turn moves it now.
+fn moved_at(daemon: &Daemon, task: &BotTask, now: u64, drawn: &mut Drawn) -> u64 {
+    let mut moved = task.updated_at;
+    for id in &task.sessions {
+        let seen = task.seen.get(id).copied().unwrap_or(0);
+        let at = match session_turn(daemon, id, drawn) {
+            Some((_, true)) => now,
+            Some((turn, false)) => turn.max(seen),
+            None => seen,
+        };
+        moved = moved.max(at);
+    }
+    moved
+}
+
+/// The last turn seen of each session attached to the task, with what is found of them now.
+fn seen_now(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> BTreeMap<String, u64> {
+    let mut seen = task.seen.clone();
+    for id in &task.sessions {
+        if let Some((turn, _)) = session_turn(daemon, id, drawn) {
+            let kept = seen.entry(id.clone()).or_insert(0);
+            *kept = (*kept).max(turn);
+        }
+    }
+    seen
+}
+
+/// How many days the task had not moved when its bot was last woken for it, while it still has
+/// not: what its line says (`stuck for 6 days`). `None` once it moved, or before any wake. Told
+/// at each wake, so that every client says the same count.
+fn stuck_days(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Option<u64> {
+    let woken = task.woken_at?;
+    if !watched(task) {
+        return None;
+    }
+    let moved = moved_at(daemon, task, now_ms(), drawn);
+    (woken > moved).then(|| (woken - moved) / DAY_MS)
+}
+
+/// A task waiting for the user waits on the bot's `ask`, which the reminders of what is
+/// unanswered follow: this watch leaves it alone.
+fn watched(task: &BotTask) -> bool {
+    task.state.is_open() && task.state != TaskState::WaitingForYou
+}
+
+/// The watch of the sweep: each open task of each bot of this machine that has not moved for its
+/// bot's days since its last movement, or since its bot was last woken for it, wakes the bot. No
+/// task is ever dropped here, and nothing of it goes to the user.
+pub fn watch(daemon: &Arc<Daemon>) {
+    let Ok(tasks) = daemon.read(|store| store.open_bot_tasks()) else {
+        return;
+    };
+    let now = now_ms();
+    let mut days_of: HashMap<String, Option<u32>> = HashMap::new();
+    let mut drawn = Drawn::default();
+    for task in tasks.iter().filter(|task| watched(task)) {
+        let days = *days_of.entry(task.bot.clone()).or_insert_with(|| {
+            daemon
+                .read(|store| store.bot(&task.bot))
+                .ok()
+                .flatten()
+                .map(|bot| bot.stale_days)
+        });
+        let Some(days) = days else {
+            continue;
+        };
+        // What it sees of its sessions now is kept, so that one that leaves every list still
+        // counts from its last turn.
+        let seen = seen_now(daemon, task, &mut drawn);
+        if seen != task.seen
+            && let Err(error) = daemon.write(|store| {
+                store.bot_task_seen(task.id, &seen)?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+        {
+            eprintln!("flottille daemon: task {}: {error}", task.id);
+        }
+        let task = &BotTask {
+            seen,
+            ..task.clone()
+        };
+        let moved = moved_at(daemon, task, now, &mut drawn);
+        let since = moved.max(task.woken_at.unwrap_or(0));
+        if now.saturating_sub(since) < u64::from(days) * DAY_MS {
+            continue;
+        }
+        if let Err(error) = daemon.write(|store| {
+            store.bot_task_woken(task.id, now)?;
+            Ok(((), None::<flottille_core::protocol::Event>))
+        }) {
+            eprintln!("flottille daemon: task {}: {error}", task.id);
+            continue;
+        }
+        let body = format!(
+            "\"{}\" has not moved for {} days: carry it on with a concrete next step, or drop it \
+             with its reason (task {}).",
+            task.title,
+            now.saturating_sub(moved) / DAY_MS,
+            task.id
+        );
+        crate::deliveries::deliver(
+            daemon,
+            &task.bot,
+            STALE,
+            Some(format!("{STALE}-{}-{now}", task.id)),
+            &body,
+            approval::BETWEEN_TURNS,
+        );
+        let woken = BotTask {
+            woken_at: Some(now),
+            ..task.clone()
+        };
+        changed(daemon, &woken);
+    }
 }

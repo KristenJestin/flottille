@@ -297,7 +297,7 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_session_with_its_avatar_on_its_ro
 fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
     cx: &mut TestAppContext,
 ) {
-    let user = User::with_fake_agent();
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     idle_session(&user);
     let bot = user
         .call(
@@ -328,14 +328,20 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
         );
         assert!(!added.error, "{}", added.text);
     }
+    // Neither moved for 3 days: each says how long.
+    user.call("test.advance", json!({"ms": 3 * 24 * 60 * 60 * 1000}))
+        .unwrap();
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "its tasks and the card", |cx| {
+    until(&shell, cx, "its tasks, the card and how long", |cx| {
         cx.update(|window, _| {
             window
                 .try_find(flottille_window::bot_tasks::task_line_id(2))
                 .is_some()
                 && window
                     .try_find(flottille_window::bot_tasks::card_id(1))
+                    .is_some()
+                && window
+                    .try_find(flottille_window::bot_tasks::task_stuck_id(1))
                     .is_some()
         })
     });
