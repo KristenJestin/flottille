@@ -1,0 +1,419 @@
+//! [`Face`]: round eyes on a chosen head, whose expression follows a state.
+//!
+//! The design is the prototype's (`docs/research/face.html`, "The model"), and so are its
+//! numbers: ten heads, filled with the caller's colour, any of which morphs into any other; round,
+//! near-black eyes and no mouth, an expression moving only the lids, the size and the place of
+//! the eyes; a white glint in each eye from 22 px, a second from 40 px; blinks; a flat face. A
+//! change from any expression to any other starts from what is on screen, with anticipation and
+//! overshoot; loading is the wave, with its shimmer, and never leaves the head.
+//!
+//! A face asks for frames only while something moves. An alive face (`.alive()`, a page's
+//! header) has an idle life, seeded by its id, that never loops visibly, and so draws every
+//! frame; a still face (a row of a list) only blinks and changes, and draws no frame at rest:
+//! a timer wakes it for its next blink. With reduced motion, the expressions are stills, and a
+//! change cross-fades from one to the next over [`CROSS_FADE`](model::timing::CROSS_FADE).
+//!
+//! The face is drawn with GPUI's paths on a canvas: every outline a polygon, an eye's stroke its
+//! outline grown with round joins, a glint cut to its eye and the shimmer to the head.
+
+mod geometry;
+mod life;
+mod model;
+pub mod seen;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::{
+    App, Bounds, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder,
+    Pixels, RenderOnce, Rgba, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
+    canvas, div, point, px,
+};
+
+use life::{Drawing, Life, Rgb, seed_of};
+use model::{EYE_INK, clamp01, timing::CROSS_FADE};
+use seen::{note, note_colour, part};
+
+/// The shape of a head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Head {
+    Squircle,
+    Dome,
+    Pill,
+    Circle,
+    /// A hexagon with soft corners.
+    Hexagon,
+    /// A rounded trapezoid.
+    Tv,
+    Bean,
+    Egg,
+    /// A capsule with ears.
+    Eared,
+    Cloud,
+}
+
+impl Head {
+    pub const ALL: [Self; 10] = [
+        Self::Squircle,
+        Self::Dome,
+        Self::Pill,
+        Self::Circle,
+        Self::Hexagon,
+        Self::Tv,
+        Self::Bean,
+        Self::Egg,
+        Self::Eared,
+        Self::Cloud,
+    ];
+}
+
+/// What a face says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expression {
+    /// At rest: the eyes closed, breathing.
+    Asleep,
+    /// Working, looking up and aside.
+    Thinking,
+    /// Working, reading along lines.
+    Busy,
+    /// A question waits: wide eyes, the head tilted.
+    Asking,
+    /// Asleep, grey and dim, with no blinks.
+    Offline,
+    /// The eyes bobbing in turn, a shimmer crossing the head.
+    Loading,
+    /// Happy eyes, after a hop.
+    Done,
+    /// Sad eyes, after a shake.
+    Error,
+    /// Angry lids, the eyes pressed down, the head trembling.
+    Blocked,
+}
+
+impl Expression {
+    pub const ALL: [Self; 9] = [
+        Self::Asleep,
+        Self::Thinking,
+        Self::Busy,
+        Self::Asking,
+        Self::Offline,
+        Self::Loading,
+        Self::Done,
+        Self::Error,
+        Self::Blocked,
+    ];
+
+    /// The expression's name, in lower case.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Asleep => "asleep",
+            Self::Thinking => "thinking",
+            Self::Busy => "busy",
+            Self::Asking => "asking",
+            Self::Offline => "offline",
+            Self::Loading => "loading",
+            Self::Done => "done",
+            Self::Error => "error",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    /// What the face says, read aloud.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Asleep => "Asleep",
+            Self::Thinking => "Thinking",
+            Self::Busy => "Busy",
+            Self::Asking => "Asking a question",
+            Self::Offline => "Offline",
+            Self::Loading => "Loading",
+            Self::Done => "Done",
+            Self::Error => "Error",
+            Self::Blocked => "Blocked",
+        }
+    }
+}
+
+/// The four sizes of a face, each with its own tuning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceSize {
+    /// 16 px: no glint.
+    Tiny,
+    /// 22 px, the main size: a row of a list.
+    Small,
+    /// 40 px: a second glint.
+    Medium,
+    /// 128 px: a page's header.
+    Large,
+}
+
+impl FaceSize {
+    fn side(self) -> f32 {
+        match self {
+            Self::Tiny => 16.,
+            Self::Small => 22.,
+            Self::Medium => 40.,
+            Self::Large => 128.,
+        }
+    }
+}
+
+/// A face: `Face::new(id, head, colour, expression)`, 22 px unless `.size(..)` says otherwise,
+/// still unless `.alive()`. Build it on every frame with the expression of the moment: it is its
+/// own state, and a first expression is simply there. A new head or colour eases in.
+///
+/// `id` is the stable identity of what the face stands for, never a place in a list: the face's
+/// state and the seed of its blinks and life come from it, with the ids of the elements around
+/// it. Two faces with the same `id` in two rows with their own ids are two faces, out of step.
+///
+/// The element is `<id>`, labelled with its expression. For the tests, it notes in [`seen`]
+/// how far its change is under `<id>`, its cross-fade under `<id>-fade` (1 when none), its blink
+/// under `<id>-blink`, its head's tilt in degrees under `<id>-tilt`, and its head's morph and the
+/// colour of its head under `<id>-head`.
+#[derive(IntoElement)]
+pub struct Face {
+    id: ElementId,
+    head: Head,
+    colour: Hsla,
+    expression: Expression,
+    size: FaceSize,
+    alive: bool,
+}
+
+impl Face {
+    pub fn new(id: impl Into<ElementId>, head: Head, colour: Hsla, expression: Expression) -> Self {
+        Self {
+            id: id.into(),
+            head,
+            colour,
+            expression,
+            size: FaceSize::Small,
+            alive: false,
+        }
+    }
+
+    pub fn size(mut self, size: FaceSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// An idle life on top of the expression: glances, breathing, sways. It draws every frame:
+    /// for a face that is looked at (a page's header), not one of a list.
+    pub fn alive(mut self) -> Self {
+        self.alive = true;
+        self
+    }
+}
+
+/// What a face remembers.
+struct FaceState {
+    /// Its time 0.
+    epoch: Instant,
+    life: Life,
+    /// With reduced motion, the still on screen before the change, and when the change came.
+    fade: Option<(Life, f64)>,
+    /// The timer that wakes a still face for its next event, and when it is due.
+    wake: Option<(f64, Task<()>)>,
+}
+
+fn rgb_of(colour: Hsla) -> Rgb {
+    let c = Rgba::from(colour);
+    [c.r, c.g, c.b].map(|v| f64::from(v) * 255.0)
+}
+
+fn hsla_of(rgb: Rgb, alpha: f64) -> Hsla {
+    Hsla::from(Rgba {
+        r: (rgb[0] / 255.0) as f32,
+        g: (rgb[1] / 255.0) as f32,
+        b: (rgb[2] / 255.0) as f32,
+        a: alpha as f32,
+    })
+}
+
+impl RenderOnce for Face {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let (expression, head, size, alive) = (self.expression, self.head, self.size, self.alive);
+        let rgb = rgb_of(self.colour);
+        let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
+        // The whole path of ids, as the keyed state has it: the same local id in two rows of a
+        // list is two faces, which must not blink in step.
+        let seed = window.with_global_id(key.clone(), |path, _| seed_of(&path.to_string()));
+        let state = window.use_keyed_state(key, cx, move |_, _| FaceState {
+            epoch: now,
+            life: Life::new(seed, expression, head, rgb, size),
+            fade: None,
+            wake: None,
+        });
+
+        let (layers, t, moving, next, notes) = state.update(cx, |face, _| {
+            let t = now.saturating_duration_since(face.epoch).as_secs_f64();
+            if face.life.size() != size {
+                face.life = Life::new(seed, expression, head, rgb, size);
+                face.fade = None;
+            }
+            let changed = face.life.state() != expression
+                || face.life.head() != head
+                || face.life.rgb() != rgb;
+            if changed && reduce {
+                // The still on screen fades out over the new one.
+                face.fade = Some((face.life.clone(), t));
+            }
+            face.life.set(expression, t, alive && !reduce, reduce);
+            face.life.set_head(head, t, reduce);
+            face.life.set_colour(rgb, t, reduce);
+
+            let faded = face
+                .fade
+                .as_ref()
+                .map_or(1.0, |(_, from)| clamp01((t - from) / CROSS_FADE));
+            if faded >= 1.0 {
+                face.fade = None;
+            }
+            let mut layers = Vec::with_capacity(2);
+            if let Some((old, _)) = &mut face.fade {
+                layers.push((old.draw(t, true, false), 1.0 - faded));
+            }
+            let drawing = face.life.draw(t, reduce, alive && !reduce);
+            let notes = Notes {
+                progress: if reduce { 1.0 } else { face.life.progress(t) },
+                fade: faded,
+                blink: drawing.blink,
+                tilt: drawing.tilt(),
+                head: if reduce {
+                    1.0
+                } else {
+                    face.life.head_progress(t)
+                },
+                colour: hsla_of(drawing.rgb, drawing.alpha * f64::from(self.colour.a)),
+            };
+            layers.push((drawing, faded));
+            let moving = if reduce {
+                face.fade.is_some()
+            } else {
+                face.life.moving(t, alive)
+            };
+            let next = (!reduce && !moving)
+                .then(|| face.life.next_event())
+                .flatten();
+            (layers, t, moving, next, notes)
+        });
+
+        if moving {
+            window.request_animation_frame();
+        }
+        wake_for_event(&state, next, t, window, cx);
+
+        note(&self.id, notes.progress as f32);
+        note(&part(&self.id, "fade"), notes.fade as f32);
+        note(&part(&self.id, "blink"), notes.blink as f32);
+        note(&part(&self.id, "tilt"), notes.tilt as f32);
+        note(&part(&self.id, "head"), notes.head as f32);
+        note_colour(&part(&self.id, "head"), notes.colour);
+
+        let alpha = f64::from(self.colour.a);
+        div()
+            .id(self.id)
+            .aria_label(expression.label())
+            .flex_none()
+            .size(px(size.side()))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        for (drawing, opacity) in &layers {
+                            paint(bounds, drawing, opacity * alpha, window);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .test_support()
+    }
+}
+
+/// What a face notes for the tests.
+struct Notes {
+    progress: f64,
+    fade: f64,
+    blink: f64,
+    tilt: f64,
+    head: f64,
+    colour: Hsla,
+}
+
+/// A still face at rest draws no frame: a timer redraws it when its next event (a blink, a
+/// glance, a fume) is due. A timer that has fired is forgotten, so a face it woke before its
+/// event (a rounding early) sets another, and nothing depends on the timer being exact.
+fn wake_for_event(
+    state: &gpui_kit::Entity<FaceState>,
+    next: Option<f64>,
+    t: f64,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(at) = next else {
+        state.update(cx, |face, _| face.wake = None);
+        return;
+    };
+    if state
+        .read(cx)
+        .wake
+        .as_ref()
+        .is_some_and(|(due, _)| *due == at)
+    {
+        return;
+    }
+    let view = window.current_view();
+    let face = state.downgrade();
+    // Whole nanoseconds, rounded up: never a timer of nothing that would wake the face at once.
+    let delay = Duration::from_nanos(((at - t) * 1e9).ceil().max(1.0) as u64);
+    let task = window.spawn(cx, async move |cx| {
+        cx.background_executor().timer(delay).await;
+        cx.update(|_, cx| {
+            // This very task: detached, not dropped, which would cancel it as it runs.
+            face.update(cx, |face, _| {
+                if let Some((_, task)) = face.wake.take() {
+                    task.detach();
+                }
+            })
+            .ok();
+            cx.notify(view);
+        })
+        .ok();
+    });
+    state.update(cx, |face, _| face.wake = Some((at, task)));
+}
+
+fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut Window) {
+    let alpha = drawing.alpha * opacity;
+    if alpha <= 0.0 {
+        return;
+    }
+    let side = f64::from(f32::from(bounds.size.width.min(bounds.size.height)));
+    let unit = side / 32.0;
+    let origin = bounds.origin;
+    let at = |p| {
+        let [x, y] = drawing.place(p);
+        origin + point(px((x * unit) as f32), px((y * unit) as f32))
+    };
+    let fill = |points: &[model::P], colour: Hsla, window: &mut Window| {
+        let mut path = PathBuilder::fill();
+        path.add_polygon(&points.iter().map(|&p| at(p)).collect::<Vec<_>>(), true);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, colour);
+        }
+    };
+    let white = [255.0; 3];
+    fill(&drawing.head, hsla_of(drawing.rgb, alpha), window);
+    for (slice, share) in &drawing.shimmer {
+        fill(slice, hsla_of(white, share * alpha), window);
+    }
+    for eye in &drawing.eyes {
+        fill(eye, hsla_of(EYE_INK, alpha), window);
+    }
+    for (glint, share) in &drawing.glints {
+        fill(glint, hsla_of(white, share * alpha), window);
+    }
+}
