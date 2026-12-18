@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 const BOUNDARY: &str = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
 
 fn user() -> User {
-    let user = User::with_fake_agent();
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     user.fake_script(json!({"turns": [
         {"when": "Fix the login.", "do": [{"say": "On it."}]},
         {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
@@ -595,4 +595,223 @@ fn in_ask_a_bot_s_launch_without_a_task_is_refused_before_the_gate_with_no_reque
         .unwrap()
         .len();
     assert_eq!(after, before, "no request was made for it");
+}
+
+// Tasks that do not move (`docs/bots.md`, "Tasks that do not move").
+
+/// What Flottille's watch of open tasks delivers to the bot.
+const STALE: &str = "task-stale";
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+fn delivered(user: &User, agent: &str, kind: &str) -> Vec<String> {
+    store(user)
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == kind)
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+fn advance(user: &User, ms: u64) {
+    user.call("test.advance", json!({"ms": ms})).unwrap();
+}
+
+fn stale_wakes(user: &User, bot: &str) -> Vec<String> {
+    delivered(user, bot, STALE)
+}
+
+/// The bot's task `title`, moved to `state`: its id.
+fn moved_to(mcp: &Mcp, title: &str, state: &str) -> u64 {
+    let id = add(mcp, title);
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": state}),
+    );
+    assert!(!moved.error, "{}", moved.text);
+    id
+}
+
+const SENTENCE_3: &str = "\"Add the export\" has not moved for 3 days: carry it on with a \
+    concrete next step, or drop it with its reason";
+
+#[test]
+fn a_task_in_progress_with_no_movement_for_3_days_wakes_its_bot_once_with_the_sentence() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+
+    advance(&user, 3 * DAY - 60_000);
+    assert!(stale_wakes(&user, &bot).is_empty());
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+
+    advance(&user, 60_000);
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(woken[0].contains(SENTENCE_3), "{}", woken[0]);
+    assert_eq!(task(&user, &bot, id)["stuck_days"], 3);
+
+    // Once in the period: the sweeps of the next hours say nothing more.
+    advance(&user, 60 * 60 * 1000);
+    advance(&user, 60 * 60 * 1000);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+}
+
+#[test]
+fn a_turn_of_a_session_attached_to_it_counts_as_movement() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+    let session = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Fix the login."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let attach = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": id, "sessions": [session]}),
+    );
+    assert!(!attach.error, "{}", attach.text);
+
+    advance(&user, 2 * DAY);
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Cover the logout."}),
+    )
+    .unwrap();
+    eventually("its second turn", || turns(&user, &session) == 2);
+    advance(&user, DAY + 60_000);
+
+    assert!(stale_wakes(&user, &bot).is_empty());
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+    // Three days after its turn, it has not moved.
+    advance(&user, 2 * DAY);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+}
+
+#[test]
+fn three_more_days_without_movement_wake_it_again_and_it_reads_stuck_for_6_days() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+
+    advance(&user, 3 * DAY);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+    advance(&user, 3 * DAY - 60_000);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+    advance(&user, 60_000);
+
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 2, "{woken:?}");
+    // The latest first.
+    assert!(
+        woken[0].contains("\"Add the export\" has not moved for 6 days"),
+        "{}",
+        woken[0]
+    );
+    assert_eq!(task(&user, &bot, id)["stuck_days"], 6);
+}
+
+#[test]
+fn the_bot_updating_the_task_starts_the_count_again() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+    advance(&user, 3 * DAY);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "ticket": "APP-12"}),
+    );
+    assert!(!moved.error, "{}", moved.text);
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+
+    advance(&user, 3 * DAY - 60_000);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+    advance(&user, 60_000);
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 2, "{woken:?}");
+    assert!(woken[0].contains(SENTENCE_3), "{}", woken[0]);
+}
+
+#[test]
+fn a_task_waiting_for_you_is_not_woken_by_this_watch() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "waiting_for_you");
+
+    advance(&user, 3 * DAY);
+    advance(&user, 3 * DAY);
+
+    assert!(stale_wakes(&user, &bot).is_empty());
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+}
+
+#[test]
+fn the_setting_at_5_days_wakes_at_5_not_at_3() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    assert_eq!(
+        user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["stale_days"],
+        3
+    );
+    let set = user
+        .call("bot.set", json!({"bot": bot, "stale_days": 5}))
+        .unwrap();
+    assert_eq!(set["bot"]["stale_days"], 5);
+    let refused = user.call("bot.set", json!({"bot": bot, "stale_days": 0}));
+    assert!(refused.is_err(), "{refused:?}");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+
+    advance(&user, 3 * DAY);
+    assert!(stale_wakes(&user, &bot).is_empty());
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+    advance(&user, 2 * DAY);
+
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(
+        woken[0].contains("\"Add the export\" has not moved for 5 days"),
+        "{}",
+        woken[0]
+    );
+    assert_eq!(task(&user, &bot, id)["stuck_days"], 5);
+}
+
+#[test]
+fn no_task_is_ever_dropped_by_flottille_and_nothing_reaches_the_inbox_for_it() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+    let to_do = add(&mcp, "Cover the logout");
+
+    for _ in 0..4 {
+        advance(&user, 3 * DAY);
+    }
+
+    // A task to do is watched as every open one.
+    assert_eq!(stale_wakes(&user, &bot).len(), 8);
+    for task_id in [id, to_do] {
+        let kept = task(&user, &bot, task_id);
+        assert!(kept["state"] != "dropped", "{kept}");
+        assert_eq!(kept["stuck_days"], 12, "{kept}");
+    }
+    assert_eq!(open(&user, &bot).len(), 2);
+    assert!(said(&user, &bot, "bot.task_dropped").is_empty());
+    let inbox = user.call("inbox.list", json!({})).unwrap();
+    assert!(inbox["entries"].as_array().unwrap().is_empty(), "{inbox}");
+    let notifications = user.call("notifications.list", json!({})).unwrap();
+    assert!(
+        notifications["notifications"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{notifications}"
+    );
 }

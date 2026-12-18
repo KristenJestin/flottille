@@ -3744,12 +3744,14 @@ result:
 ```json
 {"id": "3f9a1c2b7d04", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"},
  "mode": "ask", "models": {"sessions": null, "helpers": null}, "home": "app",
- "scope": ["app", "site"], "machine": null, "default": false, "state": "at_rest",
- "created_at": 1794900000000, "updated_at": 1794900000000}
+ "scope": ["app", "site"], "machine": null, "default": false, "stale_days": 3,
+ "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
 ```
 
 - `scope`: the projects the bot covers, its leave (`docs/bots.md`, "Its scope"): `"all"`, which
   follows the projects as they are registered, or their names, its home always among them.
+- `stale_days`: the days after which an open task of the bot's that has not moved wakes it, and
+  again at each such period (`docs/bots.md`, "Tasks that do not move"); 3 until set.
 
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": "<name>"}` (an icon of the window's set) or
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
@@ -3793,7 +3795,9 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pull", "ticket", "proof", "reason", "created_at", "updated_at"}`; each of its `sessions` is
+"pull", "ticket", "proof", "reason", "stuck_days", "created_at", "updated_at"}`; `stuck_days` is
+the days it had not moved when its bot was last woken for it, while it still has not (`stuck for
+6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
 `{"id", "title", "state", "machine", "pull_request"}`, drawn from what Flottille knows of it now:
 its agent's state here (`starting`, `working`, `idle`, `ended`, `failed`), the state its machine
 lists (`machine` its name), or `unknown` once no list has it; `pull_request` as its subject gives
@@ -3809,7 +3813,8 @@ message, delivered as a session's is; its process starts in its home project's m
 #### `bot.set`
 
 `{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "home"?, "scope"?,
-"default"?}` → `{"bot"}`. Only what is given changes. `default: true` unmarks the bot that was. A
+"stale_days"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
+(`invalid-params` otherwise). `default: true` unmarks the bot that was. A
 new role or home is taken by its next process, on the same conversation; a new home joins the
 scope. `scope` is `"all"` or a list of projects registered on one of the user's machines (one that is not
 is `not-found`), its

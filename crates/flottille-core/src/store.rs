@@ -1786,6 +1786,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX bot_tasks_of_bot ON bot_tasks (bot);
 "#,
     ),
+    (
+        "bot_stale_tasks",
+        r#"
+    -- Tasks that do not move (`docs/bots.md`): after `stale_days` days without movement, a task
+    -- wakes its bot, and again at each such period; `woken_at` is when it last did.
+    ALTER TABLE bots ADD COLUMN stale_days INTEGER NOT NULL DEFAULT 3;
+    ALTER TABLE bot_tasks ADD COLUMN woken_at INTEGER;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
