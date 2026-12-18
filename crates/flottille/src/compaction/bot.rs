@@ -16,7 +16,6 @@ use super::{Compacted, Handoff, Phase, Settings, escaped, finish, grown_past, ov
 use crate::agents::{self, Order};
 use crate::daemon::Daemon;
 use crate::deliveries;
-use crate::projects::Failure;
 
 /// The kind of the message that asks a bot for its memory-first turn.
 pub const KIND: &str = "remember";
@@ -66,35 +65,8 @@ pub fn taking(daemon: &Daemon, agent: &Agent, kinds: &[(String, String)]) {
     };
 }
 
-/// `agent.compact` of a bot: its memory-first turn now, or at the end of the turn that runs.
-/// Whether it waits for the turn's end.
-pub fn ask(daemon: &Arc<Daemon>, agent: &Agent) -> Result<bool, Failure> {
-    if waits_for_the_user(daemon, agent) {
-        return Err(Failure::refused(
-            "a question of the bot's waits for the user: it is compacted once it is answered",
-        ));
-    }
-    let mut phases = daemon.compactions.phases.lock().unwrap();
-    match phases.get(&agent.id) {
-        Some(Phase::Asked) => return Ok(true),
-        Some(_) => {
-            return Err(Failure::refused(
-                "a compaction runs for this bot already: its new session follows it",
-            ));
-        }
-        None => {}
-    }
-    if agent.state == flottille_core::agent::AgentState::Working {
-        phases.insert(agent.id.clone(), Phase::Asked);
-        return Ok(true);
-    }
-    phases.insert(agent.id.clone(), Phase::Remembering);
-    remember(daemon, &agent.id);
-    Ok(false)
-}
-
-/// The bot's turn ended: the end of its memory-first turn, or, at rest past the threshold (or
-/// asked by hand), the start of one.
+/// The bot's turn ended: the end of its memory-first turn, or, at rest past the threshold, the
+/// start of one. A bot is never compacted by hand: `agent.compact` drives sessions, not bots.
 pub(super) fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
     let phase = daemon
         .compactions
@@ -105,7 +77,6 @@ pub(super) fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
         .copied();
     match phase {
         Some(Phase::Remembering) => return remembered(daemon, agent),
-        Some(Phase::Asked) => {}
         Some(_) => return,
         None if due(daemon, agent) => {}
         None => return,

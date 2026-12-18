@@ -70,10 +70,15 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         Ok(until) => until.unwrap_or(u64::MAX),
         Err(refused) => return refused,
     };
-    let entries = match entries(daemon, &grant.agent) {
+    let mut entries = match entries(daemon, &grant.agent) {
         Ok(entries) => entries,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
+    // Masked whole before anything else: a secret is neither found by its value nor cut by a
+    // passage into a part too short to be known as one.
+    for entry in &mut entries {
+        entry.text = crate::mcp::masked(&entry.text, &grant.place);
+    }
     let found: Vec<&Entry> = entries
         .iter()
         .filter(|entry| since <= entry.at && entry.at < until)
@@ -91,7 +96,7 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     let left = found.len().saturating_sub(PASSAGES);
     let mut shown = String::new();
     for entry in &found[left..] {
-        let passage = crate::mcp::masked(&passage(&entry.text, &words[0]), &grant.place);
+        let passage = passage(&entry.text, &words[0]);
         shown.push_str(&format!(
             "[{} · {}]\n{}\n\n",
             crate::session_read::shown_date(entry.at),

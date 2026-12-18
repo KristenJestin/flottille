@@ -38,7 +38,7 @@ const SECRET: &str = "s3cr3t-history-value-7341";
 /// The bot's turns. The new session's first prompt (`<checkpoint>`) comes first, before those its
 /// kept messages would match; `FULL` reports a context past 70 % of its window, `HOLD` does too
 /// and waits for the test, `MORE` passes it again in a new session, `READ` reads the README,
-/// whose word only its tool result holds.
+/// whose word only its tool result holds, `QUESTION` asks the user and passes the threshold.
 fn script(memory: Value) -> Value {
     json!({"turns": [
         {"when": "<checkpoint>", "do": [{"say": "Picking up."},
@@ -49,6 +49,9 @@ fn script(memory: Value) -> Value {
             {"say": "Read it."}]},
         {"when": "HOLD", "do": [{"usage": {"used": 190_000, "size": 200_000}},
             {"hold": "release"}, {"say": "Done holding."}]},
+        {"when": "QUESTION", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Which column comes first?"}}},
+            {"usage": {"used": 150_000, "size": 200_000}}]},
         {"when": "MORE", "do": [{"say": "More work."},
             {"usage": {"used": 180_000, "size": 200_000}}]},
         {"when": "FULL", "do": [{"say": "A long piece of work."},
@@ -538,4 +541,94 @@ fn a_failed_compaction_changes_nothing_the_bot_goes_on_in_its_context() {
             .count(),
         1
     );
+}
+
+#[test]
+fn history_never_gives_a_place_secret_cut_by_a_passage_nor_finds_it() {
+    let user = user();
+    // A secret of the project's own files, which Flottille masks out of what it shows.
+    let place = "pl4ce-s3cr3t-zz-91827364";
+    std::fs::write(user.path("work/app/.env"), format!("API_TOKEN={place}\n")).unwrap();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    // The passage around `zebracorn` ends 290 characters after it, inside the secret.
+    let message = format!(
+        "{} zebracorn {} {place} {}",
+        "a ".repeat(600),
+        "b".repeat(280),
+        "c ".repeat(600)
+    );
+    send(&user, &id, &message);
+    eventually("its answer", || turns_ended(&user, &id) == 2);
+
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let found = mcp.call("history", json!({"action": "search", "words": "zebracorn"}));
+    assert!(!found.error, "{}", found.text);
+    assert!(found.text.contains("zebracorn"), "{}", found.text);
+    // Not even the part of it the passage would cut.
+    assert!(!found.text.contains("pl4ce"), "{}", found.text);
+    assert!(found.text.contains("[masked]"), "{}", found.text);
+    let guessed = mcp.call("history", json!({"action": "search", "words": place}));
+    assert!(!guessed.text.contains("zebracorn"), "{}", guessed.text);
+    assert!(guessed.text.contains("Nothing"), "{}", guessed.text);
+}
+
+#[test]
+fn the_bots_tree_reads_idle_during_its_memory_first_turn() {
+    let user = user_with(json!([{"hold": "release"}, {"say": WRITTEN}]), "");
+    let id = bot(&user);
+    talked_to(&user, &id);
+
+    send(&user, &id, "FULL");
+    eventually("the memory-first turn", || {
+        prompts(&user).iter().any(|p| p.contains(MEMORY_FIRST))
+    });
+    std::thread::sleep(Duration::from_millis(500));
+
+    let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+    let node = tree["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent"].clone())
+        .find(|node| node["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(node["state"], "idle", "{node:#}");
+    assert_eq!(node["compacting"], false, "{node:#}");
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    compacted(&user, &id);
+}
+
+#[test]
+fn a_bot_whose_question_waits_for_the_user_is_not_compacted() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+
+    send(&user, &id, "QUESTION");
+    eventually("its question", || turns_ended(&user, &id) == 2);
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(
+        !prompts(&user).iter().any(|p| p.contains(MEMORY_FIRST)),
+        "compacted while its question waits"
+    );
+
+    // The user's message answers it: the turn that answer starts ends at rest, and compacts it.
+    send(&user, &id, "again");
+    compacted(&user, &id);
+}
+
+#[test]
+fn a_bot_is_never_compacted_by_hand() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+
+    // Its page has no compaction control, and agent.compact drives sessions, not bots.
+    let (_, refused) = user
+        .call("agent.compact", json!({"agent": id}))
+        .unwrap_err();
+    assert!(refused.contains("it is a bot"), "{refused}");
+    assert!(user.call("bot.compact", json!({"bot": id})).is_err());
 }

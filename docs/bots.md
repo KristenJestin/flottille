@@ -190,8 +190,8 @@ its cache's expiry).
   context passes the threshold or the maximum size of §5.8 (with **Automatic** on) and grew past
   where its session started and its last failed compaction, with nothing waiting for it. Not
   while one of its questions waits for the user, whom a new session would no longer wait for: it
-  is compacted at the end of the turn the answer starts. `agent.compact` asks for one by hand, at
-  once at rest or at the end of its turn.
+  is compacted at the end of the turn the answer starts. There is no compaction by hand: its page
+  has no control for it, and `agent.compact`, which drives sessions, refuses a bot.
 - **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
   last (`memory note`), bring its notebook and its tasks up to date, then answer with its
   checkpoint; it is given its previous checkpoint, to update rather than start over, and what
@@ -210,7 +210,7 @@ its cache's expiry).
 - **Nothing is shown**: the memory-first turn, the new session's first turn when it takes nothing
   but what the compaction gives it again, and the compaction's events are `quiet`
   (`docs/events.md`): kept, never streamed nor in `agent.show`, and the bot reads at rest
-  meanwhile. **`bot.show` says when it was last compacted** (`compacted_at`).
+  meanwhile (`bot.list`, and `idle`, not compacting, in `agent.tree`). **`bot.show` says when it was last compacted** (`compacted_at`).
 - **A failure changes nothing**: a memory-first turn that ends otherwise than well, writes no
   checkpoint, does not end within the compaction's time or whose process dies leaves the bot in
   its session; a quiet `agent.compaction_failed` and the developer log say why, and its context

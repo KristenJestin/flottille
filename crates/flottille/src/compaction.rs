@@ -956,10 +956,6 @@ pub fn finish(daemon: &Arc<Daemon>, agent: &str) {
 /// `agent.compact`: the user asks for a compaction now, or at the end of the turn that runs.
 /// Whether it waits for the turn's end.
 pub fn ask(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent) -> Result<bool, Failure> {
-    // A bot writes its own checkpoint: no compaction model is needed.
-    if crate::bots::is_bot(daemon, &agent.id) {
-        return bot::ask(daemon, agent);
-    }
     let settings = settings(daemon)?;
     if !settings.by_agent && settings.compactor.is_none() {
         return Err(Failure::refused(
