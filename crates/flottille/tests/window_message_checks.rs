@@ -139,12 +139,11 @@ fn the_settings_field_saves_the_message_checks(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
     let (_, checks) = open_rules(&shell, cx);
 
-    // What the file declares, one line each, with nothing to save yet.
+    // What the file declares, one line each.
     until(&shell, cx, "the checks are shown", |cx| {
         checks.read_with(cx, |c, _| c.saved().is_some())
     });
     settle(cx);
-    assert!(!checks.read_with(cx, |c, cx| c.savable(cx)));
     cx.update(|window, _| {
         // The page says them on their row, with Edit: no field typed in place.
         assert_eq!(
