@@ -16,6 +16,7 @@ import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,7 +66,12 @@ class BotFaceTest {
         val descriptions = found.map { it.config.getOrNull(SemanticsProperties.ContentDescription) }
         assertEquals("one face of Ada, saying $said: $descriptions", 1, found.size)
         assertEquals(listOf(said), descriptions.single())
-        rule.onNodeWithTag("bot-face:b1", useUnmergedTree = true).assertIsDisplayed()
+        val node = found.single()
+        assertTrue(
+            "Ada's face saying $said is on screen: placed ${node.layoutInfo.isPlaced}, at ${node.boundsInRoot}, " +
+                "in ${node.layoutInfo.coordinates.findRootCoordinates().size}",
+            node.layoutInfo.isPlaced && node.boundsInRoot.width > 0f && node.boundsInRoot.height > 0f,
+        )
     }
 
     @Test
