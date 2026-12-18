@@ -1,0 +1,711 @@
+package org.flottille.app.face
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+
+/*
+ * What a face is at a time, as the window's (`face/life.rs`): its expression's pose, a change
+ * under way, the entry beat of the new expression, the blinks and the idle life. Time is in seconds
+ * since the face was first drawn. [Life.draw] gives the outlines to paint, in the 32-unit square of
+ * the head, and the head's transform.
+ */
+
+private const val TAU = 2.0 * PI
+
+/**
+ * The numbers of a pose: yaw, pitch, roll, gx, gy, bob, hx, sx, sy, drop (the head and the gaze),
+ * then lid, alpha, grey, weight, glint, load (the tones). A resting pose has `sx = sy = 1`; an
+ * offset (the idle life, an entry beat) is added to it, zero where it says nothing.
+ */
+internal class Pose(val v: DoubleArray = DoubleArray(16)) {
+    var yaw by Field(0)
+    var pitch by Field(1)
+    var roll by Field(2)
+    var gx by Field(3)
+    var gy by Field(4)
+    var bob by Field(5)
+    var hx by Field(6)
+    var sx by Field(7)
+    var sy by Field(8)
+    var drop by Field(9)
+    var lid by Field(10)
+    var alpha by Field(11)
+    var grey by Field(12)
+    var weight by Field(13)
+    var glint by Field(14)
+    var load by Field(15)
+
+    fun copy() = Pose(v.copyOf())
+
+    class Field(private val at: Int) {
+        operator fun getValue(pose: Pose, property: kotlin.reflect.KProperty<*>): Double = pose.v[at]
+
+        operator fun setValue(pose: Pose, property: kotlin.reflect.KProperty<*>, value: Double) {
+            pose.v[at] = value
+        }
+    }
+
+    companion object {
+        /** The head and gaze numbers come first, then the tones. */
+        private const val HEAD = 10
+
+        fun of(e: ExpressionDef): Pose {
+            val l = e.look
+            return Pose(
+                doubleArrayOf(
+                    l.yaw, l.pitch, l.roll, l.gx, l.gy, l.bob, l.hx, l.sx, l.sy, l.drop,
+                    0.0, e.alpha, e.grey, e.weight, e.glint, l.load,
+                ),
+            )
+        }
+
+        /** `from` towards `to`: the head and gaze numbers by `kb`, the tones by `ks`, then `life` weighted by `ks` and `entry` on top. */
+        fun mix(from: Pose, to: Pose, kb: Double, ks: Double, life: Pose, entry: Pose): Pose =
+            Pose(DoubleArray(16) { i -> lerp(from.v[i], to.v[i], if (i < HEAD) kb else ks) + life.v[i] * ks + entry.v[i] })
+    }
+}
+
+/** A pose and the eye outline it has. */
+private class Target(val pose: Pose, val eye: List<P>)
+
+private fun target(expression: Expression, d: Detail): Target {
+    val e = expressionDef(expression)
+    return Target(Pose.of(e), e.eye.outline(d.lid))
+}
+
+/** The head's outline and where its eyes sit, mixed as a whole when the head changes. */
+private class Shape(val points: List<P>, val eyesY: Double, val spread: Double, val base: Double) {
+    fun mix(other: Shape, k: Double) = Shape(
+        points.zip(other.points) { p, q -> P(lerp(p.x, q.x, k), lerp(p.y, q.y, k)) },
+        lerp(eyesY, other.eyesY, k),
+        lerp(spread, other.spread, k),
+        lerp(base, other.base, k),
+    )
+
+    companion object {
+        fun of(head: Head): Shape {
+            val def = headDef(head)
+            return Shape(def.outline(), def.eyesY, def.spread, def.base)
+        }
+    }
+}
+
+/**
+ * A value that eases to a new one from wherever it was: a head that morphs, a colour that changes,
+ * over the kit's `COVER` on its ease-out, as the window's palette moves when the theme changes.
+ */
+private class Tween<T>(val from: T, val to: T, val t0: Double) {
+    /** How far it is at `t`, eased, 0 to 1. */
+    fun share(t: Double): Double = outCubic((t - t0) / Timing.COVER)
+
+    fun running(t: Double): Boolean = t - t0 < Timing.COVER
+}
+
+private class Blink(var next: Double, var start: Double, var double: Boolean)
+
+private const val ONE_BLINK = Timing.BLINK_CLOSE + Timing.BLINK_HOLD + Timing.BLINK_OPEN
+
+/** One blink's lid, `d` seconds after it began. */
+private fun oneBlink(d: Double): Double =
+    when {
+        d < 0.0 -> 0.0
+        d < Timing.BLINK_CLOSE -> inCubic(d / Timing.BLINK_CLOSE)
+        d < Timing.BLINK_CLOSE + Timing.BLINK_HOLD -> 1.0
+        d < ONE_BLINK -> 1.0 - outCubic((d - Timing.BLINK_CLOSE - Timing.BLINK_HOLD) / Timing.BLINK_OPEN)
+        else -> 0.0
+    }
+
+/** Where the eyes look and where the head follows: a saccade, then the head after it. */
+private class Gaze(var from: P, var to: P, var headFrom: P, var t0: Double, var at: Double) {
+    fun eyes(t: Double): P {
+        val k = outBack((t - t0) / Timing.SACCADE, Timing.SACCADE_S)
+        return P(lerp(from.x, to.x, k), lerp(from.y, to.y, k))
+    }
+
+    fun head(t: Double): P {
+        val k = smoothstep((t - t0 - Timing.HEAD_FOLLOW_DELAY) / Timing.HEAD_FOLLOW)
+        return P(lerp(headFrom.x, to.x, k), lerp(headFrom.y, to.y, k))
+    }
+
+    /** Looks at `to` from where the eyes are; gives where they were. */
+    fun retarget(to: P, t: Double): P {
+        headFrom = head(t)
+        val now = eyes(t)
+        from = now
+        this.to = to
+        t0 = t
+        return now
+    }
+}
+
+/** The state of an expression's idle life, drawn afresh at each change. */
+private class Idling(
+    val gaze: Gaze,
+    var line: Int,
+    var stop: Int,
+    var stops: Int,
+    var stopAt: Double,
+    var eventAt: Double,
+    var eventStart: Double,
+    var phase: Double,
+    var tiltAt: Double,
+    var tilt: Triple<Double, Double, Double>,
+    /** When a still face glances next. */
+    var glanceAt: Double,
+)
+
+/** How long a glance moves: the head arrives after the eyes. */
+private const val GLANCE = Timing.HEAD_FOLLOW_DELAY + Timing.HEAD_FOLLOW
+
+/** How long a fume lasts from its tremble. */
+private const val FUME_LENGTH = Timing.FUME_TREMBLE_TO + Timing.FUME_POP_RISE + Timing.FUME_POP_FALL
+
+private fun fresh(rand: Rng, t: Double): Idling {
+    val at = t + rand.within(doubleArrayOf(0.3, 1.2))
+    val eventAt = t + rand.within(doubleArrayOf(2.0, 5.0))
+    val tiltAt = t + rand.within(doubleArrayOf(3.0, 6.0))
+    val zero = P(0.0, 0.0)
+    return Idling(
+        // Long settled: a fresh gaze is at rest where it is.
+        gaze = Gaze(zero, zero, zero, t - GLANCE, at),
+        line = 0, stop = 0, stops = 4, stopAt = t + 0.4,
+        eventAt = eventAt, eventStart = -10.0, phase = 0.0, tiltAt = tiltAt, tilt = Triple(1.0, 1.0, t),
+        glanceAt = t + rand.within(Timing.STILL_GLANCE_EVERY),
+    )
+}
+
+/** What the face is drawn as at one time: outlines in the 32-unit square of the head, before the head's transform, which [place] applies. */
+class Drawing internal constructor(
+    val head: List<P>,
+    /** The head's colour, 0–255 sRGB, and the opacity of the whole face. */
+    val rgb: DoubleArray,
+    val alpha: Double,
+    /** The loading's shimmer: slices of the head and their white's opacity. */
+    val shimmer: List<Pair<List<P>, Double>>,
+    /** Each eye as filled and stroked. */
+    val eyes: List<List<P>>,
+    /** The glints, with their white's opacity and their eye. */
+    val glints: List<Triple<List<P>, Double, Int>>,
+    /** The blink's lid. */
+    val blink: Double,
+    private val translate: P,
+    /** How far the head is tilted, in degrees. */
+    val roll: Double,
+    private val scale: P,
+    private val base: Double,
+) {
+    /** A point of the head's square where it is drawn: scaled and tilted about the base, moved. */
+    fun place(p: P): P {
+        val cx = 16.0
+        val cy = base
+        val x = (p.x - cx) * scale.x
+        val y = (p.y - cy) * scale.y
+        val r = Math.toRadians(roll)
+        val s = sin(r)
+        val c = cos(r)
+        return P(cx + x * c - y * s + translate.x, cy + x * s + y * c + translate.y)
+    }
+}
+
+/** Whether a still face glances now and then in `e`: its eyes are open and nothing else moves. */
+private fun glancesWhenStill(e: Expression): Boolean =
+    e == Expression.Thinking || e == Expression.Busy || e == Expression.Asking || e == Expression.Done || e == Expression.Error
+
+private fun sleepy(e: Expression): Boolean = e == Expression.Asleep || e == Expression.Offline
+
+/** How long the entry beat of a change lasts. */
+private fun entryLength(from: Expression, to: Expression): Double {
+    val beat = when (to) {
+        Expression.Done -> Timing.HOP_ANTICIPATE + Timing.HOP_RISE + Timing.HOP_FALL + Timing.HOP_LAND + Timing.HOP_SETTLE
+        Expression.Error -> Timing.SHAKE
+        Expression.Asking -> Timing.ALERT
+        Expression.Blocked -> FUME_LENGTH
+        else -> 0.0
+    }
+    return if (sleepy(from) && !sleepy(to)) maxOf(beat, Timing.WAKE) else beat
+}
+
+/** The blocked beat, `d` seconds in: a tremble while the eyes settle, then a quick puff. */
+private fun fume(d: Double, phase: Double): Pose {
+    val out = Pose()
+    val on = smoothstep((d - Timing.FUME_TREMBLE_FROM) / Timing.FUME_TREMBLE_IN) *
+        (1.0 - smoothstep((d - Timing.FUME_TREMBLE_TO + Timing.FUME_TREMBLE_OUT) / Timing.FUME_TREMBLE_OUT))
+    if (on > 0.0) {
+        out.yaw = Timing.FUME_YAW * sin(TAU * Timing.FUME_YAW_HZ * d + phase) * on
+        out.roll = Timing.FUME_ROLL * sin(TAU * Timing.FUME_ROLL_HZ * d + 1.3 * phase) * on
+    }
+    val u = d - Timing.FUME_TREMBLE_TO
+    val pop = when {
+        u < 0.0 -> 0.0
+        u < Timing.FUME_POP_RISE -> smoothstep(u / Timing.FUME_POP_RISE)
+        else -> 1.0 - outCubic((u - Timing.FUME_POP_RISE) / Timing.FUME_POP_FALL)
+    }
+    if (pop > 0.0) {
+        out.sx = Timing.FUME_POP * pop
+        out.sy = Timing.FUME_POP * pop
+    }
+    return out
+}
+
+/** What a change says on the way, `d` seconds after it began: offsets that are nothing at both ends. */
+private fun entryBeat(from: Expression, to: Expression, d: Double): Pose {
+    var out = Pose()
+    if (d < 0.0) return out
+    when (to) {
+        Expression.Done -> {
+            val a = Timing.HOP_ANTICIPATE
+            val r = a + Timing.HOP_RISE
+            val f = r + Timing.HOP_FALL
+            val l = f + Timing.HOP_LAND
+            val s = l + Timing.HOP_SETTLE
+            var sy = 0.0
+            var sx = 0.0
+            var bob = 0.0
+            if (d < a) {
+                val e = smoothstep(d / a)
+                sy = -0.12 * e
+                sx = 0.08 * e
+                bob = 0.4 * e
+            } else if (d < r) {
+                val e = outCubic((d - a) / Timing.HOP_RISE)
+                sy = lerp(-0.12, 0.08, e)
+                sx = lerp(0.08, -0.05, e)
+                bob = lerp(0.4, -Timing.HOP_HEIGHT, e)
+            } else if (d < f) {
+                val e = inCubic((d - r) / Timing.HOP_FALL)
+                sy = lerp(0.08, 0.0, e)
+                sx = lerp(-0.05, 0.0, e)
+                bob = lerp(-Timing.HOP_HEIGHT, 0.0, e)
+            } else if (d < l) {
+                val e = outCubic((d - f) / Timing.HOP_LAND)
+                sy = -0.1 * e
+                sx = 0.07 * e
+            } else if (d < s) {
+                val e = outBack((d - l) / Timing.HOP_SETTLE, 1.6)
+                sy = lerp(-0.1, 0.0, e)
+                sx = lerp(0.07, 0.0, e)
+            }
+            out.sy = sy
+            out.sx = sx
+            out.bob = bob
+        }
+        Expression.Error -> {
+            val x = d / Timing.SHAKE
+            if (x < 1.0) {
+                val w = sin(TAU * Timing.SHAKE_HZ * d) * (1.0 - x).pow(2) * smoothstep(d / Timing.SHAKE_EASE_IN)
+                out.hx = Timing.SHAKE_X * w
+                out.roll = Timing.SHAKE_ROLL * w
+            }
+        }
+        Expression.Asking -> {
+            val x = d / Timing.ALERT
+            if (x < 1.0) {
+                val dip = if (x < 0.17) smoothstep(x / 0.17) else 1.0 - smoothstep((x - 0.17) / 0.2)
+                val up = if (x < 0.17) 0.0 else bump((x - 0.17) / 0.83)
+                out.sy = -0.05 * dip + 0.07 * up
+                out.sx = 0.04 * dip - 0.03 * up
+                out.bob = -1.3 * up
+            }
+        }
+        Expression.Blocked -> out = fume(d, 0.0)
+        else -> {}
+    }
+    if (sleepy(from) && !sleepy(to)) {
+        val q = bump(d / Timing.WAKE)
+        out.sy += 0.07 * q
+        out.sx -= 0.03 * q
+    }
+    return out
+}
+
+/** What a face is, over time. */
+class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArray, val size: FaceSize) {
+    private val rand = Rng(seed)
+    private val tuning = detail(size)
+    var state: Expression = state
+        private set
+    private var prev = state
+    private var from: Target
+    private var to: Target
+    private var t0 = -100.0
+    private var len = 0.001
+    private val blink: Blink
+    private var idling: Idling
+    private var head = Tween(Shape.of(head), Shape.of(head), Double.NEGATIVE_INFINITY)
+    private var headNow = head
+    private var colour = Tween(rgb, rgb, Double.NEGATIVE_INFINITY)
+
+    init {
+        val first = target(state, tuning)
+        from = first
+        to = first
+        val next = if (expressionDef(state).blink != null) rand.within(doubleArrayOf(0.4, 2.5)) else Double.POSITIVE_INFINITY
+        blink = Blink(next, -10.0, false)
+        idling = fresh(rand, 0.0)
+    }
+
+    /** Changes to `state` at `t`, from what is on screen; `jump` (reduced motion) is there at once. */
+    fun set(state: Expression, t: Double, alive: Boolean, jump: Boolean) {
+        if (state == this.state) return
+        val (pose, eye) = pose(t, false, alive)
+        from = Target(pose, eye)
+        prev = this.state
+        this.state = state
+        to = target(state, tuning)
+        t0 = if (jump) -100.0 else t
+        len = changeLength(prev, state)
+        idling = fresh(rand, t)
+        blink.next = if (expressionDef(state).blink != null) t + rand.within(doubleArrayOf(0.5, 1.8)) else Double.POSITIVE_INFINITY
+    }
+
+    fun setHead(head: Head, t: Double, jump: Boolean) {
+        if (head == headNow) return
+        headNow = head
+        val now = this.head.from.mix(this.head.to, this.head.share(t))
+        this.head = Tween(now, Shape.of(head), if (jump) Double.NEGATIVE_INFINITY else t)
+    }
+
+    fun setColour(rgb: DoubleArray, t: Double, jump: Boolean) {
+        if (rgb.contentEquals(colour.to)) return
+        val k = colour.share(t)
+        val now = DoubleArray(3) { lerp(colour.from[it], colour.to[it], k) }
+        colour = Tween(now, rgb, if (jump) Double.NEGATIVE_INFINITY else t)
+    }
+
+    /** How far the change under way is, 0 to 1. */
+    fun progress(t: Double): Double = clamp01((t - t0) / len)
+
+    /** How far the head's last change is, 0 to 1. */
+    fun headProgress(t: Double): Double = head.share(t)
+
+    /**
+     * Whether anything moves at `t` and needs the next frame. A still face moves only while it
+     * changes, blinks or loads; an alive one too while its expression has an idle life.
+     */
+    fun moving(t: Double, alive: Boolean): Boolean {
+        val e = expressionDef(state)
+        val beat = entryLength(prev, state)
+        val blinking = t - blink.start < ONE_BLINK + if (blink.double) Timing.BLINK_DOUBLE_GAP + ONE_BLINK else 0.0
+        val stillLife = if (e.idle == Idle.Fume) fuming(t) else glancesWhenStill(state) && t - idling.gaze.t0 < GLANCE
+        return t - t0 < maxOf(len, beat) ||
+            blinking ||
+            stillLife ||
+            head.running(t) ||
+            colour.running(t) ||
+            to.pose.load > 0.0 ||
+            (alive && e.idle != Idle.None)
+    }
+
+    /** Whether it moves for ever (an alive face's life, a loading), not only for a while. */
+    fun endless(alive: Boolean): Boolean = to.pose.load > 0.0 || (alive && expressionDef(state).idle != Idle.None)
+
+    /** When a still face's next event is due (a blink, a glance, a fume), if it has one. */
+    fun nextEvent(): Double? {
+        val e = expressionDef(state)
+        val life = when {
+            e.idle == Idle.Fume -> idling.eventAt
+            glancesWhenStill(state) -> idling.glanceAt
+            else -> Double.POSITIVE_INFINITY
+        }
+        val next = minOf(blink.next, life)
+        return if (next.isFinite()) next else null
+    }
+
+    /** Everything the face is at `t` but the blink: what a change starts from. `still` is the expression at rest, with no life. */
+    private fun pose(t: Double, still: Boolean, alive: Boolean): Pair<Pose, List<P>> {
+        if (still) return to.pose to to.eye
+        val e = expressionDef(state)
+        val x = (t - t0) / len
+        val kb = if (e.calm) smoothstep(x) else inOutBack(x, Timing.POSE_C)
+        val ko = if (e.calm) smoothstep(x) else outBack(x, Timing.SHAPE_S)
+        val ks = smoothstep(x)
+        var rollMul: Double? = null
+        val life = if (alive) {
+            val (pose, mul) = idle(t)
+            rollMul = mul
+            pose
+        } else {
+            stillLife(t)
+        }
+        val entry = entryBeat(prev, state, t - t0)
+        val pose = Pose.mix(from.pose, to.pose, kb, ks, life, entry)
+        // The asking tilt flips side now and then: a multiplier on the resting roll alone.
+        rollMul?.let { pose.roll += to.pose.roll * (it - 1.0) * ks }
+        val eye = from.eye.zip(to.eye) { p, q -> P(lerp(p.x, q.x, ko), lerp(p.y, q.y, ko)) }
+        return pose to eye
+    }
+
+    /** The blink's lid at `t`. Blinks belong to the face, not the state: a change never cuts one. */
+    private fun blinkAt(t: Double): Double {
+        val b = expressionDef(state).blink
+        if (b != null && t >= blink.next) {
+            blink.start = t
+            blink.double = rand.next() < b.double
+            blink.next = t + lerp(b.between[0], b.between[1], rand.next().pow(Timing.BLINK_INTERVAL_BIAS))
+        }
+        val d = t - blink.start
+        val second = if (blink.double) oneBlink(d - (ONE_BLINK + Timing.BLINK_DOUBLE_GAP)) else 0.0
+        return maxOf(oneBlink(d), second)
+    }
+
+    /** The idle life of the expression at `t`, as offsets to its resting pose, and the asking tilt's multiplier. */
+    private fun idle(t: Double): Pair<Pose, Double?> {
+        val e = expressionDef(state)
+        val s = seed
+        val out = Pose()
+        var rollMul: Double? = null
+        // A living face is never quite still: a drift of roll and gaze on smooth noise.
+        if (e.idle != Idle.None && e.idle != Idle.Breathe) {
+            out.roll = 0.8 * fbm(t * 0.35, s + 1)
+            out.gx = 0.05 * fbm(t * 0.5, s + 2)
+            out.gy = 0.04 * fbm(t * 0.5, s + 3)
+        }
+        val blinks = e.blink != null
+        when (e.idle) {
+            Idle.Breathe -> {
+                val b = sin(TAU * t / Timing.BREATH_PERIOD + Timing.BREATH_DRIFT * fbm(t * 0.12, s + 5))
+                out.sy = 0.028 * b
+                out.sx = -0.012 * b
+                out.bob = -0.3 * b
+                out.pitch = 0.04 * b
+                out.roll = 0.6 * fbm(t * 0.08, s + 6)
+            }
+            Idle.Ponder -> {
+                saccade(t, doubleArrayOf(-0.5, 0.28), doubleArrayOf(-0.35, 0.3), doubleArrayOf(1.6, 4.2), blinks)
+                val g = idling.gaze.eyes(t)
+                val h = idling.gaze.head(t)
+                out.gx += g.x
+                out.gy += g.y
+                out.yaw = h.x * 0.45
+                out.pitch = h.y * 0.25
+            }
+            Idle.Scan -> {
+                val l = idling
+                if (t >= l.stopAt) {
+                    l.stop += 1
+                    if (l.stop > l.stops) {
+                        l.stop = 0
+                        l.line = (l.line + 1) % 4
+                        l.stops = 3 + floor(rand.next() * 3.0).toInt()
+                    }
+                    l.stopAt = t + if (l.stop == 0) 0.36 else rand.within(doubleArrayOf(0.22, 0.45))
+                    val to = P(-0.6 + 1.2 * l.stop / l.stops, -0.15 + 0.12 * l.line)
+                    l.gaze.retarget(to, t)
+                }
+                val g = l.gaze.eyes(t)
+                val h = l.gaze.head(t)
+                out.gx += g.x
+                out.gy += g.y
+                out.yaw = h.x * 0.2
+            }
+            Idle.Ask -> {
+                out.bob = 0.3 * fbm(t * 0.4, s + 7)
+                fun tilt(v: Triple<Double, Double, Double>) = lerp(v.first, v.second, inOutBack((t - v.third) / 0.7, 1.0))
+                if (t >= idling.tiltAt) {
+                    val now = tilt(idling.tilt)
+                    idling.tilt = Triple(now, -idling.tilt.second, t)
+                    idling.tiltAt = t + rand.within(doubleArrayOf(3.5, 7.5))
+                }
+                rollMul = tilt(idling.tilt)
+                saccade(t, doubleArrayOf(-0.2, 0.2), doubleArrayOf(-0.15, 0.05), doubleArrayOf(1.2, 3.0), blinks)
+                val g = idling.gaze.eyes(t)
+                out.gx += g.x
+                out.gy += g.y
+            }
+            Idle.Sway -> {
+                out.roll += 2.5 * fbm(t * 0.3, s + 8)
+                out.bob = 0.3 * fbm(t * 0.45, s + 9)
+            }
+            Idle.Tremble -> {
+                if (t >= idling.eventAt) {
+                    idling.eventStart = t
+                    idling.eventAt = t + rand.within(doubleArrayOf(3.0, 6.5))
+                }
+                val x = (t - idling.eventStart) / 0.45
+                if (x > 0.0 && x < 1.0) {
+                    val w = sin(6.0 * PI * x) * (1.0 - x).pow(2)
+                    out.hx = 0.5 * w
+                    out.roll += 1.5 * w
+                }
+            }
+            Idle.Fume -> {
+                val f = fumeAgain(t)
+                out.yaw += f.yaw
+                out.roll += f.roll
+                out.sx += f.sx
+                out.sy += f.sy
+            }
+            Idle.Wave -> out.sy = 0.015 * sin(TAU * t / Timing.WAVE_PERIOD)
+            Idle.None -> {}
+        }
+        return out to rollMul
+    }
+
+    /** Blocked's fume at rest, every 2.6 to 5 s: a smaller tremble and puff than its entry's. */
+    private fun fumeAgain(t: Double): Pose {
+        if (t >= idling.eventAt) {
+            idling.eventStart = t
+            idling.eventAt = t + rand.within(Timing.FUME_EVERY)
+            idling.phase = rand.next() * TAU
+        }
+        val out = Pose()
+        val d = t - idling.eventStart + Timing.FUME_TREMBLE_FROM
+        if (d < FUME_LENGTH) {
+            val f = fume(d, idling.phase)
+            out.yaw = f.yaw * 0.7
+            out.roll = f.roll * 0.7
+            out.sx = f.sx * 0.6
+            out.sy = f.sy * 0.6
+        }
+        return out
+    }
+
+    /** Whether the fume at rest is under way at `t`. */
+    private fun fuming(t: Double): Boolean = t - idling.eventStart + Timing.FUME_TREMBLE_FROM < FUME_LENGTH
+
+    /**
+     * The life of a still face: no drift and no breathing, which would draw every frame, but now
+     * and then a glance with the head following (an expression with open eyes), or the fume
+     * (blocked). Between them it is at rest.
+     */
+    private fun stillLife(t: Double): Pose {
+        val e = expressionDef(state)
+        val out = Pose()
+        if (e.idle == Idle.Fume) return fumeAgain(t)
+        if (!glancesWhenStill(state)) return out
+        if (t >= idling.glanceAt) {
+            val to = P(rand.within(Timing.STILL_GLANCE_AREA_X), rand.within(Timing.STILL_GLANCE_AREA_Y))
+            idling.gaze.retarget(to, t)
+            idling.glanceAt = t + rand.within(Timing.STILL_GLANCE_EVERY)
+        }
+        val g = idling.gaze.eyes(t)
+        val h = idling.gaze.head(t)
+        out.gx = g.x
+        out.gy = g.y
+        out.yaw = h.x * 0.45
+        out.pitch = h.y * 0.25
+        out.roll = h.x * Timing.STILL_GLANCE_ROLL
+        return out
+    }
+
+    /** A glance to a point drawn within the area, every `every` seconds; a wide one may bring a blink. */
+    private fun saccade(t: Double, areaX: DoubleArray, areaY: DoubleArray, every: DoubleArray, blinks: Boolean) {
+        if (t < idling.gaze.at) return
+        val to = P(rand.within(areaX), rand.within(areaY))
+        val now = idling.gaze.retarget(to, t)
+        idling.gaze.at = t + rand.within(every)
+        if (blinks && hypot(to.x - now.x, to.y - now.y) > 0.5 && rand.next() < Timing.BLINK_ON_SACCADE && t - blink.start > 0.6) {
+            blink.next = t
+        }
+    }
+
+    /**
+     * The face at `t`. `still` draws the expression at rest (reduced motion: no blink, no life,
+     * the loading at rest); `alive` adds the idle life.
+     */
+    fun draw(t: Double, still: Boolean, alive: Boolean): Drawing {
+        val (q, eyeShape) = pose(t, still, alive)
+        val blinkLid = if (still) 0.0 else blinkAt(t)
+        val shape = if (still) head.to else head.from.mix(head.to, head.share(t))
+        val base = if (still) {
+            colour.to
+        } else {
+            val k = colour.share(t)
+            DoubleArray(3) { lerp(colour.from[it], colour.to[it], k) }
+        }
+        val d = tuning
+        val lid = clamp01(q.lid + blinkLid)
+        val grey = clamp01(q.grey)
+        val rgb = DoubleArray(3) { lerp(base[it], NEUTRAL[it], grey) }
+
+        val yaw = (q.yaw * d.gain).coerceIn(-1.0, 1.0)
+        val pitch = (q.pitch * d.gain).coerceIn(-1.0, 1.0)
+        val roll = q.roll * d.gain
+        val gx = q.gx.coerceIn(-1.0, 1.0)
+        val gy = q.gy.coerceIn(-1.0, 1.0)
+        val headOutline = smooth(shape.points)
+
+        // Loading: the wave moves the round eyes up and down, the right one a beat behind.
+        val load = clamp01(q.load)
+        val waving = !still && load >= 0.001
+        fun wave(side: Double): Double {
+            if (!waving) return 0.0
+            val lag = if (side > 0.0) Timing.WAVE_RIGHT_LAG else 0.0
+            return load * Timing.WAVE_AMPLITUDE * sin(TAU * (t / Timing.WAVE_PERIOD - lag))
+        }
+
+        val rx = 0.5 * (eyeShape.maxOf { it.x } - eyeShape.minOf { it.x }) * d.eye
+        val width = maxOf(lerp(q.weight, CLOSED_WEIGHT, lid), 0.1) * d.weight
+        val eyes = ArrayList<List<P>>(2)
+        val glints = ArrayList<Triple<List<P>, Double, Int>>()
+        for ((slot, side) in listOf(-1.0, 1.0).withIndex()) {
+            val cx = 16.0 + side * shape.spread * d.spread + yaw * 1.6 + gx * 1.6
+            val cy = shape.eyesY + pitch * 1.6 + gy * 1.3 + q.drop + wave(side)
+            val scaled = eyeShape.map { P(it.x * side * d.eye, it.y * d.eye) }
+            val lo = scaled.minOf { it.y }
+            val hi = scaled.maxOf { it.y }
+            val mid = lo + 0.62 * (hi - lo)
+            val outline = smooth(scaled.map { P(cx + it.x, cy + mid + (it.y - mid) * (1.0 - lid)) })
+            eyes.add(grow(outline, width))
+
+            // The glints: up and right on the round eye, sliding a little against the gaze,
+            // smaller as the lids close, cut by the eye's own outline.
+            val gcx = cx
+            val gcy = cy + mid * lid
+            val ry = rx * 1.03 * (1.0 - lid)
+            val amount = clamp01(q.glint)
+            val size = lerp(Glint.DIM_SIZE, 1.0, amount) * maxOf(q.glint, 1.0) * d.glint
+            val open = (1.0 - lid).pow(Glint.LID_POWER)
+            val show = if (d.glint > 0.0) Glint.OPACITY * amount * clamp01(open * 3.0) else 0.0
+            val r = rx * Glint.RADIUS * size * open
+            val fx = gx * Glint.FOLLOW
+            val fy = gy * Glint.FOLLOW
+            if (show > 0.0 && r > 0.0) {
+                val main = P(gcx + rx * (Glint.AT[0] - fx), gcy + ry * (Glint.AT[1] - fy))
+                glints.add(Triple(clip(circle(main, r), outline), show, slot))
+                if (d.glint2) {
+                    val second = P(gcx + rx * (Glint.SECOND_AT[0] - fx), gcy + ry * (Glint.SECOND_AT[1] - fy))
+                    glints.add(Triple(clip(circle(second, r * Glint.SECOND_RADIUS), outline), show * Glint.SECOND_OPACITY, slot))
+                }
+            }
+        }
+        glints.removeAll { it.first.isEmpty() }
+
+        // The shimmer: a soft band along the diagonal that crosses the head, cut to it.
+        val shimmer = ArrayList<Pair<List<P>, Double>>()
+        if (load > 0.001) {
+            val slices = 16
+            val u = if (!waving) 0.5 else ((t / Timing.SHIMMER) % 1.0 + 1.0) % 1.0
+            val k = 0.5 - 0.5 * cos(PI * u)
+            val c = lerp(-6.0, 38.0, k)
+            val w = Timing.SHIMMER_WIDTH / 2.0
+            for (i in 0 until slices) {
+                val a = i.toDouble() / slices
+                val b = (i + 1).toDouble() / slices
+                val middle = (a + b) / 2.0
+                val opacity = Timing.SHIMMER_ALPHA * load * (1.0 - abs(2.0 * middle - 1.0))
+                val slice = band(headOutline, c - w + 2.0 * w * a, c - w + 2.0 * w * b)
+                if (slice.isNotEmpty()) shimmer.add(slice to opacity)
+            }
+        }
+
+        return Drawing(
+            head = headOutline,
+            rgb = rgb,
+            alpha = clamp01(q.alpha),
+            shimmer = shimmer,
+            eyes = eyes,
+            glints = glints,
+            blink = blinkLid,
+            translate = P(q.hx + yaw * 0.5, q.bob + pitch * 0.6),
+            roll = roll,
+            scale = P(q.sx, q.sy),
+            base = shape.base,
+        )
+    }
+}

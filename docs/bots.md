@@ -368,6 +368,12 @@ settings choose the head in a picker and the colour in the palette's swatches, t
 shown beside them, still too: a dialog is drawn in a layer, around which GPUI never draws from the
 last frame.
 
+The phone draws the same face (`apps/android/app/src/main/java/org/flottille/app/face`, #2027):
+the window's heads, palette, eyes, expressions, timing and life, ported number for number and
+held to the window's by tests, drawn with Compose on a canvas. It is still in the Bots section's
+rows (22 dp) and alive on the bot's page (its header, 30 dp): Compose draws a frame of it again
+and nothing else of the page. Its expression follows the bot's state as in the window.
+
 ## Machines are one
 
 A bot runs on one machine, chosen in its settings, this one by default (`docs/research/bot.md`,
