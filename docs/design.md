@@ -454,8 +454,8 @@ counts against the limit all the same, even one while it loads the session. A ne
 only when the agent says its session is gone (lost or unreadable: any other failure to load it
 keeps the session and fails the agent, to be resumed) or the agent is stuck, and then from its first message, a summary of its conversation when a compactor is set (§5.8)
 and its latest messages word for word (`docs/agents.md`, "A death", "Replacement"); a bot's,
-from its last checkpoint and every message the user wrote, unseen (`docs/bots.md`, "Its
-compaction").
+from its last checkpoint and the user's most recent messages within their budget, unseen
+(`docs/bots.md`, "Its compaction").
 
 A restart resumes the sessions as they were: one at rest gets no prompt, and nothing already
 delivered is delivered again, a first message given again to a compaction's new session
@@ -664,8 +664,8 @@ agent wrote is data.
    turn with nothing waiting for it, never in a turn, and with no compaction model needed: a
    turn of its own that nobody sees files its memory, updates its notebook and its tasks and
    writes its checkpoint in fixed sections; its new session starts from its instructions and
-   notebook, the checkpoint, every message the user wrote to it word for word and its latest
-   messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
+   notebook, the checkpoint, the user's most recent messages word for word within a budget (a
+   share of its window) and its latest messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
    and a failure changes nothing.
 
 ### 5.9 A spent quota
