@@ -462,12 +462,18 @@ fn writer_prompts(user: &User) -> Vec<String> {
 #[test]
 fn notes_left_open_by_a_daemon_stop_are_never_filed_with_a_bots_in_one_run() {
     let user = user(json!([
-        {"when": BATCH, "do": [{"say": "Nothing filed."}]},
-        {"when": "SESSION-HELLO", "do": [{"say": "Hello from the session."}]}
+        // The writer drops each note, so that each run ends well and the next batch follows.
+        {"when": "BOT-FACT", "do": [memory(json!({"action": "drop", "notes": ["N-1"],
+            "why": "a test"}))]},
+        {"when": "SESSION-FACT", "do": [memory(json!({"action": "drop", "notes": ["N-2"],
+            "why": "a test"}))]},
+        {"when": "SESSION-HELLO", "do": [{"say": "Hello from the session."}]},
+        {"when": "BOT-HELLO", "do": [{"say": "Hi from the bot."}]}
     ]));
     let ada = bot(&user, "Ada", json!("all"));
     let opened = user.received_requests("session/new").len();
-    tell(&user, &ada, "hello", "Hello from the bot.");
+    // Not "hello": the writer is given the user's messages, and its turns match what it is given.
+    tell(&user, &ada, "BOT-HELLO", "Hi from the bot.");
     let (url, authorization) = server_of(&user, opened);
     let bot_mcp = Mcp::initialize(&url, &authorization);
     let opened = user.received_requests("session/new").len();
@@ -490,12 +496,21 @@ fn notes_left_open_by_a_daemon_stop_are_never_filed_with_a_bots_in_one_run() {
 
     // At its next start, what was left open is filed, each agent's apart.
     user.call("memory.notes", json!({})).unwrap();
-    eventually("both notes given to the writer", || {
-        let prompts = writer_prompts(&user);
-        ["BOT-FACT", "SESSION-FACT"]
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !["BOT-FACT", "SESSION-FACT"].iter().all(|fact| {
+        writer_prompts(&user)
             .iter()
-            .all(|fact| prompts.iter().any(|prompt| prompt.contains(fact)))
-    });
+            .any(|prompt| prompt.contains(fact))
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "both notes never given to the writer: {:#?} {:#?} {}",
+            answers(&user),
+            writer_prompts(&user),
+            user.call("memory.notes", json!({})).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     for prompt in writer_prompts(&user) {
         assert!(
             !(prompt.contains("BOT-FACT") && prompt.contains("SESSION-FACT")),
