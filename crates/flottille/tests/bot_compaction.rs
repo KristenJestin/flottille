@@ -272,7 +272,10 @@ fn before_compacting_the_bot_is_sent_its_memory_first_turn_and_the_window_shows_
 
     // Nothing of it is in the conversation, nor in what a window following it was sent.
     let conversation = shown(&user, &id);
-    let text = serde_json::to_string(&conversation).unwrap();
+    let text = read_as_shown(&user, &id);
+    // The message that started it again shows, with its answer.
+    assert!(text.contains("BACK"), "{text}");
+    assert!(text.contains("Back with you."), "{text}");
     for hidden in [
         MEMORY_FIRST,
         "Ship the CSV export.",
@@ -689,6 +692,16 @@ fn lost(user: &User, bot: &str) -> String {
         .unwrap_or_else(|| panic!("no new session's opening: {:#?}", prompts(user)))
 }
 
+/// The bot's conversation as its readers show it: a prompt without the sections a new session is
+/// given again (`flottille_core::prompt::without_replay`), which nobody said.
+fn read_as_shown(user: &User, bot: &str) -> String {
+    let mut events = shown(user, bot);
+    for event in events.iter_mut().filter(|e| e["name"] == "agent.prompted") {
+        event["data"]["text"] = flottille_core::prompt::without_replay(&event["data"]).into();
+    }
+    serde_json::to_string(&events).unwrap()
+}
+
 /// The part after the cache boundary of the instructions the last session was opened with.
 fn last_own_part(user: &User) -> String {
     let opened = user.received_requests("session/new");
@@ -754,7 +767,10 @@ fn a_bot_whose_session_is_lost_shows_nothing_of_it_in_its_conversation() {
         !names.iter().any(|n| n.starts_with("agent.compact")),
         "{names:?}"
     );
-    let text = serde_json::to_string(&conversation).unwrap();
+    let text = read_as_shown(&user, &id);
+    // The message that started it again shows, with its answer.
+    assert!(text.contains("BACK"), "{text}");
+    assert!(text.contains("Back with you."), "{text}");
     for hidden in [
         STARTED_AGAIN,
         "<checkpoint>",
@@ -785,6 +801,8 @@ fn a_bot_never_compacted_whose_session_is_lost_restarts_with_every_message_the_u
     for message in ["hello", "again, and keep the legacy importer"] {
         assert!(first[messages..].contains(message), "{message}: {first}");
     }
-    let text = serde_json::to_string(&shown(&user, &id)).unwrap();
-    assert!(!text.contains(STARTED_AGAIN), "{text}");
+    let text = read_as_shown(&user, &id);
+    for hidden in [STARTED_AGAIN, "<user_messages>"] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
 }
