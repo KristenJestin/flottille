@@ -1,0 +1,1119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A face: a head for each avatar (v5)</title>
+<style>
+  :root {
+    --bg: #15171c; --panel: #1d2027; --ink: #e6e8ee; --muted: #9aa0ad; --line: #2c3039;
+    --light-panel: #ffffff; --light-ink: #22252b; --light-line: #e1e1dc;
+    --face: #2ec4b6;
+    --ease: cubic-bezier(.2,.7,.2,1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 20px 64px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  h2 { font-size: 15px; margin: 32px 0 10px; }
+  h3 { font-size: 13px; margin: 16px 0 6px; }
+  p.sub { color: var(--muted); margin: 0 0 16px; }
+  .note { background: #232733; border-left: 3px solid var(--face); padding: 10px 14px; border-radius: 6px; margin: 0 0 18px; transition: border-color .3s var(--ease); }
+  .note p { margin: 4px 0; }
+  .note ul { margin: 4px 0 4px 18px; padding: 0; }
+  .note li { margin: 2px 0; }
+  .note code, .model code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: rgba(255,255,255,.06); padding: 0 4px; border-radius: 4px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .bar .label { color: var(--muted); font-size: 12px; min-width: 92px; }
+  button, .toggle { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 5px 10px; cursor: pointer;
+    transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease); }
+  button:hover, .toggle:hover { background: #262a33; border-color: #3a3f4b; }
+  button[aria-pressed="true"] { background: color-mix(in srgb, var(--face) 22%, var(--panel)); border-color: var(--face); }
+  .toggle { display: inline-flex; gap: 6px; align-items: center; }
+  .toggle input { accent-color: var(--face); margin: 0; }
+  .swatch { width: 26px; height: 26px; border-radius: 50%; padding: 0; border: 2px solid transparent; transition: border-color .15s var(--ease), transform .15s var(--ease); }
+  .swatch:hover { transform: scale(1.08); }
+  .swatch[aria-pressed="true"] { border-color: var(--ink); }
+  .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .stage { border-radius: 12px; padding: 24px 18px 14px; display: flex; align-items: flex-end; gap: 30px; flex-wrap: wrap; border: 1px solid var(--line); }
+  .stage.dark { background: var(--panel); }
+  .stage.light { background: var(--light-panel); color: var(--light-ink); border-color: var(--light-line); }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .cell small { font-size: 11px; color: var(--muted); }
+  .light .cell small { color: #6b6f78; }
+  svg.face { display: block; overflow: visible; }
+  .statename { font-size: 13px; color: var(--muted); margin: 6px 0 0; min-height: 1.4em; }
+  .zoom { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .zoom figure { margin: 0; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; align-items: center; gap: 10px; border: 1px solid var(--line); }
+  .zoom figure.dark { background: var(--panel); }
+  .zoom figure.light { background: var(--light-panel); border-color: var(--light-line); }
+  .zoom canvas { image-rendering: pixelated; border-radius: 4px; }
+  .zoom figcaption { font-size: 11px; color: var(--muted); }
+  .zoom figure.light figcaption { color: #6b6f78; }
+  .zoom .real { display: flex; gap: 10px; align-items: center; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .card.light { background: var(--light-panel); border-color: var(--light-line); color: var(--light-ink); }
+  .card h3 { font-size: 12px; font-weight: 600; margin: 0 0 12px; color: var(--muted); }
+  .card .row { display: flex; align-items: flex-end; gap: 16px; }
+  .card .row.lightrow { background: #fff; border-radius: 6px; padding: 10px 8px 6px; margin-top: 8px; }
+  .loadgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .loadgrid .card p { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+  .loadgrid .card .row { gap: 22px; }
+  .loadgrid .card .row.lightrow { padding: 12px 10px 8px; }
+  .loadgrid .card button { float: right; margin-top: -4px; font-size: 12px; padding: 3px 8px; }
+  .strip { display: grid; grid-template-columns: repeat(9, 1fr); gap: 8px; }
+  .strip .card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 4px 8px; }
+  .strip .sizes { display: flex; gap: 8px; align-items: flex-end; }
+  .strip .name { font-size: 11px; color: var(--muted); }
+  .sidebars { display: grid; grid-template-columns: 260px 260px 1fr; gap: 14px; align-items: start; }
+  .sidebar { border-radius: 10px; padding: 8px; border: 1px solid var(--line); background: #191b21; }
+  .sidebar.light { background: #f0f0ec; border-color: var(--light-line); color: var(--light-ink); }
+  .sb-title { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 4px 8px 6px; }
+  .sb-row { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 6px; transition: background-color .15s var(--ease); }
+  .sb-row:hover { background: rgba(127,127,127,.12); }
+  .sb-row .n { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  .sb-row .s { font-size: 11px; color: var(--muted); }
+  .sidebar.light .sb-row .s { color: #6b6f78; }
+  .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+  details.model { margin-top: 32px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  details.model summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+  details.model pre { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: #121419; border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; max-height: 520px; white-space: pre-wrap; }
+  details.model ol li, details.model ul li { margin: 3px 0; }
+  @media (max-width: 900px) { .stages, .sidebars { grid-template-columns: 1fr; } .grid, .zoom { grid-template-columns: repeat(2, 1fr); } .strip { grid-template-columns: repeat(3, 1fr); } }
+</style>
+</head>
+<body>
+<main>
+  <div class="note">
+    <p><strong>To look at:</strong> does the head (squircle, dome, pill, circle) still read as a face at <strong>16 px</strong>? See "16 px up close" (the real pixels, at 1× and 2×) and the mock list, on a dark and a light background. v3: <strong>no mouth</strong>, in any expression; the mouth stays only on the comparison card "With a mouth". Nothing is drawn outside the head's outline, in any state or at any size. v4: <strong>the eyes stay round everywhere</strong>. An expression moves only the lids (a straight cut, level or slanted, from above or below), the size and place of the eyes, and the head. "blocked" is an angry look: lids slanting down to the middle, eyes pressed down, the head lowered, a tremble then a puff. "loading" keeps the eyes round, bobbing one after the other, with the shimmer inside the head.</p>
+    <p><strong>The timings, to carry over to Rust as they are</strong> (all in <code>TIMING</code>, detailed in "The model" at the bottom of the page):</p>
+    <ul>
+      <li>A change of state: <strong>0.50 s</strong>; to "asleep" 1.6 s, to "offline" 1.3 s, waking 0.9 s, to "error" 0.42 s, to "loading" 0.45 s. Head and gaze on <code>inOutBack(c=1)</code>: about 4 % anticipation at the start and 4 % overshoot at the end. Eye shapes on <code>outBack(s=1.3)</code>: overshoot only, about 6 %. Lid, colour, grey and opacity on <code>smoothstep</code>. Falling asleep and going offline: everything on <code>smoothstep</code>, with no anticipation and no overshoot.</li>
+      <li>A change always starts from what is on screen (life and bounce included): nothing jumps, even in the middle of another change. The new state's life rises on <code>smoothstep</code> over the change.</li>
+      <li>A blink: closing in <strong>70 ms</strong> (<code>inCubic</code>), held 30 ms, opening in <strong>160 ms</strong> (<code>outCubic</code>). The interval is drawn afresh each time between the state's bounds, biased towards short (<code>min + (max−min)·r^1.5</code>). A double blink in 10 to 30 % of cases (120 ms apart); a wide glance brings a blink one time in three. A change of state never cuts a blink.</li>
+      <li>A glance: <strong>90 ms</strong> on <code>outBack(s=1)</code>. The head follows 80 ms later, over <strong>0.7 s</strong> <code>smoothstep</code>.</li>
+      <li>"done": a hop of 0.95 s. An anticipating squash of 120 ms, a stretched rise of 220 ms (<code>outCubic</code>), a fall of 200 ms (<code>inCubic</code>), a squash on landing of 120 ms, a return of 290 ms (<code>outBack(1.6)</code>). "error": a shake of 0.65 s at 3.2 Hz, setting in over 80 ms and damped by (1−x)². "asking": a small start of 0.6 s (a squash then a stretch), then the head tilts. Waking: a stretch of 0.6 s. "blocked": the eyes are pressed down with the change (0.5 s, <code>inOutBack</code>, overshoot included), the head lowers; from 0.33 to 0.72 s the head trembles (yaw 14 Hz, roll 10 Hz, in over 120 ms, out over 80 ms on <code>smoothstep</code>), then a puff of 6 % (rising over 70 ms, back over 170 ms on <code>outCubic</code>). At rest, the same tremble and puff come back every 2.6 to 5 s.</li>
+      <li>Idle life, never visibly looping: breathing (about 4.3 s) has a phase that drifts on smooth noise. A micro roll and a micro gaze follow two-octave value noise, with a seed per face. Glance targets and intervals are drawn afresh each time.</li>
+      <li>"loading": <strong>four styles to pick from</strong> (the section "Loading: pick one" and the "Loading style" button). The eyes stay round; only their place and their (uniform) size change. <em>Wave</em> (v4's): the eyes bob up and down, the right one 0.15 of a cycle behind (a cycle of 1.2 s, amplitude 1.1), with the shimmer crossing the head every 1.6 s; it is the only style that keeps the shimmer. <em>Spin</em>: the eyes turn around each other like a merry-go-round seen from the front, and swap places twice per 3.2 s cycle, at a constant speed; the front eye is 14 % larger and a little lower, and passes in front of the other. <em>Roll</em>: the face goes round the head as on a ball. It stays in front for 0.6 s, then turns once in 1.8 s on <code>inOutCubic</code>; the eyes shrink as they pass the side and fade before the edge. <em>Gather</em>: the eyes meet in a single round eye at the centre, 30 % larger, then part (a cycle of 2.8 s, on a cosine and <code>smoothstep</code>), while the head draws a small circle in 3.2 s. Switching from one style to another blends over 0.4 s.</li>
+      <li><strong>22 px is the main size</strong>: everything is tuned for it first (eyes × 1.2, a little further apart, × 1.04; deeper lids, × 0.85; strokes × 1.32; glint × 1.3). See "22 px (the main size) and 16 px up close" and the mock list, now at 22 px.</li>
+      <li><strong>Heads</strong>: ten silhouettes, which all morph into each other: squircle, dome, pill, circle, soft hexagon, TV (a rounded trapezoid), bean, egg, capsule with ears, cloud.</li>
+      <li><strong>Glint</strong>: visible from 22 px. The light comes from the top right. The glint slides a little against the gaze, shrinks as the lids close, and is cut by the eye's outline: it never leaves it. It grows for "asking" and "done", and dims for "asleep" and "offline". From 40 px, a second, smaller glint shows at the bottom left.</li>
+      <li>Variants (head shape, mouth, oval eyes, turn, colour): the shape blends over <strong>0.40 s</strong> <code>smoothstep</code>. Reduced motion: stills, cross-fading over 0.40 s.</li>
+    </ul>
+  </div>
+
+  <h1>A head for each avatar — v5</h1>
+  <p class="sub">The face is now a head: a soft silhouette in the avatar's colour, with two big dark round eyes. The v1 engine stays: every feature is a closed outline that morphs into any other, with blinks, an idle life seeded per face, and reduced motion. v3: no mouth in any expression, loading inside the head. v4: the eyes stay round in every expression. An expression moves only the lids (a straight cut, level or slanted, from above or below), the eye's size and place, and the head; "blocked" is an angry look: lids slanting down to the middle, eyes pressed down, the head lowered, a tremble and a puff. v5: four loading styles to pick from; ten head shapes; a livelier glint (from 22 px, clipped by the lids, sliding against the gaze); and everything tuned for 22 px first, the size of a row of a list.</p>
+
+  <div class="bar" id="states"><span class="label">Expression</span></div>
+  <div class="bar"><span class="label">Play</span>
+    <button id="cycle" aria-pressed="false">Cycle through</button>
+    <label class="toggle"><input type="checkbox" id="life" checked> Idle life</label>
+    <label class="toggle"><input type="checkbox" id="reduced"> Reduced motion</label>
+  </div>
+  <div class="bar" id="heads"><span class="label">Head</span></div>
+  <div class="bar"><span class="label">Variant</span>
+    <button data-eyes="round" aria-pressed="true">Round eyes</button>
+    <button data-eyes="oval" aria-pressed="false">Oval eyes</button>
+    <button data-turn="flat" aria-pressed="false">Flat</button>
+    <button data-turn="turn" aria-pressed="true">3D head turn</button>
+  </div>
+  <div class="bar" id="loadings"><span class="label">Loading style</span></div>
+  <div class="bar" id="swatches"><span class="label">Colour</span></div>
+
+  <h2>Sizes — 16 and 22 px (rows of a list), 40 px, 128 px (a page's header)</h2>
+  <div class="stages">
+    <div class="stage dark" id="stage-dark"></div>
+    <div class="stage light" id="stage-light"></div>
+  </div>
+  <p class="statename" id="statename"></p>
+
+  <h2>22 px (the main size) and 16 px up close — the real pixels, magnified</h2>
+  <div class="zoom" id="zoom"></div>
+  <p class="hint">Each square is the face rasterised at its true size (22 × 22 or 16 × 16, doubled for a 2× screen) and enlarged without smoothing, at the same magnification for both sizes: what a row of a list really shows. 22 px is the size everything is tuned for first.</p>
+
+  <h2>Mock list — faces, each in its own state and colour</h2>
+  <div class="sidebars">
+    <div class="sidebar" id="sb-dark"></div>
+    <div class="sidebar light" id="sb-light"></div>
+    <div>
+      <div class="bar"><span class="label">Row face</span>
+        <button data-sbsize="16" aria-pressed="false">16 px</button>
+        <button data-sbsize="22" aria-pressed="true">22 px (main)</button>
+      </div>
+      <div class="bar"><span class="label">States</span><button id="shuffle">Shuffle the faces' states</button></div>
+      <p class="hint">The list follows the head, the variant and the toggles above, but not the expression buttons. Each face keeps its own seed, so blinks and glances never fall in step.</p>
+    </div>
+  </div>
+
+  <h2>Variants side by side — the current expression</h2>
+  <div class="grid" id="variants"></div>
+
+  <h2>Loading: pick one — 16, 22, 40 and 128 px</h2>
+  <p class="hint" style="margin-bottom:10px">In all of them the eyes stay round: only where they are and how big they are changes. Nothing leaves the head, and there is no mouth. "Loading style" above sets the loading used everywhere else on the page.</p>
+  <div class="loadgrid" id="loadgrid"></div>
+
+  <h2>Every expression at 16, 22 and 40 px</h2>
+  <div class="strip" id="strip-dark"></div>
+  <div class="strip" id="strip-light" style="margin-top:8px"></div>
+
+  <details class="model" id="model">
+    <summary>The model — for the Rust port (GPUI kit component)</summary>
+    <div id="model-body"></div>
+  </details>
+</main>
+
+<script>
+"use strict";
+// =============================================================================================
+// Easing and numbers. Every curve the face moves on is one of these, named in TIMING.
+// =============================================================================================
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (k) => { const q = clamp(k); return q * q * (3 - 2 * q); };
+const inCubic = (k) => clamp(k) ** 3;
+const outCubic = (k) => 1 - (1 - clamp(k)) ** 3;
+/** Overshoot only: arrives past the target and settles back. */
+const outBack = (k, s) => { const q = clamp(k) - 1; return 1 + (s + 1) * q ** 3 + s * q ** 2; };
+/** Anticipation and overshoot: pulls back a little, goes, passes the target, settles. */
+const inOutBack = (k, c) => {
+  const q = clamp(k), c2 = c * 1.525;
+  return q < 0.5 ? ((2 * q) ** 2 * ((c2 + 1) * 2 * q - c2)) / 2 : ((2 * q - 2) ** 2 * ((c2 + 1) * (2 * q - 2) + c2) + 2) / 2;
+};
+const bump = (q) => (q <= 0 || q >= 1) ? 0 : Math.sin(Math.PI * q) ** 2;
+
+/** A seeded generator: the same seed, the same story. */
+function rng(seed) {
+  let s = (Math.imul(seed ^ 0x5bd1e995, 0x27d4eb2d) ^ (seed >>> 13)) >>> 0 || 1;
+  return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+}
+const within = (r, [a, b]) => a + r * (b - a);
+/** Smooth value noise in [-1, 1], two octaves: drifts without ever repeating a visible loop. */
+function hash(i, seed) { let h = Math.imul(i ^ Math.imul(seed, 0x9e3779b1), 0x27d4eb2d); h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; return ((h >>> 0) / 4294967296) * 2 - 1; }
+function noise1(x, seed) { const i = Math.floor(x), f = x - i; return lerp(hash(i, seed), hash(i + 1, seed), f * f * (3 - 2 * f)); }
+const fbm = (x, seed) => 0.65 * noise1(x, seed) + 0.35 * noise1(x * 2.3 + 17.1, seed + 101);
+
+// =============================================================================================
+// TIMING — the one table every motion reads (seconds). Copied as is into the model below.
+// =============================================================================================
+const TIMING = {
+  change: { default: 0.5, toAsleep: 1.6, toOffline: 1.3, fromSleep: 0.9, toError: 0.42, toLoading: 0.45 },
+  ease: { pose: { curve: "inOutBack", c: 1.0 }, shape: { curve: "outBack", s: 1.3 }, tone: { curve: "smoothstep" }, calm: { curve: "smoothstep", for: ["asleep", "offline"] } },
+  blink: { close: 0.07, hold: 0.03, open: 0.16, doubleGap: 0.12, onSaccade: 0.35, intervalBias: 1.5 },
+  saccade: { duration: 0.09, curve: "outBack", s: 1.0 },
+  headFollow: { delay: 0.08, duration: 0.7, curve: "smoothstep" },
+  hop: { anticipate: 0.12, rise: 0.22, fall: 0.2, land: 0.12, settle: 0.29, height: 3.2 },
+  shake: { duration: 0.65, hz: 3.2, x: 1.6, rollDeg: 5, easeIn: 0.08 },
+  alert: { duration: 0.6 },
+  fume: { trembleFrom: 0.33, trembleTo: 0.72, trembleIn: 0.12, trembleOut: 0.08, yawHz: 14, rollHz: 10, yaw: 0.05, rollDeg: 1.6, popRise: 0.07, popFall: 0.17, pop: 0.06, every: [2.6, 5] },
+  wake: { duration: 0.6 },
+  breath: { period: 4.3, drift: 1.4 },
+  variant: 0.4,
+  crossFade: 0.4,
+  loading: {
+    wave:   { period: 1.2, amplitude: 1.1, rightLag: 0.15, shimmer: 1.6, shimmerAlpha: 0.32, shimmerWidth: 9 },
+    spin:   { period: 3.2, swaps: 2, depthScale: 0.14, depthDrop: 0.5 },
+    roll:   { period: 2.4, hold: 0.6, curve: "inOutCubic", eyeAngle: 0.6, radius: 0.9, maxScale: 1.15, fade: 0.25 },
+    gather: { period: 2.8, grow: 0.3, headPeriod: 3.2, yaw: 0.12, pitch: 0.08 },
+  },
+};
+
+// =============================================================================================
+// Outlines. An eye or a mouth is 24 points: the top edge left→right (13), the bottom right→left
+// (11). Eye shapes are drawn as the RIGHT eye (x > 0 is outward); the left eye is its mirror.
+// =============================================================================================
+const TOP = 12;
+function ellipse(rx, ry) {
+  const p = [];
+  for (let i = 0; i <= TOP; i++) { const s = Math.PI * i / TOP; p.push([-rx * Math.cos(s), -ry * Math.sin(s)]); }
+  for (let j = 1; j < TOP; j++) { const s = Math.PI * j / TOP; p.push([rx * Math.cos(s), ry * Math.sin(s)]); }
+  return p;
+}
+/** One round eye, with straight lids cutting into it. The upper lid holds every point
+ *  below y = top + topSlope·x, the lower lid every point above y = bottom + bottomSlope·x (null: no lid). */
+function lidded(rx, ry, top, topSlope, bottom, bottomSlope) {
+  return ellipse(rx, ry).map(([x, y]) => {
+    if (top !== null) y = Math.max(y, top + (topSlope || 0) * x);
+    if (bottom !== null) y = Math.min(y, bottom + (bottomSlope || 0) * x);
+    return [x, y];
+  });
+}
+function cubicPt(p0, p1, p2, p3, t) { const u = 1 - t; return [0, 1].map((a) => u*u*u*p0[a] + 3*u*u*t*p1[a] + 3*u*t*t*p2[a] + t*t*t*p3[a]); }
+/** A lens bent either way: `up` raises the top edge at the middle, `down` lowers the bottom. */
+function lens(w, up, down, ends = 0) {
+  const c = 0.55 * w, p = [], L = [-w, ends], R = [w, ends];
+  for (let i = 0; i <= TOP; i++) p.push(cubicPt(L, [-c, ends - 4/3*up], [c, ends - 4/3*up], R, i / TOP));
+  for (let j = 1; j < TOP; j++) p.push(cubicPt(L, [-c, ends + 4/3*down], [c, ends + 4/3*down], R, 1 - j / TOP));
+  return p;
+}
+function build(def) {
+  let p;
+  switch (def.kind) {
+    case "ellipse": p = ellipse(def.rx, def.ry); break;
+    case "lidded": p = lidded(def.rx, def.ry, def.top ?? null, def.topSlope, def.bottom ?? null, def.bottomSlope); break;
+    case "lens": p = lens(def.w, def.up, def.down, def.ends || 0); break;
+  }
+  return def.at ? p.map(([x, y]) => [x + def.at[0], y + def.at[1]]) : p;
+}
+
+// Every eye is the same round eye: only lids cut into it, and "wide" is the same eye larger.
+// x > 0 is outward: topSlope > 0 drops the outer corner (sad), < 0 the inner one (angry).
+const EYE_DEFS = {
+  round: { kind: "ellipse", rx: 3.5, ry: 3.6 },
+  wide:  { kind: "ellipse", rx: 4.1, ry: 4.4 },
+  soft:  { kind: "lidded", rx: 3.5, ry: 3.6, top: -2.5 },
+  focus: { kind: "lidded", rx: 3.5, ry: 3.6, top: -1.4 },
+  sad:   { kind: "lidded", rx: 3.5, ry: 3.6, top: -1.0, topSlope: 0.42 },
+  angry: { kind: "lidded", rx: 3.5, ry: 3.6, top: -0.9, topSlope: -0.42 },
+  happy: { kind: "lidded", rx: 3.5, ry: 3.6, bottom: 0.5 },
+  sleep: { kind: "lidded", rx: 3.5, ry: 3.6, top: 0.7, bottom: 1.5 },
+};
+const MOUTH_DEFS = {
+  line:  { kind: "lens", w: 2.3, up: 0.18, down: 0.18 },
+  small: { kind: "lens", w: 1.5, up: 0.15, down: 0.15 },
+  hmm:   { kind: "lens", w: 1.4, up: 0.15, down: 0.15, at: [1.5, 0.2] },
+  o:     { kind: "ellipse", rx: 1.15, ry: 1.35 },
+  smile: { kind: "lens", w: 2.9, up: -0.55, down: 1.7, ends: -0.45 },
+  frown: { kind: "lens", w: 2.5, up: 1.3, down: -0.45, ends: 0.8 },
+  under: { kind: "lens", w: 2.9, up: 0.12, down: 0.12, at: [0, 0.8] },
+  dot:   { kind: "ellipse", rx: 1.5, ry: 1.5 },
+};
+const EYE = Object.fromEntries(Object.entries(EYE_DEFS).map(([k, d]) => [k, build(d)]));
+const MOUTH = Object.fromEntries(Object.entries(MOUTH_DEFS).map(([k, d]) => [k, build(d)]));
+const mixShape = (a, b, k) => a.map((p, i) => [lerp(p[0], b[i][0], k), lerp(p[1], b[i][1], k)]);
+
+// =============================================================================================
+// Heads: 48 points, clockwise from the top centre, in the 32-unit square. Each head says where
+// its eyes and mouth sit and the base it squashes and tilts about.
+// =============================================================================================
+const HN = 48;
+function superellipse(a, bTop, bBottom, nTop, nBottom, cx, cy) {
+  const p = [];
+  for (let i = 0; i < HN; i++) {
+    const th = -Math.PI / 2 + (2 * Math.PI * i) / HN, c = Math.cos(th), s = Math.sin(th);
+    const up = s < 0, n = up ? nTop : nBottom, b = up ? bTop : bBottom;
+    p.push([cx + a * Math.sign(c) * Math.abs(c) ** (2 / n), cy + b * Math.sign(s) * Math.abs(s) ** (2 / n)]);
+  }
+  return p;
+}
+function stadium(a, r, cx, cy) {
+  const L = a - r, P = 4 * L + 2 * Math.PI * r, p = [];
+  for (let i = 0; i < HN; i++) {
+    let s = (i * P) / HN, x, y;
+    if (s < L) { x = s; y = -r; }
+    else if ((s -= L) < Math.PI * r) { const t = -Math.PI / 2 + s / r; x = L + r * Math.cos(t); y = r * Math.sin(t); }
+    else if ((s -= Math.PI * r) < 2 * L) { x = L - s; y = r; }
+    else if ((s -= 2 * L) < Math.PI * r) { const t = Math.PI / 2 + s / r; x = -L + r * Math.cos(t); y = r * Math.sin(t); }
+    else { s -= Math.PI * r; x = -L + s; y = -r; }
+    p.push([cx + x, cy + y]);
+  }
+  return p;
+}
+/** Resample a dense closed outline to HN points spread evenly by length, clockwise from the top centre. */
+function resample(dense, cx) {
+  let start = 0, best = Infinity;
+  dense.forEach(([x, y], i) => { const sc = Math.abs(x - cx) * 4 + y; if (y < dense.reduce((m, p) => Math.min(m, p[1]), Infinity) + 3 && sc < best) { best = sc; start = i; } });
+  let ring = [...dense.slice(start), ...dense.slice(0, start)];
+  if (ring[1][0] < ring[0][0]) ring = [ring[0], ...ring.slice(1).reverse()];
+  const seg = ring.map((p, i) => Math.hypot(ring[(i + 1) % ring.length][0] - p[0], ring[(i + 1) % ring.length][1] - p[1]));
+  const total = seg.reduce((a, b) => a + b, 0), out = [];
+  let i = 0, acc = 0;
+  for (let k = 0; k < HN; k++) {
+    const want = (k * total) / HN;
+    while (acc + seg[i] < want) { acc += seg[i]; i++; }
+    const f = seg[i] ? (want - acc) / seg[i] : 0, a = ring[i], b = ring[(i + 1) % ring.length];
+    out.push([lerp(a[0], b[0], f), lerp(a[1], b[1], f)]);
+  }
+  return out;
+}
+/** A convex core polygon (clockwise on screen, relative to the centre) grown by a disc of radius r: a polygon with round corners. */
+function roundedCore(core, r, cx, cy) {
+  const n = core.length, dense = [];
+  const normal = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy); return [dy / l, -dx / l]; };
+  for (let i = 0; i < n; i++) {
+    const prev = core[(i - 1 + n) % n], c = core[i], next = core[(i + 1) % n];
+    const n0 = normal(prev, c), n1 = normal(c, next);
+    let a0 = Math.atan2(n0[1], n0[0]), a1 = Math.atan2(n1[1], n1[0]);
+    while (a1 < a0) a1 += 2 * Math.PI;
+    for (let j = 0; j <= 16; j++) { const a = lerp(a0, a1, j / 16); dense.push([cx + c[0] + r * Math.cos(a), cy + c[1] + r * Math.sin(a)]); }
+    const e0 = [c[0] + r * n1[0], c[1] + r * n1[1]], e1 = [next[0] + r * n1[0], next[1] + r * n1[1]];
+    for (let j = 1; j < 24; j++) dense.push([cx + lerp(e0[0], e1[0], j / 24), cy + lerp(e0[1], e1[1], j / 24)]);
+  }
+  return resample(dense, cx);
+}
+/** A soft closed curve from a parametric function of t in [0, 2π) starting at the top, relative to the centre. */
+function curve(f, cx, cy) {
+  const dense = [];
+  for (let i = 0; i < 720; i++) { const t = -Math.PI / 2 + (2 * Math.PI * i) / 720, [x, y] = f(Math.cos(t), Math.sin(t), t); dense.push([cx + x, cy + y]); }
+  return resample(dense, cx);
+}
+const spow = (v, e) => Math.sign(v) * Math.abs(v) ** e;
+const HEAD_KINDS = {
+  superellipse: (d) => superellipse(d.a, d.bTop, d.bBottom, d.nTop, d.nBottom, d.cx, d.cy),
+  stadium: (d) => stadium(d.a, d.r, d.cx, d.cy),
+  rounded: (d) => roundedCore(d.core, d.r, d.cx, d.cy),
+  egg: (d) => curve((c, s) => [d.a * spow(c, 2 / d.n) * (1 + d.taper * s), d.b * spow(s, 2 / d.n)], d.cx, d.cy),
+  bean: (d) => curve((c, s) => { const x = d.a * spow(c, 2 / d.n), y = d.b * spow(s, 2 / d.n); return [x, y + (s < 0 ? d.dent * Math.exp(-((x / (d.dentWidth * d.a)) ** 2)) * -s : 0)]; }, d.cx, d.cy),
+  eared: (d) => curve((c, s) => { const x = d.a * spow(c, 2 / d.n), y = d.b * spow(s, 2 / d.n); return [x + Math.sign(c) * d.ear * Math.exp(-(((y - d.earY) / d.earWidth) ** 2)) * Math.abs(c) ** 10, y]; }, d.cx, d.cy),
+  cloud: (d) => curve((c, s, t) => { const k = 1 + d.puff * Math.cos(d.puffs * (t + Math.PI / 2)); return [d.a * spow(c, 2 / d.n) * k, d.b * spow(s, 2 / d.n) * k]; }, d.cx, d.cy),
+};
+const HEAD_DEFS = {
+  squircle: { label: "Squircle", kind: "superellipse", a: 13, bTop: 12.3, bBottom: 12.3, nTop: 4, nBottom: 4, cx: 16, cy: 16.5, eyesY: 15.6, spread: 6.1, mouthY: 21.6, base: 28.8 },
+  dome:     { label: "Dome",     kind: "superellipse", a: 14.6, bTop: 11.6, bBottom: 7.6, nTop: 2.3, nBottom: 4.5, cx: 16, cy: 18.6, eyesY: 17.4, spread: 6.3, mouthY: 22.4, base: 26.2 },
+  pill:     { label: "Pill",     kind: "stadium", a: 14.6, r: 10, cx: 16, cy: 16.5, eyesY: 16.2, spread: 6.5, mouthY: 21.4, base: 26.5 },
+  circle:   { label: "Circle",   kind: "superellipse", a: 13.4, bTop: 13.4, bBottom: 13.4, nTop: 2, nBottom: 2, cx: 16, cy: 16.4, eyesY: 15.4, spread: 5.8, mouthY: 21.6, base: 29.8 },
+  hexagon:  { label: "Soft hexagon", kind: "rounded", core: [[-6.2, -9.2], [6.2, -9.2], [11, 0], [6.2, 9.2], [-6.2, 9.2], [-11, 0]], r: 3.6, cx: 16, cy: 16.5, eyesY: 16, spread: 6.1, mouthY: 21.4, base: 29.3 },
+  tv:       { label: "TV",       kind: "rounded", core: [[-9.2, -8.4], [9.2, -8.4], [10.4, 7.8], [-10.4, 7.8]], r: 3.8, cx: 16, cy: 16.6, eyesY: 16.1, spread: 6.2, mouthY: 21.4, base: 28.2 },
+  bean:     { label: "Bean",     kind: "bean", a: 14.2, b: 11.4, n: 2.6, dent: 2.2, dentWidth: 0.34, cx: 16, cy: 17.2, eyesY: 17.2, spread: 6.2, mouthY: 22.2, base: 28.6 },
+  egg:      { label: "Egg",      kind: "egg", a: 13, b: 13.8, n: 2.2, taper: 0.12, cx: 16, cy: 16.4, eyesY: 17.4, spread: 5.5, mouthY: 22, base: 30.2 },
+  eared:    { label: "Capsule with ears", kind: "eared", a: 11.8, b: 11.8, n: 3.2, ear: 2.6, earY: -0.4, earWidth: 2.4, cx: 16, cy: 16.6, eyesY: 16.4, spread: 5.4, mouthY: 21.6, base: 28.4 },
+  cloud:    { label: "Cloud",    kind: "cloud", a: 13, b: 12.2, n: 3.6, puff: 0.028, puffs: 12, cx: 16, cy: 16.5, eyesY: 16, spread: 5.8, mouthY: 21.6, base: 28.9 },
+};
+const HEADS = Object.fromEntries(Object.entries(HEAD_DEFS).map(([k, d]) => [k, {
+  pts: HEAD_KINDS[d.kind](d),
+  eyesY: d.eyesY, spread: d.spread, mouthY: d.mouthY, base: d.base, cy: d.cy,
+}]));
+
+// =============================================================================================
+// Expressions. look: where the head and eyes rest (yaw, pitch in [-1, 1]; roll in degrees;
+// gx, gy gaze in [-1, 1]; bob, hx in units; sx, sy head scale). blink: [[min, max] s, double].
+// =============================================================================================
+const EXPRESSIONS = {
+  asleep:   { label: "At rest — asleep",            eye: "sleep",  weight: 1.2,  lid: 0,    look: { pitch: 0.25, bob: 0.8, roll: 3, sy: 0.97 },     motion: "breathe", blink: null,               tone: { alpha: 1,   grey: 0 },    glint: 0.35, calm: true },
+  thinking: { label: "Working — thinking",          eye: "soft",   weight: 0.6,  lid: 0,    look: { yaw: -0.12, roll: -3, gx: 0.38, gy: -0.55 },  motion: "ponder",  blink: [[2.4, 6.5], 0.15], tone: { alpha: 1,   grey: 0 },    glint: 1 },
+  busy:     { label: "Working — busy",              eye: "focus",  weight: 0.6,  lid: 0,    look: { pitch: 0.18, gy: 0.5 },                     motion: "scan",    blink: [[1.8, 4.8], 0.2],  tone: { alpha: 1,   grey: 0 },    glint: 1 },
+  asking:   { label: "A question waiting for you",  eye: "wide",   weight: 0.6,  lid: 0,    look: { pitch: -0.15, roll: -8, bob: -0.4 },          motion: "ask",     blink: [[2.2, 5.2], 0.3],  tone: { alpha: 1,   grey: 0 },    glint: 1.25 },
+  offline:  { label: "Offline — asleep and dimmed", eye: "sleep",  weight: 1.2,  lid: 0,    look: { pitch: 0.3, bob: 1, sy: 0.96 },                motion: "none",    blink: null,               tone: { alpha: 0.5, grey: 0.85 }, glint: 0.2, calm: true },
+  loading:  { label: "Loading",                     eye: "round",  weight: 0.6,  lid: 0,    look: { load: 1 },                                     motion: "spin",    blink: null,  tone: { alpha: 1,   grey: 0 },    glint: 1 },
+  done:     { label: "Event — done",                eye: "happy",  weight: 0.6,  lid: 0,    look: { pitch: -0.1 },                                motion: "sway",    blink: null,               tone: { alpha: 1,   grey: 0 },    glint: 1.2 },
+  error:    { label: "Event — error",               eye: "sad",    weight: 0.6,  lid: 0,    look: { pitch: 0.15, bob: 0.3, drop: 0.5 },           motion: "tremble", blink: [[3.5, 7], 0.1],    tone: { alpha: 1,   grey: 0 },    glint: 1 },
+  blocked:  { label: "Event — blocked",             eye: "angry",  weight: 0.6,  lid: 0,    look: { pitch: 0.2, bob: 0.4, drop: 0.7 },             motion: "fume",    blink: null,  tone: { alpha: 1,   grey: 0 },    glint: 0.8 },
+};
+/** Mouths exist only for the "With a mouth" comparison card: no expression draws one. */
+const COMPARISON_MOUTH = { asleep: "small", thinking: "hmm", busy: "line", asking: "o", offline: "small", loading: "small", done: "smile", error: "frown", blocked: "line" };
+const COMPARISON_MOUTH_WEIGHT = 1.2;
+const ORDER = ["asleep", "thinking", "busy", "asking", "offline", "loading", "done", "error", "blocked"];
+
+/** How long a change takes, by where it goes. */
+function changeLength(from, to) {
+  const c = TIMING.change;
+  if (to === "asleep") return c.toAsleep;
+  if (to === "offline") return c.toOffline;
+  if (from === "asleep" || from === "offline") return c.fromSleep;
+  if (to === "error") return c.toError;
+  if (to === "loading") return c.toLoading;
+  return c.default;
+}
+
+/** The angry beat: a tremble while the eyes settle, then a quick puff. `d` in seconds. */
+function fume(d, phase) {
+  const F = TIMING.fume, out = {};
+  const on = smooth((d - F.trembleFrom) / F.trembleIn) * (1 - smooth((d - F.trembleTo + F.trembleOut) / F.trembleOut));
+  if (on > 0) { out.yaw = F.yaw * Math.sin(2 * Math.PI * F.yawHz * d + phase) * on; out.roll = F.rollDeg * Math.sin(2 * Math.PI * F.rollHz * d + 1.3 * phase) * on; }
+  const u = d - F.trembleTo;
+  const pop = u < 0 ? 0 : u < F.popRise ? smooth(u / F.popRise) : 1 - outCubic((u - F.popRise) / F.popFall);
+  if (pop > 0) { out.sx = F.pop * pop; out.sy = F.pop * pop; }
+  return out;
+}
+
+/** What a change says on the way: deltas that are nothing at both ends. `d` is seconds since it began. */
+function entryBeat(from, to, d) {
+  const out = {};
+  if (d < 0) return out;
+  if (to === "done") {
+    const h = TIMING.hop, a = h.anticipate, r = a + h.rise, f = r + h.fall, l = f + h.land, s = l + h.settle;
+    let sy = 0, sx = 0, bob = 0;
+    if (d < a) { const e = smooth(d / a); sy = -0.12 * e; sx = 0.08 * e; bob = 0.4 * e; }
+    else if (d < r) { const e = outCubic((d - a) / h.rise); sy = lerp(-0.12, 0.08, e); sx = lerp(0.08, -0.05, e); bob = lerp(0.4, -h.height, e); }
+    else if (d < f) { const e = inCubic((d - r) / h.fall); sy = lerp(0.08, 0, e); sx = lerp(-0.05, 0, e); bob = lerp(-h.height, 0, e); }
+    else if (d < l) { const e = outCubic((d - f) / h.land); sy = -0.1 * e; sx = 0.07 * e; }
+    else if (d < s) { const e = outBack((d - l) / h.settle, 1.6); sy = lerp(-0.1, 0, e); sx = lerp(0.07, 0, e); }
+    Object.assign(out, { sy, sx, bob });
+  } else if (to === "error") {
+    const x = d / TIMING.shake.duration;
+    if (x < 1) { const w = Math.sin(2 * Math.PI * TIMING.shake.hz * d) * (1 - x) ** 2 * smooth(d / TIMING.shake.easeIn); out.hx = TIMING.shake.x * w; out.roll = TIMING.shake.rollDeg * w; }
+  } else if (to === "asking") {
+    const x = d / TIMING.alert.duration;
+    if (x < 1) {
+      const dip = x < 0.17 ? smooth(x / 0.17) : 1 - smooth((x - 0.17) / 0.2);
+      const up = x < 0.17 ? 0 : bump((x - 0.17) / 0.83);
+      out.sy = -0.05 * dip + 0.07 * up; out.sx = 0.04 * dip - 0.03 * up; out.bob = -1.3 * up;
+    }
+  } else if (to === "blocked") {
+    Object.assign(out, fume(d, 0));
+  }
+  if ((from === "asleep" || from === "offline") && to !== "asleep" && to !== "offline") {
+    const q = d / TIMING.wake.duration; out.sy = (out.sy || 0) + 0.07 * bump(q); out.sx = (out.sx || 0) - 0.03 * bump(q);
+  }
+  return out;
+}
+
+// =============================================================================================
+// Settings shared by the page, and detail per size
+// =============================================================================================
+const settings = { loading: "wave", eyes: "round", turn: "turn", head: "squircle", life: true, reduced: false, colour: "#2ec4b6" };
+const COLOURS = ["#2ec4b6", "#4ea8ff", "#9b7bff", "#ff6b8b", "#f4a259", "#7bd389", "#e6e8ee"];
+const NEUTRAL = [138, 143, 152];
+const EYE_INK = "#111318";
+const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const rgbStr = (c, grey) => `rgb(${c.map((v, i) => Math.round(lerp(v, NEUTRAL[i], grey))).join(",")})`;
+
+/** Tuned for 22 px first (the sidebar rows): bigger eyes a touch further apart, deeper lids, heavier lines,
+ *  wider gestures, and a glint drawn a little larger. No glint at 16 px, where it would be a speck;
+ *  a second, smaller glint from 40 px. lid scales every lid cut towards the eye's centre (< 1: deeper). */
+const DETAIL = {
+  16:  { key: 16,  eye: 1.19, spread: 1,    weight: 1.5,  gain: 1.2,  lid: 0.8,  glint: 0,    glint2: false },
+  22:  { key: 22,  eye: 1.2,  spread: 1.04, weight: 1.32, gain: 1.12, lid: 0.85, glint: 1.3,  glint2: false },
+  40:  { key: 40,  eye: 1.05, spread: 1,    weight: 1.08, gain: 1.04, lid: 0.95, glint: 1,    glint2: true },
+  128: { key: 128, eye: 1,    spread: 1,    weight: 1,    gain: 1,    lid: 1,    glint: 1,    glint2: true },
+};
+const EYES_BY = {};
+/** The eye shapes for one size: every lid cut moved towards the centre by DETAIL.lid. */
+function eyesFor(det) {
+  return EYES_BY[det.key] ||= Object.fromEntries(Object.entries(EYE_DEFS).map(([k, d]) => [k, build(d.kind === "lidded"
+    ? { ...d, top: d.top === undefined ? undefined : d.top * det.lid, bottom: d.bottom === undefined ? undefined : d.bottom * det.lid } : d)]));
+}
+const detailFor = (px) => DETAIL[px <= 16 ? 16 : px <= 22 ? 22 : px <= 40 ? 40 : 128];
+
+// =============================================================================================
+// One face
+// =============================================================================================
+/** The glints, in eye radii from the round eye's centre. glint (per expression) scales them: above 1 larger
+ *  (asking, done), below 1 smaller and dimmer (asleep, offline). */
+const GLINT = { at: [0.34, -0.4], radius: 0.22, opacity: 0.88, follow: 0.18, lidPower: 0.7, dimSize: 0.75, second: { at: [-0.3, 0.42], radius: 0.42, opacity: 0.5 } };
+const SVGNS = "http://www.w3.org/2000/svg";
+const LOADING_STYLES = {
+  wave:   { label: "Wave (v4, current)", text: "Round eyes bob up and down, the right one a beat behind; a soft shimmer crosses the head." },
+  spin:   { label: "Spin",   text: "The eyes circle round each other like a carousel seen from the front, swapping places twice a cycle; the near one is a little larger and lower." },
+  roll:   { label: "Roll",   text: "The face rolls round the head like a ball: the eyes slide off one side, shrinking, and come back from the other; it rests facing you between turns." },
+  gather: { label: "Gather", text: "The eyes draw together into one round eye in the middle that swells, then part again, while the head circles gently." },
+};
+const LOADING_ORDER = Object.keys(LOADING_STYLES);
+const inOutCubic = (k) => { const q = clamp(k); return q < 0.5 ? 4 * q * q * q : 1 - (-2 * q + 2) ** 3 / 2; };
+/** Where one eye is in a loading style at time t: dx, dy from its resting place, k its size (round, uniform), fade, depth. */
+function loadingEye(style, side, t, spread) {
+  const S = TIMING.loading[style];
+  switch (style) {
+    case "wave": return { dx: 0, dy: S.amplitude * Math.sin(2 * Math.PI * (t / S.period - (side > 0 ? S.rightLag : 0))), k: 1, fade: 1, depth: 0 };
+    case "spin": {
+      const ph = 2 * Math.PI * S.swaps * t / S.period, depth = -side * Math.sin(ph);
+      return { dx: side * spread * (Math.cos(ph) - 1), dy: S.depthDrop * depth, k: 1 + S.depthScale * depth, fade: 1, depth };
+    }
+    case "roll": {
+      const u = ((t % S.period) + S.period) % S.period, th = -2 * Math.PI * inOutCubic((u - S.hold) / (S.period - S.hold));
+      const r = S.radius * spread / Math.sin(S.eyeAngle), a = th + side * S.eyeAngle, c = Math.cos(a);
+      return { dx: r * Math.sin(a) - side * spread, dy: 0, k: Math.min(S.maxScale, Math.max(0, c) / Math.cos(S.eyeAngle)), fade: clamp(c / S.fade), depth: c };
+    }
+    case "gather": {
+      const g = smooth(0.5 - 0.5 * Math.cos(2 * Math.PI * t / S.period));
+      return { dx: -side * spread * g, dy: 0, k: 1 + S.grow * g, fade: 1, depth: side < 0 ? 0.01 : 0 };
+    }
+  }
+}
+
+const BACK_KEYS = ["yaw", "pitch", "roll", "gx", "gy", "bob", "hx", "sx", "sy", "drop"];
+const SMOOTH_KEYS = ["lid", "alpha", "grey", "weight", "glint", "load"];
+const faces = [];
+
+function targetOf(name, det = DETAIL[128]) {
+  const e = EXPRESSIONS[name];
+  const p = { yaw: 0, pitch: 0, roll: 0, gx: 0, gy: 0, bob: 0, hx: 0, sx: 1, sy: 1, drop: 0, load: 0, ...e.look,
+    lid: e.lid, alpha: e.tone.alpha, grey: e.tone.grey, weight: e.weight, glint: e.glint };
+  return { p, eye: eyesFor(det)[e.eye], mouth: MOUTH[COMPARISON_MOUTH[name]] };
+}
+function mixAny(a, b, k) { return typeof a === "number" ? lerp(a, b, k) : a.map((v, i) => mixAny(v, b[i], k)); }
+const el = (tag, attrs = {}) => { const n = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
+
+class Face {
+  /** opts: px, seed, state, colour (fn, else the page's), variant (overrides), detailPx (size whose detail to use) */
+  constructor(host, opts) {
+    this.px = opts.px; this.detail = detailFor(opts.detailPx || opts.px);
+    this.seed = opts.seed; this.state = opts.state; this.prev = opts.state;
+    this.colourOf = opts.colour || (() => settings.colour);
+    this.variant = opts.variant || {};
+    this.svg = el("svg", { class: "face", viewBox: "0 0 32 32", width: this.px, height: this.px, role: "img", xmlns: SVGNS });
+    this.layers = [0, 1].map(() => {
+      const g = el("g"); g.style.transition = `opacity ${TIMING.crossFade}s cubic-bezier(.2,.7,.2,1)`;
+      const head = el("g");
+      const parts = {};
+      // Loading's shimmer: the head's own outline painted again with a moving gradient, so it can never leave the head.
+      const gid = `shim-${Face.ids = (Face.ids || 0) + 1}`;
+      const defs = el("defs"), grad = el("linearGradient", { id: gid, gradientUnits: "userSpaceOnUse", x1: 0, y1: 0, x2: 0, y2: 0 });
+      for (const [o, a] of [[0, 0], [0.5, 1], [1, 0]]) grad.appendChild(el("stop", { offset: o, "stop-color": "#ffffff", "stop-opacity": a }));
+      defs.appendChild(grad); g.appendChild(defs);
+      parts.grad = grad; parts.gid = gid;
+      for (const k of ["head", "shimmer", "left", "right", "mouth"]) { parts[k] = el("path", { "stroke-linejoin": "round" }); head.appendChild(parts[k]); }
+      // Glints: each eye's pair sits in a group clipped by that eye's own outline, so lids cut them and they never leave the eye.
+      for (const side of ["L", "R"]) {
+        const clip = el("clipPath", { id: `${gid}-e${side}`, clipPathUnits: "userSpaceOnUse" }), cp = el("path");
+        clip.appendChild(cp); defs.appendChild(clip);
+        const grp = el("g", { "clip-path": `url(#${gid}-e${side})` });
+        parts["glint" + side] = el("circle", { fill: "#ffffff", opacity: 0 });
+        parts["glint2" + side] = el("circle", { fill: "#ffffff", opacity: 0 });
+        grp.appendChild(parts["glint" + side]); grp.appendChild(parts["glint2" + side]);
+        parts["clip" + side] = cp; parts["gg" + side] = grp; head.appendChild(grp);
+      }
+      g.appendChild(head); this.svg.appendChild(g);
+      return { g, head, parts };
+    });
+    this.layers[0].g.style.opacity = 0;
+    this.layers[1].parts.shimmer.setAttribute("fill", `url(#${this.layers[1].parts.gid})`);
+    this.layers[0].parts.shimmer.setAttribute("fill", `url(#${this.layers[0].parts.gid})`);
+    if (host) host.appendChild(this.svg);
+    this.rand = rng(this.seed);
+    this.from = targetOf(this.state, this.detail); this.to = this.from;
+    this.t0 = -100; this.len = 0.001;
+    this.tweens = {};
+    this.blink = { next: EXPRESSIONS[this.state].blink ? within(this.rand(), [0.4, 2.5]) : Infinity, start: -10, double: false };
+    this.life = this.freshLife(0);
+    this.svg.setAttribute("aria-label", EXPRESSIONS[this.state].label);
+    faces.push(this);
+  }
+  opt(key) { return this.variant[key] !== undefined ? this.variant[key] : settings[key]; }
+
+  /** A variant value eased towards its target over TIMING.variant: no toggle ever jumps. */
+  tween(key, id, value, t, still) {
+    let s = this.tweens[key];
+    if (!s || still) s = this.tweens[key] = { id, from: value, to: value, t0: -100 };
+    if (s.id !== id) { s.from = mixAny(s.from, s.to, smooth((t - s.t0) / TIMING.variant)); s.to = value; s.id = id; s.t0 = t; }
+    return mixAny(s.from, s.to, smooth((t - s.t0) / TIMING.variant));
+  }
+  variants(t, still) {
+    const name = this.opt("head"), h = HEADS[name];
+    const head = this.tween("head", name, [h.pts, h.eyesY, h.spread, h.mouthY, h.base, h.cy], t, still);
+    const c = this.colourOf();
+    return {
+      mouth: this.tween("mouth", String(!!this.variant.mouth), this.variant.mouth ? 1 : 0, t, still),
+      oval: this.tween("oval", this.opt("eyes"), this.opt("eyes") === "oval" ? 1 : 0, t, still),
+      turn: this.tween("turn", this.opt("turn"), this.opt("turn") === "turn" ? 1 : 0, t, still),
+      head: { pts: head[0], eyesY: head[1], spread: head[2], mouthY: head[3], base: head[4], cy: head[5] },
+      rgb: this.tween("colour", c, hex(c), t, still),
+      loading: this.tween("loading", this.opt("loading"), LOADING_ORDER.map((k) => k === this.opt("loading") ? 1 : 0), t, still),
+    };
+  }
+
+  /** Everything the face is at time t but the blink: what a change starts from. */
+  pose(t, still) {
+    if (still) { const tg = targetOf(this.state, this.detail); return { ...tg.p, eye: tg.eye, mouth: tg.mouth, clock: null }; }
+    const e = EXPRESSIONS[this.state], x = (t - this.t0) / this.len;
+    const kB = e.calm ? smooth(x) : inOutBack(x, TIMING.ease.pose.c);
+    const kO = e.calm ? smooth(x) : outBack(x, TIMING.ease.shape.s);
+    const kS = smooth(x);
+    const life = this.idle(t), entry = entryBeat(this.prev, this.state, t - this.t0);
+    const q = {};
+    for (const k of BACK_KEYS) q[k] = lerp(this.from.p[k], this.to.p[k], kB) + (life[k] || 0) * kS + (entry[k] || 0);
+    for (const k of SMOOTH_KEYS) q[k] = lerp(this.from.p[k], this.to.p[k], kS) + (life[k] || 0) * kS + (entry[k] || 0);
+    // The asking tilt flips side now and then: a multiplier on the resting roll alone.
+    if (life.rollMul !== undefined) q.roll += this.to.p.roll * (life.rollMul - 1) * kS;
+    q.eye = mixShape(this.from.eye, this.to.eye, kO);
+    q.mouth = mixShape(this.from.mouth, this.to.mouth, kO);
+    // Loading's wave and shimmer run on the clock, not the state: leaving loading never snaps them back to zero.
+    q.clock = t;
+    return q;
+  }
+
+  set(state, t) {
+    if (state === this.state) return;
+    const now = this.pose(t, false);
+    const p = {}; for (const k of [...BACK_KEYS, ...SMOOTH_KEYS]) p[k] = now[k];
+    this.from = { p, eye: now.eye, mouth: now.mouth };
+    this.prev = this.state; this.state = state; this.to = targetOf(state, this.detail);
+    this.t0 = t; this.len = changeLength(this.prev, state);
+    this.life = this.freshLife(t);
+    const b = EXPRESSIONS[state].blink;
+    this.blink.next = b ? t + within(this.rand(), [0.5, 1.8]) : Infinity;
+    this.svg.setAttribute("aria-label", EXPRESSIONS[state].label);
+    if (settings.reduced) this.crossFade();
+  }
+
+  freshLife(t) {
+    const r = this.rand;
+    return {
+      gaze: { from: [0, 0], to: [0, 0], t0: t, at: t + within(r(), [0.3, 1.2]) },
+      line: 0, stop: 0, stops: 4, stopAt: t + 0.4,
+      eventAt: t + within(r(), [2, 5]), eventStart: -10,
+      tiltAt: t + within(r(), [3, 6]), tilt: { from: 1, to: 1, t0: t },
+    };
+  }
+
+  /** Blinks belong to the face, not the state: a change never cuts one in half. */
+  blinkAt(t) {
+    const B = this.blink, T = TIMING.blink, e = EXPRESSIONS[this.state];
+    if (settings.life && e.blink && t >= B.next) {
+      B.start = t; B.double = this.rand() < e.blink[1];
+      B.next = t + lerp(e.blink[0][0], e.blink[0][1], this.rand() ** T.intervalBias);
+    }
+    const one = (d) => d < 0 ? 0 : d < T.close ? inCubic(d / T.close) : d < T.close + T.hold ? 1
+      : d < T.close + T.hold + T.open ? 1 - outCubic((d - T.close - T.hold) / T.open) : 0;
+    const d = t - B.start;
+    return Math.max(one(d), B.double ? one(d - (T.close + T.hold + T.open + T.doubleGap)) : 0);
+  }
+
+  /** The idle life of the current state at time t, as offsets to its resting pose. */
+  idle(t) {
+    const e = EXPRESSIONS[this.state], L = this.life, r = this.rand, S = this.seed;
+    const out = {};
+    if (!settings.life) return out;
+
+    const g = L.gaze;
+    const gazeNow = () => { const k = outBack((t - g.t0) / TIMING.saccade.duration, TIMING.saccade.s); return [lerp(g.from[0], g.to[0], k), lerp(g.from[1], g.to[1], k)]; };
+    const headNow = () => { const k = smooth((t - g.t0 - TIMING.headFollow.delay) / TIMING.headFollow.duration); return [lerp(g.hfrom[0], g.to[0], k), lerp(g.hfrom[1], g.to[1], k)]; };
+    if (!g.hfrom) g.hfrom = [0, 0];
+    const retarget = (to) => { g.hfrom = headNow(); const now = gazeNow(); g.from = now; g.to = to; g.t0 = t; return now; };
+    const saccade = (to, every) => {
+      if (t < g.at) return;
+      const now = retarget(to); g.at = t + within(r(), every);
+      if (e.blink && Math.hypot(to[0] - now[0], to[1] - now[1]) > 0.5 && r() < TIMING.blink.onSaccade && t - this.blink.start > 0.6) this.blink.next = t;
+    };
+    // A living face is never quite still: a drift of roll and gaze on smooth noise.
+    if (e.motion !== "none" && e.motion !== "breathe") {
+      out.roll = 0.8 * fbm(t * 0.35, S + 1); out.gx = 0.05 * fbm(t * 0.5, S + 2); out.gy = 0.04 * fbm(t * 0.5, S + 3);
+    }
+    const add = (k, v) => { out[k] = (out[k] || 0) + v; };
+
+    switch (e.motion) {
+      case "breathe": {
+        const s = Math.sin(2 * Math.PI * t / TIMING.breath.period + TIMING.breath.drift * fbm(t * 0.12, S + 5));
+        out.sy = 0.028 * s; out.sx = -0.012 * s; out.bob = -0.3 * s; out.pitch = 0.04 * s; out.roll = 0.6 * fbm(t * 0.08, S + 6);
+        break;
+      }
+      case "ponder": {
+        saccade([within(r(), [-0.5, 0.28]), within(r(), [-0.35, 0.3])], [1.6, 4.2]);
+        const [x, y] = gazeNow(), [hx, hy] = headNow();
+        add("gx", x); add("gy", y); out.yaw = hx * 0.45; out.pitch = hy * 0.25;
+        break;
+      }
+      case "scan": {
+        if (t >= L.stopAt) {
+          L.stop++;
+          if (L.stop > L.stops) { L.stop = 0; L.line = (L.line + 1) % 4; L.stops = 3 + Math.floor(r() * 3); }
+          L.stopAt = t + (L.stop === 0 ? 0.36 : within(r(), [0.22, 0.45]));
+          retarget([-0.6 + 1.2 * (L.stop / L.stops), -0.15 + 0.12 * L.line]);
+        }
+        const [x, y] = gazeNow(), [hx] = headNow();
+        add("gx", x); add("gy", y); out.yaw = hx * 0.2;
+        break;
+      }
+      case "ask": {
+        out.bob = 0.3 * fbm(t * 0.4, S + 7);
+        if (t >= L.tiltAt) { const k = inOutBack((t - L.tilt.t0) / 0.7, 1); L.tilt = { from: lerp(L.tilt.from, L.tilt.to, k), to: -L.tilt.to, t0: t }; L.tiltAt = t + within(r(), [3.5, 7.5]); }
+        out.rollMul = lerp(L.tilt.from, L.tilt.to, inOutBack((t - L.tilt.t0) / 0.7, 1));
+        saccade([within(r(), [-0.2, 0.2]), within(r(), [-0.15, 0.05])], [1.2, 3]);
+        const [x, y] = gazeNow(); add("gx", x); add("gy", y);
+        break;
+      }
+      case "sway": add("roll", 2.5 * fbm(t * 0.3, S + 8)); out.bob = 0.3 * fbm(t * 0.45, S + 9); break;
+      case "tremble": {
+        if (t >= L.eventAt) { L.eventStart = t; L.eventAt = t + within(r(), [3, 6.5]); }
+        const x = (t - L.eventStart) / 0.45;
+        if (x > 0 && x < 1) { const w = Math.sin(6 * Math.PI * x) * (1 - x) ** 2; out.hx = 0.5 * w; add("roll", 1.5 * w); }
+        break;
+      }
+      case "fume": {
+        if (t >= L.eventAt) { L.eventStart = t; L.eventAt = t + within(r(), TIMING.fume.every); L.phase = r() * 6.28; }
+        const d = t - L.eventStart + TIMING.fume.trembleFrom;
+        if (d < TIMING.fume.trembleTo + TIMING.fume.popRise + TIMING.fume.popFall) for (const [k, v] of Object.entries(fume(d, L.phase || 0))) add(k, k === "sx" || k === "sy" ? v * 0.6 : v * 0.7);
+        break;
+      }
+      case "spin": {
+        out.sy = 0.015 * Math.sin(2 * Math.PI * t / TIMING.loading.wave.period);
+        const G = TIMING.loading.gather, w = (this.loadW && this.loadW[3]) || 0, a = 2 * Math.PI * t / G.headPeriod;
+        if (w) { out.yaw = (out.yaw || 0) + G.yaw * w * Math.sin(a); out.pitch = (out.pitch || 0) + G.pitch * w * Math.cos(a); }
+        break;
+      }
+    }
+    return out;
+  }
+
+  draw(t, still = false, layer = this.layers[1]) {
+    const q = this.pose(t, still), V = this.variants(t, still), d = this.detail;
+    const lid = clamp(q.lid + (still ? 0 : this.blinkAt(t)));
+    const H = V.head, turn = V.turn;
+    const yaw = clamp(q.yaw * d.gain, -1, 1), pitch = clamp(q.pitch * d.gain, -1, 1), roll = q.roll * d.gain;
+    const gx = clamp(q.gx, -1, 1), gy = clamp(q.gy, -1, 1);
+    const yawR = yaw * 0.5, A = 0.55, reach = H.spread / Math.sin(A);
+    const eyesY = H.eyesY - 1.0 * V.mouth;
+
+    // The head: shifted by a turn, tilted and squashed about its base.
+    const hx = q.hx + yaw * lerp(0.5, 0.9, turn), hy = q.bob + pitch * 0.6, base = H.base.toFixed(2);
+    layer.head.setAttribute("transform",
+      `translate(${hx.toFixed(2)} ${hy.toFixed(2)}) rotate(${roll.toFixed(2)} 16 ${base}) translate(16 ${base}) scale(${q.sx.toFixed(4)} ${q.sy.toFixed(4)}) translate(-16 -${base})`);
+    layer.head.setAttribute("opacity", clamp(q.alpha).toFixed(3));
+    layer.parts.head.setAttribute("d", smoothPath(H.pts));
+    layer.parts.head.setAttribute("fill", rgbStr(V.rgb, clamp(q.grey)));
+
+    // Loading: each style moves only where the round eyes are and how big (never their shape); styles blend when switched.
+    const LD = TIMING.loading, load = clamp(q.load), LW = V.loading;
+    this.loadW = LW;
+    const loadAt = (side) => {
+      const o = { dx: 0, dy: 0, k: 0, fade: 0, depth: 0 };
+      if (q.clock === null || load < 0.001) return { dx: 0, dy: 0, k: 1, fade: 1, depth: 0 };
+      LOADING_ORDER.forEach((st, i) => { if (LW[i] > 0.0001) { const e = loadingEye(st, side, q.clock, H.spread * d.spread); for (const key in o) o[key] += LW[i] * e[key]; } });
+      return { dx: load * o.dx, dy: load * o.dy, k: lerp(1, o.k, load), fade: lerp(1, o.fade, load), depth: o.depth };
+    };
+    const ld = { [-1]: loadAt(-1), [1]: loadAt(1) };
+    // The eyes ride a circle seen from above when the head turns: the far one slides and narrows.
+    const eye = (side) => {
+      const flatX = 16 + side * H.spread * d.spread + yaw * 1.6;
+      const turnX = 16 + Math.sin(side * A + yawR) * reach * d.spread;
+      const squash = lerp(1, Math.max(0.3, Math.cos(side * A + yawR) / Math.cos(A)), turn);
+      const m = ld[side], cx = lerp(flatX, turnX, turn) + gx * 1.6 + m.dx, cy = eyesY + pitch * 1.6 + gy * 1.3 + q.drop + m.dy;
+      let s = q.eye.map(([x, y]) => [x * side * lerp(1, 0.8, V.oval) * d.eye, y * lerp(1, 1.2, V.oval) * d.eye]);
+      const ys = s.map((p) => p[1]), lo = Math.min(...ys), hi = Math.max(...ys), mid = lo + 0.62 * (hi - lo);
+      s = s.map(([x, y]) => [cx + x * squash * m.k, cy + (mid + (y - mid) * (1 - lid)) * m.k]);
+      // The whole round eye this one is cut from: its centre and radii, for the glints.
+      const rx = 0.5 * (Math.max(...q.eye.map((p) => p[0])) - Math.min(...q.eye.map((p) => p[0]))) * lerp(1, 0.8, V.oval) * d.eye;
+      meta[side] = { cx, cy: cy + mid * lid * m.k, rx: rx * squash * m.k, ry: rx * lerp(1.03, 1.54, V.oval) * (1 - lid) * m.k };
+      return s;
+    };
+    const meta = {}, L = eye(-1), R = eye(1);
+    const mx = 16 + lerp(yaw * 1.6, Math.sin(yawR) * H.spread * 1.15, turn) + gx * 0.6, my = H.mouthY + pitch * 2.2;
+    const M = q.mouth.map(([x, y]) => [mx + x * lerp(1, Math.max(0.6, Math.cos(yawR)), turn), my + y]);
+    const closedW = 1.7;
+    const eyeW = (side) => lerp(q.weight, closedW, lid) * Math.min(1, ld[side].k);
+    for (const [part, s, w] of [[layer.parts.left, L, eyeW(-1)], [layer.parts.right, R, eyeW(1)], [layer.parts.mouth, M, COMPARISON_MOUTH_WEIGHT]]) {
+      part.setAttribute("d", smoothPath(s));
+      part.setAttribute("fill", EYE_INK); part.setAttribute("stroke", EYE_INK); part.setAttribute("stroke-width", (Math.max(0.1, w) * d.weight).toFixed(2));
+    }
+    layer.parts.left.setAttribute("opacity", clamp(ld[-1].fade).toFixed(3));
+    layer.parts.right.setAttribute("opacity", clamp(ld[1].fade).toFixed(3));
+    // The nearer eye (spin, roll) is drawn last, with its glint, so the far eye passes behind it.
+    const rFront = ld[1].depth >= ld[-1].depth;
+    if (layer.rFront !== rFront) {
+      layer.rFront = rFront;
+      const P = layer.parts, order = rFront ? [P.left, P.ggL, P.right, P.ggR] : [P.right, P.ggR, P.left, P.ggL];
+      for (const n of [...order, P.mouth]) layer.head.appendChild(n);
+    }
+    layer.parts.mouth.setAttribute("opacity", clamp(V.mouth).toFixed(3));
+    layer.parts.mouth.style.display = V.mouth > 0.001 ? "" : "none";
+    // The shimmer: a diagonal band sliding across the head, inside the head's own outline.
+    const sh = layer.parts.shimmer;
+    const shimmer = load * LW[0], SW = LD.wave;
+    if (shimmer > 0.001) {
+      const u = q.clock === null ? 0.5 : (q.clock / SW.shimmer) % 1, k = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      const c = lerp(-6, 38, k), w = SW.shimmerWidth / 2;
+      for (const [a, v] of [["x1", c - w], ["y1", c - w], ["x2", c + w], ["y2", c + w]]) layer.parts.grad.setAttribute(a, v.toFixed(2));
+      sh.setAttribute("d", smoothPath(H.pts)); sh.setAttribute("opacity", (SW.shimmerAlpha * shimmer).toFixed(3)); sh.style.display = "";
+    } else sh.style.display = "none";
+    this.last = { head: H.pts, L, R, M, eyeWL: eyeW(-1) * d.weight, eyeWR: eyeW(1) * d.weight, eyeW: lerp(q.weight, closedW, lid) * d.weight, mouthW: COMPARISON_MOUTH_WEIGHT * d.weight, mouth: V.mouth };
+    // Glints: the light comes from the upper right. The highlight sits there on the round eye and slides a little
+    // against the gaze (the eye turns, the light stays). It shrinks as the lids close and is clipped by the eye's outline.
+    const G = GLINT;
+    for (const [side, s] of [[-1, L], [1, R]]) {
+      const P = layer.parts, tag = side < 0 ? "L" : "R", e = meta[side], c1 = P["glint" + tag], c2 = P["glint2" + tag];
+      P["clip" + tag].setAttribute("d", smoothPath(s));
+      const amount = clamp(q.glint), size = lerp(G.dimSize, 1, amount) * Math.max(1, q.glint) * d.glint;
+      const open = (1 - lid) ** G.lidPower, show = d.glint ? G.opacity * amount * clamp(ld[side].fade) * clamp(open * 3) : 0;
+      const r = e.rx * G.radius * size * open;
+      const gxL = gx * G.follow, gyL = gy * G.follow;
+      c1.setAttribute("cx", (e.cx + e.rx * (G.at[0] - gxL)).toFixed(2)); c1.setAttribute("cy", (e.cy + e.ry * (G.at[1] - gyL)).toFixed(2));
+      c1.setAttribute("r", Math.max(0, r).toFixed(2)); c1.setAttribute("opacity", show.toFixed(3));
+      const show2 = d.glint2 ? show * G.second.opacity : 0;
+      c2.setAttribute("cx", (e.cx + e.rx * (G.second.at[0] - gxL)).toFixed(2)); c2.setAttribute("cy", (e.cy + e.ry * (G.second.at[1] - gyL)).toFixed(2));
+      c2.setAttribute("r", Math.max(0, r * G.second.radius).toFixed(2)); c2.setAttribute("opacity", show2.toFixed(3));
+    }
+  }
+
+  /** Reduced motion: the old still fades out over the new one, in opacity alone. */
+  crossFade() {
+    const [a, b] = this.layers;
+    a.g.style.transition = b.g.style.transition = "none";
+    a.g.innerHTML = b.g.innerHTML.replaceAll(b.parts.gid, a.parts.gid); a.g.style.opacity = 1; b.g.style.opacity = 0;
+    this.draw(0, true);
+    void this.svg.getBoundingClientRect();
+    a.g.style.transition = b.g.style.transition = `opacity ${TIMING.crossFade}s cubic-bezier(.2,.7,.2,1)`;
+    a.g.style.opacity = 0; b.g.style.opacity = 1;
+  }
+}
+
+/** A closed curve through the midpoints of an outline, each point a control. */
+function smoothPath(pts) {
+  const n = pts.length, f = (v) => v.toFixed(2), m = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const first = m(pts[n - 1], pts[0]);
+  let d = `M${f(first[0])} ${f(first[1])}`;
+  for (let i = 0; i < n; i++) { const c = pts[i], e = m(c, pts[(i + 1) % n]); d += `Q${f(c[0])} ${f(c[1])} ${f(e[0])} ${f(e[1])}`; }
+  return d + "Z";
+}
+
+// =============================================================================================
+// The page
+// =============================================================================================
+const clock = () => performance.now() / 1000;
+let current = "thinking";
+const pageFaces = [];
+
+function cell(host, px, seed, extra = {}) {
+  const c = document.createElement("div"); c.className = "cell";
+  const f = new Face(c, { px, seed, state: current, ...extra });
+  const s = document.createElement("small"); s.textContent = `${px} px`; c.appendChild(s);
+  host.appendChild(c); pageFaces.push(f); return f;
+}
+for (const id of ["stage-dark", "stage-light"]) { const host = document.getElementById(id); [16, 22, 40, 128].forEach((px, i) => cell(host, px, 11 + i * 7 + (id === "stage-light" ? 100 : 0))); }
+
+// 22 px and 16 px up close: the face rasterised at its real size, enlarged without smoothing.
+const zoomHost = document.getElementById("zoom");
+const zooms = [];
+for (const [size, bg, cls, ratio] of [[22, "#1d2027", "dark", 1], [22, "#ffffff", "light", 1], [22, "#1d2027", "dark", 2], [22, "#ffffff", "light", 2],
+                                      [16, "#1d2027", "dark", 1], [16, "#ffffff", "light", 1], [16, "#1d2027", "dark", 2], [16, "#ffffff", "light", 2]]) {
+  const seed = 700 + zooms.length;
+  const fig = document.createElement("figure"); fig.className = cls;
+  const canvas = document.createElement("canvas"); canvas.width = canvas.height = size * ratio; fig.appendChild(canvas);
+  canvas.style.width = canvas.style.height = `${size * 11}px`;
+  const face = new Face(null, { px: size * ratio, detailPx: size, seed, state: current }); pageFaces.push(face);
+  const real = document.createElement("div"); real.className = "real";
+  const cap = document.createElement("figcaption"); cap.textContent = `${size} px at ${ratio}×${size === 22 ? " (main)" : ""} · real size:`; real.appendChild(cap);
+  const live = new Face(real, { px: size, seed, state: current }); pageFaces.push(live);
+  fig.appendChild(real);
+  zoomHost.appendChild(fig);
+  zooms.push({ canvas, face, bg, busy: false });
+}
+function paintZooms() {
+  for (const z of zooms) {
+    if (z.busy) continue; z.busy = true;
+    const img = new Image();
+    img.onload = () => { const c = z.canvas.getContext("2d"); c.fillStyle = z.bg; c.fillRect(0, 0, z.canvas.width, z.canvas.height); c.drawImage(img, 0, 0, z.canvas.width, z.canvas.height); z.busy = false; };
+    img.onerror = () => { z.busy = false; };
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(z.face.svg));
+  }
+}
+
+// Variants side by side
+const VARIANTS = [
+  ...Object.keys(HEAD_DEFS).map((head) => ({ title: `${HEAD_DEFS[head].label} head`, v: { head } })),
+  { title: "With a mouth (comparison)", v: { mouth: true } },
+  { title: "Oval eyes", v: { eyes: "oval" } },
+  { title: "Flat (no head turn)", v: { turn: "flat" } },
+  { title: "Dome with oval eyes", v: { head: "dome", eyes: "oval" } },
+];
+const vHost = document.getElementById("variants");
+VARIANTS.forEach(({ title, v }, i) => {
+  const card = document.createElement("div"); card.className = "card";
+  const h = document.createElement("h3"); h.textContent = title; card.appendChild(h);
+  const row = document.createElement("div"); row.className = "row"; card.appendChild(row);
+  [16, 22, 40].forEach((px, j) => cell(row, px, 300 + i * 13 + j, { variant: v }));
+  const light = document.createElement("div"); light.className = "row lightrow light";
+  [16, 22, 40].forEach((px, j) => cell(light, px, 500 + i * 13 + j, { variant: v }));
+  card.appendChild(light);
+  vHost.appendChild(card);
+});
+
+// Loading: pick one
+const loadButtons = [];
+const pickLoading = (key) => {
+  settings.loading = key;
+  loadButtons.forEach((b) => b.setAttribute("aria-pressed", b.dataset.loading === key));
+  variantChanged();
+};
+{
+  const grid = document.getElementById("loadgrid"), bar = document.getElementById("loadings");
+  LOADING_ORDER.forEach((key, i) => {
+    const st = LOADING_STYLES[key];
+    const b = document.createElement("button"); b.textContent = st.label; b.dataset.loading = key; b.setAttribute("aria-pressed", key === settings.loading);
+    b.addEventListener("click", () => pickLoading(key)); bar.appendChild(b); loadButtons.push(b);
+    const card = document.createElement("div"); card.className = "card";
+    const use = document.createElement("button"); use.textContent = "Use this one"; use.dataset.loading = key; use.setAttribute("aria-pressed", key === settings.loading);
+    use.addEventListener("click", () => pickLoading(key)); loadButtons.push(use); card.appendChild(use);
+    const h = document.createElement("h3"); h.textContent = `${st.label}`; card.appendChild(h);
+    const p = document.createElement("p"); p.textContent = st.text; card.appendChild(p);
+    const row = document.createElement("div"); row.className = "row"; card.appendChild(row);
+    const light = document.createElement("div"); light.className = "row lightrow light"; card.appendChild(light);
+    for (const [host, base] of [[row, 1200], [light, 1300]]) [16, 22, 40, 128].forEach((px, j) => {
+      const c = document.createElement("div"); c.className = "cell";
+      new Face(c, { px, seed: base + i * 11 + j, state: "loading", variant: { loading: key } });
+      const sm = document.createElement("small"); sm.textContent = `${px} px`; c.appendChild(sm); host.appendChild(c);
+    });
+    grid.appendChild(card);
+  });
+}
+
+// Every expression
+for (const [id, light] of [["strip-dark", false], ["strip-light", true]]) {
+  const host = document.getElementById(id);
+  ORDER.forEach((name, i) => {
+    const card = document.createElement("div"); card.className = "card" + (light ? " light" : "");
+    const sizes = document.createElement("div"); sizes.className = "sizes"; card.appendChild(sizes);
+    [16, 22, 40].forEach((px, j) => new Face(sizes, { px, seed: 900 + i * 17 + j + (light ? 50 : 0), state: name }));
+    const n = document.createElement("div"); n.className = "name"; n.textContent = name; card.appendChild(n);
+    host.appendChild(card);
+  });
+}
+
+// Mock list
+const ROWS = [
+  { name: "refactor-api", colour: "#2ec4b6", state: "thinking", seed: 41 },
+  { name: "docs-writer", colour: "#9b7bff", state: "asking", seed: 42 },
+  { name: "nightly-triage", colour: "#f4a259", state: "asleep", seed: 43 },
+  { name: "old-laptop · reviewer", colour: "#4ea8ff", state: "offline", seed: 44 },
+  { name: "release-notes", colour: "#ff6b8b", state: "busy", seed: 45 },
+];
+let sbSize = 22;
+const sbFaces = [];
+function buildSidebars() {
+  sbFaces.splice(0).forEach((f) => faces.splice(faces.indexOf(f), 1));
+  for (const id of ["sb-dark", "sb-light"]) {
+    const host = document.getElementById(id); host.innerHTML = "";
+    const title = document.createElement("div"); title.className = "sb-title"; title.textContent = "Faces"; host.appendChild(title);
+    ROWS.forEach((item) => {
+      const row = document.createElement("div"); row.className = "sb-row"; row.style.height = sbSize <= 16 ? "28px" : "34px";
+      const f = new Face(row, { px: sbSize, seed: item.seed + (id === "sb-light" ? 7 : 0), state: item.state, colour: () => item.colour });
+      f.item = item; sbFaces.push(f);
+      const n = document.createElement("span"); n.className = "n"; n.textContent = item.name; row.appendChild(n);
+      const s = document.createElement("span"); s.className = "s"; s.textContent = item.state; row.appendChild(s); f.stateLabel = s;
+      host.appendChild(row);
+    });
+  }
+  const t = clock(); sbFaces.forEach((f) => f.draw(t, settings.reduced));
+}
+buildSidebars();
+document.querySelectorAll("[data-sbsize]").forEach((b) => b.addEventListener("click", () => {
+  sbSize = +b.dataset.sbsize; pressGroup("[data-sbsize]", b); buildSidebars();
+}));
+document.getElementById("shuffle").addEventListener("click", () => {
+  const t = clock();
+  ROWS.forEach((item) => { let next; do { next = ORDER[Math.floor(Math.random() * ORDER.length)]; } while (next === item.state); item.state = next; });
+  sbFaces.forEach((f) => { f.set(f.item.state, t); f.stateLabel.textContent = f.item.state; });
+});
+
+// Controls
+function pressGroup(selector, b) { document.querySelectorAll(selector).forEach((o) => o.setAttribute("aria-pressed", o === b)); }
+const statesBar = document.getElementById("states");
+const stateButtons = ORDER.map((name) => {
+  const b = document.createElement("button"); b.textContent = name; b.setAttribute("aria-pressed", name === current);
+  b.addEventListener("click", () => { stopCycle(); choose(name); });
+  statesBar.appendChild(b); return b;
+});
+function choose(name) {
+  current = name; const t = clock();
+  pageFaces.forEach((f) => f.set(name, t));
+  stateButtons.forEach((b, i) => b.setAttribute("aria-pressed", ORDER[i] === name));
+  document.getElementById("statename").textContent = EXPRESSIONS[name].label;
+}
+let cycleTimer = null;
+const cycleBtn = document.getElementById("cycle");
+function stopCycle() { clearInterval(cycleTimer); cycleTimer = null; cycleBtn.setAttribute("aria-pressed", false); }
+cycleBtn.addEventListener("click", () => {
+  if (cycleTimer) return stopCycle();
+  cycleBtn.setAttribute("aria-pressed", true);
+  const step = () => choose(ORDER[(ORDER.indexOf(current) + 1) % ORDER.length]);
+  step(); cycleTimer = setInterval(step, 3400);
+});
+/** In reduced motion a variant change cross-fades; otherwise each face eases into it by itself. */
+const variantChanged = () => { if (settings.reduced) faces.forEach((f) => f.crossFade()); };
+document.getElementById("life").addEventListener("change", (e) => { settings.life = e.target.checked; });
+document.getElementById("reduced").addEventListener("change", (e) => { settings.reduced = e.target.checked; if (settings.reduced) faces.forEach((f) => f.crossFade()); });
+for (const key of ["eyes", "turn"]) document.querySelectorAll(`[data-${key}]`).forEach((b) => b.addEventListener("click", () => {
+  settings[key] = b.dataset[key]; pressGroup(`[data-${key}]`, b); variantChanged();
+}));
+const headsBar = document.getElementById("heads");
+for (const [key, def] of Object.entries(HEAD_DEFS)) {
+  const b = document.createElement("button"); b.textContent = def.label; b.dataset.head = key; b.setAttribute("aria-pressed", key === settings.head);
+  b.addEventListener("click", () => { settings.head = key; pressGroup("[data-head]", b); variantChanged(); });
+  headsBar.appendChild(b);
+}
+const swatches = document.getElementById("swatches");
+COLOURS.forEach((c) => {
+  const b = document.createElement("button"); b.className = "swatch"; b.style.background = c; b.title = c; b.setAttribute("aria-label", `Colour ${c}`);
+  b.setAttribute("aria-pressed", c === settings.colour);
+  b.addEventListener("click", () => {
+    settings.colour = c; document.documentElement.style.setProperty("--face", c);
+    swatches.querySelectorAll(".swatch").forEach((o) => o.setAttribute("aria-pressed", o === b));
+    variantChanged();
+  });
+  swatches.appendChild(b);
+});
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) { settings.reduced = true; document.getElementById("reduced").checked = true; }
+choose(current);
+
+// =============================================================================================
+// The model, written out for the Rust port from the very tables the page runs on
+// =============================================================================================
+(function writeModel() {
+  const model = {
+    frame: "32×32 units, y down. Eye shapes are the RIGHT eye (x > 0 outward); the left eye is the same shape with x negated. Head outlines are absolute in the square.",
+    outlines: {
+      feature: "24 points: the top edge left→right (13 points, i = 0..12), then the bottom edge right→left (11 points). Any two shapes mix point by point.",
+      head: "48 points, clockwise from the top centre.",
+      path: "Every outline is drawn as a closed quadratic curve through the midpoints of consecutive points, each point being the control; eyes and mouth are filled and stroked (round joins) in eyeInk.",
+      ellipse: "top i: s = π·i/12 → (−rx·cos s, −ry·sin s); bottom j = 1..11: s = π·j/12 → (rx·cos s, ry·sin s)",
+      lidded: "the ellipse with straight lids: every point gets y = max(y, top + topSlope·x) when top is set, then y = min(y, bottom + bottomSlope·x) when bottom is set. The eye stays round; only the lids cut into it",
+      lens: "top edge: cubic (−w, ends) (−0.55w, ends − 4/3·up) (0.55w, ends − 4/3·up) (w, ends) at t = i/12; bottom edge: the same with ends + 4/3·down, at t = 1 − j/12",
+      at: "an optional offset added to every point of the shape",
+      superellipse: "θ = −π/2 + 2π·i/48: x = cx + a·sgn(cos θ)|cos θ|^(2/n), y = cy + b·sgn(sin θ)|sin θ|^(2/n); the top half uses bTop, nTop, the bottom half bBottom, nBottom",
+      stadium: "48 points spread evenly along the perimeter: straight top and bottom, semicircles of radius r at the ends, from the top centre clockwise",
+      rounded: "a convex core polygon (corners relative to (cx, cy), clockwise on screen) grown by a disc of radius r: each corner an arc of radius r about the core corner, from the incoming edge's outward normal to the outgoing one's, then the edge offset by r; sampled densely, then resampled",
+      egg: "t from −π/2: c = cos t, s = sin t; x = a·sgn(c)|c|^(2/n)·(1 + taper·s), y = b·sgn(s)|s|^(2/n) (narrower at the top), then resampled",
+      bean: "x = a·sgn(c)|c|^(2/n), y = b·sgn(s)|s|^(2/n), the top half (s < 0) pushed down by dent·exp(−(x / (dentWidth·a))²)·(−s): a dip at the top centre; then resampled",
+      eared: "x = a·sgn(c)|c|^(2/n), y = b·sgn(s)|s|^(2/n); x += sgn(c)·ear·exp(−((y − earY) / earWidth)²)·|c|¹⁰: a bump on each side; then resampled",
+      cloud: "the superellipse scaled about the centre by 1 + puff·cos(puffs·(t + π/2)): soft scallops; then resampled",
+      resample: "every head but superellipse and stadium is sampled densely (720 points, or arcs and edges) and resampled to 48 points evenly spread by length, from the top centre clockwise, so all heads morph point by point into each other",
+    },
+    eyes: EYE_DEFS, heads: HEAD_DEFS, expressions: EXPRESSIONS, loadingStyles: LOADING_STYLES,
+    comparisonOnly: { note: "Not part of any expression: only the 'With a mouth' comparison card draws these.", mouths: MOUTH_DEFS, mouthPerExpression: COMPARISON_MOUTH, mouthWeight: COMPARISON_MOUTH_WEIGHT }, sizes: DETAIL, timing: TIMING,
+    colours: { eyeInk: EYE_INK, greyTowards: NEUTRAL, glint: GLINT, glintRule: "see the transition rules: glints" },
+  };
+  const rules = [
+    "A change starts from the face as it is on screen at that instant (resting pose + idle life + any entry beat in progress, the blink excepted): those numbers become <code>from</code>; <code>to</code> is the target expression's resting pose.",
+    "Progress x = (t − t0) / length, the length from timing.change by (from, to). Head and gaze numbers (yaw, pitch, roll, gx, gy, bob, hx, sx, sy) mix on inOutBack(x, c = 1); eye and mouth outlines mix point by point on outBack(x, s = 1.3); lid, alpha, grey, weight, glint, load on smoothstep(x). drop (the eyes pressed down) mixes with the head numbers, on inOutBack. Expressions marked calm (asleep, offline) use smoothstep for everything.",
+    "The new state's idle life is added on top, weighted by smoothstep(x): it grows in with the change, so nothing jumps.",
+    "Entry beats (the hop on done, the shake on error, the alert on asking, the tremble and puff on blocked, a stretch when waking from asleep or offline) are deltas that are zero at both ends, added while they play.",
+    "Blinks belong to the face, not the state: a change never cuts one. The next blink is drawn at min + (max − min)·r^1.5 from the state's bounds; a double blink with the state's chance, its second starting close + hold + open + doubleGap after the first; a gaze saccade wider than 0.5 brings a blink with probability 0.35. States with blink = null do not blink.",
+    "Lid: every eye point's y goes towards a line 62 % down the eye's height: y' = mid + (y − mid)(1 − lid); the stroke weight goes from the expression's weight to 1.7 as lid → 1. The blink adds to the expression's resting lid. This squash is only the blink; resting lids are cuts in the eye shape (lidded).",
+    "Round eyes everywhere: every expression uses the same round eye (rx 3.5, ry 3.6) or the same eye larger (wide, asking). Expressions differ only by lids (lidded), eye size, where the eyes sit (gaze, drop) and the head. Blocked is angry: upper lids slanting down to the middle, eyes dropped by 0.7, head lowered, then timing.fume (tremble, puff).",
+    "Head transform, in this order: translate(hx + yaw·lerp(0.5, 0.9, turn), bob + pitch·0.6), rotate(roll°) about (16, base), scale(sx, sy) about (16, base). Eyes, glints, the loading shimmer (and the comparison mouth) are inside it; the head's opacity is alpha, its fill the head colour mixed towards greyTowards by grey.",
+    "Eye centre: flat x = 16 ± spread + yaw·1.6; turned x = 16 + sin(±0.55 + yaw·0.5)·spread / sin 0.55, the eye's width × max(0.3, cos(±0.55 + yaw·0.5) / cos 0.55); the two mixed by turn; then x += gx·1.6, y = eyesY − 1.0·mouth + pitch·1.6 + gy·1.3 + drop + wave. Eye points × sizes.eye, oval × (0.8, 1.2).",
+    "No expression has a mouth. A mouth is drawn only on the \"With a mouth\" comparison card (comparisonOnly in the JSON): x = 16 + lerp(yaw·1.6, sin(yaw·0.5)·spread·1.15, turn) + gx·0.6, y = mouthY + pitch·2.2, width × lerp(1, max(0.6, cos(yaw·0.5)), turn), the eyes raised by 1.0. The GPUI component need not carry it.",
+    "Loading never leaves the head and the eyes stay round. load (0 → 1 with the change) scales a per-eye offset (dx, dy) from the eye's resting place and a uniform size k = lerp(1, k, load); the eye's opacity is fade, its stroke × min(1, k). The style (timing.loading, loadingStyles) is a variant: switching blends the four styles' dx, dy, k and fade by weights that ease over timing.variant. wave: dy = amplitude·sin(2π(t / period − lag)), lag 0 left, rightLag right. spin: φ = 2π·swaps·t / period, depth = −side·sin φ; dx = side·spread·(cos φ − 1), dy = depthDrop·depth, k = 1 + depthScale·depth; the nearer eye is drawn last. roll: u = t mod period; θ = −2π·inOutCubic((u − hold) / (period − hold)); r = radius·spread / sin(eyeAngle); a = θ + side·eyeAngle; dx = r·sin a − side·spread; k = min(maxScale, max(0, cos a) / cos eyeAngle); fade = clamp(cos a / fade). gather: g = smoothstep(½ − ½·cos(2πt / period)); dx = −side·spread·g, k = 1 + grow·g; the head adds yaw·sin(2πt / headPeriod) and pitch·cos(2πt / headPeriod). Shimmer (wave only, × its weight): the head outline is painted a second time over the fill with a white linear gradient (stop opacity 0 → 1 → 0), at opacity shimmerAlpha·load; the gradient runs along the diagonal (1, 1), centred at c = lerp(−6, 38, ½ − ½·cos(π·u)), u = (t / shimmer) mod 1, from c − shimmerWidth/2 to c + shimmerWidth/2 on both axes. Being the head's own shape, it cannot spill out. In GPUI: clip to the head path, or fill the head path with the gradient. Reduced motion: the eyes at rest in every style; for wave, the band still at the centre.",
+    "Sizes, tuned for 22 px first: eye points × sizes.eye; eye spread × sizes.spread; every lid cut (top, bottom of lidded eyes) × sizes.lid, so lids are deeper at small sizes; yaw, pitch and roll × sizes.gain; stroke widths × sizes.weight; glints × sizes.glint (none at 16 px), the second glint only where sizes.glint2.",
+    "Glints (white, in each eye): the round eye the shape is cut from has centre (cx, cy + mid·lid·k) and radii rx (half the shape's width, × squash × k) and ry = rx·(1.03, or 1.54 oval)·(1 − lid)·k. Main glint at centre + (rx·(at.x − follow·gx), ry·(at.y − follow·gy)): the light is up and right, and the glint slides against the gaze. Radius rx·radius·size·(1 − lid)^lidPower, size = lerp(dimSize, 1, min(glint, 1))·max(1, glint)·sizes.glint; opacity = opacity·min(glint, 1)·fade. The second glint at second.at, second.radius of the main one, second.opacity of its opacity. Both are clipped by the eye's own outline (the lids cut them, they never leave the eye). glint is a per-expression number: asking 1.25 and done 1.2 (larger), asleep 0.35 and offline 0.2 (smaller, dimmer), blocked 0.8.",
+    "Variant changes (head shape, mouth, oval, turn, colour, loading style) ease over timing.variant on smoothstep, from whatever value they had.",
+    "Reduced motion: no frame loop. Each change draws the target expression still and cross-fades from the previous still over timing.crossFade.",
+    "Idle life off: no blinks and no idle motion; the loading motion (and the wave's shimmer) still runs (they are the indicator).",
+    "Bounds: every eye point, with half its stroke, stays inside the head outline in every expression, at every size, gaze and turn; nothing is ever drawn outside the head.",
+  ];
+  const motions = {
+    awake: "every state but asleep and offline: roll += 0.8·fbm(0.35t), gx += 0.05·fbm(0.5t), gy += 0.04·fbm(0.5t)",
+    breathe: "s = sin(2πt / 4.3 + 1.4·fbm(0.12t)); sy += 0.028·s, sx −= 0.012·s, bob −= 0.3·s, pitch += 0.04·s; roll = 0.6·fbm(0.08t)",
+    ponder: "a saccade every 1.6–4.2 s to a gaze offset in (−0.5..0.28, −0.35..0.3) around the resting gaze; the head follows: yaw = 0.45·gx, pitch = 0.25·gy",
+    scan: "reading: 3–5 stops across a line (x −0.6 → 0.6, 0.22–0.45 s each), a sweep back and a line lower (4 lines, y −0.15 + 0.12·line); yaw = 0.2·gx",
+    ask: "bob = 0.3·fbm(0.4t); the resting roll flips side every 3.5–7.5 s over 0.7 s on inOutBack; small saccades every 1.2–3 s",
+    sway: "roll += 2.5·fbm(0.3t), bob = 0.3·fbm(0.45t)",
+    tremble: "a small shake every 3–6.5 s: w = sin(6πx)(1 − x)², x over 0.45 s; hx = 0.5·w, roll += 1.5·w",
+    fume: "blocked: every 2.6–5 s (timing.fume.every) the entry beat plays again from its tremble, at 0.7 of the tremble and 0.6 of the puff, with a random phase. Beat at d s: on = smoothstep((d − trembleFrom) / trembleIn)·(1 − smoothstep((d − trembleTo + trembleOut) / trembleOut)); yaw += yaw·sin(2π·yawHz·d)·on, roll += rollDeg·sin(2π·rollHz·d)·on; then the puff, u = d − trembleTo: sx = sy += pop·(smoothstep(u / popRise) rising, then 1 − outCubic((u − popRise) / popFall))",
+    spin: "loading: sy += 0.015·sin(2πt / loading.wave.period); with gather, the head circle; the eye motion of each style is described under the rules",
+    none: "nothing",
+    fbm: "0.65·noise(x) + 0.35·noise(2.3x + 17.1); noise = value noise, smoothstep between hashed integer knots, a seed per face and per channel",
+    bump: "bump(q) = sin²(πq) on 0 < q < 1, else 0",
+  };
+  const body = document.getElementById("model-body");
+  body.innerHTML = `<p>Everything below is generated from the tables this page runs on, so it matches what you see. The JSON can be carried into the kit's component as constants.</p>
+    <h3>Transition rules</h3><ol>${rules.map((r) => `<li>${r}</li>`).join("")}</ol>
+    <h3>Idle motions</h3><ul>${Object.entries(motions).map(([k, v]) => `<li><code>${k}</code>: ${v}</li>`).join("")}</ul>
+    <h3>Easing</h3><ul>
+      <li><code>smoothstep(x) = x²(3 − 2x)</code>, x clamped to [0, 1] in every curve</li>
+      <li><code>outBack(x, s) = 1 + (s + 1)(x − 1)³ + s(x − 1)²</code></li>
+      <li><code>inOutBack(x, c)</code> with c₂ = 1.525·c: x &lt; ½ → (2x)²((c₂ + 1)·2x − c₂) / 2, else ((2x − 2)²((c₂ + 1)(2x − 2) + c₂) + 2) / 2</li>
+      <li><code>inCubic(x) = x³</code>, <code>outCubic(x) = 1 − (1 − x)³</code></li></ul>
+    <h3>Model (JSON)</h3><button id="copy-model">Copy JSON</button><pre id="model-json"></pre>`;
+  const json = JSON.stringify(model, (k, v) => Array.isArray(v) && v.every((n) => typeof n === "number") ? JSON.stringify(v) : v, 2)
+    .replace(/"\[([^\]"]*)\]"/g, "[$1]");
+  document.getElementById("model-json").textContent = json;
+  document.getElementById("copy-model").addEventListener("click", async (e) => {
+    try { await navigator.clipboard.writeText(json); e.target.textContent = "Copied"; }
+    catch { const r = document.createRange(); r.selectNodeContents(document.getElementById("model-json")); getSelection().removeAllRanges(); getSelection().addRange(r); e.target.textContent = "Selected: press Ctrl+C"; }
+  });
+})();
+
+// The frame loop
+let lastZoom = 0;
+function frame() {
+  const t = clock();
+  if (!settings.reduced) for (const f of faces) f.draw(t);
+  if (t - lastZoom > 0.06) { lastZoom = t; paintZooms(); }
+  requestAnimationFrame(frame);
+}
+{ const t = clock(); faces.forEach((f) => f.draw(t, settings.reduced)); }
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
