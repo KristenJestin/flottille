@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.app.face.FaceExpressionKey
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
@@ -60,11 +61,16 @@ class BotFaceTest {
         return phone
     }
 
-    /** Ada's face in [where] (its row, or its page's top bar), on screen, saying [said]. */
+    /**
+     * Ada's face in [where] (its row, or its page's top bar), on screen, saying [said]; never to a
+     * screen reader, which hears the state in words beside it.
+     */
     private fun face(said: String, where: String = "bot:server:b1") {
         val face = rule.onNode(hasTestTag("bot-face:b1") and hasAnyAncestor(hasTestTag(where)), useUnmergedTree = true)
         face.assertIsDisplayed()
-        assertEquals(listOf(said), face.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
+        val config = face.fetchSemanticsNode().config
+        assertEquals(said, config.getOrNull(FaceExpressionKey))
+        assertEquals("said once, by the words beside it", null, config.getOrNull(SemanticsProperties.ContentDescription))
     }
 
     @Test
@@ -87,8 +93,8 @@ class BotFaceTest {
         face("Asleep")
         for ((bot, said) in listOf(
             ada.copy(state = "working") to "Thinking",
-            ada.copy(state = "working", waiting = 1) to "Asking a question",
-            ada.copy(state = "at_rest", waiting = 1) to "Asking a question",
+            ada.copy(state = "working", waiting = 1) to "Asking",
+            ada.copy(state = "at_rest", waiting = 1) to "Asking",
             ada.copy(state = "offline", waiting = 1) to "Offline",
             ada.copy(state = "unread") to "Loading",
             ada.copy(state = "at_rest") to "Asleep",

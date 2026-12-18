@@ -79,7 +79,7 @@ private fun target(expression: Expression, d: Detail): Target {
 }
 
 /** The head's outline and where its eyes sit, mixed as a whole when the head changes. */
-private class Shape(val points: List<P>, val eyesY: Double, val spread: Double, val base: Double) {
+internal data class Shape(val points: List<P>, val eyesY: Double, val spread: Double, val base: Double) {
     fun mix(other: Shape, k: Double) = Shape(
         points.zip(other.points) { p, q -> P(lerp(p.x, q.x, k), lerp(p.y, q.y, k)) },
         lerp(eyesY, other.eyesY, k),
@@ -177,6 +177,31 @@ private fun fresh(rand: Rng, t: Double): Idling {
         eventAt = eventAt, eventStart = -10.0, phase = 0.0, tiltAt = tiltAt, tilt = Triple(1.0, 1.0, t),
         glanceAt = t + rand.within(Timing.STILL_GLANCE_EVERY),
     )
+}
+
+/**
+ * What a face's drawing is built from at one time: two equal sketches build the same drawing, so a
+ * face whose sketch did not change keeps the drawing it has.
+ */
+class Sketch internal constructor(
+    internal val pose: Pose,
+    internal val eye: List<P>,
+    internal val blink: Double,
+    internal val shape: Shape,
+    internal val rgb: DoubleArray,
+    /** The time, while the loading's wave and shimmer move with it. */
+    internal val wave: Double?,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is Sketch &&
+            pose.v.contentEquals(other.pose.v) &&
+            eye == other.eye &&
+            blink == other.blink &&
+            shape == other.shape &&
+            rgb.contentEquals(other.rgb) &&
+            wave == other.wave
+
+    override fun hashCode(): Int = pose.v.contentHashCode() * 31 + blink.hashCode()
 }
 
 /** What the face is drawn as at one time: outlines in the 32-unit square of the head, before the head's transform, which [place] applies. */
@@ -376,6 +401,12 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
         val now = DoubleArray(3) { lerp(colour.from[it], colour.to[it], k) }
         colour = Tween(now, rgb, if (jump) Double.NEGATIVE_INFINITY else t)
     }
+
+    /** Whether its head is [head], or morphs towards it. */
+    fun headIs(head: Head): Boolean = head == headNow
+
+    /** Whether its colour is [rgb], or eases towards it. */
+    fun colourIs(rgb: DoubleArray): Boolean = rgb.contentEquals(colour.to)
 
     /** How far the change under way is, 0 to 1. */
     fun progress(t: Double): Double = clamp01((t - t0) / len)
@@ -579,7 +610,7 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
         if (e.idle == Idle.Fume) return fumeAgain(t)
         if (!glancesWhenStill(state)) return out
         if (t >= idling.glanceAt) {
-            val to = P(rand.within(Timing.STILL_GLANCE_AREA_X), rand.within(Timing.STILL_GLANCE_AREA_Y))
+            val to = P(rand.within(Timing.STILL_GLANCE_AREA[0]), rand.within(Timing.STILL_GLANCE_AREA[1]))
             idling.gaze.retarget(to, t)
             idling.glanceAt = t + rand.within(Timing.STILL_GLANCE_EVERY)
         }
@@ -608,7 +639,13 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
      * The face at `t`. `still` draws the expression at rest (reduced motion: no blink, no life,
      * the loading at rest); `alive` adds the idle life.
      */
-    fun draw(t: Double, still: Boolean, alive: Boolean): Drawing {
+    fun draw(t: Double, still: Boolean, alive: Boolean): Drawing = build(sketch(t, still, alive))
+
+    /**
+     * What the face is at `t`, cheaply: the numbers its drawing is built from. The life moves on
+     * (blinks drawn, glances retargeted) as it is asked. Two equal sketches build the same drawing.
+     */
+    fun sketch(t: Double, still: Boolean, alive: Boolean): Sketch {
         val (q, eyeShape) = pose(t, still, alive)
         val blinkLid = if (still) 0.0 else blinkAt(t)
         val shape = if (still) head.to else head.from.mix(head.to, head.share(t))
@@ -618,6 +655,20 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
             val k = colour.share(t)
             DoubleArray(3) { lerp(colour.from[it], colour.to[it], k) }
         }
+        // The time moves the drawing only through the loading's wave and shimmer.
+        val wave = if (still || clamp01(q.load) < 0.001) null else t
+        return Sketch(q, eyeShape, blinkLid, shape, base, wave)
+    }
+
+    /** The drawing of [sketch]: the outlines, smoothed, stroked and clipped, which costs. */
+    fun build(sketch: Sketch): Drawing {
+        val q = sketch.pose
+        val eyeShape = sketch.eye
+        val blinkLid = sketch.blink
+        val shape = sketch.shape
+        val base = sketch.rgb
+        val still = sketch.wave == null
+        val t = sketch.wave ?: 0.0
         val d = tuning
         val lid = clamp01(q.lid + blinkLid)
         val grey = clamp01(q.grey)
@@ -632,7 +683,7 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
 
         // Loading: the wave moves the round eyes up and down, the right one a beat behind.
         val load = clamp01(q.load)
-        val waving = !still && load >= 0.001
+        val waving = !still
         fun wave(side: Double): Double {
             if (!waving) return 0.0
             val lag = if (side > 0.0) Timing.WAVE_RIGHT_LAG else 0.0

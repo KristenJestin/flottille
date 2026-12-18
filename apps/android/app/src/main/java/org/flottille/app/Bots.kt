@@ -116,6 +116,8 @@ internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modi
                 size = FaceSize.of(size.value),
                 side = size,
                 alive = alive,
+                // Its row and its page's header say the state in words: said once.
+                label = false,
             )
         } else {
             PlainAvatar(phone, bot, size)

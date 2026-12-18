@@ -1,0 +1,138 @@
+package org.flottille.app.face
+
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.junit4.createComposeRule
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** The system's animation scale, which a test turns down as a user does. */
+private class Scale : MotionDurationScale {
+    override var scaleFactor by mutableFloatStateOf(1f)
+}
+
+/**
+ * What the face composable claims (#2027): a frame of it draws the face and recomposes nothing
+ * around it, a face at rest asks for no frame, its timer goes with it, and with the system's
+ * animations off it is a still.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", application = android.app.Application::class)
+class FaceComposeTest {
+    private val scale = Scale()
+
+    @get:Rule
+    val rule = createComposeRule(effectContext = scale)
+
+    private val drawings = mutableListOf<Drawing>()
+
+    private fun advance(seconds: Double) {
+        repeat((seconds * 1000 / 16).toInt()) { rule.mainClock.advanceTimeByFrame() }
+    }
+
+    @Test
+    fun a_frame_of_the_face_recomposes_neither_its_row_nor_its_list() {
+        var list = 0
+        var row = 0
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            CompositionLocalProvider(LocalFaceFrames provides { drawings += it }) {
+                SideEffect { list += 1 }
+                LazyColumn {
+                    item {
+                        SideEffect { row += 1 }
+                        Row {
+                            Face("page", Head.Dome, Color(0xFF39C5BB), Expression.Busy, alive = true)
+                        }
+                    }
+                }
+            }
+        }
+        advance(0.2)
+        val (lists, rows, drawn) = Triple(list, row, drawings.size)
+        advance(3.0)
+        assertTrue("the alive face drew its frames: ${drawings.size - drawn}", drawings.size - drawn > 100)
+        assertEquals("the list was not composed again", lists, list)
+        assertEquals("the row was not composed again", rows, row)
+    }
+
+    @Test
+    fun an_asleep_face_asks_for_no_frame() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            CompositionLocalProvider(LocalFaceFrames provides { drawings += it }) {
+                Face("row", Head.Egg, Color(0xFF4F8CF7), Expression.Asleep)
+            }
+        }
+        advance(0.1)
+        val drawn = drawings.size
+        advance(20.0)
+        assertEquals("nothing drawn again while it sleeps", drawn, drawings.size)
+    }
+
+    @Test
+    fun a_still_face_wakes_for_its_blinks_and_its_timer_goes_with_its_row() {
+        var shown by mutableStateOf(true)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            CompositionLocalProvider(LocalFaceFrames provides { drawings += it }) {
+                if (shown) Face("row", Head.Hexagon, Color(0xFFA371F7), Expression.Thinking)
+            }
+        }
+        advance(12.0)
+        assertTrue("it blinked or glanced: ${drawings.size}", drawings.size > 5)
+        assertTrue("it blinked", drawings.any { it.blink > 0.5 })
+        shown = false
+        advance(0.1)
+        val drawn = drawings.size
+        advance(20.0)
+        assertEquals("its timer left with it", drawn, drawings.size)
+    }
+
+    @Test
+    fun with_the_systems_animations_off_a_face_is_a_still() {
+        var expression by mutableStateOf(Expression.Busy)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            CompositionLocalProvider(LocalFaceFrames provides { drawings += it }) {
+                Face("page", Head.Pill, Color(0xFF57AB5A), expression, alive = true)
+            }
+        }
+        advance(1.0)
+        assertTrue("alive", drawings.size > 30)
+
+        // Turned off while it lives: it stops, on its expression at rest.
+        scale.scaleFactor = 0f
+        advance(0.1)
+        val drawn = drawings.size
+        val rest = Life(1, Expression.Busy, Head.Pill, doubleArrayOf(87.0, 171.0, 90.0), FaceSize.Small).draw(0.0, true, false)
+        assertEquals(0.0, drawings.last().blink, 0.0)
+        assertEquals(rest.roll, drawings.last().roll, 1e-9)
+        advance(5.0)
+        assertEquals("no frame while still", drawn, drawings.size)
+
+        // A change jumps.
+        expression = Expression.Asking
+        advance(0.1)
+        val asking = Life(1, Expression.Asking, Head.Pill, doubleArrayOf(87.0, 171.0, 90.0), FaceSize.Small).draw(0.0, true, false)
+        assertEquals(asking.roll, drawings.last().roll, 1e-9)
+        val after = drawings.size
+        advance(3.0)
+        assertEquals(after, drawings.size)
+    }
+}
