@@ -150,15 +150,6 @@ private fun stateInk(state: String, palette: Palette): Color =
 @Composable
 internal fun TaskList(tasks: List<Task>, onOpen: (String, String) -> Unit) {
     val open = tasks.filter { it.open }
-    val openIds = open.map { it.id }.toSet()
-    // What each line last was and the order the lines came in: a line folding away still draws.
-    val last = remember { mutableMapOf<Long, Task>() }
-    val order = remember { mutableListOf<Long>() }
-    val shown = remember { mutableMapOf<Long, MutableTransitionState<Boolean>>() }
-    open.forEach {
-        last[it.id] = it
-        if (it.id !in order) order += it.id
-    }
     AnimatedVisibility(
         visible = open.isNotEmpty(),
         enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
@@ -168,18 +159,38 @@ internal fun TaskList(tasks: List<Task>, onOpen: (String, String) -> Unit) {
             Modifier.fillMaxWidth().padding(horizontal = Space.Lg, vertical = Space.Xs).testTag("bot-tasks"),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            order.toList().forEach { id ->
-                key(id) {
-                    val state = shown.getOrPut(id) { MutableTransitionState(false) }
-                    state.targetState = id in openIds
-                    AnimatedVisibility(
-                        visibleState = state,
-                        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-                        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-                    ) {
-                        last[id]?.let { TaskLine(it, onOpen) }
-                    }
-                }
+            Unfolding(open, id = { "${it.id}" }, animateFirst = true) { TaskLine(it, onOpen) }
+        }
+    }
+}
+
+/**
+ * Rows that unfold and fade in as they come, and fold away and fade out as they leave, a row leaving
+ * drawn as it last was until its fold ends. Those there when it is first drawn are simply there,
+ * unless [animateFirst].
+ */
+@Composable
+private fun <T> Unfolding(items: List<T>, id: (T) -> String, animateFirst: Boolean = false, row: @Composable (T) -> Unit) {
+    val ids = items.map(id).toSet()
+    val first = remember { if (animateFirst) emptySet() else ids }
+    // What each row last was and the order the rows came in.
+    val last = remember { mutableMapOf<String, T>() }
+    val order = remember { mutableListOf<String>() }
+    val shown = remember { mutableMapOf<String, MutableTransitionState<Boolean>>() }
+    items.forEach {
+        last[id(it)] = it
+        if (id(it) !in order) order += id(it)
+    }
+    order.toList().forEach { each ->
+        key(each) {
+            val state = shown.getOrPut(each) { MutableTransitionState(each in first) }
+            state.targetState = each in ids
+            AnimatedVisibility(
+                visibleState = state,
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) {
+                last[each]?.let { row(it) }
             }
         }
     }
@@ -218,10 +229,14 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
             exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
         ) {
             Column(Modifier.padding(start = 26.dp).testTag("task-sessions:${task.id}")) {
-                if (task.sessions.isEmpty()) {
+                AnimatedVisibility(
+                    visible = task.sessions.isEmpty(),
+                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+                ) {
                     Label("No session yet", Modifier.padding(vertical = Space.Xs), style = Type.Small, color = palette.faint)
                 }
-                task.sessions.forEach { key(it.machine, it.agent) { SessionOfTask(task.id, it, onOpen, tag = "task-session") } }
+                Unfolding(task.sessions, id = { "${it.machine}:${it.agent}" }) { SessionOfTask(task.id, it, onOpen, tag = "task-session") }
             }
         }
     }
@@ -290,7 +305,7 @@ internal fun TaskCard(entry: Entry, task: Task?, read: Boolean, onOpen: (String,
         Crossfade(known?.line, animationSpec = Motion.spec(Motion.HOVER), label = "card count") { line ->
             if (line == null) Skeleton(Modifier.width(180.dp).height(10.dp)) else Label(line, style = Type.Small, color = palette.mute)
         }
-        known?.sessions?.forEach { key(it.machine, it.agent) { SessionOfTask(entry.task, it, onOpen, tag = "card-session") } }
+        Unfolding(known?.sessions.orEmpty(), id = { "${it.machine}:${it.agent}" }) { SessionOfTask(entry.task, it, onOpen, tag = "card-session") }
         val end = known?.let { done -> done.proof.ifEmpty { done.reason } }.orEmpty()
         AnimatedVisibility(
             visible = end.isNotEmpty(),

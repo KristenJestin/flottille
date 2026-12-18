@@ -8,6 +8,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -246,5 +247,66 @@ class BotsTest {
         start(phone, open = SessionKey("server", "b1"))
         rule.onNodeWithTag("page-title").assertTextContains("Ada")
         assertEquals(listOf("server" to "b1"), phone.follows)
+    }
+
+    private fun height(tag: String) = rule.onNodeWithTag(tag).getBoundsInRoot().let { it.bottom - it.top }
+
+    private fun titles() = rule.onAllNodesWithTag("page-title", useUnmergedTree = true).fetchSemanticsNodes()
+        .map { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString { it.text } }
+
+    @Test
+    fun switching_pages_cross_fades_the_page_leaving_staying_drawn() {
+        val phone = phone(page = adaPage(tasks = listOf(export)))
+        start(phone)
+        rule.onNodeWithTag("task:3").performClick()
+        rule.waitForIdle()
+
+        // A session of its task opens in the bot's page's place.
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("task-session:3:s1").performClick()
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(140)
+        // Midway both are drawn: the bot's page, still as it was, under the session's fading in.
+        assertEquals(2, rule.onAllNodesWithTag("page").fetchSemanticsNodes().size)
+        assertTrue("${titles()}", titles().any { it.contains("Ada") })
+
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertEquals(1, rule.onAllNodesWithTag("page").fetchSemanticsNodes().size)
+        assertTrue("${titles()}", titles().none { it.contains("Ada") })
+        // The page leaving let go before the new one followed: the session's conversation stays.
+        assertEquals("server" to "s1", phone.follows.last())
+        assertEquals("s1", phone.state.value.conversation?.agent)
+    }
+
+    @Test
+    fun a_session_added_to_a_task_unfolds_in_and_one_removed_folds_away() {
+        val card = listOf(Entry(1, "user", "Ship the export"), Entry(5, "task", "Add the export", task = 3))
+        val docs = TaskSession("server", "s2", "Docs", "starting", "starting")
+        val phone = phone(page = adaPage(entries = card, tasks = listOf(export)))
+        start(phone)
+        val one = height("task-card:3")
+
+        rule.mainClock.autoAdvance = false
+        phone.state.value = phone.state.value.copy(conversation = adaPage(entries = card, tasks = listOf(export.copy(sessions = export.sessions + docs))))
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(120)
+        val unfolding = height("task-card:3")
+        rule.mainClock.advanceTimeBy(1_000)
+        val two = height("task-card:3")
+        assertTrue("it unfolds: $one < $unfolding < $two", one < unfolding && unfolding < two)
+        rule.onNodeWithTag("card-session:3:s2").assertIsDisplayed()
+
+        phone.state.value = phone.state.value.copy(conversation = adaPage(entries = card, tasks = listOf(export)))
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(140)
+        val folding = height("task-card:3")
+        rule.onNodeWithTag("card-session:3:s2").assertExists()
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithTag("card-session:3:s2").assertDoesNotExist()
+        assertTrue("it folds away: $one < $folding < $two", one < folding && folding < two)
+        assertEquals(one, height("task-card:3"))
     }
 }

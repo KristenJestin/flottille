@@ -1992,9 +1992,12 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the task list unfolds with
   its first task and folds away with its last, a task's line unfolds and fades in, folds away when
   done or dropped, its title and state cross-fade, its chevron turns and its sessions unfold
-  (`PANEL`, `ENTER`); a card's changed lines cross-fade, its skeleton fades into its words and its
-  proof or reason unfolds; a picture fades in over the avatar's colour; another page in the
-  page's place cross-fades in (`PANEL`).
+  (`PANEL`, `ENTER`); a session attached to a task unfolds and fades in under its line and on its
+  card, and folds away when it leaves; a card's changed lines cross-fade, its skeleton fades into
+  its words and its proof or reason unfolds; a picture fades in over the avatar's colour; another
+  page in the page's place (another bot, a session of a task) cross-fades in over the one leaving,
+  which stays drawn as it was and follows nothing (`PANEL`). The task words are
+  `flottille_protocol::words`, the window's own.
 
 ## Notifications
 

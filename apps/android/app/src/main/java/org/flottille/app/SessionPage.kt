@@ -220,6 +220,11 @@ fun SessionPage(
     tunnels: TunnelHost = TunnelHost.None,
     now: () -> Long = { System.currentTimeMillis() },
     onOpenSession: (machine: String, agent: String) -> Unit = { _, _ -> },
+    /**
+     * Whether this page is the one shown, which follows its conversation. One leaving (another
+     * page cross-fading in, or Back) is drawn from a still [view] and follows nothing.
+     */
+    follows: Boolean = true,
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -235,8 +240,8 @@ fun SessionPage(
     val menu = page != null && !readOnly && !page.child && row != null && bot == null
 
     // Followed while it is on screen, and while the machine is linked; left, nothing is kept.
-    LaunchedEffect(key, online) {
-        if (online) {
+    LaunchedEffect(key, online, follows) {
+        if (online && follows) {
             try {
                 phone.follow(key.machine, key.agent)
             } catch (cancelled: CancellationException) {
@@ -246,7 +251,9 @@ fun SessionPage(
             }
         }
     }
-    DisposableEffect(key) { onDispose { phone.unfollow() } }
+    // Left (or no longer the one shown), nothing of it is followed: let go before the next page
+    // follows, never after.
+    DisposableEffect(key, follows) { onDispose { if (follows) phone.unfollow() } }
 
     val attached = remember(key) { mutableStateListOf<Picture>().apply { addAll(carried) } }
     // The passages quoted into the composer, in the order they were added; one removed folds away first.
@@ -412,16 +419,7 @@ fun SessionPage(
         )
     }
 
-    // Another page in its place (a bot's, a session of its task) cross-fades in.
-    val shownAt = remember { androidx.compose.animation.core.Animatable(1f) }
-    val firstKey = remember { key }
-    LaunchedEffect(key) {
-        if (key != firstKey) {
-            shownAt.snapTo(0f)
-            shownAt.animateTo(1f, Motion.spec(Motion.PANEL))
-        }
-    }
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = shownAt.value }) {
+    Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(palette.bg).testTag("page")) {
             val project = view.projects.firstOrNull { p -> p.sessions.any { it.machine == key.machine && it.agent == key.agent } }?.name
             // The tree's icon has its amber dot while an agent under the session waits for the user.
