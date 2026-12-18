@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bots::{Looks as _, page_face_id, row_face_id};
 use flottille_window::face::Expression;
@@ -289,13 +290,15 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
     click(&shell, cx, flottille_window::bots::new_bot_id());
     assert!(present(cx, "new-bot-face"), "the look offers a face");
     assert!(!present(cx, "new-bot-face-preview"), "none chosen yet");
-    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
-    dialog.update(cx, |dialog, cx| {
-        dialog.choose_face("hexagon", cx);
-        dialog.choose_colour("orange", cx);
-    });
-    settle(&shell, cx);
+    // The kit's select and swatches, clicked.
+    click(&shell, cx, "new-bot-face");
+    click(&shell, cx, "new-bot-face-hexagon");
+    click(&shell, cx, "new-bot-colour-orange");
     assert!(present(cx, "new-bot-face-preview"), "the face chosen shows");
+    assert_eq!(head_drawn("new-bot-face-preview".into()), Some("hexagon"));
+    let orange = flottille_window::machines::shade("orange");
+    let drawn = head_colour("new-bot-face-preview".into()).unwrap();
+    assert!(near(drawn, orange), "in orange: {drawn:?}");
     click(&shell, cx, "new-bot-name");
     cx.simulate_input("Ada");
     settle(&shell, cx);
@@ -313,27 +316,209 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
         present(cx, flottille_window::bots::bot_row_id(&id))
     });
 
-    // Its settings open on its face, and change its head alone.
+    // Its settings open on its face, and change its head alone, clicked.
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&id, window, cx)
     });
     until(&shell, cx, "the settings", |cx| {
-        shell.read_with(cx, |shell, cx| {
-            shell.bot_settings_dialog().read(cx).is_open()
-        })
+        present(cx, "bot-settings-face")
     });
     settle(&shell, cx);
-    let settings = shell.read_with(cx, |shell, _| shell.bot_settings_dialog().clone());
-    let chosen = settings.update(cx, |settings, _| settings.look().clone());
     assert_eq!(
-        (chosen.face, chosen.colour),
-        (5, 2),
-        "its settings open on its hexagon, in orange"
+        head_drawn("bot-settings-face-preview".into()),
+        Some("hexagon")
     );
-    settings.update(cx, |settings, cx| settings.choose_face("pill", cx));
-    settle(&shell, cx);
+    click(&shell, cx, "bot-settings-face");
+    click(&shell, cx, "bot-settings-face-pill");
+    assert_eq!(head_drawn("bot-settings-face-preview".into()), Some("pill"));
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the new head saved", |_| {
         bots(&user)[0]["look"] == json!({"face": {"head": "pill", "colour": "orange"}})
     });
+}
+
+/// A PNG of `side` px square, in the user's folder: its path.
+fn png_file(user: &User, side: u32) -> std::path::PathBuf {
+    let path = user.path(&format!("avatar-{side}.png"));
+    image::RgbaImage::from_pixel(side, side, image::Rgba([79, 140, 247, 255]))
+        .save(&path)
+        .unwrap();
+    path
+}
+
+#[gpui_kit::test]
+fn a_picture_chosen_takes_the_place_of_a_face(cx: &mut TestAppContext) {
+    let user = user();
+    let picture = png_file(&user, 64);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the Bots section", |cx| {
+        present(cx, flottille_window::bots::new_bot_id())
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    click(&shell, cx, "new-bot-face");
+    click(&shell, cx, "new-bot-face-egg");
+    assert!(present(cx, "new-bot-face-preview"));
+
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    dialog.update(cx, |dialog, cx| dialog.take_picture(&picture, cx));
+    settle(&shell, cx);
+    let chosen = dialog.update(cx, |dialog, _| dialog.look().clone());
+    assert_eq!(chosen.face, 0, "the face picker says none");
+    assert!(!present(cx, "new-bot-face-preview"), "the face folded away");
+    click(&shell, cx, "new-bot-name");
+    cx.simulate_input("Ada");
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
+    assert_eq!(bots(&user)[0]["look"], json!({"picture": true}));
+}
+
+#[gpui_kit::test]
+fn the_faces_the_daemon_keeps_are_the_windows(_: &mut TestAppContext) {
+    assert_eq!(
+        flottille_window::face::Head::ALL.map(flottille_window::face::Head::name),
+        flottille_core::bot::FACE_HEADS,
+        "the heads, in the same order"
+    );
+    assert_eq!(
+        flottille_window::machines::COLOURS.map(|(key, _, _)| key),
+        flottille_core::bot::FACE_COLOURS,
+        "the palette is the swatches"
+    );
+}
+
+#[gpui_kit::test]
+fn the_page_header_asks_while_a_question_of_its_bot_waits(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", "circle", "red", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its page", |cx| present(cx, page_face_id(&id)));
+    assert_eq!(label(cx, page_face_id(&id)).as_deref(), Some("Asleep"));
+    user.call("bot.send", json!({"bot": id, "message": "ship it"}))
+        .unwrap();
+    until(&shell, cx, "its page's face asking", |cx| {
+        label(cx, page_face_id(&id)).as_deref() == Some("Asking a question")
+    });
+}
+
+/// Launches, as the bot `bot`, a session it leads: its id.
+fn launched_by(user: &User, bot: &str, opened: usize) -> String {
+    let (url, authorization) = server_of(user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let _ = bot;
+    user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[gpui_kit::test]
+fn a_session_rows_face_follows_its_bot_from_working_to_at_rest(cx: &mut TestAppContext) {
+    let user = user();
+    let bot = made(&user, "Ada", "dome", "blue", false);
+    // In Full, what it launches is not held for the user.
+    user.call("bot.set", json!({"bot": bot, "mode": "full"}))
+        .unwrap();
+    let opened = user.received_requests("session/new").len();
+    // Its turn holds while it launches a session: the session's row is drawn with it working.
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let session = launched_by(&user, &bot, opened);
+    let (shell, cx) = window(&user, cx);
+    let face = flottille_window::bots::avatar_face_id(&bot);
+    until(&shell, cx, "the bot's face on the session's row", |cx| {
+        present(cx, flottille_window::tree::session_bot_id(&session)) && present(cx, face.clone())
+    });
+    until(&shell, cx, "thinking with its bot", |cx| {
+        label(cx, face.clone()).as_deref() == Some("Thinking")
+    });
+    assert_eq!(side(cx, face.clone()), 14.0, "drawn at the row's 14 px");
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    until(&shell, cx, "asleep with its bot", |cx| {
+        label(cx, face.clone()).as_deref() == Some("Asleep")
+    });
+}
+
+/// How many times the shell and its Bots section were rendered.
+fn renders(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (usize, usize) {
+    shell.read_with(cx, |shell, cx| {
+        (shell.renders(), shell.bots_section().read(cx).renders())
+    })
+}
+
+#[gpui_kit::test]
+fn a_sidebar_of_faces_that_blink_and_glance_redraws_them_alone(cx: &mut TestAppContext) {
+    let user = user();
+    let ids = [
+        made(&user, "Ada", "dome", "blue", false),
+        made(&user, "Grace", "cloud", "teal", false),
+        made(&user, "Linus", "tv", "orange", false),
+    ];
+    // Each in a turn that holds: thinking, with their blinks and glances.
+    for id in &ids {
+        user.call("bot.send", json!({"bot": id, "message": "hello"}))
+            .unwrap();
+    }
+    let (shell, cx) = window(&user, cx);
+    for id in &ids {
+        until(&shell, cx, "thinking", |cx| {
+            label(cx, row_face_id(id)).as_deref() == Some("Thinking")
+        });
+    }
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    // Ten seconds of faces that blink and glance, the window's link quiet: frames for them, and
+    // neither the shell nor the section around them rendered again.
+    let before = renders(&shell, cx);
+    let mut asked = 0;
+    let mut blinks = [0.0f32; 3];
+    for _ in 0..625 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        asked += cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        for (blink, id) in blinks.iter_mut().zip(&ids) {
+            let ElementId::Name(name) = row_face_id(id) else {
+                unreachable!()
+            };
+            *blink = blink.max(seen(format!("{name}-blink")).unwrap_or(0.0));
+        }
+    }
+    assert!(
+        blinks.iter().all(|b| *b > 0.5),
+        "each face blinked: {blinks:?}"
+    );
+    assert!(asked > 0, "the faces live");
+    assert!(
+        asked < 625 * 3 / 4,
+        "between their moves, no frame: {asked}"
+    );
+    assert_eq!(
+        renders(&shell, cx),
+        before,
+        "(shell, Bots section) not rendered again for a face"
+    );
 }

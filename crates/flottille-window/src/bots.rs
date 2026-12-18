@@ -82,19 +82,22 @@ pub fn face_expression(state: &str, waiting: bool) -> Expression {
 
 /// The head named `name`, a squircle for a name it does not know.
 fn face_head(name: &str) -> Head {
-    flottille_core::bot::FACE_HEADS
-        .iter()
-        .position(|known| *known == name)
-        .map_or(Head::Squircle, |at| Head::ALL[at])
+    Head::ALL
+        .into_iter()
+        .find(|head| head.name() == name)
+        .unwrap_or(Head::Squircle)
 }
 
-/// The bot's face, when its look is one: `id` its element, still in a list, alive on its page.
+/// The bot's face, when its look is one: `id` its element. Still, with its events, wherever it
+/// is (`docs/bots.md`, "Its face"); a view of its own, so that what it moves redraws it alone
+/// where GPUI can ([`Face::view`]).
 pub fn face(
     bot: &Bot,
     id: ElementId,
     size: FaceSize,
     waiting: bool,
-    alive: bool,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Option<AnyElement> {
     let BotLook::Face { head, colour } = &bot.look else {
         return None;
@@ -105,13 +108,17 @@ pub fn face(
         shade(colour),
         face_expression(&bot.state, waiting),
     )
-    .size(size);
-    Some(if alive { face.alive() } else { face }.into_any_element())
+    .size(size)
+    .view(window, cx);
+    Some(face)
 }
 
-/// The face's size nearest to an avatar of `size` px.
+/// The face's size for an avatar of `size` px: the slot's own (14, 16, 22, 40), else the next
+/// one up.
 fn face_size(size: f32) -> FaceSize {
-    if size <= 16. {
+    if size <= 14. {
+        FaceSize::Mini
+    } else if size <= 16. {
         FaceSize::Tiny
     } else if size <= 22. {
         FaceSize::Small
@@ -120,6 +127,11 @@ fn face_size(size: f32) -> FaceSize {
     } else {
         FaceSize::Large
     }
+}
+
+/// The face of the bot `id` where its avatar is drawn (a bell's group, a session's row).
+pub fn avatar_face_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-face-{id}").into())
 }
 
 pub fn section_id() -> ElementId {
@@ -200,10 +212,17 @@ fn ground(look: &BotLook) -> gpui_kit::Hsla {
     }
 }
 
-/// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still.
-pub fn avatar(bot: &Bot, size: f32, picture: Option<Arc<gpui_kit::Image>>, cx: &App) -> AnyElement {
-    let id = ElementId::Name(format!("bot-face-{}", bot.id).into());
-    if let Some(face) = face(bot, id, face_size(size), false, false) {
+/// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still, at
+/// the avatar's size.
+pub fn avatar(
+    bot: &Bot,
+    size: f32,
+    picture: Option<Arc<gpui_kit::Image>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = avatar_face_id(&bot.id);
+    if let Some(face) = face(bot, id, face_size(size), false, window, cx) {
         return face;
     }
     let p = palette(cx);
@@ -327,6 +346,8 @@ pub struct BotsSection {
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
     /// How many questions of each bot wait for the user, as the bells say them.
     questions: HashMap<String, usize>,
+    /// How many times it was rendered: a scenario counts what its faces cost.
+    renders: usize,
 }
 
 impl BotsSection {
@@ -339,11 +360,17 @@ impl BotsSection {
             selected: None,
             pictures: HashMap::new(),
             questions: HashMap::new(),
+            renders: 0,
         }
     }
 
     pub fn bots(&self) -> &[Bot] {
         &self.bots
+    }
+
+    /// How many times the section was rendered.
+    pub fn renders(&self) -> usize {
+        self.renders
     }
 
     pub fn is_open(&self) -> bool {
@@ -386,6 +413,7 @@ impl BotsSection {
 
 impl Render for BotsSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         self.list.sync(
@@ -413,9 +441,10 @@ impl Render for BotsSection {
                 row_face_id(&bot.id),
                 FaceSize::Small,
                 waiting > 0,
-                false,
+                window,
+                cx,
             )
-            .unwrap_or_else(|| avatar(&bot, 16., picture, cx));
+            .unwrap_or_else(|| avatar(&bot, 16., picture, window, cx));
             let line = TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
                 .leading(leading)
                 .trailing(mark)
@@ -465,6 +494,8 @@ pub struct LookChoice {
     pub colour: usize,
     pub icon: usize,
     pub face: usize,
+    /// The last head shown (0: none yet), drawn while the preview folds away once none is.
+    pub shown_face: usize,
     /// The picture chosen, in base64, and the name of its file.
     pub picture: Option<(String, String)>,
     /// The look holds a picture already (another bot's settings): kept unless another is chosen.
@@ -505,6 +536,10 @@ impl LookChoice {
                     .iter()
                     .position(|known| known == head)
                     .map_or(0, |at| at + 1),
+                shown_face: flottille_core::bot::FACE_HEADS
+                    .iter()
+                    .position(|known| known == head)
+                    .map_or(0, |at| at + 1),
                 colour: COLOURS
                     .iter()
                     .position(|(key, _, _)| key == colour)
@@ -527,29 +562,6 @@ impl LookChoice {
                 }}),
                 None,
             ),
-        }
-    }
-
-    /// Chooses the face of the head named `head`: no icon, no picture.
-    pub fn choose_face(&mut self, head: &str) {
-        if let Some(at) = flottille_core::bot::FACE_HEADS
-            .iter()
-            .position(|known| *known == head)
-        {
-            self.face = at + 1;
-            self.icon = 0;
-            self.picture = None;
-            self.has_picture = false;
-        }
-    }
-
-    /// Chooses the colour named `colour` of the swatches: a face keeps its head and takes it.
-    pub fn choose_colour(&mut self, colour: &str) {
-        if let Some(at) = COLOURS.iter().position(|(key, _, _)| *key == colour) {
-            self.colour = at;
-            self.icon = 0;
-            self.picture = None;
-            self.has_picture = false;
         }
     }
 
@@ -578,6 +590,8 @@ impl LookChoice {
             base64::engine::general_purpose::STANDARD.encode(small),
             name,
         ));
+        // A picture wins over a face: the picker says none.
+        self.face = 0;
         Ok(())
     }
 }
@@ -614,7 +628,12 @@ fn pick_picture<T: Looks>(this: WeakEntity<T>, cx: &mut App) {
 
 /// The look's fields: the colours as swatches, the icon as a select (None first), and a picture
 /// of the user's, which wins over both while it is chosen.
-fn look_fields<T: Looks>(scope: &str, choice: &LookChoice, cx: &mut Context<T>) -> AnyElement {
+fn look_fields<T: Looks>(
+    scope: &str,
+    choice: &LookChoice,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> AnyElement {
     let colours_of = cx.entity().downgrade();
     let colours = COLOURS
         .iter()
@@ -675,6 +694,7 @@ fn look_fields<T: Looks>(scope: &str, choice: &LookChoice, cx: &mut Context<T>) 
                 let look = this.look();
                 look.face = at;
                 if at > 0 {
+                    look.shown_face = at;
                     look.icon = 0;
                     look.picture = None;
                     look.has_picture = false;
@@ -692,7 +712,19 @@ fn look_fields<T: Looks>(scope: &str, choice: &LookChoice, cx: &mut Context<T>) 
             COLOURS[choice.colour.min(COLOURS.len() - 1)].0
         ))
     });
-    let preview_id = format!("{scope}-face-preview");
+    // The face as it will be, a view of its own made here, placed by the presence below. Still,
+    // with its events: a dialog is drawn in a layer, which GPUI never draws again around a view
+    // from its last frame, so an alive face would build the whole dialog on every frame.
+    let preview = (choice.shown_face > 0).then(|| {
+        Face::new(
+            SharedString::from(format!("{scope}-face-preview")),
+            Head::ALL[choice.shown_face - 1],
+            shade(COLOURS[choice.colour.min(COLOURS.len() - 1)].0),
+            Expression::Thinking,
+        )
+        .size(FaceSize::Medium)
+        .entity(window, cx)
+    });
     let face = div()
         .flex()
         .items_center()
@@ -701,20 +733,8 @@ fn look_fields<T: Looks>(scope: &str, choice: &LookChoice, cx: &mut Context<T>) 
         .child(gpui_design_system::presence_of(
             SharedString::from(format!("{scope}-face-shown")),
             chosen_face,
-            move |chosen| {
-                let (head, colour) = chosen.split_once(':').unwrap_or_default();
-                let head = head
-                    .parse()
-                    .map_or(Head::Squircle, |at: usize| Head::ALL[at]);
-                Face::new(
-                    SharedString::from(preview_id),
-                    head,
-                    shade(colour),
-                    Expression::Thinking,
-                )
-                .size(FaceSize::Medium)
-                .alive()
-                .into_any_element()
+            move |_| {
+                preview.map_or_else(|| div().into_any_element(), |view| view.into_any_element())
             },
         ));
     let picks = cx.entity().downgrade();
@@ -850,18 +870,6 @@ impl NewBot {
     }
 
     /// Takes the picture at `path` for the look: what the picker does with the file chosen.
-    /// Chooses the face of the head named `head` for the look, as its picker does.
-    pub fn choose_face(&mut self, head: &str, cx: &mut Context<Self>) {
-        self.look.choose_face(head);
-        cx.notify();
-    }
-
-    /// Chooses the colour named `colour` of the swatches for the look, as they do.
-    pub fn choose_colour(&mut self, colour: &str, cx: &mut Context<Self>) {
-        self.look.choose_colour(colour);
-        cx.notify();
-    }
-
     pub fn take_picture(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         self.picked(path.to_owned(), cx);
     }
@@ -938,9 +946,9 @@ impl NewBot {
 }
 
 impl Render for NewBot {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let look = look_fields("new-bot", &self.look.clone(), cx);
+        let look = look_fields("new-bot", &self.look.clone(), window, cx);
         let machines = self.machines(cx);
         let chosen = machines
             .iter()
@@ -1189,18 +1197,6 @@ impl BotSettings {
     }
 
     /// Takes the picture at `path` for the look.
-    /// Chooses the face of the head named `head` for the look, as its picker does.
-    pub fn choose_face(&mut self, head: &str, cx: &mut Context<Self>) {
-        self.look.choose_face(head);
-        cx.notify();
-    }
-
-    /// Chooses the colour named `colour` of the swatches for the look, as they do.
-    pub fn choose_colour(&mut self, colour: &str, cx: &mut Context<Self>) {
-        self.look.choose_colour(colour);
-        cx.notify();
-    }
-
     pub fn take_picture(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         self.picked(path.to_owned(), cx);
     }
@@ -1585,7 +1581,7 @@ impl Render for BotSettings {
                 .unwrap_or_else(|| "This machine".to_owned()),
         );
         let closes = cx.entity().downgrade();
-        let look = look_fields("bot-settings", &self.look.clone(), cx);
+        let look = look_fields("bot-settings", &self.look.clone(), window, cx);
         let modes_of = cx.entity().downgrade();
         let modes = Select::new(
             "bot-settings-mode",
@@ -2019,7 +2015,10 @@ pub fn picture_of(shown: &Value) -> Option<Arc<gpui_kit::Image>> {
 }
 
 /// A row of the bot's page header: its avatar, its name and its state, nothing more. A face is
-/// alive there: it is looked at.
+/// still there, with its events (blinks, glances, changes), not alive: a face's frames redraw it
+/// alone only where GPUI can draw the view around it again from its last frame, and a page with
+/// a composer cannot be (its slash menu is a deferred draw, which `gpui-fast` will not splice
+/// around), so an alive face would build the whole page on every frame.
 pub fn header(
     bot: &Bot,
     picture: Option<Arc<gpui_kit::Image>>,
@@ -2029,8 +2028,15 @@ pub fn header(
     cx: &mut App,
 ) -> impl IntoElement {
     let name = SharedString::from(bot.name.clone());
-    let avatar = face(bot, page_face_id(&bot.id), FaceSize::Small, waiting, true)
-        .unwrap_or_else(|| avatar(bot, 22., picture, cx));
+    let avatar = face(
+        bot,
+        page_face_id(&bot.id),
+        FaceSize::Small,
+        waiting,
+        window,
+        cx,
+    )
+    .unwrap_or_else(|| avatar(bot, 22., picture, window, cx));
     let fade = changed(&"bot-title".into(), &name, window, cx);
     div()
         .id("bot-header")

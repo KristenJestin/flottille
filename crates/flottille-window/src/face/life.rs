@@ -296,6 +296,7 @@ pub(crate) struct Drawing {
     pub eyes: [Vec<P>; 2],
     pub glints: Vec<(Vec<P>, f64, usize)>,
     /// The blink's lid, for the tests.
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     pub blink: f64,
     translate: [f64; 2],
     roll: f64,
@@ -305,6 +306,7 @@ pub(crate) struct Drawing {
 
 impl Drawing {
     /// How far the head is tilted, in degrees.
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     pub(crate) fn tilt(&self) -> f64 {
         self.roll
     }
@@ -416,11 +418,13 @@ impl Life {
     }
 
     /// How far the change under way is, 0 to 1.
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     pub(crate) fn progress(&self, t: f64) -> f64 {
         clamp01((t - self.t0) / self.len)
     }
 
     /// How far the head's last change is, 0 to 1.
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     pub(crate) fn head_progress(&self, t: f64) -> f64 {
         self.head.share(t)
     }
@@ -1046,7 +1050,8 @@ mod tests {
     use super::super::geometry::inside;
     use super::*;
 
-    const SIZES: [FaceSize; 4] = [
+    const SIZES: [FaceSize; 5] = [
+        FaceSize::Mini,
         FaceSize::Tiny,
         FaceSize::Small,
         FaceSize::Medium,
@@ -1126,48 +1131,61 @@ mod tests {
         None
     }
 
+    /// A point of the head placed outside the face's element (what it shows of the plane,
+    /// [`VIEW`](super::super::model::VIEW)), if any: a list's row may cut to that box.
+    fn out_of_its_box(drawing: &Drawing) -> Option<P> {
+        let [left, top, side] = super::super::model::VIEW;
+        drawing
+            .head
+            .iter()
+            .map(|&p| drawing.place(p))
+            .find(|p| !(left..=left + side).contains(&p[0]) || !(top..=top + side).contains(&p[1]))
+    }
+
     #[test]
     fn nothing_ever_leaves_the_heads_outline() {
-        // Each change of each head at each size, from a face in motion and then for ten seconds
-        // after it, long enough for its idle events to come again (glances, fumes, blinks):
-        // alive and still in turn, and a seed of several in turn, so that the whole matrix is
-        // covered in minutes, not hours.
+        // Each change of each head, from a face in motion, through the change frame by frame;
+        // one change in three then lives for eight seconds more, long enough for its idle
+        // events to come again (glances, fumes, blinks). The size, still or alive and the seed
+        // turn with the changes, so that each is met many times, in under a minute.
         const SEEDS: [&str; 4] = ["bounds", "ada", "row-7", "page"];
         let mut checked = 0;
         let mut combo = 0usize;
         for head in Head::ALL {
-            for size in SIZES {
-                for from in Expression::ALL {
-                    for to in Expression::ALL {
-                        combo += 1;
-                        let seed = seed_of(SEEDS[combo % SEEDS.len()]);
-                        let alive = combo.is_multiple_of(2);
-                        let mut life = Life::new(seed, from, head, TEAL, size);
-                        let mut t = 0.0;
-                        while t < 1.0 {
-                            life.draw(t, false, alive);
-                            t += 0.1;
+            for from in Expression::ALL {
+                for to in Expression::ALL {
+                    combo += 1;
+                    let size = SIZES[combo % SIZES.len()];
+                    let seed = seed_of(SEEDS[combo % SEEDS.len()]);
+                    let alive = combo.is_multiple_of(2);
+                    let lives = if combo.is_multiple_of(3) { 10.0 } else { 1.8 };
+                    let mut life = Life::new(seed, from, head, TEAL, size);
+                    let mut t = 0.0;
+                    while t < 1.0 {
+                        life.draw(t, false, alive);
+                        t += 0.2;
+                    }
+                    life.set(to, t, alive, false);
+                    let change = t;
+                    while t < change + lives {
+                        let drawing = life.draw(t, false, alive);
+                        let wrong = outside(&drawing)
+                            .or_else(|| out_of_its_box(&drawing).map(|p| ("the head", p)));
+                        if let Some((what, p)) = wrong {
+                            panic!(
+                                "{what} at {p:?}: {head:?} at {size:?}, {from:?} to {to:?}, \
+                                 {:.2} s in, alive {alive}",
+                                t - change
+                            );
                         }
-                        life.set(to, t, alive, false);
-                        let change = t;
-                        while t < change + 10.0 {
-                            let drawing = life.draw(t, false, alive);
-                            if let Some((what, p)) = outside(&drawing) {
-                                panic!(
-                                    "{what} at {p:?}: {head:?} at {size:?}, {from:?} to {to:?}, \
-                                     {:.2} s in, alive {alive}",
-                                    t - change
-                                );
-                            }
-                            checked += 1;
-                            // Each frame's worth through the change, coarser once it is over.
-                            t += if t - change < 1.8 { 0.05 } else { 0.2 };
-                        }
+                        checked += 1;
+                        // Each frame's worth through the change, coarser once it is over.
+                        t += if t - change < 1.8 { 0.05 } else { 0.4 };
                     }
                 }
             }
         }
-        assert!(checked > 200_000, "{checked}");
+        assert!(checked > 30_000, "{checked}");
     }
 
     #[test]

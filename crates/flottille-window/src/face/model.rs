@@ -905,7 +905,8 @@ pub(crate) struct Detail {
 pub(crate) const fn detail(size: super::FaceSize) -> Detail {
     use super::FaceSize as S;
     match size {
-        S::Tiny => Detail {
+        // 14 px is tuned as 16: no glint, the eyes and the stroke as large.
+        S::Mini | S::Tiny => Detail {
             eye: 1.19,
             spread: 1.0,
             weight: 1.5,
@@ -946,6 +947,12 @@ pub(crate) const fn detail(size: super::FaceSize) -> Detail {
 
 /// The eyes' near-black, and the grey a head goes towards (offline), in 0–255 sRGB.
 pub(crate) const EYE_INK: [f64; 3] = [17.0, 19.0, 24.0];
+
+/// The part of the plane a face's element shows, in units: its left, its top and its side. The
+/// head's square is 32 units, but its moves carry it beyond (a done hop lifts it 4 units, a sway
+/// or a shake about 1 to each side); the element shows them all, so that a row that cuts to its
+/// box never cuts the head. The square sits low in it, the room above for the hop.
+pub(crate) const VIEW: [f64; 3] = [-2.85, -4.5, 37.7];
 pub(crate) const NEUTRAL: [f64; 3] = [138.0, 143.0, 152.0];
 /// The stroke of a closed eye.
 pub(crate) const CLOSED_WEIGHT: f64 = 1.7;

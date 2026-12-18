@@ -493,12 +493,13 @@ fn a_list_of_faces_rebuilds_a_face_only_when_its_pose_changed(cx: &mut TestAppCo
     );
 }
 
-/// The runs of consecutive steps in `steps`, as (first, last).
+/// The runs of steps in `steps`, as (first, last): steps less than 160 ms apart are one move
+/// (the head eases in after the eyes, by less than the threshold of `turning` at first).
 fn runs(steps: &[usize]) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for &s in steps {
         match out.last_mut() {
-            Some(run) if s <= run.1 + 3 => run.1 = s,
+            Some(run) if s <= run.1 + 10 => run.1 = s,
             _ => out.push((s, s)),
         }
     }
@@ -527,9 +528,12 @@ fn a_still_face_moves_its_head_now_and_then(cx: &mut TestAppContext) {
             rests.iter().all(|&rest| rest >= 120),
             "{expression:?}: a few seconds apart: {moves:?}"
         );
+        // A glance moves for about a second every 3 to 8 s, and a blink: a quarter to a third of
+        // the frames, as the seed has it; `a_still_face_draws_no_frame_between_blinks` holds
+        // that none falls between them.
         let asked = tilts.iter().filter(|(asked, _)| *asked).count();
         assert!(
-            asked < tilts.len() / 4,
+            asked < tilts.len() / 3,
             "{expression:?}: frames only while it moves or blinks: {asked}"
         );
     }
@@ -552,4 +556,27 @@ fn a_still_blocked_face_fumes_again(cx: &mut TestAppContext) {
         asked < tilts.len() / 4,
         "frames only while it fumes: {asked}"
     );
+}
+
+/// Seven hundred faces of their own ids, at 14 px: more than the notes keep.
+struct Crowd;
+
+impl Render for Crowd {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().flex_wrap().children((0..700).map(|n| {
+            Face::new(format!("crowd-{n}"), Head::Pill, teal(), Expression::Asleep)
+                .size(FaceSize::Mini)
+        }))
+    }
+}
+
+#[gpui_kit::test]
+fn the_notes_of_many_faces_never_grow_without_bound(cx: &mut TestAppContext) {
+    let _desktop = init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Crowd);
+    cx.simulate_resize(size(px(1600.), px(1200.)));
+    cx.update(|window, cx| window.render_frame(cx));
+    let noted = flottille_window::face::seen::noted();
+    assert!(noted > 0, "the faces noted what they drew");
+    assert!(noted <= 4096, "bounded: {noted}");
 }

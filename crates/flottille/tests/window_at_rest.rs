@@ -4103,3 +4103,163 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_memory_open(cx: &mut TestAppConte
         "(frames drawn, frames asked)"
     );
 }
+
+/// A bot with a face, in the project of `idle_session`, whose "hello" holds its turn until the
+/// file `release` is in the fake agent's folder: its id.
+fn face_bot(user: &User, default: bool) -> String {
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"}, {"say": "Done."}]},
+        {"when": "ship it", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export pull request now?"}}},
+            {"say": "Asked."}]}
+    ]}));
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "blue"}},
+            "home": "app", "mode": "full", "default": default}),
+    )
+    .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_face_bots_session_row_once_its_bot_rests(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let bot = face_bot(&user, false);
+    let opened = user.received_requests("session/new").len();
+    // Its session launched while its turn holds: its row is drawn with the bot working.
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let id = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's face on its session's row", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(flottille_window::tree::session_bot_id(&id))
+                .is_some()
+        })
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+
+    // Its turn ends: the bot rests, and so does the face on the row.
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the bot at rest", || {
+        user.call("bot.list", json!({})).unwrap()["bots"][0]["state"] == "at_rest"
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_face_bots_page(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let bot = face_bot(&user, true);
+    let (shell, cx) = window(&user, cx);
+    let face = flottille_window::bots::page_face_id(&bot);
+    until(&shell, cx, "its page and its face", |cx| {
+        cx.update(|window, _| window.try_find(face.clone()).is_some())
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn a_face_bots_page_is_drawn_again_only_for_its_faces_moves(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let bot = face_bot(&user, true);
+    // Its question waits, its turn over: the page at rest but for its face, asking, which
+    // blinks and glances.
+    user.call("bot.send", json!({"bot": bot, "message": "ship it"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let face = flottille_window::bots::page_face_id(&bot);
+    until(&shell, cx, "its face asking", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(face.clone())
+                .and_then(|found| found.label().map(str::to_owned))
+        })
+        .as_deref()
+            == Some("Asking a question")
+    });
+    for _ in 0..300 {
+        step(&shell, Duration::from_millis(16), cx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // The wait's pulse is over: what moves after is the face.
+    step(&shell, PULSE_SPAN, cx);
+    for _ in 0..60 {
+        step(&shell, Duration::from_millis(16), cx);
+    }
+
+    let renders = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            let page = shell
+                .main()
+                .read(cx)
+                .session_page()
+                .map(|page| page.read(cx).renders());
+            (shell.renders(), page.unwrap_or(0))
+        })
+    };
+    let before = renders(cx);
+    let mut asked = 0;
+    for _ in 0..625 {
+        asked += step(&shell, Duration::from_millis(16), cx);
+    }
+    let after = renders(cx);
+    // What share of the frames a still face asks is its own scenarios' (`window_face`): here,
+    // what those frames redraw.
+    assert!(asked > 0, "the face moves now and then");
+    assert_eq!(after.0, before.0, "the shell is not rendered again");
+    assert!(
+        after.1 - before.1 <= asked + 1,
+        "the page only for the face's frames: {} renders for {asked} frames",
+        after.1 - before.1
+    );
+}

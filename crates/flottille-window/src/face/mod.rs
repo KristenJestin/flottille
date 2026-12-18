@@ -22,20 +22,20 @@
 mod geometry;
 mod life;
 mod model;
+#[cfg(feature = "test-support")]
 pub mod seen;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, Bounds, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder,
-    Pixels, RenderOnce, Rgba, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
-    canvas, div, point, px,
+    AnyElement, App, AppContext as _, Bounds, ElementId, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce, Rgba,
+    StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, canvas, div, point, px,
 };
 
 use life::{Drawing, Life, Rgb, Sketch, seed_of};
 use model::EYE_INK;
-use seen::{note, note_colour, part};
 
 /// The shape of a head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,22 @@ impl Head {
         Self::Eared,
         Self::Cloud,
     ];
+
+    /// The head's name, in lower case, as a bot's look keeps it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Squircle => "squircle",
+            Self::Dome => "dome",
+            Self::Pill => "pill",
+            Self::Circle => "circle",
+            Self::Hexagon => "hexagon",
+            Self::Tv => "tv",
+            Self::Bean => "bean",
+            Self::Egg => "egg",
+            Self::Eared => "eared",
+            Self::Cloud => "cloud",
+        }
+    }
 }
 
 /// What a face says.
@@ -137,9 +153,11 @@ impl Expression {
     }
 }
 
-/// The four sizes of a face, each with its own tuning.
+/// The sizes of a face, each with its own tuning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaceSize {
+    /// 14 px, tuned as 16: an avatar beside a line of text (a bell's group, a session's row).
+    Mini,
     /// 16 px: no glint.
     Tiny,
     /// 22 px, the main size: a row of a list.
@@ -153,6 +171,7 @@ pub enum FaceSize {
 impl FaceSize {
     fn side(self) -> f32 {
         match self {
+            Self::Mini => 14.,
             Self::Tiny => 16.,
             Self::Small => 22.,
             Self::Medium => 40.,
@@ -169,12 +188,12 @@ impl FaceSize {
 /// state and the seed of its blinks and life come from it, with the ids of the elements around
 /// it. Two faces with the same `id` in two rows with their own ids are two faces, out of step.
 ///
-/// The element is `<id>`, labelled with its expression. For the tests, it notes in [`seen`]
+/// The element is `<id>`, labelled with its expression. With `test-support`, it notes for the tests in `seen`
 /// how far its change is under `<id>`, its blink under `<id>-blink`, its head's tilt in degrees
 /// under `<id>-tilt`, its head's morph and the colour of its head under `<id>-head`, how many
 /// drawings it built under `<id>-builds`, and its head, by its place in [`Head::ALL`], under
 /// `<id>-shape`.
-#[derive(IntoElement)]
+#[derive(Clone, IntoElement, PartialEq)]
 pub struct Face {
     id: ElementId,
     head: Head,
@@ -207,12 +226,65 @@ impl Face {
         self.alive = true;
         self
     }
+
+    /// The face as a view of its own, kept under its id: what it moves (a frame, the timer of a
+    /// blink) redraws it alone. GPUI marks the views around a view it notifies dirty, and draws
+    /// such a view, notified for nothing of its own, again from its last frame with the face
+    /// built in its place (`gpui-fast`'s `splice`): the page around a face that lives is not
+    /// built again while it does. A face drawn as an element instead asks the view it is drawn in
+    /// for each frame, and the whole of that view is built again.
+    pub fn view(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.entity(window, cx).into_any_element()
+    }
+
+    /// The view of [`Face::view`], to be placed later (in what a builder draws).
+    pub fn entity(self, window: &mut Window, cx: &mut App) -> Entity<FaceView> {
+        let key = ElementId::NamedChild(Arc::new(self.id.clone()), "view".into());
+        // Kept as the element's state with the face it last drew, not as a keyed state: GPUI
+        // has the view that makes a keyed state observe it, so each frame of the face would
+        // render the view around it again; and the view around reads the face's entity only to
+        // give it a new face, never on a frame where nothing of it changed.
+        window.with_global_id(key, |id, window| {
+            window.with_element_state(id, |kept: Option<(Entity<FaceView>, Face)>, _| {
+                let view = match kept {
+                    Some((view, drawn)) => {
+                        if drawn != self {
+                            let face = self.clone();
+                            view.update(cx, |view, cx| {
+                                view.face = face;
+                                cx.notify();
+                            });
+                        }
+                        view
+                    }
+                    None => {
+                        let face = self.clone();
+                        cx.new(|_| FaceView { face })
+                    }
+                };
+                (view.clone(), (view, self))
+            })
+        })
+    }
+}
+
+/// A face drawn as a view of its own ([`Face::view`]).
+pub struct FaceView {
+    face: Face,
+}
+
+impl Render for FaceView {
+    fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+        self.face.clone()
+    }
 }
 
 /// What a face remembers.
 struct FaceState {
     /// Its time 0.
     epoch: Instant,
+    /// What its blinks and life are drawn from: its whole id path.
+    seed: u32,
     life: Life,
     /// The drawing on screen and what it was built from: built again only when that changed.
     drawn: Option<(Sketch, Arc<Drawing>)>,
@@ -243,21 +315,24 @@ impl RenderOnce for Face {
         let (expression, head, size, alive) = (self.expression, self.head, self.size, self.alive);
         let rgb = rgb_of(self.colour);
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
-        // The whole path of ids, as the keyed state has it: the same local id in two rows of a
-        // list is two faces, which must not blink in step.
-        let seed = window.with_global_id(key.clone(), |path, _| seed_of(&path.to_string()));
-        let state = window.use_keyed_state(key, cx, move |_, _| FaceState {
-            epoch: now,
-            life: Life::new(seed, expression, head, rgb, size),
-            drawn: None,
-            builds: 0,
-            wake: None,
+        let state = window.use_keyed_state(key.clone(), cx, move |window, _| {
+            // The whole path of ids, as the keyed state has it, once: the same local id in two
+            // rows of a list is two faces, which must not blink in step.
+            let seed = window.with_global_id(key, |path, _| seed_of(&path.to_string()));
+            FaceState {
+                epoch: now,
+                seed,
+                life: Life::new(seed, expression, head, rgb, size),
+                drawn: None,
+                builds: 0,
+                wake: None,
+            }
         });
 
-        let (drawing, t, moving, next, notes) = state.update(cx, |face, _| {
+        let (drawing, t, moving, next) = state.update(cx, |face, _| {
             let t = now.saturating_duration_since(face.epoch).as_secs_f64();
             if face.life.size() != size {
-                face.life = Life::new(seed, expression, head, rgb, size);
+                face.life = Life::new(face.seed, expression, head, rgb, size);
                 face.drawn = None;
             }
             // With reduced motion, what changes jumps: the new expression, head or colour is a
@@ -279,38 +354,34 @@ impl RenderOnce for Face {
                     drawing
                 }
             };
-            let notes = Notes {
-                progress: if reduce { 1.0 } else { face.life.progress(t) },
-                blink: drawing.blink,
-                tilt: drawing.tilt(),
-                head: if reduce {
-                    1.0
-                } else {
-                    face.life.head_progress(t)
+            #[cfg(feature = "test-support")]
+            seen::note_face(
+                &self.id,
+                &seen::Notes {
+                    progress: if reduce { 1.0 } else { face.life.progress(t) },
+                    blink: drawing.blink,
+                    tilt: drawing.tilt(),
+                    head: if reduce {
+                        1.0
+                    } else {
+                        face.life.head_progress(t)
+                    },
+                    colour: hsla_of(drawing.rgb, drawing.alpha * f64::from(self.colour.a)),
+                    builds: face.builds,
+                    shape: Head::ALL.iter().position(|h| *h == head).unwrap_or(0),
                 },
-                colour: hsla_of(drawing.rgb, drawing.alpha * f64::from(self.colour.a)),
-                builds: face.builds,
-                shape: Head::ALL.iter().position(|h| *h == head).unwrap_or(0),
-            };
+            );
             let moving = !reduce && face.life.moving(t, alive);
             let next = (!reduce && !moving)
                 .then(|| face.life.next_event())
                 .flatten();
-            (drawing, t, moving, next, notes)
+            (drawing, t, moving, next)
         });
 
         if moving {
             window.request_animation_frame();
         }
         wake_for_event(&state, next, t, window, cx);
-
-        note(&self.id, notes.progress as f32);
-        note(&part(&self.id, "blink"), notes.blink as f32);
-        note(&part(&self.id, "tilt"), notes.tilt as f32);
-        note(&part(&self.id, "head"), notes.head as f32);
-        note_colour(&part(&self.id, "head"), notes.colour);
-        note(&part(&self.id, "builds"), notes.builds as f32);
-        note(&part(&self.id, "shape"), notes.shape as f32);
 
         let alpha = f64::from(self.colour.a);
         div()
@@ -329,17 +400,6 @@ impl RenderOnce for Face {
             )
             .test_support()
     }
-}
-
-/// What a face notes for the tests.
-struct Notes {
-    progress: f64,
-    blink: f64,
-    tilt: f64,
-    head: f64,
-    colour: Hsla,
-    builds: u32,
-    shape: usize,
 }
 
 /// A still face at rest draws no frame: a timer redraws it when its next event (a blink, a
@@ -391,11 +451,16 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
         return;
     }
     let side = f64::from(f32::from(bounds.size.width.min(bounds.size.height)));
-    let unit = side / 32.0;
+    let [left, top, view] = model::VIEW;
+    let unit = side / view;
     let origin = bounds.origin;
     let at = |p| {
         let [x, y] = drawing.place(p);
-        origin + point(px((x * unit) as f32), px((y * unit) as f32))
+        origin
+            + point(
+                px(((x - left) * unit) as f32),
+                px(((y - top) * unit) as f32),
+            )
     };
     let fill = |points: &[model::P], colour: Hsla, window: &mut Window| {
         let mut path = PathBuilder::fill();
