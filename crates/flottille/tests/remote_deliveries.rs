@@ -654,6 +654,7 @@ fn a_kind_only_this_daemon_makes_is_refused_from_another_machine() {
         "launched",
         "resume",
         "handoff",
+        "remember",
         "mode",
         "tools",
         "reminder",
