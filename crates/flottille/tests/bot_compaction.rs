@@ -600,23 +600,95 @@ fn the_bots_tree_reads_idle_during_its_memory_first_turn() {
     compacted(&user, &id);
 }
 
+/// The questions of the bot that wait for the user, as `agent.tree` gives them.
+fn open(user: &User, bot: &str) -> Vec<Value> {
+    user.call("agent.tree", json!({"agent": bot})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agent"]["id"] == bot)
+        .map(|entry| entry["questions"].as_array().cloned().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// The bot `id` asked the user past the threshold, and was compacted while the question waits.
+fn compacted_while_asking(user: &User, id: &str) {
+    talked_to(user, id);
+    send(user, id, "QUESTION");
+    eventually("its question", || !open(user, id).is_empty());
+    compacted(user, id);
+}
+
 #[test]
-fn a_bot_whose_question_waits_for_the_user_is_not_compacted() {
+fn a_bot_whose_question_waits_for_the_user_is_compacted_at_rest() {
     let user = user();
     let id = bot(&user);
-    talked_to(&user, &id);
 
-    send(&user, &id, "QUESTION");
-    eventually("its question", || turns_ended(&user, &id) == 2);
-    std::thread::sleep(Duration::from_millis(1_500));
-    assert!(
-        !prompts(&user).iter().any(|p| p.contains(MEMORY_FIRST)),
-        "compacted while its question waits"
-    );
+    // Asked, it rests past the threshold: compacted, with no message of the user's to answer it.
+    compacted_while_asking(&user, &id);
+}
 
-    // The user's message answers it: the turn that answer starts ends at rest, and compacts it.
-    send(&user, &id, "again");
-    compacted(&user, &id);
+#[test]
+fn after_its_compaction_the_bots_new_session_still_waits_on_its_question() {
+    let user = user();
+    let id = bot(&user);
+    compacted_while_asking(&user, &id);
+    // Its new session took its first prompt (`compacted`): let its turn end.
+    std::thread::sleep(Duration::from_millis(500));
+
+    let open = open(&user, &id);
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0]["question"], "Which column comes first?", "{open:?}");
+    let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+    let node = tree["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent"].clone())
+        .find(|node| node["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(node["waiting_on_answer"], true, "{node:#}");
+    // Its notification still needs the user.
+    let listed = user.call("notifications.list", json!({})).unwrap();
+    let row = listed["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "question")
+        .cloned()
+        .unwrap();
+    assert_eq!(row["resolved"], false, "{row}");
+}
+
+#[test]
+fn the_users_answer_after_its_compaction_reaches_the_bots_new_session() {
+    let user = user();
+    let id = bot(&user);
+    compacted_while_asking(&user, &id);
+    let seq = open(&user, &id)[0]["seq"].as_u64().unwrap();
+
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": seq, "answers": [{"text": "The date column."}]}),
+    )
+    .unwrap();
+
+    eventually("the new session took the answer", || {
+        prompts(&user)
+            .iter()
+            .any(|p| p.contains("The date column."))
+    });
+    // Taken by the new session, after its first prompt: one opened before the compaction, one
+    // after.
+    let all = prompts(&user);
+    let started = all.iter().position(|p| p.contains("<checkpoint>")).unwrap();
+    let answer = all
+        .iter()
+        .position(|p| p.contains("The date column."))
+        .unwrap();
+    assert!(started < answer, "{all:#?}");
+    assert_eq!(sessions_opened(&user), 2);
+    eventually("no longer open", || open(&user, &id).is_empty());
 }
 
 #[test]

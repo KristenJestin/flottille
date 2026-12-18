@@ -285,7 +285,7 @@ Flottille's own tools:
   answer, which answers that ask alone, the card then folded to the answers in the conversation,
   where it was asked) or a message of the
   user written after it (which answers every question open then), or its session is replaced or
-  resumed. A parent or a pilot reads a several-question ask numbered, and answers it in words.
+  resumed (but for a bot's compaction, whose new session waits on them: `docs/bots.md`). A parent or a pilot reads a several-question ask numbered, and answers it in words.
   `ask_user` and `ask_parent`, the names it replaced, are answered for one release, routed as
   `ask` is.
 - `approval_answer {request_id, decision: forward | deny, why}`: answer a request held for the

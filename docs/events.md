@@ -1608,11 +1608,12 @@ once, with that message.
 #### `agent.answered`
 
 A question of the agent may no longer wait: it took a message of the user (a root) or of its
-parent (a child) while a question of its waited, or its session was replaced or resumed while one
-did, or the user answered an ask from its card (`agent.answer`). It tells a client to read the
+parent (a child) while a question of its waited, or its session was replaced (but for a bot's
+compaction) or resumed while one did, or the user answered an ask from its card (`agent.answer`). It tells a client to read the
 root's open questions again (`agent.tree`, `questions`); it does not say which are open, the store
 does: an ask is answered once the root took a message of the user written after it (an answer from
-an ask's card answers that ask alone), and none asked before a replacement or a resume waits.
+an ask's card answers that ask alone), and none asked before a replacement or a resume waits, but
+across a bot's compaction (`questions_kept`).
 
 | Field | |
 |---|---|
@@ -1641,6 +1642,7 @@ A new session takes the agent's work on (`docs/agents.md`, "Replacement").
 | `epoch` | The new session's number, counted from 0 for the first. |
 | `reason` | Why, a sentence. |
 | `counted` | Whether it counts against the limit of replacements. |
+| `questions_kept` | `true` for a bot's compaction: its open questions stay open, and its new session waits on them (`docs/bots.md`, "Its compaction"). Absent otherwise. |
 
 #### `delivery.queued`
 
