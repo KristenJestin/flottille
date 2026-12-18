@@ -144,10 +144,6 @@ fn the_settings_field_saves_the_message_checks(cx: &mut TestAppContext) {
         checks.read_with(cx, |c, _| c.saved().is_some())
     });
     settle(cx);
-    assert_eq!(
-        checks.read_with(cx, |c, cx| c.typed(cx)),
-        Some("lint-a {message}".to_owned())
-    );
     assert!(!checks.read_with(cx, |c, cx| c.savable(cx)));
     cx.update(|window, _| {
         // The page says them on their row, with Edit: no field typed in place.
@@ -171,6 +167,12 @@ fn the_settings_field_saves_the_message_checks(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("message-checks-edit-desk", cx));
     settle(cx);
     cx.update(|window, _| assert!(window.find("message-checks-dialog-desk-title").visible()));
+    // Its field, made as it opens, holds what the file declares: nothing to save yet.
+    assert_eq!(
+        checks.read_with(cx, |c, cx| c.typed(cx)),
+        Some("lint-a {message}".to_owned())
+    );
+    assert!(!checks.read_with(cx, |c, cx| c.savable(cx)));
     type_checks(&checks, "lint-a {message}\n\nlint-b --edit {message}\n", cx);
     assert!(checks.read_with(cx, |c, cx| c.savable(cx)));
     cx.update(|window, cx| window.click("message-checks-save-desk", cx));
