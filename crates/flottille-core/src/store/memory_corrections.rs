@@ -252,22 +252,29 @@ impl Store {
         &mut self,
         id: &str,
         project: Option<&str>,
+        bot: Option<&str>,
         check: Clean,
     ) -> Result<(Entry, Vec<Event>)> {
         let transaction = self.connection.transaction()?;
         let (n, before) = existing(&transaction, id)?;
         not_recorded(&before, "moved")?;
-        if project.is_none() {
+        if project.is_none() && bot.is_none() {
             clean(
                 check,
                 &texts_of(&before.title, &before.body, &before.fields),
             )?;
         }
         let olds = replaced_by(&transaction, n)?;
-        let new_id = match (&before.project, project) {
-            (_, None) => fresh_global_id(&transaction)?,
-            (None, Some(_)) => format!("M-{n}"),
-            (Some(_), Some(_)) => before.id.clone(),
+        // A project's entry and a bot's are `M-<n>`, a global one `G-…`.
+        let numbered =
+            |project: Option<&str>, bot: Option<&str>| project.is_some() || bot.is_some();
+        let new_id = match (
+            numbered(before.project.as_deref(), before.bot.as_deref()),
+            numbered(project, bot),
+        ) {
+            (_, false) => fresh_global_id(&transaction)?,
+            (false, true) => format!("M-{n}"),
+            (true, true) => before.id.clone(),
         };
         if new_id != before.id {
             transaction.execute(
@@ -282,9 +289,9 @@ impl Store {
             [n],
         )?;
         transaction.execute(
-            "UPDATE memory_entries SET id = ?2, project = ?3, bot = NULL, files = '{}', \
+            "UPDATE memory_entries SET id = ?2, project = ?3, bot = ?5, files = '{}', \
              commits = '{}', updated_at = ?4 WHERE n = ?1",
-            params![n, new_id, project, now_ms()],
+            params![n, new_id, project, now_ms(), bot],
         )?;
         {
             // Another place reads nothing of the old one: of each note, its agent's role and its
@@ -568,11 +575,13 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let (entry, _) = store.user_write_memory(&memo(Some("web"), "x")).unwrap();
         let pass = |_: &[&str]| None;
-        let (global, events) = store.move_memory(&entry.id, None, &pass).unwrap();
+        let (global, events) = store.move_memory(&entry.id, None, None, &pass).unwrap();
         assert!(global.id.starts_with("G-"));
         assert_eq!(global.sources, []);
         assert_eq!(events[0].data["to"], json!(global.id));
-        let (back, _) = store.move_memory(&global.id, Some("api"), &pass).unwrap();
+        let (back, _) = store
+            .move_memory(&global.id, Some("api"), None, &pass)
+            .unwrap();
         assert_eq!(back.id, entry.id, "its project id is its number again");
         assert_eq!(
             store.memory_moved_to(&global.id).unwrap(),

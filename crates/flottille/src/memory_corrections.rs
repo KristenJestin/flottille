@@ -70,6 +70,7 @@ struct Move {
     id: String,
     scope: String,
     project: Option<String>,
+    bot: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -458,27 +459,53 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
 
 fn move_to(daemon: &Arc<Daemon>, asked: Move) -> Result<Value, Failure> {
     let entry = known(daemon, &asked.id)?;
-    let project = place(daemon, &asked.scope, asked.project)?;
-    if project == entry.project && entry.bot.is_none() {
+    let bot = match (asked.scope.as_str(), asked.bot) {
+        ("bot", Some(bot)) if asked.project.is_none() => {
+            if !crate::bots::is_bot(daemon, &bot) {
+                return Err(Failure::new("not-found", format!("there is no bot {bot}")));
+            }
+            Some(bot)
+        }
+        ("bot", _) => {
+            return Err(invalid(
+                "a move to a bot's own memory names its bot, and no project",
+            ));
+        }
+        (_, Some(_)) => return Err(invalid("only a move to the bot scope names a bot")),
+        (_, None) => None,
+    };
+    let project = match &bot {
+        Some(_) => None,
+        None => place(daemon, &asked.scope, asked.project)?,
+    };
+    if project == entry.project && bot == entry.bot {
         return Err(invalid(format!(
-            "{} is there already: a move names another project, or the other scope",
+            "{} is there already: a move names another project, a bot, or the other scope",
             asked.id
         )));
     }
     let kind = type_of(daemon, &entry.kind)?;
     let scopes = kind["scopes"].as_str().unwrap_or("both");
-    if scopes != "both" && scopes != asked.scope {
+    // A bot's entry is of no project: a type that is a project's alone never goes there, as
+    // `memory.write` refuses it.
+    let compared = if project.is_some() {
+        "project"
+    } else {
+        "global"
+    };
+    if scopes != "both" && scopes != compared {
         return Err(Failure::refused(format!(
             "{} is a {scopes} type: its entries are never of the {} scope",
             entry.kind, asked.scope
         )));
     }
-    if project.is_none() {
+    if project.is_none() && bot.is_none() {
         fits_the_hub(daemon, &flottille_core::store::global_plain(&entry))?;
     }
     let check = checker(daemon);
-    let moved =
-        daemon.write_all(|store| store.move_memory(&asked.id, project.as_deref(), &check))?;
+    let moved = daemon.write_all(|store| {
+        store.move_memory(&asked.id, project.as_deref(), bot.as_deref(), &check)
+    })?;
     Ok(json!({"entry": moved.to_json(), "from": asked.id}))
 }
 

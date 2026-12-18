@@ -218,7 +218,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("routine remove", Window(&["routine.remove"])),
     // ── The memory ───────────────────────────────────────────────────────────────────────────
     // A project's Memory tab: its list, an entry's row unfolded, New entry, and the row's Edit,
-    // Move, Remove… and Pin.
+    // Move, Remove… and Pin. A bot's own memory (`--bot`) is its page's ⋯ → Memory: the same list
+    // and actions, through the same methods, asked of the bot's machine.
     ("memory list", Window(&["memory.list"])),
     ("memory show", Window(&["memory.show"])),
     ("memory write", Window(&["memory.write"])),

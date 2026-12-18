@@ -4195,14 +4195,16 @@ answers `not-found` for an entry there is none of, and emits the event it says.
   (`memory.changed` `edited`). `fields` named replace those of the same name. `refused` for a
   recorded entry: what Flottille saw is removed, never edited, and for a global entry that would
   then name what is proper to a project (the clean check).
-- `memory.move {id, scope, project?}` moves a written entry to another project or to the other
-  scope, and answers `{"entry", "from"}`. It leaves its sources, files, commits and links, which
+- `memory.move {id, scope, project?, bot?}` moves a written entry to another project, to the other
+  scope, or into a bot's own memory (`scope` `bot`, with `bot`, its id, and no `project`; on the
+  bot's machine), and answers `{"entry", "from"}`. It leaves its sources, files, commits and links, which
   were its old place's. To the other scope it takes a new id (`G-…`, or `M-<n>` back in a
-  project), and `memory.show` of the old one answers the entry with `"moved_from"`
+  project or a bot's memory), and `memory.show` of the old one answers the entry with `"moved_from"`
   (`memory.changed` `moved`, `id` the old, `to` the new). Wherever it goes, it keeps of each note
   only its agent's role and time, and drops its revisions, which were its old place's text; moved
   to global, it passes the clean check first. `refused` for a recorded entry, a type of the other
-  scope, or what the clean check finds.
+  scope (a bot's entry is of no project: a type of the project scope alone never goes there), or
+  what the clean check finds; `not-found` for a bot there is none of.
 - `memory.remove {id}` deletes the entry, its revisions, links, sources and words, and answers
   `{"removed"}` (`memory.changed` `removed`).
 - An entry a removed or moved one replaced, which nothing else replaces now, is `current` again
