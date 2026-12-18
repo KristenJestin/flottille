@@ -357,7 +357,9 @@ judgement or a compaction is.
 **When.** The notes of one turn of one agent are filed together **at that turn's end**: one batch,
 one run of the writer, never one per note. A turn that noted nothing starts nothing. Batches run
 one at a time per project, in the order their turns ended, so that two batches never file the same
-thing twice; batches of different projects may run side by side, two at most.
+thing twice; batches of different projects may run side by side, two at most. The notes of a turn
+a daemon's stop cut, never said to end, are filed at its next start, still one agent's per run: a
+bot's notes and a session's are never filed together.
 
 **A run.** A fresh session of the writer's provider, one process, stopped after its batch or after
 **5 minutes** (D18, to confirm). It is given, as data in a block of its own, every `<` escaped:

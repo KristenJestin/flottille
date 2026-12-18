@@ -489,8 +489,8 @@ impl MemoryTab {
                     cx.notify();
                 }
             }
-            Then::Acted { what, id } => {
-                if let Err(why) = answer {
+            Then::Acted { what, id } => match answer {
+                Err(why) => {
                     self.pinning.remove(&id);
                     let title = match what {
                         "remove" => format!("{id} was not removed"),
@@ -499,7 +499,13 @@ impl MemoryTab {
                     toast(Toast::failure(title).detail(why), cx);
                     cx.notify();
                 }
-            }
+                // A bot's list is read again from its machine: another machine's events never
+                // reach this window.
+                Ok(_) if matches!(self.owner, Owner::Bot { .. }) => {
+                    self.read(cx);
+                }
+                Ok(_) => {}
+            },
             Then::Saved { editing } => match answer {
                 Ok(answer) => {
                     self.form.update(cx, |form, cx| form.saved(cx));

@@ -724,11 +724,14 @@ impl Store {
         )?)
     }
 
-    /// The notes of the project's oldest batch, oldest first.
+    /// The notes of the project's oldest batch, oldest first: one agent's, so that a bot's notes
+    /// and a session's are never filed in one run, even those a daemon's stop left open, which
+    /// share one batch (`batch_open_memory_notes`).
     pub fn memory_batch(&self, project: &str) -> Result<Vec<Note>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {NOTE} FROM memory_notes WHERE project = ?1 AND batch = \
-             (SELECT min(batch) FROM memory_notes WHERE project = ?1 AND batch IS NOT NULL) \
+            "SELECT {NOTE} FROM memory_notes WHERE project = ?1 AND (batch, agent) = \
+             (SELECT batch, agent FROM memory_notes WHERE project = ?1 AND batch IS NOT NULL \
+              ORDER BY batch, id LIMIT 1) \
              ORDER BY id"
         ))?;
         let rows = statement.query_map([project], note_row)?;
@@ -1313,6 +1316,25 @@ mod tests {
             outside: false,
             batch: None,
         }
+    }
+
+    #[test]
+    fn notes_left_open_by_a_stop_are_one_batch_per_agent() {
+        let (_dir, mut store) = store();
+        for (agent, session) in [("bot", "bot"), ("root", "root"), ("bot", "bot")] {
+            let note = note_of(agent, session);
+            let keys = crate::memory::note_keys(&note, None);
+            store.add_memory_note(&note, 20, &keys).unwrap().unwrap();
+        }
+        store.batch_open_memory_notes(7).unwrap();
+        let first = store.memory_batch("web").unwrap();
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert!(first.iter().all(|note| note.agent == "bot"), "{first:?}");
+        let ids: Vec<i64> = first.iter().map(|note| note.id).collect();
+        store.file_memory_notes(&ids, None, Some("filed")).unwrap();
+        let second = store.memory_batch("web").unwrap();
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(second[0].agent, "root");
     }
 
     #[test]

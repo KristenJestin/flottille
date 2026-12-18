@@ -1488,7 +1488,8 @@ impl Render for BotSettings {
             cx,
         )
         .sentence(
-            "Its conversation and its settings go with it. The sessions it launched stay yours.",
+            "Its conversation, its settings and its own memory go with it. What it noted in a \
+             project's memory stays there, and the sessions it launched stay yours.",
         )
         .action("Remove bot")
         .refused(self.error.clone().filter(|_| self.removing))

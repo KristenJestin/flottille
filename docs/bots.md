@@ -231,7 +231,8 @@ the bot ("noted by Dev"); the global memory, read by every session and every bot
 what concerns its role and way of working, which only it reads. The memory writer sorts each of its
 notes into one of them. It recalls from the projects of its scope, the global memory and its own;
 its notes count 20 a day; its digest is built when it is made and again at each compaction. Its
-notebook is not memory. Removing the bot removes its own memory; what it noted in a project stays.
+notebook is not memory. Removing the bot removes its own memory; what it noted in a project's memory stays
+there, still "noted by" it.
 
 ## Its compaction
 
@@ -310,8 +311,8 @@ brief; it unfolds and fades in as the helper starts, and folds away as it report
 There is no stop and no start. When its process dies, or its agent fails past what a restart
 fixes, its state is `offline`, and it comes back by itself, on its own conversation, as a session
 resumes after a death (`docs/design.md` §5.5). A daemon restart leaves it at rest. Only `bot.remove`
-ends it, with its conversation and its settings. To make it stop working on something, the user
-tells it.
+ends it, with its conversation, its settings and its own memory; what it noted in a project's
+memory stays there ("Its memory"). To make it stop working on something, the user tells it.
 
 ## Its settings
 
@@ -359,7 +360,9 @@ what waits for it waits there; it comes back by itself with its machine.
   nothing of it is on its page), Tasks (its task history: each task done with its proof, each
   dropped with its reason, the latest first, read from its machine), Memory (its own memory, read
   from its machine: the list and actions of a project's Memory tab, its entries alone), Mark as
-  default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
+  default, Remove bot… (the one confirmation, which says that its conversation, its settings and
+  its own memory go with it, and that what it noted in a project's memory and the sessions it
+  launched stay). No Stop, no Start. Save sends only what
   changed.
 - **Its scope in its settings**: "All projects", or, unticked, a checkbox per project, the home
   project checked and disabled, its tooltip saying why (`The home project is always in the
