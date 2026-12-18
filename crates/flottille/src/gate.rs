@@ -405,6 +405,7 @@ pub fn decide(call: &Call) -> Verdict {
             root_launch(call.grant, call.args)
         }
         "session_send" => session_send(call.grant, call.args),
+        "bot_create" => bot_create(call.grant, call.args),
         // Its own session (none named, or its id) is no other's conversation: the answer says the tree's mode.
         "session_read"
             if call.args["session"].is_null()
@@ -543,6 +544,21 @@ pub fn root_launch(grant: &Grant, args: &Value) -> Verdict {
         found.base(LAUNCHED_LAUNCH.into());
     }
     if let Err(refused) = texts(grant, args, &["brief"], &mut found) {
+        return refused;
+    }
+    found.verdict(Kind::Action)
+}
+
+/// Why a bot's `bot_create` is judged: a bot that works on its own, within its creator's leave.
+pub const BOT_CREATE: &str = "it creates a bot of the user's, which works on its own in the \
+    projects of its scope, in its mode";
+
+/// `bot_create`: judged in the creator's mode as a launch in a project of its scope is (a card in
+/// Ask, the judge in Auto, through in Full). Its role and first message are shown whole.
+fn bot_create(grant: &Grant, args: &Value) -> Verdict {
+    let mut found = Found::default();
+    found.judge(BOT_CREATE.into());
+    if let Err(refused) = texts(grant, args, &["instructions", "first_message"], &mut found) {
         return refused;
     }
     found.verdict(Kind::Action)

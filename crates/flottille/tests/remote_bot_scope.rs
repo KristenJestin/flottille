@@ -364,3 +364,70 @@ fn a_viewers_call_claiming_a_bots_scope_gets_no_scope() {
     assert!(why.contains("viewer"), "{why}");
     assert!(no_request(&server), "{:#?}", server.requests());
 }
+
+#[test]
+fn a_bot_creates_a_bot_on_another_machine() {
+    let (_hub, pc, server, _night, _docs) = machines();
+    let (_, mcp) = bot(&pc, "auto", json!(["app", "site"]));
+
+    // Its bounds hold there as here: the creator's mode at most, carried with its call.
+    let answer = mcp.call(
+        "bot_create",
+        json!({"name": "Nova", "instructions": "Publish the docs.", "home": "site",
+            "mode": "full", "machine": "server"}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("(auto)"), "{}", answer.text);
+
+    let answer = mcp.call(
+        "bot_create",
+        json!({"name": "Nova", "instructions": "Publish the docs.", "home": "site",
+            "scope": ["site"], "mode": "ask", "machine": "server",
+            "first_message": "Publish the docs."}),
+    );
+    passed(&answer);
+    assert!(no_request(&pc));
+    let nova = server.user.call("bot.list", json!({})).unwrap()["bots"]
+        .as_array()
+        .unwrap()
+        .clone()
+        .into_iter()
+        .find(|bot| bot["name"] == "Nova")
+        .expect("Nova made on the server");
+    assert_eq!(nova["home"], "site");
+    assert_eq!(nova["scope"], json!(["site"]));
+    assert_eq!(nova["mode"], "ask");
+    // The server's bot, the user's: none of pc's own.
+    assert!(
+        pc.user.call("bot.list", json!({})).unwrap()["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|bot| bot["name"] != "Nova" || bot["machine"] == "server")
+    );
+    let id = nova["id"].as_str().unwrap().to_owned();
+    let events = server
+        .user
+        .call("agent.show", json!({"agent": id}))
+        .unwrap()["events"]
+        .clone();
+    let lines: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["name"] == "bot.created_by")
+        .collect();
+    assert_eq!(lines.len(), 1, "{events:#}");
+    assert_eq!(lines[0]["data"]["line"], "Created by Ada");
+    // Its first message, as from the user.
+    eventually("its first message", || {
+        flottille_core::store::Store::open_read_only(
+            &server.user.path("state/flottille/flottille.db"),
+        )
+        .unwrap()
+        .last_deliveries(&id, 8)
+        .unwrap()
+        .iter()
+        .any(|delivery| delivery.kind == "user" && delivery.body == "Publish the docs.")
+    });
+}
