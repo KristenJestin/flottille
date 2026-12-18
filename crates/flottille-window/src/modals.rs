@@ -68,6 +68,20 @@ impl<S: 'static> Render for Part<S> {
     }
 }
 
+/// The modal of a section drawn from the section read, never updated: a view written while the
+/// window draws has every view that read it drawn again (#2016).
+struct ReadPart<S: 'static> {
+    section: Entity<S>,
+    draw: fn(&Entity<S>, &mut Window, &mut App) -> Modal,
+    _watching: Subscription,
+}
+
+impl<S: 'static> Render for ReadPart<S> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        (self.draw)(&self.section, window, cx)
+    }
+}
+
 impl Modals {
     pub fn new() -> Self {
         Self {
@@ -96,11 +110,24 @@ impl Modals {
                 draw,
             })
         };
+        self.push(id, section, view.into(), open, focus, cx);
+    }
+
+    /// The slot of the modal `view` of `section`.
+    fn push<S: 'static>(
+        &mut self,
+        id: &'static str,
+        section: &Entity<S>,
+        view: AnyView,
+        open: fn(&S) -> bool,
+        focus: fn(&S, &App) -> Option<FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
         let (opened, focused) = (section.clone(), section.clone());
         self.slots.push(Slot {
             id,
             owner: section.entity_id(),
-            view: view.into(),
+            view,
             open: Rc::new(move |cx| open(opened.read(cx))),
             focus: Rc::new(move |cx| focus(focused.read(cx), cx)),
             back: Rc::new(|_| None),
@@ -108,6 +135,27 @@ impl Modals {
         });
         self._watching
             .push(cx.observe(section, |_, _, cx| cx.notify()));
+    }
+
+    /// As [`Modals::add`], with a `draw` that reads the section and writes nothing of it.
+    pub fn add_read<S: 'static>(
+        &mut self,
+        id: &'static str,
+        section: &Entity<S>,
+        draw: fn(&Entity<S>, &mut Window, &mut App) -> Modal,
+        open: fn(&S) -> bool,
+        focus: fn(&S, &App) -> Option<FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        let view = {
+            let section = section.clone();
+            cx.new(|cx| ReadPart {
+                _watching: cx.observe(&section, |_, _, cx| cx.notify()),
+                section,
+                draw,
+            })
+        };
+        self.push(id, section, view.into(), open, focus, cx);
     }
 
     /// A view that draws its own modal (`view`): `open` says whether it is.
