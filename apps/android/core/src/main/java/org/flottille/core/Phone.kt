@@ -61,6 +61,8 @@ data class Entry(
     val summary: String = "",
     /** The paths of files an `agent` entry writes that its machine said are of the session's place: links. */
     val files: List<FileLink> = emptyList(),
+    /** The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped` line is of; 0 for the rest. */
+    val task: Long = 0,
 )
 
 /**
@@ -80,6 +82,45 @@ data class TunnelEnd(val tunnel: String, val machine: String, val run: String, v
 
 /** A tunnel opened: [url] is the address as it is read on this phone, through it. */
 data class OpenedTunnel(val tunnel: Tunnel, val url: String)
+
+/**
+ * A bot of the user's (`docs/bots.md`): someone they talk to, its own object and no session, on
+ * [machine]. Its look is one of [colour] (`#rrggbb`), [icon] (a name of the window's set) or a
+ * [picture] ([Phone.botPicture]). [state] is `working`, `at_rest` or `offline`; [default] marks the
+ * bot the app opens on; [waiting] counts its questions to the user.
+ */
+data class Bot(
+    val machine: String,
+    val bot: String,
+    val name: String,
+    val colour: String = "",
+    val icon: String = "",
+    val picture: Boolean = false,
+    val state: String = "at_rest",
+    val default: Boolean = false,
+    val waiting: Int = 0,
+)
+
+/**
+ * A task of a bot's, as it is now: [said] its state in words, [open] while it is in the light list,
+ * [line] the card's count of its sessions (`Sessions · 2 launched · 2 running`).
+ */
+data class Task(
+    val id: Long,
+    val title: String,
+    val state: String,
+    val said: String,
+    val open: Boolean,
+    val sessions: List<TaskSession> = emptyList(),
+    val line: String = "",
+    val pull: String = "",
+    val ticket: String = "",
+    val proof: String = "",
+    val reason: String = "",
+)
+
+/** A session attached to a task: its page opens on [machine]; [facts] says its state, machine and pull request. */
+data class TaskSession(val machine: String, val agent: String, val title: String, val state: String, val facts: String)
 
 /** An agent of the session's tree, read only. */
 data class Child(val agent: String, val title: String, val doing: String, val role: String, val depth: Int)
@@ -102,6 +143,12 @@ data class Conversation(
     val children: List<Child>,
     /** The commands that run and report an address, oldest first. */
     val runs: List<Run> = emptyList(),
+    /** The page is a bot's: its tasks above its messages, no mode, no tree. */
+    val bot: Boolean = false,
+    /** A bot's tasks: the open ones the oldest first, then those done or dropped. */
+    val tasks: List<Task> = emptyList(),
+    /** Whether its tasks were read: until then a card's state and count are skeletons. */
+    val tasksRead: Boolean = false,
 )
 
 /**
@@ -279,6 +326,8 @@ data class PhoneView(
     /** Whether the core dials the hub again: [hub] says why the last session or dial failed. */
     val reconnecting: Boolean = false,
     val machines: List<Machine> = emptyList(),
+    /** The user's bots, of every machine, the oldest first: they head Sessions. */
+    val bots: List<Bot> = emptyList(),
     val projects: List<Project> = emptyList(),
     /** Every project of every machine, where a session can start: the most recent first. */
     val listed: List<ListedProject> = emptyList(),
@@ -340,6 +389,12 @@ interface Phone {
 
     /** A message of the user, with pictures and the passages it quotes in order, as the window's composer sends it. */
     suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList())
+
+    /** A message of the user to the bot [bot] (`bot.send`), as [send] sends one to a session. */
+    suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList())
+
+    /** The picture of a bot whose look is one: a 128 px square PNG. */
+    suspend fun botPicture(machine: String, bot: String): ByteArray
 
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)

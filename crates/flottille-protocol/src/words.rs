@@ -1,7 +1,8 @@
 //! The sentences of a request's card, said the same in the window and on the phone: the daemon's
 //! reasons as sentences, who asked and who forwarded, what the judge said, and why a base request
-//! always comes back; and the line that says what woke an agent. One text for every client of a machine, so that two never say different
-//! things of the same request.
+//! always comes back; the line that says what woke an agent; and the words of a bot's tasks. One
+//! text for every client of a machine, so that two never say different things of the same request
+//! or the same task.
 
 /// Why a base card comes back whatever the mode, said on it.
 pub const BASE_SAYS: &str = "Flottille always asks you for this, in Ask and in Auto: it may lose \
@@ -171,5 +172,104 @@ pub fn woken_by(body: &str) -> String {
     match said.is_empty() {
         true => format!("news of {pull}"),
         false => said.join("; "),
+    }
+}
+
+/// A bot's task state as its line and its card say it (`docs/bots.md`, "Its tasks").
+pub fn task_state_said(state: &str) -> &'static str {
+    match state {
+        "in_progress" => "In progress",
+        "waiting_for_you" => "Waiting for you",
+        "done" => "Done",
+        "dropped" => "Dropped",
+        _ => "To do",
+    }
+}
+
+/// A session's state as a task's line says it.
+pub fn task_session_said(state: &str) -> &'static str {
+    match state {
+        "starting" => "starting",
+        "working" => "working",
+        "idle" => "at rest",
+        "ended" => "ended",
+        "failed" => "failed",
+        _ => "unknown",
+    }
+}
+
+/// A session's pull request as a task's line names it, by its key and its state (`#7 open`):
+/// none when it has none, or no key.
+pub fn task_pull_said(pull_request: &serde_json::Value) -> Option<String> {
+    let said = |field: &str| {
+        pull_request[field]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    };
+    let key = said("key")?;
+    Some(match said("state") {
+        Some(state) => format!("{key} {state}"),
+        None => key.to_owned(),
+    })
+}
+
+/// What a task's session line says after its title: its state, its machine when another, its pull
+/// request as [`task_pull_said`] names it (`at rest · on laptop · pull request #7 open`).
+pub fn task_session_facts(state: &str, machine: Option<&str>, pull: Option<&str>) -> String {
+    let mut facts = task_session_said(state).to_owned();
+    if let Some(machine) = machine.map(str::trim).filter(|name| !name.is_empty()) {
+        facts.push_str(&format!(" · on {machine}"));
+    }
+    if let Some(pull) = pull {
+        facts.push_str(&format!(" · pull request {pull}"));
+    }
+    facts
+}
+
+/// The line of a task's card that counts its sessions, by their states: `Sessions · 2 launched ·
+/// 2 running`, then those ended and failed when there are any. One lost from every list
+/// (`unknown`) is launched and not running.
+pub fn task_sessions_line<'a>(states: impl IntoIterator<Item = &'a str>) -> String {
+    let states: Vec<&str> = states.into_iter().collect();
+    let count = |state: &str| states.iter().filter(|each| **each == state).count();
+    let running = states
+        .iter()
+        .filter(|state| !matches!(**state, "ended" | "failed" | "unknown"))
+        .count();
+    let mut line = format!("Sessions · {} launched · {running} running", states.len());
+    for state in ["ended", "failed"] {
+        if count(state) > 0 {
+            line.push_str(&format!(" · {} {state}", count(state)));
+        }
+    }
+    line
+}
+
+#[cfg(test)]
+mod task_words {
+    use super::*;
+
+    #[test]
+    fn a_task_s_session_line_trims_its_machine_and_its_pull_request() {
+        let pull = task_pull_said(&serde_json::json!({"key": " #7 ", "state": "open"}));
+        assert_eq!(pull.as_deref(), Some("#7 open"));
+        assert_eq!(task_pull_said(&serde_json::json!({"key": "  "})), None);
+        assert_eq!(task_pull_said(&serde_json::Value::Null), None);
+        assert_eq!(
+            task_session_facts("idle", Some(" laptop "), pull.as_deref()),
+            "at rest · on laptop · pull request #7 open"
+        );
+        assert_eq!(task_session_facts("working", Some(" "), None), "working");
+    }
+
+    #[test]
+    fn a_task_s_card_counts_its_sessions() {
+        assert_eq!(
+            task_sessions_line(["working", "idle", "ended", "failed", "unknown"]),
+            "Sessions · 5 launched · 2 running · 1 ended · 1 failed"
+        );
+        assert_eq!(task_state_said("waiting_for_you"), "Waiting for you");
+        assert_eq!(task_state_said("whatever"), "To do");
     }
 }
