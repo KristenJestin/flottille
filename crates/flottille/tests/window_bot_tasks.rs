@@ -15,7 +15,7 @@ use flottille_window::Shell;
 use flottille_window::bot_tasks::{
     card_id, card_session_id, card_sessions_id, card_state_id, card_state_pending_id,
     card_title_fade_id, history_entry_id, history_row_id, list_id, task_line_id, task_session_id,
-    task_state_fade_id, task_state_id, task_title_fade_id,
+    task_state_fade_id, task_state_id, task_stuck_fade_id, task_stuck_id, task_title_fade_id,
 };
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -23,7 +23,7 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 fn user() -> User {
-    let user = User::with_fake_agent();
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     user.fake_script(json!({"turns": [
         {"when": "Fix the login.", "do": [{"say": "On it."}]}
     ]}));
@@ -650,4 +650,106 @@ fn a_session_s_pull_request_opened_later_is_said_on_its_line_and_its_card(cx: &m
                 })
         },
     );
+}
+
+// Tasks that do not move (`docs/bots.md`, "Tasks that do not move").
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+#[gpui_kit::test]
+fn a_task_that_has_not_moved_says_stuck_for_n_days_cross_fades_and_folds_away_when_it_moves(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Add the export");
+    update(&mcp, id, json!({"state": "in_progress"}));
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "the task's line", |cx| {
+        present(cx, task_line_id(id))
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, task_stuck_id(id)));
+
+    user.call("test.advance", json!({"ms": 3 * DAY})).unwrap();
+
+    until(&shell, cx, "the words start to come", |cx| {
+        present(cx, task_stuck_id(id))
+    });
+    let shown = gpui_kit::ElementId::Name(format!("bot-task-{id}-stuck-shown").into());
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        heights.push(height(cx, shown.clone()));
+        step(&shell, cx);
+    }
+    let full = *heights.last().unwrap();
+    assert!(full > 0.0, "{heights:?}");
+    assert!(
+        heights.iter().any(|h| *h > 0.0 && *h < full),
+        "the words unfold: {heights:?}"
+    );
+    assert_eq!(
+        label(cx, task_stuck_id(id)).as_deref(),
+        Some("stuck for 3 days")
+    );
+
+    user.call("test.advance", json!({"ms": 3 * DAY})).unwrap();
+
+    until(&shell, cx, "the new count", |cx| {
+        label(cx, task_stuck_id(id)).as_deref() == Some("stuck for 6 days")
+    });
+    let mut fades = vec![gpui_design_system::seen::seen(task_stuck_fade_id(id))];
+    for _ in 0..30 {
+        step(&shell, cx);
+        fades.push(gpui_design_system::seen::seen(task_stuck_fade_id(id)));
+    }
+    assert!(
+        fades.iter().any(|f| f.is_some_and(|f| 0.0 < f && f < 1.0)),
+        "the count cross-fades: {fades:?}"
+    );
+
+    // The bot carries it on: the words fold away.
+    update(&mcp, id, json!({"ticket": "APP-12"}));
+
+    until(&shell, cx, "the words start to go", |cx| {
+        height(cx, shown.clone()) < full
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx, shown.clone()));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0.0 && *h < full),
+        "they fold away: {heights:?}"
+    );
+    assert!(!present(cx, task_stuck_id(id)));
+}
+
+#[gpui_kit::test]
+fn the_bot_s_settings_set_after_how_many_days_a_task_counts_as_not_moving(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, _) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&bot, window, cx)
+    });
+    until(&shell, cx, "the setting", |cx| {
+        present(cx, "bot-settings-stale-days")
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, "bot-settings-stale-days-field-label").as_deref(),
+        Some("A task counts as not moving after")
+    );
+
+    click(&shell, cx, "bot-settings-stale-days");
+    click(&shell, cx, "bot-settings-stale-days-5");
+    click(&shell, cx, "bot-settings-save");
+
+    eventually("the setting kept", || {
+        user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["stale_days"] == 5
+    });
 }
