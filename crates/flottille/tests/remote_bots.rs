@@ -333,3 +333,44 @@ fn the_memory_of_a_bot_on_another_machine_is_listed_written_and_moved_into_from_
     // The pc keeps nothing of it.
     assert!(pc.user.call("memory.list", json!({"bot": id})).is_err());
 }
+
+#[test]
+fn a_face_look_is_the_same_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+
+    // Made on the server from the pc's command line, with a face.
+    let made = json_of(pc.on(
+        "server",
+        &[
+            "bot",
+            "create",
+            "Ada",
+            "--look",
+            "face:egg:orange",
+            "--json",
+        ],
+    ));
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let face = |head: &str, colour: &str| json!({"face": {"head": head, "colour": colour}});
+    assert_eq!(listed(&server, &id).unwrap()["look"], face("egg", "orange"));
+    eventually("the pc lists the server's bot with its face", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == face("egg", "orange"))
+    });
+
+    // Changed from the pc: on its machine, and the pc's list follows.
+    let set = pc.on(
+        "server",
+        &["bot", "set", "Ada", "--look", "face:bean:green"],
+    );
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    assert_eq!(listed(&server, &id).unwrap()["look"], face("bean", "green"));
+    eventually("the pc lists the new face", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == face("bean", "green"))
+    });
+}
