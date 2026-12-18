@@ -685,10 +685,11 @@ notebook").
   session's project's must, for it to have the tool.
 - **Its note cap counts per day** (UTC), not per session: 20 notes a day, refused past them (`you
   have noted 20 things today: …`), taken again the next day.
-- **Its digest is built when it is made and again at each compaction**, as of then, never once for
-  good: the user's preferences, its own memory, then the projects of its scope of the last 7 days,
-  each line saying its project; the same solid entries and the same size as a session's ("The
-  digest"). The new session of its compaction is given the new one in place of the old.
+- **Its digest is built when it is made and again at each new session**, as of then, never once
+  for good: the user's preferences, its own memory, then the projects of its scope of the last 7
+  days, each line saying its project; the same solid entries and the same size as a session's ("The
+  digest"). The new session of its compaction, or of a lost session (`bots.md`, "Its
+  compaction"), is given the new one in place of the old.
 - **Machines are one**: a bot runs on one machine, and its `memory` calls run there through the
   same code as on any machine; its own memory is in that machine's store, and the window asks that
   machine for it.

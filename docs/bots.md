@@ -230,7 +230,7 @@ shared by the project's sessions and bots, where a bot's note about the project 
 the bot ("noted by Dev"); the global memory, read by every session and every bot; and **its own**,
 what concerns its role and way of working, which only it reads. The memory writer sorts each of its
 notes into one of them. It recalls from the projects of its scope, the global memory and its own;
-its notes count 20 a day; its digest is built when it is made and again at each compaction. Its
+its notes count 20 a day; its digest is built when it is made and again at each new session. Its
 notebook is not memory. Removing the bot removes its own memory; what it noted in a project's memory stays
 there, still "noted by" it.
 
@@ -280,7 +280,8 @@ its cache's expiry).
   must grow by a tenth of its window before the next one.
 - **A lost session comes back the same way**: a bot whose session cannot be loaded or is stuck
   (`docs/design.md` §5.5) starts a new one as after its compaction, with no compactor and no
-  memory-first turn: its instructions (its notebook in them), the checkpoint of its last
+  memory-first turn: its instructions (its notebook in them), its digest built again as of then
+  (`docs/memory.md`, "A bot's memory"), the checkpoint of its last
   compaction (none when it was never compacted), the most recent messages the user wrote to it
   within their budget and its latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
 

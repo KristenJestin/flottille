@@ -2264,7 +2264,22 @@ async fn fresh(
             .map(|settings| crate::compaction::kept_now(daemon, id, &settings))
             .unwrap_or(crate::compaction::KEPT);
         let resume = crate::compaction::bot::fresh_body(daemon, id, &reason, kept);
-        return renew(daemon, id, &reason, counted, None, resume, true, None);
+        // Its digest built again, as of now, as at its compaction: it starts with what it noted
+        // since (`docs/memory.md`, "A bot's memory").
+        let digest = match crate::bots::of_record(daemon, id) {
+            Some(bot) => crate::memory::digest::of_bot(daemon, &bot).await,
+            None => None,
+        };
+        return renew(
+            daemon,
+            id,
+            &reason,
+            counted,
+            None,
+            resume,
+            true,
+            digest.as_deref(),
+        );
     }
     let Some(compacted) = summarised(daemon, id, orders).await else {
         return false;
