@@ -2657,15 +2657,21 @@ pub(super) async fn login(
         return Err(Failed::Refused(why));
     }
     let pin = row.pin.clone().expect("a ready connection is pinned");
+    // Read before the server is stopped: a page of another origin keeps the agent's browser as
+    // it is, and the server never holds the secret for it.
+    let open = match turn.as_ref() {
+        Some(running) => open_address(daemon, &key, running)
+            .await
+            .map_err(Failed::Failed)?,
+        None => None,
+    };
+    let page = super::adapters::sign_in_page(open.as_deref(), &login.entry, &login.urls)
+        .unwrap_or_else(|| Ok(login.url.clone()))
+        .map_err(Failed::Refused)?;
     let saved = match turn.as_ref() {
         Some(running) => saved_state(daemon, &key, running).await,
         None => Saved::default(),
     };
-    // Read before the server is stopped: a page of another origin keeps the agent's browser as
-    // it is, and the server never holds the secret for it.
-    let page = super::adapters::sign_in_page(saved.url.as_deref(), &login.entry, &login.urls)
-        .unwrap_or_else(|| Ok(login.url.clone()))
-        .map_err(Failed::Refused)?;
     let secret = super::adapters::secret_of(daemon, login)
         .await
         .map_err(Failed::Refused)?;
@@ -2865,55 +2871,100 @@ async fn login_call(running: &Running, action: &str, arguments: Value) -> Result
 /// The daemon's script that reads the address of the page open, as JSON.
 const PAGE_ADDRESS: &str = "async (page) => JSON.stringify({ url: page.url() })";
 
-/// `login`'s steps on the server holding the secret, on `page`.
-async fn signed_in(
+/// The address of the page open in the server `running`'s browser, read by the daemon's own
+/// script (`page.url()`, as JSON), never from an answer's text, which the page writes into (its
+/// title, an address that holds `](`); `None` while its browser does not run. A read that fails
+/// is said, never taken for no page.
+async fn open_address(
+    daemon: &Daemon,
+    key: &str,
     running: &Running,
-    login: &super::adapters::Login,
-    page: &str,
-) -> Result<String, super::adapters::Failed> {
-    use super::adapters::{Failed, asks_a_password, chosen, fields_of, same_origin};
-    let host = url::Url::parse(page)
+) -> Result<Option<String>, String> {
+    if browser_state(daemon, key, running.leader).await != super::adapters::Session::Open {
+        return Ok(None);
+    }
+    let said = login_call(
+        running,
+        "browser_run_code_unsafe",
+        json!({"code": PAGE_ADDRESS}),
+    )
+    .await
+    .map_err(|why| format!("Flottille could not read the address of the page open: {why}"))?;
+    super::adapters::result_of(&said)
+        .and_then(|result| result["url"].as_str().map(str::to_owned))
+        .map(Some)
+        .ok_or_else(|| "Flottille could not read the address of the page open".to_owned())
+}
+
+/// The address of the page open in the server holding the secret, as [`open_address`] reads it:
+/// empty when it cannot be read, which no origin matches.
+async fn address_now(running: &Running) -> String {
+    login_call(
+        running,
+        "browser_run_code_unsafe",
+        json!({"code": PAGE_ADDRESS}),
+    )
+    .await
+    .ok()
+    .and_then(|said| super::adapters::result_of(&said))
+    .and_then(|result| result["url"].as_str().map(str::to_owned))
+    .unwrap_or_default()
+}
+
+/// The host of `url`, as a refusal names it.
+fn host_of(url: &str) -> String {
+    url::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
-        .unwrap_or_default();
-    // Never into a page of another origin than the entry's: its page may redirect elsewhere,
-    // and the server's secret is not tied to a host. The address is the browser's own, read by
-    // the daemon's script as JSON: never the text of an answer, which the page writes into (its
-    // title, its console, an address that holds `](`). The form's fields are found in the main
-    // frame alone (`FIELDS_SCRIPT`, and a locator does not enter a frame), whose address this is.
-    let page_now = async || {
-        login_call(
-            running,
-            "browser_run_code_unsafe",
-            json!({"code": PAGE_ADDRESS}),
-        )
-        .await
-        .ok()
-        .and_then(|said| super::adapters::result_of(&said))
-        .and_then(|result| result["url"].as_str().map(str::to_owned))
         .unwrap_or_default()
-    };
-    let elsewhere = |page: &str, typed: &str| -> Option<Failed> {
-        (!login.urls.iter().any(|own| same_origin(page, own))).then(|| {
-            let shown = url::Url::parse(page)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .unwrap_or_else(|| "a page of no host".to_owned());
-            Failed::Refused(format!(
-                "the page of the vault entry {} is now on {shown}, not on the entry's own \
-                 origin ({host}): Flottille typed {typed} into it",
-                login.entry
-            ))
-        })
-    };
-    login_call(running, super::adapters::OPEN, json!({"url": page}))
-        .await
-        .map_err(|why| Failed::Failed(format!("Flottille could not load {page}: {why}")))?;
-    if let Some(refused) = elsewhere(&page_now().await, "nothing") {
-        return Err(refused);
-    }
-    let deadline = tokio::time::Instant::now() + super::adapters::FORM_WAIT;
-    let form = loop {
+}
+
+/// Why nothing more is typed, when the page the login is on, `page`, is of none of the entry's
+/// origins: it may have redirected or moved, and the server's secret is not tied to a host.
+/// `typed` is what Flottille typed until then.
+fn elsewhere(
+    login: &super::adapters::Login,
+    page: &str,
+    typed: &str,
+) -> Option<super::adapters::Failed> {
+    use super::adapters::same_origin;
+    (!login.urls.iter().any(|own| same_origin(page, own))).then(|| {
+        let shown = match host_of(page) {
+            host if host.is_empty() => "a page of no host".to_owned(),
+            host => host,
+        };
+        let mut own: Vec<String> = Vec::new();
+        for url in &login.urls {
+            let host = host_of(url);
+            if !own.contains(&host) {
+                own.push(host);
+            }
+        }
+        super::adapters::Failed::Refused(format!(
+            "the page of the vault entry {} is now on {shown}, not on the entry's own origin \
+             ({}): Flottille typed {typed} into it",
+            login.entry,
+            own.join(", ")
+        ))
+    })
+}
+
+/// What a login finds on its page once it is loaded.
+enum Form {
+    /// A sign-in form whole: its username, its password and its submit.
+    Whole(super::adapters::SignIn),
+    /// The first step of a sign-in in two: a username and its submit, the password next.
+    FirstStep(super::adapters::Step),
+    /// No password field and no first step.
+    None,
+}
+
+/// The form on the page the server holding the secret is on (`host`'s), looked at with the
+/// daemon's own `browser_evaluate` for [`super::adapters::FORM_WAIT`] at most.
+async fn form_on(running: &Running, host: &str) -> Result<Form, super::adapters::Failed> {
+    use super::adapters::{Failed, chosen, fields_of, first_step, has_password};
+    let started = tokio::time::Instant::now();
+    loop {
         let looked = login_call(
             running,
             "browser_evaluate",
@@ -2925,51 +2976,196 @@ async fn signed_in(
                 "Flottille could not look at the sign-in form on {host}"
             )));
         };
-        match chosen(&fields, &host) {
-            Ok(found) => break found,
-            Err(_) if tokio::time::Instant::now() >= deadline && !asks_a_password(&fields) => {
-                return Err(Failed::Unneeded(page_now().await));
+        let why = match chosen(&fields, host) {
+            Ok(found) => return Ok(Form::Whole(found)),
+            Err(why) => why,
+        };
+        let waited = started.elapsed();
+        if waited >= super::adapters::FIRST_STEP_WAIT
+            && let Some(step) = first_step(&fields)
+        {
+            return Ok(Form::FirstStep(step));
+        }
+        if waited >= super::adapters::FORM_WAIT {
+            return match has_password(&fields) {
+                true => Err(Failed::Failed(why)),
+                false => Ok(Form::None),
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// `login`'s steps on the server holding the secret, from `page`: loaded again, its origin
+/// checked, its form looked at. A whole form is filled at once; a username alone is the first of
+/// two steps, its password asked on the next page. A page of the entry's with no form leaves it
+/// for the entry's own page, signed in there in the same server; only the entry's own page without
+/// a form says so. The origin is read again before each field typed and before the click that
+/// sends the secret.
+async fn signed_in(
+    running: &Running,
+    login: &super::adapters::Login,
+    page: &str,
+) -> Result<String, super::adapters::Failed> {
+    use super::adapters::Failed;
+    let mut at = page.to_owned();
+    let mut entry_opened = false;
+    loop {
+        login_call(running, super::adapters::OPEN, json!({"url": at}))
+            .await
+            .map_err(|why| Failed::Failed(format!("Flottille could not load {at}: {why}")))?;
+        if let Some(refused) = elsewhere(login, &address_now(running).await, "nothing") {
+            return Err(refused);
+        }
+        let host = host_of(&at);
+        match form_on(running, &host).await? {
+            Form::Whole(form) => {
+                if let Some(refused) = elsewhere(login, &address_now(running).await, "nothing") {
+                    return Err(refused);
+                }
+                typed_username(running, login, &form.username).await?;
+                if let Some(refused) =
+                    elsewhere(login, &address_now(running).await, "the username alone")
+                {
+                    return Err(refused);
+                }
+                return secret_sent(running, login, &at, &form.password, &form.submit).await;
             }
+            Form::FirstStep(step) => {
+                return two_steps(running, login, &at, &host, step).await;
+            }
+            Form::None => {
+                let now = address_now(running).await;
+                if !entry_opened && !super::adapters::entry_s_own(&now, &login.urls) {
+                    at = login.url.clone();
+                    entry_opened = true;
+                    continue;
+                }
+                return Err(Failed::Failed(format!(
+                    "no password field on {host}: the page {} shows no sign-in form, so \
+                     Flottille typed nothing",
+                    super::adapters::without_query(&now)
+                )));
+            }
+        }
+    }
+}
+
+/// The entry's username typed into `target`.
+async fn typed_username(
+    running: &Running,
+    login: &super::adapters::Login,
+    target: &str,
+) -> Result<(), super::adapters::Failed> {
+    login_call(
+        running,
+        "browser_type",
+        json!({"element": "the username field", "target": target, "text": login.username}),
+    )
+    .await
+    .map(drop)
+    .map_err(|why| {
+        super::adapters::Failed::Failed(format!("the username could not be typed: {why}"))
+    })
+}
+
+/// A sign-in in two steps (#2028): the username typed into the first step's field and sent, the
+/// password field waited for on the page that follows, of the entry's origin, then the secret.
+async fn two_steps(
+    running: &Running,
+    login: &super::adapters::Login,
+    page: &str,
+    host: &str,
+    step: super::adapters::Step,
+) -> Result<String, super::adapters::Failed> {
+    use super::adapters::{Failed, fields_of, password_step};
+    if let Some(refused) = elsewhere(login, &address_now(running).await, "nothing") {
+        return Err(refused);
+    }
+    typed_username(running, login, &step.field).await?;
+    if let Some(refused) = elsewhere(login, &address_now(running).await, "the username alone") {
+        return Err(refused);
+    }
+    login_call(
+        running,
+        "browser_click",
+        json!({"element": "the button that sends the username", "target": step.submit}),
+    )
+    .await
+    .map_err(|why| Failed::Failed(format!("the username could not be sent: {why}")))?;
+    let deadline = tokio::time::Instant::now() + super::adapters::FORM_WAIT;
+    let second = loop {
+        if let Some(refused) = elsewhere(login, &address_now(running).await, "the username alone") {
+            return Err(refused);
+        }
+        let looked = login_call(
+            running,
+            "browser_evaluate",
+            json!({"function": super::adapters::FIELDS_SCRIPT}),
+        )
+        .await;
+        let Some(fields) = looked.ok().and_then(|said| fields_of(&said)) else {
+            return Err(Failed::Failed(format!(
+                "Flottille could not look at the sign-in form on {host}"
+            )));
+        };
+        match password_step(&fields, host) {
+            Ok(found) => break found,
             Err(why) if tokio::time::Instant::now() >= deadline => {
-                return Err(Failed::Failed(why));
+                return Err(Failed::Failed(format!(
+                    "the username was sent, and then {why}: Flottille typed no secret"
+                )));
             }
             Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
         }
     };
-    login_call(
-        running,
-        "browser_type",
-        json!({"element": "the username field", "target": form.username,
-            "text": login.username}),
-    )
-    .await
-    .map_err(|why| Failed::Failed(format!("the username could not be typed: {why}")))?;
-    if let Some(refused) = elsewhere(&page_now().await, "the username alone") {
+    if let Some(refused) = elsewhere(login, &address_now(running).await, "the username alone") {
         return Err(refused);
     }
+    secret_sent(running, login, page, &second.field, &second.submit).await
+}
+
+/// The secret's name typed into `password` for the server to fill, the page's origin read again,
+/// and `submit` clicked: what the browser said. After a failure, `page`, the one the form was
+/// on, is loaded again: a secret typed into its form does not stay there (a browser does not
+/// restore a password field).
+async fn secret_sent(
+    running: &Running,
+    login: &super::adapters::Login,
+    page: &str,
+    password: &str,
+    submit: &str,
+) -> Result<String, super::adapters::Failed> {
+    use super::adapters::Failed;
     let filled = async {
         login_call(
             running,
             "browser_type",
-            json!({"element": "the password field", "target": form.password,
+            json!({"element": "the password field", "target": password,
                 "text": super::adapters::SECRET_NAME}),
         )
         .await
-        .map_err(|why| format!("the secret could not be typed: {why}"))?;
+        .map_err(|why| Failed::Failed(format!("the secret could not be typed: {why}")))?;
+        // A page that moved since is another document: the secret typed is not in it, and the
+        // form is never sent there.
+        if let Some(refused) = elsewhere(
+            login,
+            &address_now(running).await,
+            "the username and the secret's name, and sent nothing",
+        ) {
+            return Err(refused);
+        }
         login_call(
             running,
             "browser_click",
-            json!({"element": "the sign-in button", "target": form.submit}),
+            json!({"element": "the sign-in button", "target": submit}),
         )
         .await
-        .map_err(|why| format!("the form could not be sent: {why}"))
+        .map_err(|why| Failed::Failed(format!("the form could not be sent: {why}")))
     }
     .await;
     match filled {
-        Ok(sent) => Ok(sent),
-        Err(mut why) => {
-            // The page loaded afresh, by Flottille and not by an agent: a secret typed into its
-            // form does not stay there (a browser does not restore a password field).
+        Err(Failed::Failed(mut why)) => {
             if let Err(failed) =
                 login_call(running, super::adapters::OPEN, json!({"url": page})).await
             {
@@ -2979,6 +3175,7 @@ async fn signed_in(
             }
             Err(Failed::Failed(why))
         }
+        done => done,
     }
 }
 

@@ -202,10 +202,11 @@ pub static PLAYWRIGHT: Adapter = Adapter {
         RESPONSES_OWN,
     ],
     line: "To sign in to a site, use the action login with the name of a vault entry, on the \
-           page that asks you to sign in. The browser is headless: browser_navigate takes headed, Flottille's own argument, true to \
-           show it on the user's screen, only when the user must act in the page (sign in, a \
-           captcha) or see it, never to read a page; left out or false it runs headless, and \
-           the next browser_navigate without headed hides it again. The browser keeps its \
+           page that asks you to sign in. The browser is headless: browser_navigate takes \
+           headed, Flottille's own argument, true to show it on the user's screen, only when \
+           the user must act in the page (sign in, a captcha) or see it, never to read a page; \
+           left out or false it runs headless, and the next browser_navigate without headed \
+           hides it again. The browser keeps its \
            profile when it changes. Its cookies, storage and saved state are not yours to read: \
            browser_evaluate, browser_run_code_unsafe, browser_network_request(s), \
            browser_drop and browser_pdf_save are off, as is any action whose name holds \
@@ -2430,8 +2431,13 @@ pub(super) fn sign_in_page(
             .map(|url| url.origin().ascii_serialization())
             .unwrap_or_default()
     };
-    let mut own: Vec<String> = urls.iter().map(|url| origin(url)).collect();
-    own.dedup();
+    let mut own: Vec<String> = Vec::new();
+    for url in urls {
+        let origin = origin(url);
+        if !own.contains(&origin) {
+            own.push(origin);
+        }
+    }
     Some(Err(format!(
         "the page is on {}, not on the vault entry {entry}'s {}: go to the page that asks you to \
          sign in first (the application sends you to it), then call login there. Flottille typed \
@@ -2441,23 +2447,34 @@ pub(super) fn sign_in_page(
     )))
 }
 
-/// What login answers when the page it was on, `page`, asked for no sign-in: the page without
-/// its query and fragment, which may carry what the agent does not see (the entry's own URL's).
-pub(super) fn unneeded_said(entry: &str, page: &str) -> String {
-    let page = match url::Url::parse(page) {
+/// Whether `page` is one of the entry's own pages, of `urls` (its origin and its path; its query
+/// aside).
+pub(super) fn entry_s_own(page: &str, urls: &[String]) -> bool {
+    let Ok(page) = url::Url::parse(page) else {
+        return false;
+    };
+    urls.iter().any(|own| {
+        url::Url::parse(own)
+            .is_ok_and(|own| own.origin() == page.origin() && own.path() == page.path())
+    })
+}
+
+/// `page` without its query and fragment, as an answer says it: they may carry what the agent
+/// does not see.
+pub(super) fn without_query(page: &str) -> String {
+    match url::Url::parse(page) {
         Ok(mut url) => {
             url.set_query(None);
             url.set_fragment(None);
             url.to_string()
         }
         Err(_) => page.to_owned(),
-    };
-    format!(
-        "Nothing to sign in: the page is on {page}, of the vault entry {entry}'s site, and shows \
-         no sign-in form (no password field), so Flottille typed nothing. This browser may be \
-         signed in already: go on from there"
-    )
+    }
 }
+
+/// How long a page has to show its password field before a username alone is taken for the
+/// first step of a sign-in in two (#2028): a page's script may draw the form after the load.
+pub(super) const FIRST_STEP_WAIT: Duration = Duration::from_secs(1);
 
 impl From<String> for Failed {
     fn from(why: String) -> Failed {
@@ -2620,21 +2637,13 @@ pub async fn perform(
             "the login with the vault entry {entry} failed: {}",
             super::framed(&crate::mcp::masked_cut(&why, &grant.place, 1_500))
         )),
-        Err(Failed::Unneeded(page)) => Outcome::Done(unneeded_said(
-            &entry,
-            &crate::mcp::masked(&page, &grant.place),
-        )),
     }
 }
 
-/// Why a login did not sign in: refused before anything was typed, or failed; or the page it
-/// was on asked for no sign-in (its address), so nothing was typed.
-// `Failed::Failed` names the one that failed, beside the two that did not.
-#[allow(clippy::enum_variant_names)]
+/// Why a login did not sign in: refused before anything was typed, or failed.
 pub(super) enum Failed {
     Refused(String),
     Failed(String),
-    Unneeded(String),
 }
 
 /// The entry's secret, for the login `login`, read under the connection's turn: the entry may have
@@ -2767,72 +2776,128 @@ pub(super) fn fields_of(said: &str) -> Option<Vec<Field>> {
     serde_json::from_value(result_of(said)?).ok()
 }
 
-/// The sign-in form among `fields`: the first password field shown, the username or email field
-/// before it in its form (said so by its type, its autocomplete, its label or its name, else the
-/// nearest text field), and the submit button of that form after it. What is missing is said with
-/// the page's host alone.
-/// Whether the page shows a password field at all: a page of the entry's site without one asks
-/// for no sign-in (its browser is signed in already), which is no failure of the login's.
-pub(super) fn asks_a_password(fields: &[Field]) -> bool {
-    fields
-        .iter()
-        .any(|field| field.shown && field.tag == "input" && field.kind == "password")
+/// Whether `field` may be filled or clicked: shown, and its selector the path Flottille's script
+/// makes, ending on the field's own tag (the page can answer in place of the script).
+fn usable(field: &Field) -> bool {
+    field.shown && path_end(&field.selector) == Some(field.tag.as_str())
 }
 
-pub(super) fn chosen(fields: &[Field], host: &str) -> Result<SignIn, String> {
-    // The page can answer in place of Flottille's script: a selector is used only when it is the
-    // path the script makes, ending on the field's own tag.
-    let usable =
-        |field: &&Field| field.shown && path_end(&field.selector) == Some(field.tag.as_str());
-    let input = |field: &Field, kinds: &[&str]| {
-        field.tag == "input" && kinds.contains(&field.kind.as_str())
-    };
-    let at = fields
-        .iter()
-        .position(|field| usable(&field) && input(field, &["password"]))
-        .ok_or_else(|| format!("no password field on {host}"))?;
-    let password = &fields[at];
-    let before: Vec<&Field> = fields[..at]
-        .iter()
-        .filter(usable)
-        .filter(|field| field.form == password.form && input(field, &["text", "email", "tel"]))
-        .collect();
-    let said_so = |field: &&&Field| {
-        let words = format!("{} {} {}", field.label, field.name, field.id).to_lowercase();
-        field.kind == "email"
-            || field.autocomplete.contains("username")
-            || field.autocomplete.contains("email")
-            || ["user", "email", "e-mail", "login", "identifier", "account"]
-                .iter()
-                .any(|word| words.contains(word))
-    };
-    let username = before
-        .iter()
-        .rev()
-        .find(said_so)
-        .or(before.last())
-        .ok_or_else(|| format!("no username or email field before the password field on {host}"))?;
+/// Whether `field` is an `<input>` of one of `kinds`.
+fn input(field: &Field, kinds: &[&str]) -> bool {
+    field.tag == "input" && kinds.contains(&field.kind.as_str())
+}
+
+/// Whether `field` says it takes a username or an email.
+fn said_a_username(field: &Field) -> bool {
+    let words = format!("{} {} {}", field.label, field.name, field.id).to_lowercase();
+    field.kind == "email"
+        || field.autocomplete.contains("username")
+        || field.autocomplete.contains("email")
+        || ["user", "email", "e-mail", "login", "identifier", "account"]
+            .iter()
+            .any(|word| words.contains(word))
+}
+
+/// The submit button of the form `form` after the field at `at`, its selector guarded: a path the
+/// page moved under (it drew itself again after the look) matches nothing rather than another
+/// field. A `<button>` without a `type` is a submit button; an `<input>` says its type.
+fn submit_after(fields: &[Field], at: usize, form: i64) -> Option<String> {
     let submit = fields[at + 1..]
         .iter()
-        .filter(usable)
+        .filter(|field| usable(field))
         .find(|field| {
-            field.form == password.form
+            field.form == form
                 && ((field.tag == "button" && field.kind == "submit")
                     || input(field, &["submit", "image"]))
-        })
-        .ok_or_else(|| format!("no submit button in the sign-in form on {host}"))?;
-    // Each guarded: a path the page moved under (it drew itself again after the look) matches
-    // nothing rather than another field, so the secret never goes into a field a snapshot shows.
-    // A `<button>` without a `type` is a submit button; an `<input>` says its type.
-    let submit_guard = match (submit.tag.as_str(), submit.kind.as_str()) {
+        })?;
+    let guard = match (submit.tag.as_str(), submit.kind.as_str()) {
         ("input", "image") => "[type=\"image\"]",
         ("input", _) => "[type=\"submit\"]",
         _ => ":not([type=\"button\"]):not([type=\"reset\"])",
     };
+    Some(format!("{}{guard}", submit.selector))
+}
+
+/// Where the first usable password field is.
+fn password_at(fields: &[Field]) -> Option<usize> {
+    fields
+        .iter()
+        .position(|field| usable(field) && input(field, &["password"]))
+}
+
+/// A field to fill and the button that sends its form: one step of a sign-in in two (#2028).
+pub(super) struct Step {
+    pub field: String,
+    pub submit: String,
+}
+
+/// The first step of a sign-in in two (#2028): a page with no password field, whose username
+/// field (one that says so, else the last text field of a form with a submit button) and the
+/// submit button of its form; `None` for any other page.
+pub(super) fn first_step(fields: &[Field]) -> Option<Step> {
+    if password_at(fields).is_some() {
+        return None;
+    }
+    let texts: Vec<(usize, &Field)> = fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| {
+            usable(field) && field.form >= 0 && input(field, &["text", "email", "tel"])
+        })
+        .collect();
+    let (at, username) = texts
+        .iter()
+        .rev()
+        .find(|(_, field)| said_a_username(field))
+        .or(texts.last())?;
+    let submit = submit_after(fields, *at, username.form)?;
+    Some(Step {
+        field: format!("{}:not([type=\"password\"])", username.selector),
+        submit,
+    })
+}
+
+/// The second step of a sign-in in two: its password field and the submit button of its form.
+pub(super) fn password_step(fields: &[Field], host: &str) -> Result<Step, String> {
+    let at = password_at(fields).ok_or_else(|| format!("no password field on {host}"))?;
+    let password = &fields[at];
+    let submit = submit_after(fields, at, password.form)
+        .ok_or_else(|| format!("no submit button in the sign-in form on {host}"))?;
+    Ok(Step {
+        field: format!("{}[type=\"password\"]", password.selector),
+        submit,
+    })
+}
+
+/// Whether the page shows a password field: a page without one has no sign-in form to fill.
+pub(super) fn has_password(fields: &[Field]) -> bool {
+    password_at(fields).is_some()
+}
+
+/// The sign-in form among `fields`: the first password field shown, the username or email field
+/// before it in its form (said so by its type, its autocomplete, its label or its name, else the
+/// nearest text field), and the submit button of that form after it. What is missing is said with
+/// the page's host alone.
+pub(super) fn chosen(fields: &[Field], host: &str) -> Result<SignIn, String> {
+    let at = password_at(fields).ok_or_else(|| format!("no password field on {host}"))?;
+    let password = &fields[at];
+    let before: Vec<&Field> = fields[..at]
+        .iter()
+        .filter(|field| usable(field))
+        .filter(|field| field.form == password.form && input(field, &["text", "email", "tel"]))
+        .collect();
+    let username = before
+        .iter()
+        .rev()
+        .find(|field| said_a_username(field))
+        .or(before.last())
+        .ok_or_else(|| format!("no username or email field before the password field on {host}"))?;
+    let submit = submit_after(fields, at, password.form)
+        .ok_or_else(|| format!("no submit button in the sign-in form on {host}"))?;
     Ok(SignIn {
         username: format!("{}:not([type=\"password\"])", username.selector),
         password: format!("{}[type=\"password\"]", password.selector),
-        submit: format!("{}{submit_guard}", submit.selector),
+        submit,
     })
 }
 

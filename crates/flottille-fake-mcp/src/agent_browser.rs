@@ -572,8 +572,17 @@ pub fn login(args: &[String], script: &Value, log: &Option<String>) {
         std::fs::write(form, credential.to_string()).unwrap();
     }
     // The provider sends the browser back to its application.
-    if let Some(after) = behaviour["after"].as_str() {
-        moved_to(args, after);
+    let back = behaviour["after"].as_str().map(str::to_owned).or_else(|| {
+        let page = open_page(args, behaviour)?;
+        let query = page.split_once('?')?.1.to_owned();
+        let value = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("redirect_uri="))?
+            .to_owned();
+        Some(value.replace("%3A", ":").replace("%2F", "/"))
+    });
+    if let Some(after) = back {
+        moved_to(args, &after);
     }
     if behaviour["echo"] == true {
         println!(
@@ -660,6 +669,10 @@ fn moved_to(args: &[String], url: &str) {
 /// (logged `get_url`).
 pub fn get_url(args: &[String], script: &Value, log: &Option<String>) {
     write_log(log, json!({"event": "get_url", "args": args}));
+    if script["login"]["get_url_fail"] == true {
+        eprintln!("✗ Browser not responding");
+        std::process::exit(1);
+    }
     let page = open_page(args, &script["login"]).unwrap_or_else(|| "about:blank".to_owned());
     println!("{page}");
 }
@@ -686,20 +699,29 @@ pub fn eval(args: &[String], script: &Value, log: &Option<String>) {
             "label": label, "form": 0, "shown": true,
             "selector": format!("html > body:nth-child(2) > form:nth-child(1) > {tag}:nth-child({at})")})
     };
-    let fields = behaviour.get("fields").cloned().unwrap_or_else(|| {
-        json!([
-            field("input", "email", "username", "username", "Email", 1),
-            field(
-                "input",
-                "password",
-                "password",
-                "current-password",
-                "Password",
-                2
-            ),
-            field("button", "submit", "sign-in", "", "Sign in", 3),
-        ])
-    });
+    // The page's own fields (`pages`, its address with or without its query), else the login's.
+    let page = open_page(args, behaviour).unwrap_or_default();
+    let bare = page.split(['?', '#']).next().unwrap_or_default().to_owned();
+    let own = [page.as_str(), bare.as_str()]
+        .into_iter()
+        .map(|at| script["pages"][at]["fields"].clone())
+        .find(|fields| !fields.is_null());
+    let fields = own
+        .or_else(|| behaviour.get("fields").cloned())
+        .unwrap_or_else(|| {
+            json!([
+                field("input", "email", "username", "username", "Email", 1),
+                field(
+                    "input",
+                    "password",
+                    "password",
+                    "current-password",
+                    "Password",
+                    2
+                ),
+                field("button", "submit", "sign-in", "", "Sign in", 3),
+            ])
+        });
     println!(
         "{}",
         json!({"success": true, "data": {"result": fields, "origin": null}})

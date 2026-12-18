@@ -20,9 +20,10 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 use super::adapters::{
-    Adapter, FORM_WAIT, Failed, Field, Kind, Own, SignIn, asks_a_password, at_turn, chosen,
-    command_sets, emptied, folder, in_clear, in_clear_refused, lacks, private, search_path,
-    sets_a_folder, sign_in_page, site, unneeded_said, web_address, written,
+    Adapter, FIRST_STEP_WAIT, FORM_WAIT, Failed, Field, Kind, Own, SignIn, at_turn, chosen,
+    command_sets, emptied, entry_s_own, first_step, folder, has_password, in_clear,
+    in_clear_refused, lacks, private, same_origin, search_path, sets_a_folder, sign_in_page, site,
+    web_address, without_query, written,
 };
 use super::network::{self, Network};
 use super::{Declaration, Reach};
@@ -315,9 +316,10 @@ pub static AGENT_BROWSER: Adapter = Adapter {
         super::adapters::RESPONSES_OWN,
     ],
     line: "To sign in to a site, use the action login with the name of a vault entry, on the \
-           page that asks you to sign in; agent-browser's own logins are off. The browser is headless: agent_browser_open takes \
-           headed, true to show it on the user's screen, only when the user must act in the page \
-           (sign in, a captcha) or see it, never to read a page; left out or false it runs \
+           page that asks you to sign in; agent-browser's own logins are off. The browser is \
+           headless: agent_browser_open takes headed, true to show it on the user's screen, only \
+           when the user must act in the page (sign in, a captcha) or see it, never to read a \
+           page; left out or false it runs \
            headless, and the next open without headed hides it again. The browser keeps its \
            profile when it changes. Its cookies, storage and saved state are not yours to read: \
            cookies_get, storage_get, state_save, upload, download, pdf, network_request and \
@@ -1328,10 +1330,6 @@ pub async fn perform(
                     1_500
                 ))
             )),
-            Err(Failed::Unneeded(page)) => Outcome::Done(unneeded_said(
-                &entry,
-                &crate::mcp::masked(&page, &grant.place),
-            )),
         }
     })
     .await
@@ -1495,64 +1493,92 @@ async fn run(
     }
     // Last: the connection's own variables never move the browser's folders.
     display(&mut env, shown.as_ref().map(|shown| &shown.env), &vault)?;
+    // The address of the page open, read by agent-browser: what a run of it said, or why not.
+    let address = async || {
+        let words = ["get", "url"];
+        browse(
+            program, &options, &env, &reached, &folder, network, &words, LOOK_LIMIT,
+        )
+        .await
+        .map(|said| said.lines().rev().find_map(|line| web_address(line.trim())))
+        .map_err(|why| {
+            Failed::Failed(format!(
+                "Flottille could not read the address of the page open: {why}"
+            ))
+        })
+    };
     // The page the agent is on, which login fills when it is of the entry's origin: read before
-    // anything is loaded, and nothing typed on a page of another origin.
-    let open = browse(
-        program,
-        &options,
-        &env,
-        &reached,
-        &folder,
-        network,
-        &["get", "url"],
-        LOOK_LIMIT,
-    )
-    .await
-    .ok();
-    let on = open
-        .as_deref()
-        .and_then(|said| said.lines().rev().find_map(|line| web_address(line.trim())));
-    let page = match sign_in_page(on.as_deref(), &login.entry, &login.urls) {
+    // anything is loaded, and nothing typed on a page of another origin; the entry's own page
+    // when no web page is open.
+    let on = address().await?;
+    let mut page = match sign_in_page(on.as_deref(), &login.entry, &login.urls) {
         Some(Ok(page)) => page,
         Some(Err(why)) => return Err(Failed::Refused(why)),
-        // Loaded first, then filled without navigating: agent-browser then checks, before each
-        // field and the submit, that the page is still of the URL's origin (scheme, host and
-        // port), so a page that redirects elsewhere gets no secret. Its own navigation checks
-        // nothing after it.
-        None => {
-            reload(program, &options, &env, &reached, &folder, url, network)
-                .await
-                .map_err(|failed| format!("Flottille could not load {url}: {failed}"))?;
-            url.to_owned()
+        None => url.to_owned(),
+    };
+    let mut entry_opened = on.is_none();
+    let (page, found) = loop {
+        // Loaded again by Flottille, then filled without navigating: a listener the agent's page
+        // added is gone, and agent-browser checks, before each field and the submit, that the page
+        // is still of the URL's origin (scheme, host and port), so a page that redirects elsewhere
+        // gets no secret. Its own navigation checks nothing after it.
+        reload(program, &options, &env, &reached, &folder, &page, network)
+            .await
+            .map_err(|failed| format!("Flottille could not load {page}: {failed}"))?;
+        let now = address().await?.unwrap_or_default();
+        if !login.urls.iter().any(|own| same_origin(&now, own)) {
+            let host = url::Url::parse(&now)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_else(|| "a page of no host".to_owned());
+            return Err(Failed::Refused(format!(
+                "the page of the vault entry {} is now on {host}, not on the entry's own origin: \
+                 Flottille typed nothing into it",
+                login.entry
+            )));
+        }
+        // The browser the page loaded in is the one the login fills: in the network, as every
+        // other that answers on the socket folder.
+        if !outside(network, &vault).await.is_empty() {
+            return Err(Failed::Failed(
+                "a browser of this connection runs outside its network, where runs reach its \
+                 DevTools: Flottille fills no password into it. Restarting the connection's \
+                 server starts it again inside"
+                    .to_owned(),
+            ));
+        }
+        // The sign-in form looked at before anything is asked of the vault: a page without one
+        // says what it lacks, and agent-browser is given the fields Flottille found.
+        let host = url::Url::parse(&now)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        match sign_in_form(program, &options, &env, &reached, &folder, network, &host).await {
+            Ok(found) => break (now, found),
+            // A page of the entry's that is not its sign-in: the entry's own page, once.
+            Err(Missing::Form) if !entry_opened && !entry_s_own(&now, &login.urls) => {
+                page = url.to_owned();
+                entry_opened = true;
+            }
+            Err(Missing::Form) => {
+                return Err(Failed::Failed(format!(
+                    "no password field on {host}: the page {} shows no sign-in form, so \
+                     Flottille typed nothing",
+                    without_query(&now)
+                )));
+            }
+            Err(Missing::SecondStep) => {
+                return Err(Failed::Failed(format!(
+                    "the sign-in on {host} asks for the username, then for the password on its \
+                     next page (two steps): agent-browser's login fills both on one page, so \
+                     Flottille typed nothing. A browser connection on Playwright MCP signs in in \
+                     two steps"
+                )));
+            }
+            Err(Missing::Field(why)) => return Err(Failed::Failed(why)),
         }
     };
     let url = page.as_str();
-    // The browser the page loaded in is the one the login fills: in the network, as every other
-    // that answers on the socket folder.
-    if !outside(network, &vault).await.is_empty() {
-        return Err(Failed::Failed(
-            "a browser of this connection runs outside its network, where runs reach its \
-             DevTools: Flottille fills no password into it. Restarting the connection's server \
-             starts it again inside"
-                .to_owned(),
-        ));
-    }
-    // The sign-in form looked at before anything is asked of the vault: a page without one says
-    // what it lacks, and agent-browser is given the fields Flottille found.
-    let host = url::Url::parse(url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .unwrap_or_default();
-    let found = sign_in_form(
-        program,
-        &options,
-        &env,
-        &reached,
-        &folder,
-        network,
-        (&host, url),
-    )
-    .await?;
     // Written once the page is loaded, which needs no token: it asks for no secret.
     let token_file = socket.with_file_name(TOKEN_FILE);
     written(&token_file, token.as_bytes()).map_err(|error| format!("{error}"))?;
@@ -1832,6 +1858,16 @@ const FIELDS_SCRIPT: &str = r#"(() => {
   }));
 })()"#;
 
+/// What the page open lacks for agent-browser's login.
+enum Missing {
+    /// No password field and no first step: no sign-in form.
+    Form,
+    /// A username alone and its submit: the password is asked on the next page.
+    SecondStep,
+    /// A field of the form, or its submit button, said.
+    Field(String),
+}
+
 /// The sign-in form of the page open on `host`: its fields, or what it lacks. `None` when
 /// agent-browser cannot show Flottille the page (an option of the user's refuses scripts): it then
 /// looks for the fields itself, as it did before.
@@ -1842,9 +1878,9 @@ async fn sign_in_form(
     reached: &Reached<'_>,
     folder: &Path,
     network: &Network,
-    (host, page): (&str, &str),
-) -> Result<Option<SignIn>, Failed> {
-    let deadline = tokio::time::Instant::now() + FORM_WAIT;
+    host: &str,
+) -> Result<Option<SignIn>, Missing> {
+    let started = tokio::time::Instant::now();
     loop {
         let words = ["--json", "eval", FIELDS_SCRIPT];
         let looked = browse(
@@ -1856,15 +1892,21 @@ async fn sign_in_form(
         let Some(fields) = fields_of(&said) else {
             return Ok(None);
         };
-        match chosen(&fields, host) {
+        let why = match chosen(&fields, host) {
             Ok(found) => return Ok(Some(found)),
-            // A page of the entry's site that asks for no sign-in: nothing to type.
-            Err(_) if tokio::time::Instant::now() >= deadline && !asks_a_password(&fields) => {
-                return Err(Failed::Unneeded(page.to_owned()));
-            }
-            Err(why) if tokio::time::Instant::now() >= deadline => return Err(Failed::Failed(why)),
-            Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+            Err(why) => why,
+        };
+        let waited = started.elapsed();
+        if waited >= FIRST_STEP_WAIT && first_step(&fields).is_some() {
+            return Err(Missing::SecondStep);
         }
+        if waited >= FORM_WAIT {
+            return Err(match has_password(&fields) {
+                true => Missing::Field(why),
+                false => Missing::Form,
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
