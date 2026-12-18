@@ -797,6 +797,8 @@ pub struct BotSettings {
     helpers_model: Entity<InputState>,
     mode: usize,
     home: usize,
+    /// The days after which a task that has not moved wakes the bot.
+    stale_days: u32,
     /// "All projects" is ticked: the scope follows the projects as they are registered.
     scope_all: bool,
     /// The projects ticked in the list, the home aside: it is always in the scope.
@@ -812,6 +814,17 @@ pub struct BotSettings {
     /// The routines it owns, read from its machine once the dialog opened.
     routines: Vec<crate::routines::Routine>,
     routine_rows: Listing<()>,
+}
+
+/// The days a task may go without movement, as the select offers them.
+const STALE_DAYS: std::ops::RangeInclusive<u32> = 1..=flottille_core::bot::STALE_DAYS_MAX;
+
+/// A count of days as the select says it.
+fn days_said(days: u32) -> String {
+    match days {
+        1 => "1 day".to_owned(),
+        days => format!("{days} days"),
+    }
 }
 
 /// The modes, as the select offers them.
@@ -845,6 +858,7 @@ impl BotSettings {
             helpers_model: line_field("the provider's default", window, cx),
             mode: 1,
             home: 0,
+            stale_days: flottille_core::bot::STALE_DAYS,
             scope_all: false,
             scope: Vec::new(),
             scope_projects: Vec::new(),
@@ -988,6 +1002,7 @@ impl BotSettings {
             .position(|name| *name == bot.home)
             .unwrap_or(0);
         self.look = LookChoice::of(&bot.look);
+        self.stale_days = bot.stale_days;
         self.scope_all = bot.scope.is_none();
         self.scope = bot.scope.clone().unwrap_or_default();
         self.scope_projects = projects.clone();
@@ -1041,6 +1056,9 @@ impl BotSettings {
                 "models".into(),
                 json!({"sessions": models.0, "helpers": models.1}),
             );
+        }
+        if self.stale_days != bot.stale_days {
+            changes.insert("stale_days".into(), self.stale_days.into());
         }
         if let Some(home) = self.projects.get(self.home)
             && *home != bot.home
@@ -1347,6 +1365,28 @@ impl Render for BotSettings {
                 })
                 .ok();
         });
+        let days_of = cx.entity().downgrade();
+        let days = Select::new(
+            "bot-settings-stale-days",
+            STALE_DAYS.map(|days| SelectOption::new(days.to_string(), days_said(days))),
+            STALE_DAYS
+                .clone()
+                .position(|days| days == self.stale_days)
+                .or_else(|| {
+                    STALE_DAYS
+                        .clone()
+                        .position(|days| days == flottille_core::bot::STALE_DAYS)
+                })
+                .unwrap_or_default(),
+        )
+        .on_choose(move |at, _, cx| {
+            days_of
+                .update(cx, |this, cx| {
+                    this.stale_days = STALE_DAYS.start() + at as u32;
+                    cx.notify();
+                })
+                .ok();
+        });
         let homes_of = cx.entity().downgrade();
         let homes = Select::new(
             "bot-settings-home",
@@ -1404,6 +1444,11 @@ impl Render for BotSettings {
                     boxed_short("bot-settings-helpers", Input::new(&self.helpers_model), cx),
                 ))
                 .child(Field::new("bot-settings-home-field", "Home project", homes))
+                .child(Field::new(
+                    "bot-settings-stale-days-field",
+                    "A task counts as not moving after",
+                    days,
+                ))
                 .child(scope)
                 .child(routines)
                 .child(look)

@@ -50,6 +50,8 @@ pub struct Task {
     pub ticket: Option<String>,
     pub proof: Option<String>,
     pub reason: Option<String>,
+    /// The days it had not moved when its bot was last woken for it, while it still has not.
+    pub stuck_days: Option<u64>,
 }
 
 /// The bot's tasks as `bot.tasks` gives them: the open ones, the oldest first, and the history,
@@ -103,6 +105,7 @@ impl Task {
             ticket: text_of(&value["ticket"]),
             proof: text_of(&value["proof"]),
             reason: text_of(&value["reason"]),
+            stuck_days: value["stuck_days"].as_u64(),
         }
     }
 }
@@ -184,6 +187,22 @@ pub fn card_session_id(task: u64, session: &str) -> ElementId {
 pub fn task_title_fade_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-title-fade").into())
 }
+/// The quiet line under a task's that says how long it has not moved, and its fade.
+pub fn task_stuck_id(task: u64) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-stuck").into())
+}
+pub fn task_stuck_fade_id(task: u64) -> ElementId {
+    ElementId::NamedChild(std::sync::Arc::new(task_stuck_id(task)), "fade".into())
+}
+
+/// How long a task has not moved, as its line says it.
+pub fn stuck_said(days: u64) -> String {
+    match days {
+        1 => "stuck for 1 day".to_owned(),
+        days => format!("stuck for {days} days"),
+    }
+}
+
 pub fn task_state_fade_id(task: u64) -> ElementId {
     ElementId::NamedChild(std::sync::Arc::new(task_state_id(task)), "fade".into())
 }
@@ -276,6 +295,9 @@ pub struct TaskList {
     sessions: std::collections::HashMap<u64, Listing<TaskSession>>,
     /// The machine the bot runs on, `None` for this one: its sessions' links open there.
     machine: Option<String>,
+    /// What each task's quiet line last said of how long it has not moved: kept while the line
+    /// folds away once it moved.
+    stuck: std::collections::HashMap<u64, SharedString>,
 }
 
 impl TaskList {
@@ -287,6 +309,7 @@ impl TaskList {
             unfolded: HashSet::new(),
             sessions: std::collections::HashMap::new(),
             machine: None,
+            stuck: std::collections::HashMap::new(),
         }
     }
 
@@ -330,6 +353,8 @@ impl Render for TaskList {
             reduce,
         );
         self.sessions
+            .retain(|id, _| open.iter().any(|task| task.id == *id));
+        self.stuck
             .retain(|id, _| open.iter().any(|task| task.id == *id));
         let shell = self.shell.clone();
         let machine = self.machine.clone();
@@ -426,11 +451,38 @@ impl Render for TaskList {
             let line = hoverable(line, move |d, t| {
                 d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t))
             });
-            let content = div().flex().flex_col().child(line).child(presence(
-                ElementId::Name(format!("bot-task-{id}-sessions").into()),
-                unfolded && foldable,
-                div().pl(space::XL).flex().flex_col().children(sessions),
-            ));
+            if let Some(days) = task.stuck_days {
+                self.stuck.insert(id, stuck_said(days).into());
+            }
+            let stuck = self.stuck.get(&id).cloned().unwrap_or_default();
+            let stuck = presence(
+                ElementId::Name(format!("bot-task-{id}-stuck-shown").into()),
+                task.stuck_days.is_some(),
+                div().pl(space::XL).pb(space::XS).child(changing(
+                    task_stuck_fade_id(id),
+                    stuck,
+                    move |stuck| {
+                        div()
+                            .id(task_stuck_id(id))
+                            .text_size(px(12.))
+                            .text_color(p.faint)
+                            .aria_label(stuck.clone())
+                            .child(stuck)
+                            .test_support()
+                            .into_any_element()
+                    },
+                )),
+            );
+            let content = div()
+                .flex()
+                .flex_col()
+                .child(line)
+                .child(stuck)
+                .child(presence(
+                    ElementId::Name(format!("bot-task-{id}-sessions").into()),
+                    unfolded && foldable,
+                    div().pl(space::XL).flex().flex_col().children(sessions),
+                ));
             items.push(
                 Item::new(
                     ElementId::Name(format!("bot-task-{id}-item").into()),
@@ -485,6 +537,7 @@ pub fn card(
         ticket: None,
         proof: None,
         reason: None,
+        stuck_days: None,
     });
     sessions.sync(
         task.sessions

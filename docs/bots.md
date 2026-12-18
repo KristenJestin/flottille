@@ -140,8 +140,32 @@ task, but a note, a memory or a routine.
 
 What a task is, splitting the user's request into tasks, done only with its proof, dropped only
 with its reason, and reporting in the conversation only what finishes or needs the user, are in
-the bot role's fixed part (`crates/flottille/roles/bot.md`). A task that does not move is not
-watched yet.
+the bot role's fixed part (`crates/flottille/roles/bot.md`).
+
+## Tasks that do not move
+
+No task stays stuck, and none gets lost (`docs/research/bot.md`, "Tasks"). The sweep that already
+runs (`crates/flottille/src/sweep.rs`) reads each open task's **last movement**: its last change
+by the bot (its state, its title, a session attached, a link), or the last turn of a session
+attached to it, on this machine or another (a session in a turn moves it now). Machines are one:
+the task keeps the last turn it saw of each session (`seen`), so a session that ended and left
+every list still counts from its last turn, wherever it ran. A turn that a machine now off last
+said was running counts from that session's last known turn, as an ended one does.
+
+- **After N days without movement** (3 by default, the bot's setting `stale_days`, 1 to 30), the
+  bot is woken (`task-stale`): `"Add the export" has not moved for 3 days: carry it on with a
+  concrete next step, or drop it with its reason`. It must act: carry it on, or drop it with its
+  reason.
+- **If it still does not move**, the bot is woken again at each period (`… for 6 days`), and the
+  task's line says `stuck for 6 days`: the days it had not moved at the last wake
+  (`stuck_days`, `bot.tasks`), told to the window with the wake. Any movement starts the count
+  again and clears the words.
+- **A task waiting for you** waits on the bot's `ask`, which the reminders of what is unanswered
+  follow (`docs/design.md` §5.2): this watch leaves it alone.
+- **Flottille never drops a task**, and never puts one to the user as a decision: nothing of it
+  reaches the inbox or the notifications. Only the bot drops a task, with its reason.
+- No timer of its own and no wake at a fixed interval: a bot is woken only for a task that has not
+  moved.
 
 ## Its routines
 
@@ -288,6 +312,8 @@ tells it.
 - **Models**: of the sessions it launches, of its helpers.
 - **Home project**: the first registered when it is made.
 - **Scope**: All projects, or a list of them, its home always among them ("Its scope").
+- **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
+  ("Tasks that do not move").
 - **Default**: the bot the window opens at start; one at most.
 
 ## Machines are one
@@ -316,7 +342,8 @@ what waits for it waits there; it comes back by itself with its machine.
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
 - **Its page is its conversation**: the header says its avatar, its name and its state; the
   messages; the composer.
-- **Its "⋯"**: Settings… (name, role, mode, models, home project, scope, look, and the machine it
+- **Its "⋯"**: Settings… (name, role, mode, models, home project, after how many days a task
+  counts as not moving, scope, look, and the machine it
   runs on; its home is one of the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), Tasks (its task history: each task done with its proof, each
   dropped with its reason, the latest first, read from its machine), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
@@ -335,7 +362,8 @@ what waits for it waits there; it comes back by itself with its machine.
   with its state, a link to its page, its pull request, its proof or its reason; it updates in
   place; until the task is read, its state and its count are skeletons. A task's line unfolds
   and fades in, its title and its state cross-fade, its sessions fold and unfold
-  under it, a task done or dropped folds away; the list comes with its first task and leaves with
+  under it, a task that has not moved says `stuck for 6 days` under its title in the quiet ink
+  (the words unfold, cross-fade as the count changes and fold away when it moves), a task done or dropped folds away; the list comes with its first task and leaves with
   its last; the card's changed lines cross-fade.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **A session it launches** has the same page as any session, in the sidebar among its project's.

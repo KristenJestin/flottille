@@ -78,6 +78,9 @@ pub enum BotAction {
         /// The projects it covers, comma-separated, or `all`: its home is always among them
         #[arg(long)]
         scope: Option<String>,
+        /// The days after which a task that has not moved wakes it
+        #[arg(long)]
+        stale_days: Option<u32>,
         /// The bot the window opens at start
         #[arg(long, conflicts_with = "not_default")]
         default: bool,
@@ -174,6 +177,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             helpers_model,
             home,
             scope,
+            stale_days,
             default,
             not_default,
             json,
@@ -209,6 +213,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             if let Some(scope) = scope {
                 params.insert("scope".into(), scope_of(&scope));
+            }
+            if let Some(days) = stale_days {
+                params.insert("stale_days".into(), json!(days));
             }
             if default || not_default {
                 params.insert("default".into(), json!(default));

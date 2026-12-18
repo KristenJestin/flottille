@@ -1795,6 +1795,18 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE routines ADD COLUMN bot TEXT;
 "#,
     ),
+    (
+        "bot_stale_tasks",
+        r#"
+    -- Tasks that do not move (`docs/bots.md`): after `stale_days` days without movement, a task
+    -- wakes its bot, and again at each such period; `woken_at` is when it last did. `seen` is a
+    -- JSON object of the last turn seen of each session attached, by its id: what a session no
+    -- machine lists any more counts from.
+    ALTER TABLE bots ADD COLUMN stale_days INTEGER NOT NULL DEFAULT 3;
+    ALTER TABLE bot_tasks ADD COLUMN woken_at INTEGER;
+    ALTER TABLE bot_tasks ADD COLUMN seen TEXT NOT NULL DEFAULT '{}';
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
