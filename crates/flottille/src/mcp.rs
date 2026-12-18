@@ -3264,6 +3264,11 @@ async fn played_whole(
     let removed = crate::workspaces::being_removed(daemon, &grant.agent, tool);
     // An exception asked for rides on the call it is for: the tool never sees it.
     let (args, asking) = crate::exceptions::split(args);
+    // What a bot creates is judged as it will be: what it leaves out made explicit.
+    let args = match grant.tools.contains(&tool) {
+        true => crate::bots::with_defaults(daemon, &grant.agent, tool, args),
+        false => args,
+    };
     // A bot's call out of its scope is refused before anything is read, listed or asked; one that
     // names another project of its scope acts in that project's main checkout, as its sessions'
     // calls do there (`docs/bots.md`, "Its scope").

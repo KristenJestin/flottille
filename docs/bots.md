@@ -125,13 +125,16 @@ in Full), as a launch in a project of its scope is.
 - **Never more leave than its creator**: its scope within the creator's (`all` only if the
   creator's is `all`), the creator's when left out; its home a project of that scope, the
   creator's home when left out; its mode at most the creator's (Ask < Auto < Full), the creator's
-  when left out. A scope, a home or a mode beyond that is refused before anything is asked, saying
-  what the creator has.
+  when left out. What it leaves out is made explicit before it is judged, so the card and the
+  judge see the bot that will be created. A scope, a home or a mode beyond that is refused before
+  anything is asked, saying what the creator has, and again when the bot is made: a card the user
+  approves after narrowing the creator makes nothing.
 - **`first_message`** is sent to it as from the user, the brief of what it is for. The creator is
   not woken by it, has no tool on it and does not see its conversation: talking to it later goes
   through the user or its routines, as for any bot.
 - **Machines are one**: with `machine`, the call goes to that machine, which plays it through the
-  same code, the creator's scope and mode carried as any call of a bot's.
+  same code, the creator's scope and mode carried as any call of a bot's, and refuses there what is
+  beyond them. The machine is checked as a launch's is: not this one, not one that runs no agent.
 - Creating bots is the only bot action a bot has: changing or removing one stays the user's.
 
 ## Its tasks

@@ -554,6 +554,9 @@ fn project_of_session(daemon: &Daemon, id: &str) -> Option<String> {
 /// agent that is no bot.
 pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
     let Some(bot) = scope_of(daemon, caller) else {
+        if tool == CREATE {
+            return Some(NOT_A_BOT.to_owned());
+        }
         // A session acts in its own project: another is a bot's to name.
         return (matches!(tool, "forge" | "workspace" | "tickets" | "routine")
             && project_named(tool, args).is_some())
@@ -1260,6 +1263,8 @@ pub fn bring_back(daemon: &Arc<Daemon>) {
 pub const CREATE: &str = "bot_create";
 /// The event that says, once, at the top of a created bot's conversation, who created it.
 pub const CREATED_BY: &str = "bot.created_by";
+/// What a caller that is no bot is refused `bot_create` with, before anything is asked.
+const NOT_A_BOT: &str = "refused: only a bot creates a bot: the user makes one with New bot";
 /// The look of a bot created with none: a neutral colour, which the user changes in its settings.
 const CREATED_LOOK: &str = "#64748b";
 
@@ -1363,6 +1368,33 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
     })
 }
 
+/// A `bot_create`'s arguments with what it leaves out made explicit: its creator's home, scope and
+/// mode, and the look of a bot created with none, so that the refusal, the card and the judge see
+/// the bot that will be created. Any other call as it is.
+pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
+    if tool != CREATE {
+        return args;
+    }
+    let Some(creator) = creator(daemon, caller) else {
+        return args;
+    };
+    let Some(given) = args.as_object_mut() else {
+        return args;
+    };
+    let defaults = [
+        ("home", json!(creator.home)),
+        ("scope", json!(creator.scope)),
+        ("mode", json!(creator.mode.as_str())),
+        ("look", json!(Look::Colour(CREATED_LOOK.into()))),
+    ];
+    for (key, value) in defaults {
+        if given.get(key).is_none_or(Value::is_null) {
+            given.insert(key.to_owned(), value);
+        }
+    }
+    args
+}
+
 /// The machine a `bot_create` names, where it is played: `None` for one of this machine.
 pub fn created_there(tool: &str, args: &Value) -> Option<String> {
     (tool == CREATE)
@@ -1377,7 +1409,7 @@ pub fn created_there(tool: &str, args: &Value) -> Option<String> {
 /// from the user. Nothing ties it to its creator after.
 pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let Some(creator) = creator(daemon, &grant.agent) else {
-        return Outcome::Refused("refused: bot_create is a bot's".into());
+        return Outcome::Refused(NOT_A_BOT.into());
     };
     if let Some(why) = beyond(&creator, &args) {
         return Outcome::Refused(why);

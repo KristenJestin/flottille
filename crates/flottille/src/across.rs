@@ -3371,10 +3371,12 @@ pub(crate) async fn create_bot_there(
     args: &Value,
     machine: &str,
 ) -> Outcome {
-    let key = match crate::link::remote_of(daemon)
-        .map_err(|failure| failure.message)
-        .and_then(|remote| remote.link_to(machine))
-    {
+    // The target is checked as a launch's is: never this machine, never one that runs no agent.
+    let remote = match crate::launches::runner_named(daemon, machine, "create").await {
+        Ok(remote) => remote,
+        Err(why) => return Outcome::Refused(why),
+    };
+    let key = match remote.link_to(machine) {
         Ok((_, key)) => hex(key.as_bytes()),
         Err(why) => return Outcome::Refused(format!("refused: {why}")),
     };
@@ -3515,10 +3517,10 @@ fn call_of(
     args: &Value,
 ) -> Call {
     let (tree, mode) = crate::launches::mode_sent(daemon, caller);
-    // A bot has no title: its name is how what it creates there says who created it.
+    // A bot has no title: its name is how the bot it creates there says who created it.
     let title = match crate::bots::of_record(daemon, &caller.id) {
-        Some(bot) => bot.name,
-        None => caller.title.clone().unwrap_or_default(),
+        Some(bot) if tool == crate::bots::CREATE => bot.name,
+        _ => caller.title.clone().unwrap_or_default(),
     };
     Call {
         id,

@@ -323,3 +323,71 @@ fn the_creator_is_not_woken_by_the_bot_it_created() {
             .any(|event| event.to_string().contains("I will watch it"))
     );
 }
+
+#[test]
+fn a_bot_create_held_for_the_user_is_refused_if_its_creator_was_narrowed_meanwhile() {
+    let user = user();
+    let (ada, mcp) = bot(&user, "ask", json!("all"));
+    let answer = mcp.call("bot_create", nova(json!({"home": "site"})));
+    assert!(answer.text.starts_with("Waiting for"), "{}", answer.text);
+    let number = requests(&user)[0]["number"].clone();
+
+    // The user narrows Ada's scope before answering: what it asked is now beyond it.
+    user.call("bot.set", json!({"bot": ada, "scope": ["app"]}))
+        .unwrap();
+    let approved = user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        assert!(named(&user, "Nova").is_none(), "{approved}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(bots(&user).len(), 1);
+}
+
+#[test]
+fn a_bot_create_s_card_shows_the_bot_that_will_be_created() {
+    let user = user();
+    let (_, mcp) = bot(&user, "ask", json!(["app", "site"]));
+    let answer = mcp.call("bot_create", nova(json!({})));
+    assert!(answer.text.starts_with("Waiting for"), "{}", answer.text);
+
+    // What it left out, made explicit: Ada's home, scope and mode, the look of a bot made with none.
+    let call = requests(&user)[0]["call"].clone();
+    assert_eq!(call["home"], "app", "{call}");
+    assert_eq!(call["scope"], json!(["app", "site"]), "{call}");
+    assert_eq!(call["mode"], "ask", "{call}");
+    assert!(call["look"]["colour"].is_string(), "{call}");
+}
+
+#[test]
+fn a_secret_in_a_bot_create_is_masked_on_its_card_and_in_the_new_bot() {
+    const TOKEN: &str = "ghp_fakefakefakefakefakefakefakefake2033";
+    let user = user();
+    let (_, mcp) = bot(&user, "ask", json!("all"));
+    let answer = mcp.call(
+        "bot_create",
+        nova(json!({"instructions": format!("Use the token {TOKEN} for the forge.")})),
+    );
+    assert!(answer.text.starts_with("Waiting for"), "{}", answer.text);
+    let request = requests(&user)[0].clone();
+    let reasons = request["reasons"].to_string();
+    assert!(
+        reasons.contains("it is masked on this card and in what the new bot is given"),
+        "{reasons}"
+    );
+    assert!(!reasons.contains("sent as it is written"), "{reasons}");
+    assert!(!request.to_string().contains(TOKEN));
+
+    user.call("approval.approve", json!({"number": request["number"]}))
+        .unwrap();
+    eventually("Nova made", || named(&user, "Nova").is_some());
+    let role = named(&user, "Nova").unwrap()["role"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!role.contains(TOKEN), "{role}");
+    assert!(role.starts_with("Use the token "), "{role}");
+}

@@ -8,7 +8,7 @@
 
 use crate::common;
 use crate::remote_launch::{
-    Machine, TestHub, allowing, done, eventually, pc_and_server, prompted, refusal, refused,
+    Machine, TestHub, allowing, done, eventually, pair, pc_and_server, prompted, refusal, refused,
     sent_with, server_user,
 };
 use crate::remote_session_tools::night_lead_of;
@@ -430,4 +430,126 @@ fn a_bot_creates_a_bot_on_another_machine() {
         .iter()
         .any(|delivery| delivery.kind == "user" && delivery.body == "Publish the docs.")
     });
+}
+
+#[test]
+fn a_bot_create_on_a_machine_that_runs_no_agent_or_on_this_one_is_refused_as_a_launch_is() {
+    let (hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let tablet = Machine::of(common::User::new());
+    pair(&hub, &tablet, "tablet", "controller");
+    pc.wait_for("tablet");
+    let (_, mcp) = bot(&pc, "full", json!("all"));
+    let nova = |machine: &str| json!({"name": "Nova", "instructions": "Publish the docs.", "machine": machine});
+
+    let answer = mcp.call("bot_create", nova("tablet"));
+    let text = refused(&answer);
+    assert!(
+        text.contains("tablet is a controller: it runs no agent, a runner does"),
+        "{text}"
+    );
+    let answer = mcp.call("bot_create", nova("pc"));
+    let text = refused(&answer);
+    assert_eq!(
+        text,
+        "refused: pc is this machine: leave machine out to create it here"
+    );
+    for machine in [&pc, &server] {
+        let bots = machine.user.call("bot.list", json!({})).unwrap()["bots"].clone();
+        assert!(
+            bots.as_array()
+                .unwrap()
+                .iter()
+                .all(|bot| bot["name"] != "Nova"),
+            "{bots:#}"
+        );
+    }
+    assert!(no_request(&pc));
+}
+
+/// A `bot_create` as a runner's daemon sends it for its bot `caller`, whose scope covers `app`
+/// alone, in Ask.
+fn forged_create(caller: &str, night: &str, args: Value) -> MachineMessage {
+    forged_create_as(caller, night, args, true)
+}
+
+/// [`forged_create`], its caller a bot (`bot`) or a session.
+fn forged_create_as(caller: &str, night: &str, args: Value, bot: bool) -> MachineMessage {
+    MachineMessage::Call(Box::new(Call {
+        id: format!("call-{caller}-create-{}", args["name"].as_str().unwrap()),
+        launch: String::new(),
+        caller: caller.into(),
+        agent: night.into(),
+        tool: "bot_create".into(),
+        arguments: args.to_string(),
+        project: "app".into(),
+        title: "Ada".into(),
+        tree: caller.into(),
+        mode: "ask".into(),
+        switch: None,
+        tools: vec!["bot_create".into()],
+        bot: bot.then(|| BotScope {
+            home: "app".into(),
+            all: false,
+            projects: vec!["app".into()],
+        }),
+    }))
+}
+
+#[test]
+fn a_bot_create_beyond_the_carried_scope_or_mode_is_refused_on_the_machine_it_reaches() {
+    let (_hub, pc, server, night) = night_lead_of("runner", server_user(allowing()));
+    let site = server.user.path("work/site");
+    server.user.git_init(&site);
+    std::fs::write(site.join("README.md"), "site\n").unwrap();
+    server.git(&site, &["add", "."]);
+    server.git(&site, &["commit", "--quiet", "-m", "start"]);
+    server
+        .user
+        .call("project.add", json!({"folder": site, "name": "site"}))
+        .unwrap();
+    let key = pc.stand_in();
+
+    let answers = sent_with(
+        &key,
+        &server,
+        vec![
+            forged_create(
+                "ada1",
+                &night,
+                json!({"name": "Nova", "instructions": "Docs.", "scope": ["site"]}),
+            ),
+            forged_create(
+                "ada1",
+                &night,
+                json!({"name": "Iris", "instructions": "Docs.", "home": "site"}),
+            ),
+            forged_create(
+                "ada1",
+                &night,
+                json!({"name": "Vera", "instructions": "Docs.", "mode": "full"}),
+            ),
+            // A session's call is no bot's: refused before anything is asked.
+            forged_create_as(
+                "lead1",
+                &night,
+                json!({"name": "Lyra", "instructions": "Docs."}),
+                false,
+            ),
+        ],
+    );
+
+    let scope = "refused: a bot you create covers at most your scope (app): site is not in it";
+    assert_eq!(refusal(&answers[0]), scope);
+    assert_eq!(refusal(&answers[1]), scope);
+    assert_eq!(
+        refusal(&answers[2]),
+        "refused: a bot you create gets at most your mode (ask): full is above it"
+    );
+    assert_eq!(
+        refusal(&answers[3]),
+        "refused: only a bot creates a bot: the user makes one with New bot"
+    );
+    assert!(no_request(&server), "{:#?}", server.requests());
+    let bots = server.user.call("bot.list", json!({})).unwrap()["bots"].clone();
+    assert_eq!(bots, json!([]), "{bots:#}");
 }

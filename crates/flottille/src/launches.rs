@@ -106,26 +106,40 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Starts what `caller` asked on the machine named `machine`, in a copy of its place there:
-/// refused at once when that machine cannot take it, answered at once with the agent it started
-/// there, or the request that waits for the user there.
-pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: Asked) -> Done {
+/// The machine named `machine` that an agent's call starts something on (a session, a bot), as
+/// the link to the user's machines: refused when it is this machine (`leave machine out to <verb>
+/// it here`) or one that runs no agent.
+pub(crate) async fn runner_named(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    verb: &str,
+) -> Result<Arc<crate::link::Remote>, String> {
     let remote = crate::link::remote_of(daemon)
-        .map_err(|_| refused("refused: this machine is linked to no other: remote is off"))?;
+        .map_err(|_| "refused: this machine is linked to no other: remote is off".to_owned())?;
     let (members, this) = {
         let remote = remote.clone();
         crate::timings::spawn_blocking(move || remote.members())
             .await
             .unwrap_or_else(|_| Err("the member list could not be read".to_owned()))
-            .map_err(|why| refused(format!("refused: {why}")))?
+            .map_err(|why| format!("refused: {why}"))?
     };
     if machine == this {
-        return Err(refused(format!(
-            "refused: {machine} is this machine: leave machine out to start it here"
-        )));
+        return Err(format!(
+            "refused: {machine} is this machine: leave machine out to {verb} it here"
+        ));
     }
     flottille_link::runs_agents(&members, machine, "agent.start")
-        .map_err(|why| refused(actioned(&why.to_string(), machine, &asked.provider)))?;
+        .map_err(|why| actioned(&why.to_string(), machine, ""))?;
+    Ok(remote)
+}
+
+/// Starts what `caller` asked on the machine named `machine`, in a copy of its place there:
+/// refused at once when that machine cannot take it, answered at once with the agent it started
+/// there, or the request that waits for the user there.
+pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: Asked) -> Done {
+    let remote = runner_named(daemon, machine, "start")
+        .await
+        .map_err(refused)?;
     let (link, key) = remote.link_to(machine).map_err(|why| {
         refused(format!(
             "refused: {}",
