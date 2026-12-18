@@ -296,12 +296,26 @@ impl Store {
             "UPDATE agents SET detached_from = NULL WHERE detached_from = ?1",
             params![id],
         )?;
+        // Its routines stay, the user's: owned by nobody, made and edited by no agent any more.
+        transaction.execute("UPDATE routines SET bot = NULL WHERE bot = ?1", params![id])?;
+        transaction.execute(
+            "UPDATE routines SET made_by = NULL WHERE made_by = ?1",
+            params![id],
+        )?;
+        transaction.execute(
+            "UPDATE routines SET edited_by = NULL WHERE edited_by = ?1",
+            params![id],
+        )?;
         // What its agent record holds goes with it: every table of an agent's cascades.
         transaction.execute("DELETE FROM agents WHERE parent = ?1", params![id])?;
         transaction.execute("DELETE FROM agents WHERE id = ?1", params![id])?;
         {
+            // A call of its that was refused or failed is counted beside its event, which the
+            // count references: it goes first.
+            let mut unserved = transaction.prepare("DELETE FROM unserved_calls WHERE seq = ?1")?;
             let mut statement = transaction.prepare("DELETE FROM events WHERE seq = ?1")?;
             for seq in seqs {
+                unserved.execute(params![seq])?;
                 statement.execute(params![seq])?;
             }
         }

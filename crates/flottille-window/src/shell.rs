@@ -4518,6 +4518,17 @@ impl Shell {
                 if let Some(routines) = self.project_routines_of(&project, cx) {
                     routines.update(cx, |routines, cx| routines.changed(cx));
                 }
+                // A bot's settings open list its routines as they are now.
+                if let Some(id) = self.bot_settings.read(cx).bot_id().map(str::to_owned) {
+                    let machine = self.snapshot.bot(&id).and_then(|bot| bot.machine.clone());
+                    self.ask_bot(
+                        "routine.list",
+                        serde_json::json!({}),
+                        crate::bots::Then::Routines(id),
+                        machine,
+                        cx,
+                    );
+                }
             }
             Update::Memory {
                 name,
@@ -8220,6 +8231,23 @@ impl Shell {
         self.history.show_tab(project, Some(PageTab::Routines));
     }
 
+    /// Opens the page of the routine `id` of `project`: a row of a bot's routines asks it.
+    pub fn open_routine(
+        &mut self,
+        project: &str,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            page.update(cx, |page, cx| page.show_routine(id, cx));
+        }
+        self.history.show_tab(project, Some(PageTab::Routines));
+    }
+
     /// Opens a project's page on its Routines tab: its group in the sidebar asks it (#1893).
     pub fn open_routines(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open(Selection::Project(project.to_owned()), window, cx);
@@ -10611,6 +10639,14 @@ impl Shell {
                         .collect();
                     // Its scope may name a project of any machine of the user's.
                     let everywhere = self.project_names();
+                    // The routines it owns are its machine's.
+                    self.ask_bot(
+                        "routine.list",
+                        serde_json::json!({}),
+                        crate::bots::Then::Routines(bot.id.clone()),
+                        bot.machine.clone(),
+                        cx,
+                    );
                     self.bot_settings.update(cx, |settings, cx| {
                         settings.open(*bot, projects, window, cx);
                         settings.offer_in_scope(everywhere);
@@ -10653,6 +10689,15 @@ impl Shell {
                     cx,
                 ),
             },
+            crate::bots::Then::Routines(id) => {
+                // Read for the settings of that bot: they may have closed or moved on meanwhile.
+                if let Ok(listed) = answer
+                    && self.bot_settings.read(cx).bot_id() == Some(id.as_str())
+                {
+                    self.bot_settings
+                        .update(cx, |settings, cx| settings.set_routines(&listed, cx));
+                }
+            }
             crate::bots::Then::Shown(id) => {
                 if let Some(picture) = answer.ok().as_ref().and_then(crate::bots::picture_of) {
                     self.bot_pictures.insert(id, picture);
