@@ -3624,7 +3624,7 @@ on every other row: what a client opens with the system's handler.
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced, resumed or ended |
+| `question` | `Asks you a question` | the first question | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the first line of its report | never: it tells |
 | `failure` | `Failed` | its reason | never |

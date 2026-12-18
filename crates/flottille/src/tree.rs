@@ -3672,7 +3672,8 @@ pub fn open_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fail
 
 /// The questions the root asked the user (`agent.asked`) that nothing answered since: a question
 /// is answered once the root took a message of the user written after it was asked, and none
-/// asked before the root's session was replaced or resumed waits any more. The store alone says
+/// asked before the root's session was replaced or resumed waits any more, but across a bot's
+/// compaction, whose new session waits on them. The store alone says
 /// it, whatever version wrote it: `agent.answered` only tells a client to read again.
 pub fn unanswered(daemon: &Daemon, id: &str) -> Result<Vec<Value>, Failure> {
     unanswered_to(daemon, id, "user")
@@ -3685,15 +3686,7 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         "pilot" => "session",
         _ => "user",
     };
-    let last = |name: &str| {
-        daemon.read(|store| {
-            Ok(store
-                .last_agent_events(id, name, 1)?
-                .first()
-                .map_or(0, |event| event.seq))
-        })
-    };
-    let limit = last("agent.replaced")?.max(last("agent.resumed")?);
+    let limit = daemon.read(|store| store.questions_closed_at(id))?;
     let mut taken = daemon.read(|store| store.last_deliveries_of(id, answers, 64))?;
     // The user answers a question to the pilot from its card too, that ask alone (#1537).
     if to == "pilot" {
@@ -3712,6 +3705,8 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
             matches!(delivery.state.as_str(), "sending" | "sent")
                 || (to == "pilot" && delivery.state == "queued")
         })
+        // Given again by a compaction, a message is no answer: it was written before.
+        .filter(|delivery| !flottille_core::prompt::is_replay(&delivery.id))
         .collect();
     // When the newest answer the root took was written: a message of the user's, or for a
     // question to its pilot, a `session_send` of that pilot, whose key names it. An answer from

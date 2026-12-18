@@ -2426,9 +2426,11 @@ fn renew(
         .ok()
         .flatten()
         .is_some_and(|agent| agent.waiting_on_answer);
-    let agent = match daemon.write(|store| store.replace_agent(id, &reason, counted)) {
+    // A bot's compaction loses nothing that waits: its new session waits on its questions.
+    let keeps = replay && crate::bots::is_bot(daemon, id);
+    let agent = match daemon.write(|store| store.replace_agent(id, &reason, counted, keeps)) {
         Ok(agent) if !agent.state.is_final() => {
-            if waited {
+            if waited && !keeps {
                 crate::tree::answered(daemon, id, "replaced");
             }
             agent

@@ -210,9 +210,10 @@ its cache's expiry).
 
 - **When**: at rest, at the end of a turn, while its cache is warm, never in a turn: once its
   context passes the threshold or the maximum size of §5.8 (with **Automatic** on) and grew past
-  where its session started and its last failed compaction, with nothing waiting for it. Not
-  while one of its questions waits for the user, whom a new session would no longer wait for: it
-  is compacted at the end of the turn the answer starts. There is no compaction by hand: its page
+  where its session started and its last failed compaction, with nothing waiting for it. A
+  question of its waiting for the user does not hold it back: its open questions are kept, and its
+  new session waits on them, their cards and notifications still open, the answer its next prompt
+  as before ("Its questions"). There is no compaction by hand: its page
   has no control for it, and `agent.compact`, which drives sessions, refuses a bot.
 - **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
   last (`memory note`), bring its notebook and its tasks up to date, then answer with its
