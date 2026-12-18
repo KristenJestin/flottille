@@ -416,6 +416,9 @@ pub struct Shell {
     texts_due: bool,
     /// The open project's settings page; made again for another project.
     project_settings: Option<Entity<ProjectSettingsPage>>,
+    /// Where a project's settings were asked to open at while their page could not be made yet
+    /// (the project not read yet): given to the page once it is (#2036).
+    reveal_asked: Option<(String, crate::project_settings::Reveal)>,
     /// The form that adds a project, one for the window's life.
     add_project: Entity<AddProject>,
     /// The dialog that renames a session.
@@ -1234,6 +1237,7 @@ impl Shell {
             appearance_asked: 0,
             texts_due: true,
             project_settings: None,
+            reveal_asked: None,
             add_project,
             rename,
             run_params,
@@ -2712,6 +2716,9 @@ impl Shell {
         // The Tracker's dialog says the state of its key, and lends it to a connection.
         self.perform(Command::Vault);
         self.perform(Command::FeatureKeys);
+        if let Some((_, at)) = self.reveal_asked.take_if(|(project, _)| project == name) {
+            made.update(cx, |page, cx| page.reveal(at, cx));
+        }
         self.project_settings = Some(made.clone());
         Some(made)
     }
@@ -7977,8 +7984,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.open(Selection::ProjectSettings(project.to_owned()), window, cx);
-        if let Some(page) = self.settings_of_project(project, cx) {
-            page.update(cx, |page, cx| page.reveal(at, cx));
+        match self.settings_of_project(project, cx) {
+            Some(page) => page.update(cx, |page, cx| page.reveal(at, cx)),
+            // The page is made once the project is read: it opens there then.
+            None => self.reveal_asked = Some((project.to_owned(), at)),
         }
     }
 
@@ -8638,6 +8647,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A place asked in a project's settings not made yet is for them alone: another page
+        // shown drops it.
+        if self
+            .reveal_asked
+            .as_ref()
+            .is_some_and(|(project, _)| selection != Selection::ProjectSettings(project.clone()))
+        {
+            self.reveal_asked = None;
+        }
         // A modal over the page: the page, its row and what it reads stay as they are.
         let modal = is_modal(&selection);
         let from_a_modal = self.selected.as_ref().is_some_and(is_modal);

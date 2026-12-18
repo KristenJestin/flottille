@@ -422,6 +422,7 @@ pub fn bot_tools(
         (true, HELPER),
         (true, crate::bot_tasks::TOOL),
         (true, crate::bot_history::TOOL),
+        (true, CREATE),
     ] {
         let named = format!("{}{tool}", provider.tool_prefix);
         if given && !tools.contains(&named) {
@@ -553,6 +554,9 @@ fn project_of_session(daemon: &Daemon, id: &str) -> Option<String> {
 /// agent that is no bot.
 pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
     let Some(bot) = scope_of(daemon, caller) else {
+        if tool == CREATE {
+            return Some(NOT_A_BOT.to_owned());
+        }
         // A session acts in its own project: another is a bot's to name.
         return (matches!(tool, "forge" | "workspace" | "tickets" | "routine")
             && project_named(tool, args).is_some())
@@ -564,6 +568,13 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         });
     };
     let (home, scope) = &bot;
+    // What it creates never has more leave than it has.
+    if tool == CREATE
+        && let Some(creator) = creator(daemon, caller)
+        && let Some(why) = beyond(&creator, args)
+    {
+        return Some(why);
+    }
     // A bot is the parent of no session: what it starts is a session for the user.
     if tool == "agent_launch" && !crate::tree::starts_session(args) && !args["kind"].is_null() {
         return Some(NO_CHILD.to_owned());
@@ -1243,4 +1254,238 @@ pub fn bring_back(daemon: &Arc<Daemon>) {
             crate::deliveries::ring(daemon, &bot.id);
         }
     }
+}
+
+// The bots it creates.
+
+/// The tool only a bot has: a bot it creates, the user's own (`docs/bots.md`, "The bots it
+/// creates").
+pub const CREATE: &str = "bot_create";
+/// The event that says, once, at the top of a created bot's conversation, who created it.
+pub const CREATED_BY: &str = "bot.created_by";
+/// What a caller that is no bot is refused `bot_create` with, before anything is asked.
+const NOT_A_BOT: &str = "refused: only a bot creates a bot: the user makes one with New bot";
+/// The look of a bot created with none: a neutral colour, which the user changes in its settings.
+const CREATED_LOOK: &str = "#64748b";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateCall {
+    name: String,
+    instructions: String,
+    #[serde(default)]
+    home: Option<String>,
+    #[serde(default)]
+    scope: Option<Scope>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    look: Option<Look>,
+    #[serde(default)]
+    first_message: Option<String>,
+}
+
+/// The bot that calls, as what it creates is bounded by: its name, home, scope and mode. A bot of
+/// this machine, or the stand-in of a bot of another, whose scope and mode its call carried.
+struct Creator {
+    name: String,
+    home: String,
+    scope: Scope,
+    mode: GateMode,
+}
+
+fn creator(daemon: &Daemon, caller: &str) -> Option<Creator> {
+    if let Some(bot) = of_record(daemon, caller) {
+        return Some(Creator {
+            name: bot.name,
+            home: bot.home,
+            scope: bot.scope,
+            mode: bot.mode,
+        });
+    }
+    let (home, scope) = scope_of(daemon, caller)?;
+    let stand_in = daemon.read(|store| store.agent(caller)).ok().flatten()?;
+    let name = match stand_in.title.filter(|title| !title.trim().is_empty()) {
+        Some(title) => title,
+        None => format!(
+            "a bot of {}",
+            stand_in.brief.as_deref().unwrap_or("another machine")
+        ),
+    };
+    Some(Creator {
+        name,
+        home,
+        scope,
+        mode: stand_in.gate_mode,
+    })
+}
+
+fn rank(mode: GateMode) -> u8 {
+    match mode {
+        GateMode::Ask => 0,
+        GateMode::Auto => 1,
+        GateMode::Full => 2,
+    }
+}
+
+/// Why `bot_create` with `args` asks more leave than its creator has: a scope wider than its own,
+/// a home out of it, a mode above its own. Refused before anything is asked or sent.
+fn beyond(creator: &Creator, args: &Value) -> Option<String> {
+    let scope = match &creator.scope {
+        Scope::All => "all projects".to_owned(),
+        scope => scope.clone().with_home(&creator.home).said(),
+    };
+    let wider = |what: &str| {
+        format!("refused: a bot you create covers at most your scope ({scope}): {what}")
+    };
+    if let Some(home) = args["home"].as_str().map(str::trim)
+        && !home.is_empty()
+        && !creator.scope.covers(&creator.home, home)
+    {
+        return Some(wider(&format!("{home} is not in it")));
+    }
+    match serde_json::from_value::<Scope>(args["scope"].clone()) {
+        Ok(Scope::All) if creator.scope != Scope::All => {
+            return Some(wider("all projects is wider"));
+        }
+        Ok(Scope::Projects(projects)) => {
+            if let Some(out) = projects
+                .iter()
+                .find(|project| !creator.scope.covers(&creator.home, project))
+            {
+                return Some(wider(&format!("{out} is not in it")));
+            }
+        }
+        _ => {}
+    }
+    let asked = args["mode"].as_str().and_then(GateMode::parse)?;
+    (rank(asked) > rank(creator.mode)).then(|| {
+        format!(
+            "refused: a bot you create gets at most your mode ({}): {} is above it",
+            creator.mode.as_str(),
+            asked.as_str()
+        )
+    })
+}
+
+/// A `bot_create`'s arguments with what it leaves out made explicit: its creator's home, scope and
+/// mode, and the look of a bot created with none, so that the refusal, the card and the judge see
+/// the bot that will be created. Any other call as it is.
+pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
+    if tool != CREATE {
+        return args;
+    }
+    let Some(creator) = creator(daemon, caller) else {
+        return args;
+    };
+    let Some(given) = args.as_object_mut() else {
+        return args;
+    };
+    let defaults = [
+        ("home", json!(creator.home)),
+        ("scope", json!(creator.scope)),
+        ("mode", json!(creator.mode.as_str())),
+        ("look", json!(Look::Colour(CREATED_LOOK.into()))),
+    ];
+    for (key, value) in defaults {
+        if given.get(key).is_none_or(Value::is_null) {
+            given.insert(key.to_owned(), value);
+        }
+    }
+    args
+}
+
+/// The machine a `bot_create` names, where it is played: `None` for one of this machine.
+pub fn created_there(tool: &str, args: &Value) -> Option<String> {
+    (tool == CREATE)
+        .then(|| args["machine"].as_str().map(str::trim))
+        .flatten()
+        .filter(|machine| !machine.is_empty())
+        .map(str::to_owned)
+}
+
+/// `bot_create`: a bot of the user's, made through the method New bot calls (`bot.create`), within
+/// its creator's leave; its conversation says once who created it, then gets its first message as
+/// from the user. Nothing ties it to its creator after.
+pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
+    let Some(creator) = creator(daemon, &grant.agent) else {
+        return Outcome::Refused(NOT_A_BOT.into());
+    };
+    if let Some(why) = beyond(&creator, &args) {
+        return Outcome::Refused(why);
+    }
+    let mut args = args;
+    if let Some(args) = args.as_object_mut() {
+        args.remove("machine");
+    }
+    let asked: CreateCall = match crate::mcp::arguments(CREATE, args) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    let look = asked.look.unwrap_or(Look::Colour(CREATED_LOOK.into()));
+    if matches!(look, Look::Picture(_)) {
+        return Outcome::Invalid(
+            "refused: a bot you create looks like a face ({\"face\": {\"head\", \"colour\"}}), a \
+             colour ({\"colour\": \"#rrggbb\"}) or an icon ({\"icon\": \"<name>\"}); the user \
+             gives it a picture in its settings"
+                .into(),
+        );
+    }
+    let params = json!({
+        "name": asked.name,
+        "look": look,
+        "role": crate::mcp::masked(&asked.instructions, &grant.place),
+        "home": asked.home.unwrap_or_else(|| creator.home.clone()),
+        "scope": asked.scope.unwrap_or_else(|| creator.scope.clone()),
+        "mode": asked.mode.unwrap_or_else(|| creator.mode.as_str().to_owned()),
+    });
+    let made = match Box::pin(call(daemon.clone(), "bot.create", params)).await {
+        Ok(made) => made,
+        Err(failure) => return Outcome::Refused(format!("refused: {}", failure.message)),
+    };
+    let bot = &made["bot"];
+    let id = bot["id"].as_str().unwrap_or_default().to_owned();
+    crate::agents::record(
+        daemon,
+        &id,
+        CREATED_BY,
+        json!({"by": creator.name, "line": format!("Created by {}", creator.name)}),
+        false,
+    );
+    let name = bot["name"].as_str().unwrap_or_default();
+    let mut said = format!(
+        "Bot {name} (id {id}) is created, the user's own: at home in {}, in {}, covering {}.",
+        bot["home"].as_str().unwrap_or_default(),
+        bot["mode"].as_str().unwrap_or_default(),
+        match bot["scope"].as_str() {
+            Some(_) => "all projects".to_owned(),
+            None => bot["scope"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+        },
+    );
+    if let Some(text) = asked.first_message.filter(|text| !text.trim().is_empty()) {
+        let text = crate::mcp::masked(&text, &grant.place);
+        let sent = Box::pin(crate::agents::serve(
+            daemon.clone(),
+            "agent.send",
+            json!({"agent": id, "message": text}),
+        ))
+        .await;
+        if let Err(failure) = sent {
+            said.push_str(&format!(
+                " Its first message was not sent: {}.",
+                failure.message
+            ));
+        }
+    }
+    said.push_str(
+        " It does not report to you, and you have no tool on it: the user talks to it, changes it \
+         or removes it.",
+    );
+    Outcome::Done(said)
 }

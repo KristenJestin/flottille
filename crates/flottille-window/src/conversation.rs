@@ -786,6 +786,8 @@ pub fn in_sight(block: &Block) -> bool {
                     | MEMORY_KIND
                     // A bot's task dropped, and why.
                     | TASK_KIND
+                    // The bot that created this one, said once at its top.
+                    | CREATED_KIND
             )
         }
         _ => false,
@@ -794,6 +796,9 @@ pub fn in_sight(block: &Block) -> bool {
 
 /// The kind of the line that says a bot dropped one of its tasks, and why.
 pub const TASK_KIND: &str = "task";
+
+/// The kind of the line that says, once, which bot created this one: `Created by Ada`.
+pub const CREATED_KIND: &str = "created";
 
 /// The kind of the line that says a call was refused for want of the project's Jira API vault entry,
 /// with the button that opens its Settings at Tracker.
@@ -1719,6 +1724,14 @@ impl Conversation {
                 changes.extend(self.push(Block::TaskCard {
                     task: data["task"].as_u64().unwrap_or_default(),
                     title: text("title"),
+                }));
+                changes
+            }
+            "bot.created_by" => {
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(Block::Notice {
+                    kind: CREATED_KIND.into(),
+                    text: text("line"),
                 }));
                 changes
             }

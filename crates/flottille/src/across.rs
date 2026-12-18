@@ -3362,6 +3362,39 @@ pub(crate) async fn forward(
     forward_to(daemon, grant, tool, args, aim).await
 }
 
+/// A `bot_create` of the grant's bot naming `machine`: sent to that machine, which plays the same
+/// call through the same code, its creator's scope and mode carried (`docs/bots.md`, "The bots it
+/// creates").
+pub(crate) async fn create_bot_there(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    args: &Value,
+    machine: &str,
+) -> Outcome {
+    // The target is checked as a launch's is: never this machine, never one that runs no agent.
+    let remote = match crate::launches::runner_named(daemon, machine, "create").await {
+        Ok(remote) => remote,
+        Err(why) => return Outcome::Refused(why),
+    };
+    let key = match remote.link_to(machine) {
+        Ok((_, key)) => hex(key.as_bytes()),
+        Err(why) => return Outcome::Refused(format!("refused: {why}")),
+    };
+    let mut args = args.clone();
+    if let Some(args) = args.as_object_mut() {
+        args.remove("machine");
+    }
+    let aim = Aim {
+        machine: &key,
+        name: machine,
+        agent: &grant.agent,
+        launch: "",
+        session: format!("the bot to create on {machine}"),
+        woken: false,
+    };
+    forward_to(daemon, grant, crate::bots::CREATE, &args, aim).await
+}
+
 /// A read (`session_read`, `agent_status`) of the session or child `launch` the grant's agent
 /// started on another machine: sent as [`forward`] sends a call, its launch named, and answered
 /// there by the same tool as a read of one it did not start, as it is on one machine.
@@ -3484,6 +3517,11 @@ fn call_of(
     args: &Value,
 ) -> Call {
     let (tree, mode) = crate::launches::mode_sent(daemon, caller);
+    // A bot has no title: its name is how the bot it creates there says who created it.
+    let title = match crate::bots::of_record(daemon, &caller.id) {
+        Some(bot) if tool == crate::bots::CREATE => bot.name,
+        _ => caller.title.clone().unwrap_or_default(),
+    };
     Call {
         id,
         launch: launch.to_owned(),
@@ -3492,10 +3530,7 @@ fn call_of(
         tool: tool.to_owned(),
         arguments: args.to_string(),
         project: caller.project.clone(),
-        title: caller
-            .title
-            .as_deref()
-            .unwrap_or_default()
+        title: title
             .chars()
             .filter(|c| !c.is_control())
             .take(flottille_link::TITLE_LIMIT)

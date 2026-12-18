@@ -431,8 +431,8 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
         "report",
         "wake",
     ];
-    // It ends a session of its scope and lists them; its notebook, helpers, tasks and history no
-    // root has.
+    // It ends a session of its scope and lists them; its notebook, helpers, tasks, history and the
+    // bots it creates no root has.
     let expected: std::collections::BTreeSet<String> = root
         .iter()
         .filter(|tool| !left_out.contains(&tool.as_str()))
@@ -443,6 +443,7 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
             "helper".to_owned(),
             "bot_task".to_owned(),
             "history".to_owned(),
+            "bot_create".to_owned(),
         ])
         .collect();
     assert_eq!(bots, expected);

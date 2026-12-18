@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 41] = [
+const SERVED: [Definition; 42] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -1020,6 +1020,35 @@ const SERVED: [Definition; 41] = [
                 "model": {"type": "string", "description": "A model of the provider, instead of your helper model."},
                 "effort": {"type": "string", "description": "An effort of that model."}
             }, "required": ["brief"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "bot_create",
+        title: "Create a bot",
+        description: "Creates a bot of the user's, as the user does with New bot: in their list, \
+            theirs to talk to, change or remove. instructions is its role. It never has more leave \
+            than you: scope within yours (yours when left out), home a project of it (yours when \
+            left out), mode at most yours (yours when left out). first_message is sent to it as \
+            from the user: what it is for. It does not report to you and you have no tool on it. \
+            machine creates it on another of the user's machines. Answered at once.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "name": {"type": "string", "description": "One line, 40 characters at most."},
+                "instructions": {"type": "string", "description": "Its role: what it may do alone, and what it asks the user first."},
+                "home": {"type": "string", "description": "The project whose main checkout it works in."},
+                "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
+                "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
+                "look": {"type": "object", "description": format!(
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
+                    flottille_core::bot::FACE_HEADS.join(", "),
+                    flottille_core::bot::FACE_COLOURS.join(", ")
+                )},
+                "first_message": {"type": "string", "description": "Its first message, as from the user."},
+                "machine": {"type": "string", "description": "Another of the user's machines, by name, to create it on; this one when left out."}
+            }, "required": ["name", "instructions"], "additionalProperties": false})
         },
     },
     Definition {
@@ -3241,6 +3270,11 @@ async fn played_whole(
     let removed = crate::workspaces::being_removed(daemon, &grant.agent, tool);
     // An exception asked for rides on the call it is for: the tool never sees it.
     let (args, asking) = crate::exceptions::split(args);
+    // What a bot creates is judged as it will be: what it leaves out made explicit.
+    let args = match grant.tools.contains(&tool) {
+        true => crate::bots::with_defaults(daemon, &grant.agent, tool, args),
+        false => args,
+    };
     // A bot's call out of its scope is refused before anything is read, listed or asked; one that
     // names another project of its scope acts in that project's main checkout, as its sessions'
     // calls do there (`docs/bots.md`, "Its scope").
@@ -3369,6 +3403,14 @@ async fn played_whole(
             Ok(launch) => crate::across::remove_there(daemon, grant, &args, &launch).await,
             Err(why) => Outcome::Refused(why),
         }
+    } else if let Some(machine) = grant
+        .tools
+        .contains(&tool)
+        .then(|| crate::bots::created_there(tool, &args))
+        .flatten()
+    {
+        // Played by that machine through the same call, judged there in the creator's mode.
+        crate::across::create_bot_there(daemon, grant, &args, &machine).await
     } else if grant.tools.contains(&tool) {
         // A removal's answer to discard covers the state the user was shown: read before its
         // card, so that anything written since tells.
@@ -4782,6 +4824,7 @@ async fn performed_once(
         crate::bots::HELPER => crate::bots::helper(daemon, grant, args),
         crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
         crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
+        crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
@@ -5093,6 +5136,7 @@ mod tests {
                         | "helper"
                         | "bot_task"
                         | "history"
+                        | "bot_create"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)
