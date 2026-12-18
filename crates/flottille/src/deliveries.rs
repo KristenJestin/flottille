@@ -32,13 +32,14 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 13] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 14] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
     "launched",
     "resume",
     crate::compaction::HANDOFF_KIND,
+    crate::compaction::bot::KIND,
     "mode",
     "tools",
     "reminder",
@@ -590,6 +591,10 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     if crate::compaction::handing(daemon, agent) {
         queued.retain(|d| d.kind == crate::compaction::HANDOFF_KIND);
     }
+    // A bot asked to file its memory: the same.
+    if crate::compaction::bot::remembering(daemon, agent) {
+        queued.retain(|d| d.kind == crate::compaction::bot::KIND);
+    }
     // A message sent now is the whole prompt (after what starts a session): the others wait for
     // the next one, in their order.
     if queued.iter().any(|d| d.urgency == approval::REDIRECT) {
@@ -609,6 +614,7 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
         .iter()
         .map(|d| (d.kind.clone(), d.id.clone()))
         .collect();
+    crate::compaction::bot::taking(daemon, &found, &kinds);
     took(daemon, agent, &kinds);
     let typed = if taken.iter().any(|d| d.typed.is_some()) {
         taken

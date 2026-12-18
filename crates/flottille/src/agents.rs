@@ -677,16 +677,28 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.show" => {
             let asked: AgentShow = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            // One more than a page is read, to say whether more remain.
-            let mut events = daemon.read(|store| match asked.before {
-                Some(before) => store.agent_events_before(&agent.id, before, PAGE + 1),
-                None => store.agent_events(&agent.id, asked.after.unwrap_or(0), PAGE + 1),
-            })?;
-            let mut more = events.len() > PAGE;
-            if more && asked.before.is_some() {
-                events.remove(0);
-            }
-            events.truncate(PAGE);
+            // One more than a page is read, to say whether more remain. A bot's compaction is
+            // never shown: a page of it alone is passed over for the next.
+            let (mut before, mut after) = (asked.before, asked.after.unwrap_or(0));
+            let (mut events, mut more) = loop {
+                let mut events = daemon.read(|store| match before {
+                    Some(before) => store.agent_events_before(&agent.id, before, PAGE + 1),
+                    None => store.agent_events(&agent.id, after, PAGE + 1),
+                })?;
+                let more = events.len() > PAGE;
+                if more && before.is_some() {
+                    events.remove(0);
+                }
+                events.truncate(PAGE);
+                match before {
+                    Some(_) => before = events.first().map(|event| event.seq),
+                    None => after = events.last().map_or(after, |event| event.seq),
+                }
+                events.retain(|event| !crate::compaction::is_quiet(event));
+                if !events.is_empty() || !more {
+                    break (events, more);
+                }
+            };
             if asked.before.is_some() {
                 // The newest events that fit, one at least.
                 let (mut from, mut bytes) = (events.len(), 0);
@@ -2113,6 +2125,8 @@ fn died(daemon: &Arc<Daemon>, id: &str, status: ExitStatus, turns: &mut Turns) -
         json!({"code": status.code(), "signal": status.signal(), "during_turn": during_turn}),
         false,
     );
+    // A bot asked for its checkpoint: its compaction failed, and it comes back as it was.
+    crate::compaction::bot::died(daemon, id, &reason);
     // Asked for its handoff: the new session starts without it, as a compacted one does.
     if let Some(compacted) = crate::compaction::handoff_failed(
         daemon,
@@ -2350,6 +2364,11 @@ fn compacted_session(
         if compacted.summary.is_none() {
             data["missing"] = true.into();
         }
+        // A bot's compaction is never shown (`docs/bots.md`, "Its compaction").
+        if crate::bots::is_bot(daemon, id) {
+            data["source"] = "bot".into();
+            data["quiet"] = true.into();
+        }
         crate::compaction::over(daemon, id);
         record(daemon, id, "agent.compacted", data, false);
     }
@@ -2392,6 +2411,7 @@ fn renew(
                     &format!("{}-{id}-", crate::memory::digest::KIND),
                     &format!("resume-{id}-"),
                     &format!("{}-{id}-", crate::compaction::HANDOFF_KIND),
+                    &format!("{}-{id}-", crate::compaction::bot::KIND),
                 ],
             )?,
         ))
@@ -2502,6 +2522,7 @@ pub fn change(
     let result = daemon.write(|store| {
         let event = event.map(|(name, mut data)| {
             data["agent"] = id.into();
+            crate::compaction::hush(daemon, id, &mut data);
             (name, data)
         });
         let (_, event) = store.change_agent(
@@ -2525,6 +2546,7 @@ pub fn change(
 
 pub fn record(daemon: &Daemon, id: &str, name: &str, mut data: Value, activity: bool) {
     data["agent"] = id.into();
+    crate::compaction::hush(daemon, id, &mut data);
     if let Err(error) = daemon.write(|store| {
         let event = store.append_agent_event(id, name, data, activity)?;
         Ok(((), Some(event)))

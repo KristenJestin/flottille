@@ -22,6 +22,12 @@ An event emitted while the daemon serves a request of another machine's client h
 field in `data`, `device`: the name of the member whose device signed the request
 (`docs/remote.md`, "Requests from another machine's clients").
 
+An event of a bot's compaction has one more field in `data`, `quiet: true`: its memory-first turn,
+its new session's first turn when it takes nothing but what the compaction gives it again, and
+the compaction's own events (`docs/bots.md`, "Its compaction"). It is stored, read by Flottille
+(the bot's `history` searches it), and never shown: `events.watch` does not stream it, and
+`agent.show` leaves it out.
+
 ## The events
 
 ### `daemon.started`
@@ -1086,7 +1092,7 @@ compactor summarised it before the agent went on in a new session.
 | `before` | Flottille's only: the tokens of the context in use before, as the last `agent.usage` said. |
 | `after` | Flottille's only: the tokens of what the new session starts with (the brief, the summary and the messages kept), counted as 4 characters a token. |
 | `summary` | Flottille's only: the summary the compactor wrote, or the handoff the agent wrote; `null` when the agent's handoff is missing. |
-| `source` | Flottille's only: `compactor`, or `agent` when the agent wrote its own handoff (`summary = "agent"`). |
+| `source` | Flottille's only: `compactor`, `agent` when the agent wrote its own handoff (`summary = "agent"`), or `bot` for a bot's checkpoint (`docs/bots.md`, "Its compaction": the event is `quiet`, never shown). |
 | `missing` | `true` when the agent was asked for its handoff and it failed: the new session started from Flottille's state and the user's last message. Absent otherwise. |
 
 #### `agent.cache_expired`
@@ -1124,7 +1130,8 @@ session, and its CLI's own compaction stays. A failed handoff of an agent that w
 |---|---|
 | `agent` | |
 | `used` | The tokens of the context in use when it started, as the last `agent.usage` said: Flottille compacts by itself again only past this size plus a tenth of the window. |
-| `reason` | Why: the compactor failed or was silent, its summary was cut off by its length, tried to call a tool, or was not smaller than what it replaces. |
+| `reason` | Why: the compactor failed or was silent, its summary was cut off by its length, tried to call a tool, or was not smaller than what it replaces; a bot's memory-first turn ended otherwise than well, wrote no checkpoint, or its process died. |
+| `source` | `bot` for a bot's compaction (`quiet`, never shown); `agent` for a handoff; absent for the compactor's. |
 
 #### `agent.plan`, `agent.usage`, `agent.mode_changed`, `agent.options_changed`
 

@@ -16,6 +16,7 @@ mod approval_command;
 mod approvals;
 mod blocked;
 mod bot_command;
+mod bot_history;
 mod bot_sessions;
 mod bot_tasks;
 mod bots;
