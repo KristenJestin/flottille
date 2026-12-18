@@ -180,6 +180,9 @@ pub struct Routine {
     /// The session of the agent that edited it last with the tool `routine`; `None` when no
     /// agent has.
     pub edited_by: Option<String>,
+    /// The bot that owns it, the one that made it with the tool `routine`, which each run's
+    /// result wakes (`docs/bots.md`, "Its routines"); `None` for the user's own.
+    pub bot: Option<String>,
 }
 
 impl Routine {
@@ -206,6 +209,7 @@ impl Routine {
             "updated_at": self.updated_at,
             "made_by": self.made_by.as_ref().map(|session| json!({"session": session})),
             "edited_by": self.edited_by.as_ref().map(|session| json!({"session": session})),
+            "bot": self.bot.as_ref().map(|bot| json!({"id": bot})),
         })
     }
 }

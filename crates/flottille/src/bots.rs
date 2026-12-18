@@ -184,10 +184,12 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     (provider.forget_agent)(&daemon.paths, &agent.id);
                 }
             }
+            let routines = crate::routines::owned_by(daemon, &bot.id);
             daemon.write(|store| {
                 store.remove_bot(&bot.id)?;
                 Ok(((), None::<flottille_core::protocol::Event>))
             })?;
+            crate::routines::bot_removed(daemon, &routines);
             crate::deliveries::forget_images(&daemon.paths, &bot.id);
             let _ = daemon.emit("bot.removed", json!({"bot": bot.id}));
             Ok(json!({"bot": bot.id}))

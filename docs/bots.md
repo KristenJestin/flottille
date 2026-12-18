@@ -143,6 +143,26 @@ with its reason, and reporting in the conversation only what finishes or needs t
 the bot role's fixed part (`crates/flottille/roles/bot.md`). A task that does not move is not
 watched yet.
 
+## Its routines
+
+A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing remade
+(`docs/research/bot.md`, "Routines").
+
+- **It makes and edits them with `routine`**, as any root does, on its home project, through the
+  gate in its mode (`docs/tools.md`, "Routines"): a routine never gets more than its mode, and one
+  left in `ask` or `auto` is the user's to decide. A routine it makes is **owned by it** (`bot`
+  on the routine, `docs/protocol.md`, "The routine methods"); one it only edits stays its owner's.
+- **A run of one runs as every run does**: a new root session of its project, the routine's own,
+  in the routine's mode, never led by the bot. Its notification rings as the routine's `rings`
+  says, as today: nothing to say rings nothing.
+- **Its end wakes the bot** (`routine-ran`): the routine's name, its outcome (something, nothing,
+  its work going on, or failed with why), its summary, the items new, how many are still listed,
+  what left since the last result, and its report, as data. A skipped run wakes nobody. The bot
+  makes a task of it when it leaves work to do, and says in its conversation only what needs the
+  user (the bot role's fixed part).
+- **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
+  agent any more, running as before, their runs waking nobody.
+
 ## Its instructions
 
 Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md`), the cache

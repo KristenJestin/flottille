@@ -1917,6 +1917,12 @@ too ("make me a routine that lists my reviews every morning", "what did last nig
 - **Who wrote it is said.** `create` marks the routine with the caller's session (`made_by`), an
   agent's `edit` with the session that edited it last (`edited_by`); the routine's page says both
   (`Made by`, `Edited by`, with the session's title).
+- **A bot's routines are its own.** A routine a bot makes with `create`, in its home project, is
+  owned by it (`bot`, `docs/protocol.md`): each run ends as any run does, and its end wakes the
+  bot (`routine-ran`) with the routine's name, its outcome, its summary, the items new, how many
+  are still listed, what left, and its report, as data; a skipped run wakes nobody. The
+  notification rings as the routine's `rings` says, whoever owns it. A bot removed leaves its
+  routines, the user's, owned by nobody (`docs/bots.md`, "Its routines").
 - **What a run said is data.** A result's summary, items and report are the run's agent's words,
   masked when they were kept and given as JSON values, never as instructions of Flottille's.
 - **A run's session is read with `session_read`**, as any root session of the project ("Sessions

@@ -3833,7 +3833,7 @@ session of the routine's project, at its time or when its event comes. A routine
  "schedule": "weekdays 08:30", "event": null, "zone": "Europe/Paris", "mode": "read_only",
  "rings": "something", "paused": false, "missed_hours": 12,
  "next_at": 1795000200000, "delayed": null, "created_at": 1794900000000,
- "updated_at": 1794900000000, "made_by": null, "edited_by": null}
+ "updated_at": 1794900000000, "made_by": null, "edited_by": null, "bot": null}
 ```
 
 - `schedule`: days and an hour, never a cron line: `every day 07:00` (`daily 07:00`),
@@ -3880,6 +3880,10 @@ session of the routine's project, at its time or when its event comes. A routine
   (an ended session's last mode; Ask when it is gone), and the run's `mode` says the one it got.
 - `edited_by`: the session whose agent edited it last with the tool `routine`, as `made_by`
   is given; null while no agent has. The user's own edits leave it as it is.
+- `bot`: the bot that owns it (`docs/bots.md`, "Its routines"), `{"id", "name"}`, its name as
+  it is now: the bot that made it with the tool `routine`, which each run's end wakes. Null for
+  one the user or a session made, and once the bot is removed: the routine stays, the user's.
+  Set when it is made, never changed by an edit.
 - `name`: unique across projects; one shaped as a routine's id (twelve hexadecimal digits) is
   refused, since `routine` takes an id or a name.
 
