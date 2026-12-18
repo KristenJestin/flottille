@@ -182,7 +182,7 @@ pub(crate) mod timing {
 // ── Eyes ───────────────────────────────────────────────────────────────────────────────────────
 
 /// Points on the top edge of a feature outline, left to right; the bottom edge has `TOP - 1`.
-const TOP: usize = 12;
+pub(crate) const TOP: usize = 12;
 /// The points of an eye's outline.
 pub(crate) const EYE_POINTS: usize = 2 * TOP;
 
@@ -327,7 +327,7 @@ pub(crate) struct HeadDef {
     pub base: f64,
 }
 
-const HEXAGON: [P; 6] = [
+pub(crate) const HEXAGON: [P; 6] = [
     [-6.2, -9.2],
     [6.2, -9.2],
     [11.0, 0.0],
@@ -335,7 +335,7 @@ const HEXAGON: [P; 6] = [
     [-6.2, 9.2],
     [-11.0, 0.0],
 ];
-const TV: [P; 4] = [[-9.2, -8.4], [9.2, -8.4], [10.4, 7.8], [-10.4, 7.8]];
+pub(crate) const TV: [P; 4] = [[-9.2, -8.4], [9.2, -8.4], [10.4, 7.8], [-10.4, 7.8]];
 
 pub(crate) const fn head_def(head: super::Head) -> HeadDef {
     use super::Head;
@@ -720,7 +720,7 @@ pub(crate) struct Look {
     pub load: f64,
 }
 
-const REST: Look = Look {
+pub(crate) const REST: Look = Look {
     yaw: 0.0,
     pitch: 0.0,
     roll: 0.0,

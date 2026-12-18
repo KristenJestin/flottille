@@ -1968,7 +1968,7 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   it lists of another machine kept until that machine's own list says them; `bot.created` (the
   list read again), `bot.updated`, `bot.state` and `bot.removed` keep them. The view state's
   `bots` gives each its machine, id, name, look (a colour, an icon, a picture `bot_picture` reads
-  with `bot.show`), state (`working`, `at_rest`, `offline`, and `offline` while its machine is not
+  with `bot.show`, or a face: `face_head` and `face_colour`, #2027), state (`working`, `at_rest`, `offline`, and `offline` while its machine is not
   linked), `default` and the questions it waits on (`waiting`). Following a bot reads its page
   (`agent.show`, `agent.tree`) and its tasks (`bot.tasks`), which `bot_task.changed` keeps: the
   conversation carries `bot`, `tasks` (the open ones the oldest first, then the history; each
@@ -1979,6 +1979,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
 - **Sessions** starts with the **Bots** section, folded as a project is: a row per bot, its
   avatar, its name and its state (`in a turn`, `at rest`, `offline`, and `· 1 waiting`); a tap
   opens its page, an offline bot's too.
+- **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
+  "Its face"), still in its row and alive in its page's header, its expression following its
+  state (asleep, thinking, asking, offline, loading). The phone's face and the window's are held
+  to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
 - **The bot's page** is the session page with the bot's header (its avatar, its name, its state;
@@ -1996,7 +2000,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   card, and folds away when it leaves; a card's changed lines cross-fade, its skeleton fades into
   its words and its proof or reason unfolds; a picture fades in over the avatar's colour; another
   page in the page's place (another bot, a session of a task) cross-fades in over the one leaving,
-  which stays drawn as it was and follows nothing (`PANEL`). The task words are
+  which stays drawn as it was and follows nothing (`PANEL`). A face blinks, glances and changes on the window's
+  curves (anticipation, overshoot); a new head morphs and a new colour eases in (`COVER`); a new
+  look cross-fades in over the one leaving (`PANEL`); with the system's animations off, an
+  expression is a still and a change jumps. The task words are
   `flottille_protocol::words`, the window's own.
 
 ## Notifications

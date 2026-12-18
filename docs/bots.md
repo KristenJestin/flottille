@@ -396,6 +396,22 @@ settings choose the head in a picker and the colour in the palette's swatches, t
 shown beside them, still too: a dialog is drawn in a layer, around which GPUI never draws from the
 last frame.
 
+The phone draws the same face (`apps/android/app/src/main/java/org/flottille/app/face`, #2027):
+the window's heads, palette, eyes, expressions, timing and life, ported number for number, drawn
+with Compose on a canvas in a layer of its own. Both faces are held to one fixture the window
+makes (`crates/flottille-window/src/face/phone.txt`: every number of the model, and 700 frames of
+scenarios through each expression's entry beat and idle life), the window by `face::phone`, the
+phone by `FaceFixtureTest`; CI runs both when either face changes. It is still in the Bots
+section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expression follows the
+bot's state as in the window, and a screen reader hears the state once, in the words beside it.
+What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
+A face keeps its drawing and its paths while what they are built from does not change, so a still
+face at rest builds nothing and asks for no frame. An alive face moves on every frame, so it builds
+its outlines each time: about 65 µs on a desktop JVM (several times that on a phone) and a few
+thousand short-lived points, for the one face on the screen that lives; its paths are rewound, not
+made again. With the system's animations off it is a still, and it stops when they are turned off
+while it lives.
+
 ## Machines are one
 
 A bot runs on one machine, chosen in its settings, this one by default (`docs/research/bot.md`,
