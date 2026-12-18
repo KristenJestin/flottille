@@ -24,7 +24,8 @@ checkout of its home project**, no worktree made. Its tools are a root's, but th
 of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts sessions only, "The
 sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
 session and reports to nobody. It has `sessions`, and `agent_stop` for the sessions of its scope
-(below); `forge` and `tickets` when a project of its scope declares a forge or a tracker.
+(below); `bot_create`, the bots it creates ("The bots it creates"); `forge` and `tickets` when
+a project of its scope declares a forge or a tracker.
 
 Its process starts when it has something to answer and is released at rest, as an idle
 session's.
@@ -108,6 +109,33 @@ launch names a model or a provider.
 - **Machines are one**: with `machine`, it launches on another machine as any root does; the
   launch says its caller is a bot, so that the machine the session runs on wakes it through the
   link by the same rules, its reminder included.
+
+## The bots it creates
+
+A bot creates a bot as the user does with New bot (`docs/research/bot.md`, "Decided", 38):
+`bot_create {name, instructions, home?, scope?, mode?, look?, first_message?, machine?}`
+(`docs/tools.md`, "The tree's tools") calls the very method New bot calls (`bot.create`), no
+second path, and is answered at once, judged in its mode (a card in Ask, the judge in Auto, through
+in Full), as a launch in a project of its scope is.
+
+- **The bot it creates is the user's own**: in the user's bots list, the user's to talk to, change
+  or remove, as any bot the user made. It has no parent (a bot is the parent of nothing), and it
+  knows nothing of the one that made it: its conversation says once, first, `Created by Ada`
+  (`bot.created_by`), and nothing else records it.
+- **Never more leave than its creator**: its scope within the creator's (`all` only if the
+  creator's is `all`), the creator's when left out; its home a project of that scope, the
+  creator's home when left out; its mode at most the creator's (Ask < Auto < Full), the creator's
+  when left out. What it leaves out is made explicit before it is judged, so the card and the
+  judge see the bot that will be created. A scope, a home or a mode beyond that is refused before
+  anything is asked, saying what the creator has, and again when the bot is made: a card the user
+  approves after narrowing the creator makes nothing.
+- **`first_message`** is sent to it as from the user, the brief of what it is for. The creator is
+  not woken by it, has no tool on it and does not see its conversation: talking to it later goes
+  through the user or its routines, as for any bot.
+- **Machines are one**: with `machine`, the call goes to that machine, which plays it through the
+  same code, the creator's scope and mode carried as any call of a bot's, and refuses there what is
+  beyond them. The machine is checked as a launch's is: not this one, not one that runs no agent.
+- Creating bots is the only bot action a bot has: changing or removing one stays the user's.
 
 ## Its tasks
 
@@ -421,6 +449,8 @@ what waits for it waits there; it comes back by itself with its machine.
   under it, a task that has not moved says `stuck for 6 days` under its title in the quiet ink
   (the words unfold, cross-fade as the count changes and fold away when it moves), a task done or dropped folds away; the list comes with its first task and leaves with
   its last; the card's changed lines cross-fade.
+- **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:
+  `Created by Ada`; the line unfolds and fades in with the conversation, as every line of it does.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **A session it launches** has the same page as any session, in the sidebar among its project's.
   Its only mark is the bot's avatar after its title on its row, which comes with the row and folds

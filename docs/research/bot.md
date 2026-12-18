@@ -116,6 +116,11 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     default role tells it so. What is meant to wait a long time, for whatever reason, is no task:
     the bot drops it and keeps it elsewhere (its notebook, the memory, or a routine that comes back
     to it).
+38. **A bot can create a bot, the user's own**, as the user does with New bot. The bot it creates
+    is in the user's list and is the user's to talk to, change or remove; it has no parent and
+    knows nothing of its creator, whose name its page says once ("Created by"). It never gets more
+    leave than its creator: a scope within its creator's, a mode at most its creator's. The
+    creator is not woken by it and has no tool on it. Creating is the only bot action a bot has.
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
 (it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of
