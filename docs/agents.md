@@ -1121,7 +1121,8 @@ is back (`session-meanwhile`, `docs/remote.md`), a led session's pilot that ende
 parent's message (`parent`), what happens to a child (`child-report`,
 `child-question`, `child-asks`, `child-failed`, `child-stuck`, `child-idle`, `child-replaced`,
 `children-status`), an approval's answer (`approval`), a reminder (`reminder`), a request still
-unanswered after the delay (`unanswered`, `docs/design.md` §5.2), a session's
+unanswered after the delay (`unanswered`, `docs/design.md` §5.2), a bot's task that has not
+moved (`task-stale`, `docs/bots.md`), a session's
 restart (`resume`), what a new build or a reload changed in its tools, or that a reload changed
 nothing (`tools`, `docs/tools.md`, "When the tools change"). It is stored before it is sent, under an id that makes it idempotent, and it
 is the only thing that wakes an agent.

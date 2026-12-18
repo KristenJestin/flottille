@@ -9,7 +9,7 @@ use crate::agent::GateMode;
 use crate::bot::{Bot, BotTask, Look, Models, Scope, TaskState};
 
 const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
-    created_at, updated_at";
+    created_at, updated_at, woken_at, seen";
 
 fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
     let state: String = row.get(3)?;
@@ -27,11 +27,13 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
         carded: row.get(9)?,
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+        woken_at: row.get(12)?,
+        seen: serde_json::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
     })
 }
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, home, machine, \
-    is_default, created_at, updated_at, scope";
+    is_default, created_at, updated_at, scope, stale_days";
 
 /// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
 /// sessions: a bot is in no project's tree.
@@ -56,6 +58,7 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
         scope: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or(Scope::All),
+        stale_days: row.get(13)?,
     })
 }
 
@@ -70,7 +73,7 @@ impl Store {
         transaction.execute(
             &format!(
                 "INSERT INTO bots ({BOT}, picture) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14)"
+                 ?10, ?11, ?12, ?13, ?14, ?15)"
             ),
             params![
                 bot.id,
@@ -86,6 +89,7 @@ impl Store {
                 bot.created_at,
                 bot.updated_at,
                 serde_json::to_string(&bot.scope)?,
+                bot.stale_days,
                 picture,
             ],
         )?;
@@ -106,7 +110,7 @@ impl Store {
         transaction.execute(
             "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
              helper_model = ?7, home = ?8, machine = ?9, is_default = ?10, updated_at = ?11, \
-             scope = ?12 WHERE id = ?1",
+             scope = ?12, stale_days = ?13 WHERE id = ?1",
             params![
                 bot.id,
                 bot.name,
@@ -120,6 +124,7 @@ impl Store {
                 bot.default,
                 now_ms(),
                 serde_json::to_string(&bot.scope)?,
+                bot.stale_days,
             ],
         )?;
         if let Some(picture) = picture {
@@ -272,6 +277,40 @@ impl Store {
         Ok(())
     }
 
+    /// The open tasks of every bot, the oldest first: what the watch of tasks that do not move
+    /// reads.
+    pub fn open_bot_tasks(&self) -> Result<Vec<BotTask>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {TASK} FROM bot_tasks WHERE state NOT IN ('done', 'dropped') ORDER BY id"
+        ))?;
+        let rows = statement.query_map([], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Notes that the bot was woken at `at` for its task `id`, which did not move: nothing else of
+    /// the task changes, its time of change included.
+    pub fn bot_task_woken(&mut self, id: u64, at: u64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bot_tasks SET woken_at = ?2 WHERE id = ?1",
+            params![id, at],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the last turn seen of each session attached to the task `id`: nothing else of the
+    /// task changes, its time of change included.
+    pub fn bot_task_seen(
+        &mut self,
+        id: u64,
+        seen: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bot_tasks SET seen = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(seen)?],
+        )?;
+        Ok(())
+    }
+
     /// Removes the bot, its settings, its agent record and everything kept of it, its
     /// conversation included, in one transaction. Whether there was one.
     pub fn remove_bot(&mut self, id: &str) -> Result<bool> {
@@ -341,6 +380,7 @@ mod tests {
             scope: Scope::Projects(vec!["app".to_owned(), "site".to_owned()]),
             machine: None,
             default,
+            stale_days: crate::bot::STALE_DAYS,
             created_at: 1,
             updated_at: 1,
         }
