@@ -237,6 +237,11 @@ its cache's expiry).
   checkpoint, does not end within the compaction's time or whose process dies leaves the bot in
   its session; a quiet `agent.compaction_failed` and the developer log say why, and its context
   must grow by a tenth of its window before the next one.
+- **A lost session comes back the same way**: a bot whose session cannot be loaded or is stuck
+  (`docs/design.md` §5.5) starts a new one as after its compaction, with no compactor and no
+  memory-first turn: its instructions (its notebook in them), the checkpoint of its last
+  compaction (none when it was never compacted), every message the user wrote to it and its
+  latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
 
 ## Its helpers
 

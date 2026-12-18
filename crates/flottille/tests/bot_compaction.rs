@@ -632,3 +632,159 @@ fn a_bot_is_never_compacted_by_hand() {
     assert!(refused.contains("it is a bot"), "{refused}");
     assert!(user.call("bot.compact", json!({"bot": id})).is_err());
 }
+
+/// What the first prompt of a bot's session that replaces a lost one says.
+const STARTED_AGAIN: &str = "Flottille started you again in a new session";
+
+/// A user whose bot's sessions cannot be loaded once its process is gone, with a compaction model
+/// set when `compactor`, which a bot's lost session never goes through. `BACK`, the message that
+/// starts the bot again, comes first: the new session's opening is given in the same prompt.
+fn losing(compactor: bool) -> User {
+    let mut script = script(remembers());
+    script["load_error"] = "the session file is gone".into();
+    script["turns"].as_array_mut().unwrap().insert(
+        0,
+        json!({"when": "BACK", "do": [{"say": "Back with you."}]}),
+    );
+    let user = User::with_fake_agent().with_env("FLOTTILLE_BOT_BACK_MS", "500");
+    user.fake_script(script);
+    let user = match compactor {
+        true => user.with_compactor(json!([{"say": "A compactor's summary."}]), ""),
+        false => user,
+    };
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user
+}
+
+fn bot_state(user: &User, bot: &str) -> Value {
+    user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["state"].clone()
+}
+
+/// The bot's process is killed and its session file gone: once it is back at rest, `BACK` starts
+/// it again, on a new session. The first prompt of that session.
+fn lost(user: &User, bot: &str) -> String {
+    let pid = user
+        .received()
+        .iter()
+        .rev()
+        .find(|record| record["started"] == true)
+        .and_then(|record| record["pid"].as_i64())
+        .unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    eventually("the bot offline", || bot_state(user, bot) == "offline");
+    eventually("the bot back", || bot_state(user, bot) == "at_rest");
+    send(user, bot, "BACK");
+    eventually("its answer in its new session", || {
+        said(user, bot).contains("Back with you.")
+    });
+    prompts(user)
+        .into_iter()
+        .find(|p| p.contains(STARTED_AGAIN))
+        .unwrap_or_else(|| panic!("no new session's opening: {:#?}", prompts(user)))
+}
+
+/// The part after the cache boundary of the instructions the last session was opened with.
+fn last_own_part(user: &User) -> String {
+    let opened = user.received_requests("session/new");
+    let prompt = &opened.last().unwrap()["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]
+        ["prompt"];
+    prompt[2].as_str().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_bot_whose_session_is_lost_restarts_from_its_last_checkpoint_and_its_notebook() {
+    let user = losing(true);
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+    send(&user, &id, "again, and keep the legacy importer");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    let sessions = sessions_opened(&user);
+
+    let first = lost(&user, &id);
+
+    assert_eq!(sessions_opened(&user), sessions + 1);
+    assert!(first.contains("its session is gone"), "{first}");
+    assert!(first.contains("<checkpoint>"), "{first}");
+    assert!(first.contains("## Goal\nShip the CSV export."), "{first}");
+    let messages = first.find("<user_messages>").expect("the user's messages");
+    assert!(first.find("<checkpoint>").unwrap() < messages, "{first}");
+    for message in ["hello", "FULL", "again, and keep the legacy importer"] {
+        assert!(first[messages..].contains(message), "{message}: {first}");
+    }
+    // Its notebook, in its instructions, the one its memory-first turn wrote.
+    assert!(
+        last_own_part(&user).contains("Next: merge #12."),
+        "{}",
+        last_own_part(&user)
+    );
+    // The compactor of sessions is never asked for a bot.
+    assert!(
+        user.compactor_received().is_empty(),
+        "{:#?}",
+        user.compactor_received()
+    );
+    assert!(!first.contains("A compactor's summary."), "{first}");
+}
+
+#[test]
+fn a_bot_whose_session_is_lost_shows_nothing_of_it_in_its_conversation() {
+    let user = losing(true);
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+    let at = compacted_at(&user, &id);
+
+    lost(&user, &id);
+
+    let conversation = shown(&user, &id);
+    let names: Vec<&str> = conversation
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.starts_with("agent.compact")),
+        "{names:?}"
+    );
+    let text = serde_json::to_string(&conversation).unwrap();
+    for hidden in [
+        STARTED_AGAIN,
+        "<checkpoint>",
+        "<user_messages>",
+        "Ship the CSV export.",
+        "A compactor's summary.",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    // Not a compaction: when it was last compacted is unchanged.
+    assert_eq!(compacted_at(&user, &id), at);
+    eventually("the bot at rest", || bot_state(&user, &id) == "at_rest");
+}
+
+#[test]
+fn a_bot_never_compacted_whose_session_is_lost_restarts_with_every_message_the_user_wrote() {
+    let user = losing(false);
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "again, and keep the legacy importer");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+
+    let first = lost(&user, &id);
+
+    assert!(!first.contains("<checkpoint>"), "{first}");
+    assert!(first.contains("no checkpoint yet"), "{first}");
+    let messages = first.find("<user_messages>").expect("the user's messages");
+    for message in ["hello", "again, and keep the legacy importer"] {
+        assert!(first[messages..].contains(message), "{message}: {first}");
+    }
+    let text = serde_json::to_string(&shown(&user, &id)).unwrap();
+    assert!(!text.contains(STARTED_AGAIN), "{text}");
+}

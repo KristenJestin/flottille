@@ -453,7 +453,9 @@ session, told its process died and its last turn was cut, and its conversation i
 counts against the limit all the same, even one while it loads the session. A new session starts
 only when the agent says its session is gone (lost or unreadable: any other failure to load it
 keeps the session and fails the agent, to be resumed) or the agent is stuck, and then from its first message, a summary of its conversation when a compactor is set (§5.8)
-and its latest messages word for word (`docs/agents.md`, "A death", "Replacement").
+and its latest messages word for word (`docs/agents.md`, "A death", "Replacement"); a bot's,
+from its last checkpoint and every message the user wrote, unseen (`docs/bots.md`, "Its
+compaction").
 
 A restart resumes the sessions as they were: one at rest gets no prompt, and nothing already
 delivered is delivered again, a first message given again to a compaction's new session

@@ -2242,8 +2242,9 @@ fn cut_message(daemon: &Daemon, id: &str) -> Option<String> {
 /// A new session replaces the agent's (`docs/reference/hemera.md` §5 "Replacement"): its own
 /// could not be loaded, or it was stuck (`reason`). It starts from its first message, a summary
 /// of its conversation when a compactor is set, and its latest messages word for word; its parent
-/// is told when `tell` (a stuck agent's was told already). Past the limit of new starts, when
-/// `counted`, it fails instead. Whether it goes on.
+/// is told when `tell` (a stuck agent's was told already). A bot's starts from its last
+/// checkpoint and every message the user wrote, unseen, as after its compaction. Past the limit of
+/// new starts, when `counted`, it fails instead. Whether it goes on.
 async fn fresh(
     daemon: &Arc<Daemon>,
     id: &str,
@@ -2256,6 +2257,14 @@ async fn fresh(
     if counted && keeps_failing(daemon, id, &reason) {
         let _ = daemon.write(|store| Ok(((), store.give_back(id)?)));
         return false;
+    }
+    // A bot has its own way back, quiet, from its checkpoint: never a session's compactor.
+    if crate::bots::is_bot(daemon, id) {
+        let kept = crate::compaction::settings(daemon)
+            .map(|settings| crate::compaction::kept_now(daemon, id, &settings))
+            .unwrap_or(crate::compaction::KEPT);
+        let resume = crate::compaction::bot::fresh_body(daemon, id, &reason, kept);
+        return renew(daemon, id, &reason, counted, None, resume, true);
     }
     let Some(compacted) = summarised(daemon, id, orders).await else {
         return false;
