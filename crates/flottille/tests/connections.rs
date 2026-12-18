@@ -6906,10 +6906,9 @@ fn login_on_a_page_already_signed_in_types_nothing() {
     assert!(!answer.contains("tab=profile"), "{answer}");
     assert!(!answer.contains("signed in"), "{answer}");
     assert!(logged(&user, "browser", "type").is_empty());
-    assert_eq!(
-        navigated(&user)[1..],
-        [format!("{}?tab=profile", entry_page())]
-    );
+    // Opened in the server holding the secret, then again once it left: never another page.
+    let page = format!("{}?tab=profile", entry_page());
+    assert_eq!(navigated(&user)[1..], [page.clone(), page]);
 }
 
 #[test]

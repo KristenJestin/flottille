@@ -1494,10 +1494,19 @@ async fn run(
     // Last: the connection's own variables never move the browser's folders.
     display(&mut env, shown.as_ref().map(|shown| &shown.env), &vault)?;
     // The address of the page open, read by agent-browser: what a run of it said, or why not.
+    // Given as long as a page's load: with no browser running, `get url` starts agent-browser's
+    // daemon and its Chrome first (measured on 0.43.0 in the real browser's job, past 10 seconds).
     let address = async || {
         let words = ["get", "url"];
         browse(
-            program, &options, &env, &reached, &folder, network, &words, LOOK_LIMIT,
+            program,
+            &options,
+            &env,
+            &reached,
+            &folder,
+            network,
+            &words,
+            LOGIN_LIMIT,
         )
         .await
         .map(|said| said.lines().rev().find_map(|line| web_address(line.trim())))
