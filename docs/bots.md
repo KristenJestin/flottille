@@ -328,8 +328,10 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 ## Its settings
 
 - **Name**, one line of 40 characters at most.
-- **Look**: a colour, an icon of the window's set, or a picture, kept as a 128 px square PNG and
-  never sent to an agent.
+- **Look**: a colour, an icon of the window's set, a picture, kept as a 128 px square PNG and
+  never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
+  bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
+  teal, blue, purple; no free colour), drawn by the window ("Its face").
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
 - **Models**: of the sessions it launches, of its helpers.
@@ -338,6 +340,27 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
   ("Tasks that do not move").
 - **Default**: the bot the window opens at start; one at most.
+
+## Its face
+
+A bot whose look is a face has round eyes on its head, in its colour, and no mouth; the face is the
+window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
+expression follows the bot's state:
+
+| The bot | Its face |
+|---|---|
+| at rest | asleep |
+| in a turn | thinking |
+| a question of its waits for the user | asking |
+| offline | offline |
+| its state not read yet | loading |
+
+Its compaction is not seen, so it does not change the face. In the sidebar's rows the face is 22
+px and still: it blinks, now and then glances with its head following, and changes; at rest it
+draws no frame, and a row drawn again keeps its built drawing when its pose did not change. On the
+bot's page header it is alive (breathing, glances, sways). With reduced motion an expression is a
+still and a change jumps. New bot and its settings choose the head in a picker and the colour in
+the palette's swatches, the face chosen shown beside them.
 
 ## Machines are one
 
@@ -358,7 +381,7 @@ what waits for it waits there; it comes back by itself with its machine.
 
 - A **"Bots" section heads the sidebar**, above the projects: one row per bot, its avatar and name
   and its state (in a turn, at rest, offline); "New bot" at its end. It folds as the others do.
-- **New bot** asks a name, a look (a colour, an icon, or a picture of the user's) and the role, an
+- **New bot** asks a name, a look (a colour, an icon, a face, or a picture of the user's) and the role, an
   empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another

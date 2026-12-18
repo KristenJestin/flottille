@@ -7673,6 +7673,10 @@ impl Shell {
                 *questions.entry(bot.id.clone()).or_default() += 1;
             }
         }
+        if let Some(page) = self.session_page.clone() {
+            let waiting = questions.get(page.read(cx).id()).is_some_and(|n| *n > 0);
+            page.update(cx, |page, cx| page.set_bot_waiting(waiting, cx));
+        }
         self.bots_section
             .update(cx, |section, cx| section.set_questions(questions, cx));
         let counts = self
@@ -10432,6 +10436,7 @@ impl Shell {
             bot: bot.clone(),
             picture: self.bot_pictures.get(&bot.id).cloned(),
             menu,
+            waiting: self.bots_section.read(cx).waiting(&bot.id) > 0,
         }
     }
 
