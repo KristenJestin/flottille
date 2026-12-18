@@ -648,22 +648,41 @@ impl MemoryTab {
     }
 
     fn move_entry(&mut self, id: &str, cx: &mut Context<Self>) {
-        let projects: Vec<String> = self
+        let (projects, bots) = self
             .shell
             .upgrade()
             .map(|shell| {
-                shell
-                    .read(cx)
-                    .snapshot()
+                let snapshot = shell.read(cx).snapshot();
+                let projects = snapshot
                     .projects
                     .iter()
                     .map(|project| project.name.clone())
-                    .collect()
+                    .collect();
+                // A move runs in one machine's store: the bots it may go to are those of the
+                // machine the entry is on, which this tab asks.
+                let this = snapshot.this_machine.as_ref();
+                let machine_of =
+                    |bot: &crate::model::Bot| bot.machine.clone().filter(|m| Some(m) != this);
+                let machine = match &self.owner {
+                    Owner::Project(_) => self
+                        .shell
+                        .machine()
+                        .map(str::to_owned)
+                        .filter(|m| Some(m) != this),
+                    Owner::Bot { id, .. } => snapshot.bot(id).and_then(machine_of),
+                };
+                let bots = snapshot
+                    .bots
+                    .iter()
+                    .filter(|bot| machine_of(bot) == machine)
+                    .cloned()
+                    .collect();
+                (projects, bots)
             })
             .unwrap_or_default();
         if let Some(entry) = self.entry(id).cloned() {
             self.mover
-                .update(cx, |mover, cx| mover.open(&entry, projects, cx));
+                .update(cx, |mover, cx| mover.open(&entry, projects, bots, cx));
         }
     }
 

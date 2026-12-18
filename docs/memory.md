@@ -728,7 +728,9 @@ Built from the kit's components under the rules of the window (`reference/gpui.m
   sources and links each a link (a session opens its page, a pull request or a ticket its detail,
   another entry its row), its revisions folded, and its actions: **Pin** or **Unpin** (a pinned
   entry is given in the digest of its scope's sessions, 5 at most), **Edit**, **Move to global…** or
-  **Move to a project…** (the clean check shown as the user types), **Copy to my rules**, **Remove**
+  **Move to a project…** (the clean check shown as the user types; its dialog also offers, under
+  Bots, each bot of the entry's machine by its look and name, which moves the entry into that bot's
+  own memory, `memory.move` `scope: "bot"` asked of that machine), **Copy to my rules**, **Remove**
   (the one confirmation dialog of the window). A recorded entry is never edited nor moved: the user
   removes it.
 - **New entry**, at the top of the tab: a type, a scope, a date (now by default), a title, a body,
