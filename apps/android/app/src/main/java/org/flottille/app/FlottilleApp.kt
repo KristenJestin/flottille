@@ -117,6 +117,18 @@ fun FlottilleApp(
         var shownPage by remember { mutableStateOf(page) }
         if (page != null) shownPage = page
         LaunchedEffect(open) { if (open != null) page = open }
+        // The app opens on the default bot's page (`docs/bots.md`), once its machine listed it,
+        // unless the user went somewhere first; with no default bot it stays on Needs you.
+        var settled by rememberSaveable { mutableStateOf(open != null) }
+        LaunchedEffect(page, tab) { if (page != null || tab != Tab.NeedsYou) settled = true }
+        LaunchedEffect(view.bots) {
+            if (!settled) {
+                view.bots.firstOrNull { it.default }?.let {
+                    settled = true
+                    page = SessionKey(it.machine, it.bot)
+                }
+            }
+        }
         // Pictures shared to the app wait for the user to say where they go: never sent unasked.
         var carried by remember(shared) { mutableStateOf(shared) }
         val scope = rememberCoroutineScope()
@@ -209,6 +221,10 @@ fun FlottilleApp(
                             onBack = { page = null },
                             tunnels = tunnels,
                             now = now,
+                            onOpenSession = { machine, agent ->
+                                onOpenSession(machine, agent)
+                                page = SessionKey(machine, agent)
+                            },
                         )
                     }
                 }
@@ -295,7 +311,7 @@ private fun Main(
             ) { shown ->
                 when (shown) {
                     Tab.NeedsYou -> NeedsYouScreen(phone, view, onOpenSession, onToast)
-                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession, onNewSession.takeIf { view.role != "viewer" })
+                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession, onNewSession.takeIf { view.role != "viewer" }, phone)
                     Tab.Machines -> MachinesScreen(view, zone)
                 }
             }

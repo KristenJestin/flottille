@@ -1,0 +1,246 @@
+package org.flottille.app
+
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import java.time.Instant
+import java.time.ZoneOffset
+import org.flottille.core.Ask
+import org.flottille.core.AskOption
+import org.flottille.core.AskQuestion
+import org.flottille.core.Bot
+import org.flottille.core.Conversation
+import org.flottille.core.Entry
+import org.flottille.core.Machine
+import org.flottille.core.MachineState
+import org.flottille.core.PhoneView
+import org.flottille.core.Project
+import org.flottille.core.Reply
+import org.flottille.core.SessionRow
+import org.flottille.core.Task
+import org.flottille.core.TaskSession
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * The bots on the phone (#1969, `docs/remote.md`, "The Android app"; `docs/bots.md`): the Bots
+ * section heading Sessions, the app opening on the default bot's page, its conversation with its
+ * light task list, its task cards and its ask cards. One test for each scenario of the issue.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", application = android.app.Application::class)
+class BotsTest {
+    @get:Rule
+    val rule = createComposeRule()
+
+    private val now = Instant.parse("2026-12-17T10:00:00Z").toEpochMilli()
+
+    private val ada = Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "at_rest", default = true)
+    private val bea = Bot("laptop", "b2", "Bea", icon = "rocket", state = "offline")
+
+    private val export = Task(
+        3, "Add the export", "in_progress", "In progress", open = true,
+        sessions = listOf(TaskSession("server", "s1", "Export", "working", "working · pull request #7 open")),
+        line = "Sessions · 1 launched · 1 running",
+    )
+
+    private fun adaPage(
+        entries: List<Entry> = listOf(Entry(1, "user", "Ship the export"), Entry(2, "agent", "On it.")),
+        tasks: List<Task> = emptyList(),
+        read: Boolean = true,
+        working: Boolean = false,
+    ) = Conversation(
+        "server", "b1", "Ada", "ask", working, child = false, ended = false, more = false, entries = entries,
+        children = emptyList(), bot = true, tasks = tasks, tasksRead = read,
+    )
+
+    private fun phone(bots: List<Bot> = listOf(ada, bea), asks: List<Ask> = emptyList(), page: Conversation = adaPage()): FakePhone {
+        val phone = FakePhone(
+            PhoneView(
+                role = "controller",
+                name = "pixel",
+                machines = listOf(Machine("server", MachineState.Online, now), Machine("laptop", MachineState.Offline, now)),
+                bots = bots,
+                projects = listOf(Project("app", listOf(SessionRow("server", "s1", "Export", "working", now, created = now)))),
+                asks = asks,
+            ),
+        )
+        phone.pages["b1"] = page
+        phone.pages["s1"] = Conversation("server", "s1", "Export", "auto", true, false, false, false, emptyList(), emptyList())
+        return phone
+    }
+
+    private fun start(phone: FakePhone, open: SessionKey? = null) {
+        rule.setContent {
+            FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = open)
+        }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun the_sessions_destination_starts_with_the_bots_section() {
+        val phone = phone(bots = listOf(ada.copy(default = false), bea))
+        start(phone)
+        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("bots").assertIsDisplayed()
+        rule.onNodeWithTag("bot:server:b1").assertIsDisplayed()
+        rule.onNodeWithTag("bot-state:b1").assertTextContains("at rest")
+        // A bot whose machine is off is said offline, and still listed.
+        rule.onNodeWithTag("bot-state:b2").assertTextContains("offline")
+        val bots = rule.onNodeWithTag("bots").getBoundsInRoot()
+        val session = rule.onNodeWithTag("session:server:s1").getBoundsInRoot()
+        assertTrue("the Bots section heads the list", bots.top < session.top)
+
+        // Its state changes on its row; a question waiting is counted.
+        phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(default = false, state = "working", waiting = 1), bea))
+        rule.waitForIdle()
+        rule.onNodeWithTag("bot-state:b1").assertTextContains("in a turn · 1 waiting")
+
+        // A tap opens its page.
+        rule.onNodeWithTag("bot:server:b1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("page-title").assertTextContains("Ada")
+    }
+
+    @Test
+    fun opening_the_app_with_a_default_bot_shows_its_page() {
+        val phone = phone()
+        start(phone)
+
+        rule.onNodeWithTag("page-title").assertTextContains("Ada")
+        rule.onNodeWithTag("bot-state").assertTextContains("at rest")
+        rule.onNodeWithTag("bot-avatar:b1").assertIsDisplayed()
+        assertEquals(listOf("server" to "b1"), phone.follows)
+        // A bot's page has no mode, no tree and no session menu: they are its settings' business.
+        rule.onNodeWithTag("mode").assertDoesNotExist()
+        rule.onNodeWithTag("open-tree").assertDoesNotExist()
+        rule.onNodeWithTag("open-session-menu").assertDoesNotExist()
+    }
+
+    @Test
+    fun opening_the_app_without_a_default_bot_shows_needs_you_as_today() {
+        val phone = phone(bots = listOf(ada.copy(default = false)))
+        start(phone)
+
+        rule.onNodeWithTag("page").assertDoesNotExist()
+        val selected = rule.onNodeWithTag("tab:needs-you").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected)
+        assertEquals(true, selected)
+        assertTrue(phone.follows.isEmpty())
+    }
+
+    @Test
+    fun a_message_sent_from_the_phone_reaches_the_bot_and_its_reply_streams_in() {
+        val phone = phone()
+        start(phone)
+
+        rule.onNodeWithTag("composer").performTextInput("And the tests")
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(FakePhone.Sent("server", "b1", "And the tests", emptyList())), phone.sentToBots)
+        assertTrue("a bot is no session: never agent.send", phone.sent.isEmpty())
+
+        // Its reply comes in pieces, as the core streams it.
+        for (words in listOf("Running", "Running them now.")) {
+            phone.state.value = phone.state.value.copy(
+                conversation = adaPage(
+                    entries = listOf(Entry(1, "user", "Ship the export"), Entry(2, "agent", "On it."), Entry(3, "user", "And the tests"), Entry(4, "agent", words)),
+                    working = true,
+                ),
+            )
+            rule.waitForIdle()
+        }
+        rule.onNodeWithText("Running them now.").assertIsDisplayed()
+    }
+
+    @Test
+    fun an_ask_card_answered_on_the_phone_answers_the_bot_s_ask() {
+        val ask = Ask(
+            "server", "b1", 12, "Merge #7?",
+            listOf(AskQuestion("Merge #7?", listOf(AskOption("Merge", ""), AskOption("Wait", "")), multiple = false)),
+        )
+        val phone = phone(asks = listOf(ask))
+        start(phone)
+
+        rule.onNodeWithTag("ask:12").assertIsDisplayed()
+        rule.onNodeWithTag("option:0:Merge").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("ask-answer").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(FakePhone.AskAnswered("server", "b1", 12, listOf(Reply(listOf("Merge"), "")))), phone.askAnswers)
+    }
+
+    @Test
+    fun a_task_added_by_the_bot_appears_in_the_light_list_its_sessions_folded_under_it() {
+        val phone = phone()
+        start(phone)
+        // No task: no list, no frame.
+        rule.onNodeWithTag("bot-tasks").assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(conversation = adaPage(tasks = listOf(export)))
+        rule.waitForIdle()
+        rule.onNodeWithTag("bot-tasks").assertIsDisplayed()
+        rule.onNodeWithTag("task:3").assertTextContains("Add the export", substring = true)
+        rule.onNodeWithTag("task-state:3").assertTextContains("In progress")
+        // Its sessions are folded under it; a tap unfolds them, and one opens its page.
+        rule.onNodeWithTag("task-sessions:3").assertDoesNotExist()
+        rule.onNodeWithText("Add the export").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-session:3:s1").assertIsDisplayed()
+        rule.onNodeWithTag("task-session:3:s1").performClick()
+        rule.waitForIdle()
+        assertEquals("server" to "s1", phone.follows.last())
+    }
+
+    @Test
+    fun a_task_done_leaves_the_list_and_its_card_updates_in_place() {
+        val card = listOf(Entry(1, "user", "Ship the export"), Entry(5, "task", "Add the export", task = 3))
+        val phone = phone(page = adaPage(entries = card, tasks = listOf(export), read = false))
+        start(phone)
+        // Until the tasks are read, its state is a skeleton.
+        rule.onNodeWithTag("task-card:3").assertIsDisplayed()
+        rule.onNodeWithTag("task-card-pending:3").assertIsDisplayed()
+
+        phone.state.value = phone.state.value.copy(conversation = adaPage(entries = card, tasks = listOf(export)))
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-card-state:3").assertTextContains("In progress")
+        rule.onNodeWithText("Sessions · 1 launched · 1 running").assertIsDisplayed()
+
+        val done = export.copy(state = "done", said = "Done", open = false, proof = "https://forge.example.net/app/pull/7")
+        phone.state.value = phone.state.value.copy(conversation = adaPage(entries = card, tasks = listOf(done)))
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-card-state:3").assertTextContains("Done")
+        rule.onNodeWithTag("task-card-end:3").assertTextContains("https://forge.example.net/app/pull/7")
+        // Done, it leaves the light list, the last one taking the list with it.
+        rule.onNodeWithTag("bot-tasks").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_dropped_task_is_said_in_one_line() {
+        val entries = listOf(Entry(1, "user", "Ship the export"), Entry(6, "dropped", "Dropped \"Add the export\": a duplicate", task = 3))
+        start(phone(page = adaPage(entries = entries)))
+        rule.onNodeWithTag("dropped:3").assertTextContains("Dropped \"Add the export\": a duplicate")
+    }
+
+    @Test
+    fun a_notification_of_a_bot_s_question_opens_its_page() {
+        // A notice names the bot by its machine and its id only (`OpenSession`'s two extras).
+        val phone = phone(bots = listOf(ada.copy(default = false)))
+        start(phone, open = SessionKey("server", "b1"))
+        rule.onNodeWithTag("page-title").assertTextContains("Ada")
+        assertEquals(listOf("server" to "b1"), phone.follows)
+    }
+}

@@ -85,6 +85,19 @@ class RealPhone(
             )
         }
 
+    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
+        guarded {
+            core.sendBot(
+                machine,
+                bot,
+                text,
+                pictures.map { org.flottille.core.ffi.Picture(it.mime, it.bytes) },
+                quotes.map { org.flottille.core.ffi.Quote(it.text, it.answer, it.agent, it.seq.toULong()) },
+            )
+        }
+
+    override suspend fun botPicture(machine: String, bot: String): ByteArray = guarded { core.botPicture(machine, bot) }
+
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         guarded { core.answerAsk(machine, agent, asked, replies.map { org.flottille.core.ffi.Reply(it.choices, it.text) }) }
 
@@ -199,6 +212,9 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 routines = project.routines,
             )
         },
+        bots = bots.map {
+            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt())
+        },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
         members = members.map { Member(it.name, it.role, it.icon, it.colour, it.you, it.addedBy) },
@@ -217,10 +233,20 @@ internal fun ViewState.toPhoneView(): PhoneView {
                     Entry(
                         entry.seq.toLong(), entry.kind, entry.text, entry.images, entry.link, entry.delivery, entry.summary,
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder) },
+                        entry.task.toLong(),
                     )
                 },
                 children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt()) },
                 runs = page.runs.map { Run(it.run, it.line, it.url) },
+                bot = page.bot,
+                tasks = page.tasks.map { task ->
+                    Task(
+                        task.id.toLong(), task.title, task.state, task.said, task.open,
+                        task.sessions.map { TaskSession(it.machine, it.agent, it.title, it.state, it.facts) },
+                        task.line, task.pull, task.ticket, task.proof, task.reason,
+                    )
+                },
+                tasksRead = page.tasksRead,
             )
         },
         requests = requests.map {

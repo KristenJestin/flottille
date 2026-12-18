@@ -145,6 +145,20 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         sent += Sent(machine, agent, text, pictures, quotes)
     }
 
+    /** What the bot's page sent its bot (`bot.send`), in order. */
+    val sentToBots = mutableListOf<Sent>()
+
+    /** The bytes of each bot's picture, by its id. */
+    val botPictures = mutableMapOf<String, ByteArray>()
+
+    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) {
+        refuse("sendBot")
+        sentToBots += Sent(machine, bot, text, pictures, quotes)
+    }
+
+    override suspend fun botPicture(machine: String, bot: String): ByteArray =
+        botPictures[bot] ?: throw PhoneException("$bot has no picture")
+
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) {
         refuse("answerAsk")
         askAnswers += AskAnswered(machine, agent, asked, replies)
