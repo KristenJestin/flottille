@@ -13886,11 +13886,13 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     choose_tab("setup", cx);
     settle(cx);
 
-    // The slug of the name is what the file gives, shown in the field.
+    // The slug of the name is what the file gives, shown in the field its dialog makes.
     assert_eq!(
         page.read_with(cx, |page, _| page.branch_prefix().map(str::to_owned)),
         Some("atlas".to_owned())
     );
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
     assert_eq!(
         page.read_with(cx, |page, cx| page.branch_prefix_typed(cx)),
         "atlas"
@@ -13898,11 +13900,9 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     assert!(!page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));
 
     // Emptied in its dialog: Save keeps `branch_prefix = ""`, and the daemon says so.
-    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
-    settle(cx);
     let field = page
         .read_with(cx, |page, _| page.branch_prefix_field().cloned())
-        .expect("the field is made once the page is drawn");
+        .expect("the field is made as the dialog opens");
     field.update_in(cx, |field, window, cx| field.set_value("", window, cx));
     settle(cx);
     assert!(page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));

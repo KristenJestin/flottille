@@ -89,6 +89,11 @@ impl CheckSection {
         }
     }
 
+    /// Whether it asked the daemon already ([`Self::ensure`]).
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
     /// Reads the checks the first time the section is shown.
     pub fn ensure(&mut self, cx: &mut Context<Self>) {
         if !self.started {

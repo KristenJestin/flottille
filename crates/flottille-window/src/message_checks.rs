@@ -9,9 +9,9 @@ use gpui_design_system::{
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _, Window, div,
-    px,
+    App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _,
+    Window, div, px,
 };
 
 use crate::actions::Command;
@@ -214,14 +214,27 @@ impl MessageChecks {
 impl MessageChecks {
     /// The dialog they are typed in, drawn beside the project's settings: open while editing. A
     /// refusal is said under its field, and the dialog stays.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let p = palette(cx);
-        let field = match self.field.clone() {
-            Some(field) => field,
-            None => self.make_field(window, cx),
-        };
-        let project = self.project.clone();
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let (project, open) = (s.project.clone(), s.editing);
         let id = |part: &str| ElementId::Name(format!("message-checks-{part}-{project}").into());
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(
+            id("dialog"),
+            "Commit and pull request checks",
+            open,
+            this,
+            cx,
+        )
+        .on_close(move |_, cx| {
+            closed.update(cx, |this, cx| this.close(cx)).ok();
+        });
+        let s = this.read(cx);
+        // Made as it opens (`edit`): a dialog never opened has nothing to show.
+        let Some(field) = s.field.clone() else {
+            return modal;
+        };
+        let p = palette(cx);
         let text = div()
             .id(id("text"))
             .px(space::MD)
@@ -236,27 +249,18 @@ impl MessageChecks {
             .test_support();
         // The field grows by a line as a check is added, and its height eases there.
         let text = growing(id("text-height"), text);
-        let this = cx.entity().downgrade();
-        crate::dialogs::modal(
-            id("dialog"),
-            "Commit and pull request checks",
-            self.editing,
-            cx,
-        )
-        .on_close(move |_, cx| {
-            this.update(cx, |this, cx| this.close(cx)).ok();
-        })
-        .child(
-            Field::new(id("input-field"), "One command line per line", text)
-                .optional()
-                .hint("None by default. A check that cannot run refuses too.")
-                .error(self.problem.clone()),
-        )
-        .action(
-            Button::primary(id("save"), "Save")
-                .disabled(!self.savable(cx))
-                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-        )
+        modal
+            .child(
+                Field::new(id("input-field"), "One command line per line", text)
+                    .optional()
+                    .hint("None by default. A check that cannot run refuses too.")
+                    .error(s.problem.clone()),
+            )
+            .action(
+                Button::primary(id("save"), "Save")
+                    .disabled(!s.savable(cx))
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
+            )
     }
 }
 

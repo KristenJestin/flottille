@@ -5,7 +5,9 @@
 //! read again when a `connection.*` event says one changed; a result is a toast. A server's
 //! secrets are vault entries: the window names them and never holds a value.
 
+use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -21,8 +23,8 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window,
-    div, px, relative,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _,
+    WeakEntity, Window, div, px, relative,
 };
 use serde_json::{Map, Value, json};
 
@@ -976,18 +978,23 @@ pub struct ConnectionsSection {
     fields: Option<FormFields>,
     reach: Reach,
     variables: Vec<Variable>,
-    variable_rows: Listing<String>,
+    /// The rows of the form's lists as drawn: brought up to date as the form draws, the section
+    /// read, never updated (#2019).
+    variable_rows: RefCell<Listing<String>>,
     secrets: Vec<SecretLine>,
-    secret_rows: Listing<String>,
+    secret_rows: RefCell<Listing<String>>,
     limits: Vec<Limit>,
-    limit_rows: Listing<String>,
+    limit_rows: RefCell<Listing<String>>,
     made: u64,
     saving: bool,
     form_error: Option<SharedString>,
     /// Why the URL of the connection edited is not reached: under its field, left empty, until
     /// the user types one.
     url_fault: Option<SharedString>,
-    review: Option<Review>,
+    /// The review open or closing. Shared with its dialog, which draws it from the section read
+    /// and brings what it draws up to date in it (its rows, what the search finds), never
+    /// updating the section (#2019).
+    review: Option<Rc<RefCell<Review>>>,
     review_open: bool,
     /// The review was opened by the user's Accept of an agent's request (#1031): closed without
     /// being accepted, it says the connection still waits.
@@ -1005,7 +1012,7 @@ pub struct ConnectionsSection {
     shared_name: String,
     /// The runners online the dialog offers, once read.
     share_machines: Option<Result<Vec<String>, String>>,
-    share_rows: Listing<String>,
+    share_rows: RefCell<Listing<String>>,
     /// Whether the vault entries the connection names go with it.
     share_entries: bool,
     share_busy: bool,
@@ -1036,11 +1043,11 @@ impl ConnectionsSection {
             fields: None,
             reach: Reach::Command,
             variables: Vec::new(),
-            variable_rows: Listing::default(),
+            variable_rows: RefCell::default(),
             secrets: Vec::new(),
-            secret_rows: Listing::default(),
+            secret_rows: RefCell::default(),
             limits: Vec::new(),
-            limit_rows: Listing::default(),
+            limit_rows: RefCell::default(),
             made: 0,
             saving: false,
             form_error: None,
@@ -1055,7 +1062,7 @@ impl ConnectionsSection {
             sharing: None,
             shared_name: String::new(),
             share_machines: None,
-            share_rows: Listing::default(),
+            share_rows: RefCell::default(),
             share_entries: false,
             share_busy: false,
             elsewhere: HashMap::new(),
@@ -1153,31 +1160,33 @@ impl ConnectionsSection {
 
     /// The dialog that shares a connection: its entries' switch, and the user's runners that are
     /// online, one row each; choosing one shares the connection with it.
-    pub fn share_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let modal = crate::dialogs::modal(
-            SHARE_MODAL,
-            format!("Share the connection {} with…", self.shared_name),
-            self.sharing.is_some(),
-            cx,
-        )
-        .on_close(move |_, cx| {
-            this.update(cx, |this, cx| this.close_share(cx)).ok();
-        })
-        .sentence(SHARE_SENTENCE);
-        let names = match &self.share_machines {
+    pub fn share_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let (title, open) = (
+            format!("Share the connection {} with…", s.shared_name),
+            s.sharing.is_some(),
+        );
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(SHARE_MODAL, title, open, this, cx)
+            .on_close(move |_, cx| {
+                closed.update(cx, |this, cx| this.close_share(cx)).ok();
+            })
+            .sentence(SHARE_SENTENCE);
+        let s = this.read(cx);
+        let names = match &s.share_machines {
             Some(Ok(names)) => names.clone(),
             _ => Vec::new(),
         };
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        self.share_rows.sync(
+        s.share_rows.borrow_mut().sync(
             names.into_iter().map(|name| (name.clone(), name)),
             now,
             reduce,
         );
-        let drawn: Vec<_> = self
+        let drawn: Vec<_> = s
             .share_rows
+            .borrow()
             .rows()
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
             .collect();
@@ -1191,17 +1200,17 @@ impl ConnectionsSection {
             )
             .leading(icon(Icon::Service).size(px(14.)).text_color(faint))
             .line("Online")
-            .on_click(cx.listener(move |this, _, _, cx| this.share_to(&to, cx)));
+            .on_click(window.listener_for(this, move |this, _, _, cx| this.share_to(&to, cx)));
             list = list.item(
                 ElementId::Name(format!("connection-share-item-{key}").into()),
                 placement,
                 row,
             );
         }
-        let entries = self.named_entries(&self.shared_name);
+        let entries = s.named_entries(&s.shared_name);
         let switch = Switch::new(
             "connection-share-entries",
-            self.share_entries,
+            s.share_entries,
             "Share its vault entries too",
         )
         .hint(match entries.len() {
@@ -1214,12 +1223,12 @@ impl ConnectionsSection {
                 entries.join(", ")
             ),
         })
-        .on_click(cx.listener(|this, _, _, cx| {
+        .on_click(window.listener_for(this, |this, _, _, cx| {
             this.share_entries = !this.share_entries;
             cx.notify();
         }));
-        let none = matches!(&self.share_machines, Some(Ok(names)) if names.is_empty());
-        let problem = match &self.share_machines {
+        let none = matches!(&s.share_machines, Some(Ok(names)) if names.is_empty());
+        let problem = match &s.share_machines {
             Some(Err(why)) => Some(SharedString::from(why.clone())),
             _ => None,
         };
@@ -1234,7 +1243,7 @@ impl ConnectionsSection {
                 ))
                 .child(presence(
                     "connection-share-list-block",
-                    !self.share_rows.is_empty(),
+                    !s.share_rows.borrow().is_empty(),
                     list,
                 ))
                 .child(
@@ -1303,15 +1312,23 @@ impl ConnectionsSection {
 
     /// The review's search field, once the dialog has drawn it.
     pub fn review_search(&self) -> Option<Entity<InputState>> {
-        self.review
-            .as_ref()
-            .and_then(|review| review.search.clone())
+        self.review_ref().and_then(|review| review.search.clone())
+    }
+
+    /// The review, read.
+    fn review_ref(&self) -> Option<Ref<'_, Review>> {
+        self.review.as_ref().map(|review| review.borrow())
+    }
+
+    /// The review, to change it.
+    fn review_mut(&self) -> Option<RefMut<'_, Review>> {
+        self.review.as_ref().map(|review| review.borrow_mut())
     }
 
     /// How many times an action was matched with what is typed in the review's search: once per
     /// action when the text changes, never on a frame that draws the same text again.
     pub fn review_matches(&self) -> usize {
-        self.review.as_ref().map_or(0, |r| r.found.matched)
+        self.review_ref().map_or(0, |r| r.found.matched)
     }
 
     fn ask(&self, method: &str, params: Value, then: Then, cx: &mut Context<Self>) {
@@ -1368,7 +1385,7 @@ impl ConnectionsSection {
             }
             Then::Written(writing) => self.written(writing, answer, cx),
             Then::Reviewed { name } => {
-                if let Some(review) = self.review.as_mut().filter(|r| r.name == name) {
+                if let Some(mut review) = self.review_mut().filter(|r| r.name == name) {
                     let answer = answer.map(|diff| Diff::of(&diff));
                     if let Ok(diff) = &answer {
                         review.settings = diff
@@ -1504,12 +1521,13 @@ impl ConnectionsSection {
                 }
             },
             Then::Accepted { name } => {
-                let Some(review) = self.review.as_mut().filter(|r| r.name == name) else {
+                let Some(mut review) = self.review_mut().filter(|r| r.name == name) else {
                     return;
                 };
                 review.accepting = false;
                 match answer {
                     Ok(_) => {
+                        drop(review);
                         self.review_open = false;
                         self.review_after_request = false;
                         toast(
@@ -1663,7 +1681,7 @@ impl ConnectionsSection {
         toast(shown, cx);
         self.read(cx);
         // The review that waited for it reads the server again by itself.
-        if said == "signed_in" && self.review_open && self.review.as_ref().is_some_and(|r| {
+        if said == "signed_in" && self.review_open && self.review_ref().is_some_and(|r| {
             r.name == name
                 && matches!(&r.answer, Some(Err(why)) if flottille_core::vault::asks_sign_in(why))
         }) {
@@ -1803,9 +1821,9 @@ impl ConnectionsSection {
         }
         // The rows the dialog opens with are there at once, at rest: a plain list plays the
         // entrance of every row on its first sync. Rows added afterwards still unfold.
-        self.variable_rows = Listing::default().at_rest();
-        self.secret_rows = Listing::default().at_rest();
-        self.limit_rows = Listing::default().at_rest();
+        self.variable_rows = RefCell::new(Listing::default().at_rest());
+        self.secret_rows = RefCell::new(Listing::default().at_rest());
+        self.limit_rows = RefCell::new(Listing::default().at_rest());
         self.form = Form::Editing(server.map(|s| s.name.clone()));
         self.form_error = None;
         self.url_fault = server
@@ -2177,7 +2195,7 @@ impl ConnectionsSection {
     /// Opens the review of `name`: the daemon starts its server and says what it announces.
     pub fn open_review(&mut self, name: &str, cx: &mut Context<Self>) {
         self.review_after_request = false;
-        self.review = Some(Review {
+        self.review = Some(Rc::new(RefCell::new(Review {
             name: name.to_owned(),
             answer: None,
             settings: BTreeMap::new(),
@@ -2196,7 +2214,7 @@ impl ConnectionsSection {
             changes: Listing::default().at_rest(),
             found: Found::default(),
             folding: HashMap::new(),
-        });
+        })));
         self.review_open = true;
         self.modals
             .update(cx, |modals, cx| modals.open(REVIEW_MODAL, cx));
@@ -2224,7 +2242,7 @@ impl ConnectionsSection {
     fn review_left(&mut self, cx: &mut Context<Self>) {
         self.review_open = false;
         if std::mem::take(&mut self.review_after_request)
-            && let Some(name) = self.review.as_ref().map(|review| review.name.clone())
+            && let Some(name) = self.review_ref().map(|review| review.name.clone())
         {
             let section = cx.weak_entity();
             let again = name.clone();
@@ -2252,7 +2270,7 @@ impl ConnectionsSection {
     }
 
     fn accept(&mut self, cx: &mut Context<Self>) {
-        let Some(review) = self.review.as_mut().filter(|r| !r.accepting) else {
+        let Some(mut review) = self.review_mut().filter(|r| !r.accepting) else {
             return;
         };
         review.accepting = true;
@@ -2529,7 +2547,7 @@ impl ConnectionsSection {
     // ── The form dialog ──────────────────────────────────────────────────────────────────────
 
     /// The vault entries a server may be given: every project's, and not bound to another use.
-    fn offered(&self, name: &str, cx: &Context<Self>) -> Vec<VaultEntry> {
+    fn offered(&self, name: &str, cx: &App) -> Vec<VaultEntry> {
         let bound = flottille_core::vault::connection(name);
         self.vault
             .read(cx)
@@ -2544,15 +2562,17 @@ impl ConnectionsSection {
 
     fn variable_row(
         &self,
+        section: &Entity<Self>,
         at: usize,
         variable: &Variable,
         offered: &[VaultEntry],
-        cx: &mut Context<Self>,
+        window: &Window,
+        cx: &App,
     ) -> AnyElement {
         let id = format!("connection-variable-{at}");
         let (entries, options, chosen) = entry_options(offered, variable.entry.as_ref());
         let key = variable.key.clone();
-        let this = cx.entity().downgrade();
+        let this = section.downgrade();
         let select = Select::new(SharedString::from(format!("{id}-entry")), options, chosen)
             .on_choose(move |index, _, cx| {
                 let entry = index.checked_sub(1).and_then(|i| entries.get(i).cloned());
@@ -2572,7 +2592,7 @@ impl ConnectionsSection {
             Icon::Close,
             "Remove this variable",
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(window.listener_for(section, move |this, _, _, cx| {
             this.variables.retain(|v| v.key != key);
             cx.notify();
         }));
@@ -2598,13 +2618,15 @@ impl ConnectionsSection {
     /// A secret of a URL's requests: where it goes, its name, its prefix (a header's), its entry.
     fn secret_row(
         &self,
+        section: &Entity<Self>,
         at: usize,
         line: &SecretLine,
         offered: &[VaultEntry],
-        cx: &mut Context<Self>,
+        window: &Window,
+        cx: &App,
     ) -> AnyElement {
         let id = format!("connection-secret-{at}");
-        let this = cx.entity().downgrade();
+        let this = section.downgrade();
         let key = line.key.clone();
         let place = Select::new(
             SharedString::from(format!("{id}-place")),
@@ -2643,7 +2665,7 @@ impl ConnectionsSection {
             .ok();
         });
         let (entries, options, chosen) = entry_options(offered, line.entry.as_ref());
-        let this = cx.entity().downgrade();
+        let this = section.downgrade();
         let key = line.key.clone();
         let entry = Select::new(SharedString::from(format!("{id}-entry")), options, chosen)
             .on_choose(move |index, _, cx| {
@@ -2664,7 +2686,7 @@ impl ConnectionsSection {
             Icon::Close,
             "Remove this secret",
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(window.listener_for(section, move |this, _, _, cx| {
             this.secrets.retain(|l| l.key != key);
             cx.notify();
         }));
@@ -2711,7 +2733,14 @@ impl ConnectionsSection {
             .into_any_element()
     }
 
-    fn limit_row(&self, at: usize, limit: &Limit, cx: &mut Context<Self>) -> AnyElement {
+    fn limit_row(
+        &self,
+        section: &Entity<Self>,
+        at: usize,
+        limit: &Limit,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let id = format!("connection-limit-{at}");
         let key = limit.key.clone();
         let remove = Button::icon(
@@ -2719,7 +2748,7 @@ impl ConnectionsSection {
             Icon::Close,
             "Remove this limit",
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(window.listener_for(section, move |this, _, _, cx| {
             this.limits.retain(|l| l.key != key);
             cx.notify();
         }));
@@ -2743,15 +2772,15 @@ impl ConnectionsSection {
     }
 
     /// The server's form, open or closing: the window's host draws it over the page shown.
-    pub fn form_dialog(&mut self, cx: &mut Context<Self>) -> Modal {
+    pub fn form_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let p = palette(cx);
-        let this = cx.entity().downgrade();
-        let title = match &self.form {
+        let s = this.read(cx);
+        let title = match &s.form {
             Form::Editing(Some(name)) => format!("Edit {name}"),
             _ => "New server".to_owned(),
         };
         // A form that answers an agent's request says so, and what Save and Cancel do to it.
-        let (title, sentence) = match self.request {
+        let (title, sentence) = match s.request {
             Some(number) => (
                 format!("Request #{number}: {title}"),
                 format!(
@@ -2761,37 +2790,40 @@ impl ConnectionsSection {
             ),
             None => (title, FORM_SENTENCE.to_owned()),
         };
-        let modal = crate::dialogs::modal(FORM_MODAL, title, self.form != Form::Closed, cx)
+        let open = s.form != Form::Closed;
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(FORM_MODAL, title, open, this, cx)
             .wide()
             .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close(cx)).ok();
+                closed.update(cx, |this, cx| this.close(cx)).ok();
             });
-        let Form::Editing(original) = self.form.clone() else {
+        let s = this.read(cx);
+        let Form::Editing(original) = s.form.clone() else {
             return modal;
         };
-        let Some(fields) = self.fields.clone() else {
+        let Some(fields) = s.fields.clone() else {
             return modal;
         };
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        let keys: Vec<(String, String)> = self
+        let keys: Vec<(String, String)> = s
             .variables
             .iter()
             .map(|v| (v.key.clone(), v.key.clone()))
             .collect();
-        self.variable_rows.sync(keys, now, reduce);
-        let keys: Vec<(String, String)> = self
+        s.variable_rows.borrow_mut().sync(keys, now, reduce);
+        let keys: Vec<(String, String)> = s
             .secrets
             .iter()
             .map(|l| (l.key.clone(), l.key.clone()))
             .collect();
-        self.secret_rows.sync(keys, now, reduce);
-        let keys: Vec<(String, String)> = self
+        s.secret_rows.borrow_mut().sync(keys, now, reduce);
+        let keys: Vec<(String, String)> = s
             .limits
             .iter()
             .map(|l| (l.key.clone(), l.key.clone()))
             .collect();
-        self.limit_rows.sync(keys, now, reduce);
+        s.limit_rows.borrow_mut().sync(keys, now, reduce);
 
         let name = match &original {
             Some(name) => div()
@@ -2806,7 +2838,7 @@ impl ConnectionsSection {
             None => boxed_short("connection-name", Input::new(&fields.name), cx).into_any_element(),
         };
         let reach = {
-            let this = cx.entity().downgrade();
+            let this = this.downgrade();
             RadioChoices::new("connection-reach", "How it is reached")
                 .choice(
                     "command",
@@ -2818,7 +2850,7 @@ impl ConnectionsSection {
                     "A URL",
                     "A server you run yourself, or one elsewhere over HTTPS.",
                 )
-                .chosen(match self.reach {
+                .chosen(match s.reach {
                     Reach::Command => 0,
                     Reach::Url => 1,
                 })
@@ -2842,7 +2874,7 @@ impl ConnectionsSection {
         )
         .hint("The program and its arguments, run without a shell.");
         // The fault of the URL saved stays under its field while the field is left empty.
-        let url_fault = self
+        let url_fault = s
             .url_fault
             .clone()
             .filter(|_| fields.url.read(cx).value().trim().is_empty())
@@ -2883,18 +2915,19 @@ impl ConnectionsSection {
             "How long a browser it drives is kept with no call, 1 to 120; 10 when empty. A \
              browser shown on screen is kept while it is shown.",
         );
-        let offered = self.offered(original.as_deref().unwrap_or_default(), cx);
+        let offered = s.offered(original.as_deref().unwrap_or_default(), cx);
         let mut variables = div().flex().flex_col();
-        for row in self
+        for row in s
             .variable_rows
+            .borrow()
             .rows()
             .map(|r| (r.key.to_owned(), r.placement))
             .collect::<Vec<_>>()
         {
             let (key, placement) = row;
-            let at = self.variables.iter().position(|v| v.key == key);
+            let at = s.variables.iter().position(|v| v.key == key);
             let content = match at {
-                Some(at) => self.variable_row(at, &self.variables[at], &offered, cx),
+                Some(at) => s.variable_row(this, at, &s.variables[at], &offered, window, cx),
                 None => div().into_any_element(),
             };
             variables = variables.child(
@@ -2907,15 +2940,16 @@ impl ConnectionsSection {
             );
         }
         let mut secrets = div().flex().flex_col();
-        for (key, placement) in self
+        for (key, placement) in s
             .secret_rows
+            .borrow()
             .rows()
             .map(|r| (r.key.to_owned(), r.placement))
             .collect::<Vec<_>>()
         {
-            let at = self.secrets.iter().position(|l| l.key == key);
+            let at = s.secrets.iter().position(|l| l.key == key);
             let content = match at {
-                Some(at) => self.secret_row(at, &self.secrets[at], &offered, cx),
+                Some(at) => s.secret_row(this, at, &s.secrets[at], &offered, window, cx),
                 None => div().into_any_element(),
             };
             secrets = secrets.child(
@@ -2928,15 +2962,16 @@ impl ConnectionsSection {
             );
         }
         let mut limits = div().flex().flex_col();
-        for (key, placement) in self
+        for (key, placement) in s
             .limit_rows
+            .borrow()
             .rows()
             .map(|r| (r.key.to_owned(), r.placement))
             .collect::<Vec<_>>()
         {
-            let at = self.limits.iter().position(|l| l.key == key);
+            let at = s.limits.iter().position(|l| l.key == key);
             let content = match at {
-                Some(at) => self.limit_row(at, &self.limits[at], cx),
+                Some(at) => s.limit_row(this, at, &s.limits[at], window, cx),
                 None => div().into_any_element(),
             };
             limits = limits.child(
@@ -2950,13 +2985,19 @@ impl ConnectionsSection {
         }
         let new_variable = Button::secondary("connection-new-variable", "New variable")
             .leading(Icon::Plus)
-            .on_click(cx.listener(|this, _, window, cx| this.new_variable(None, window, cx)));
+            .on_click(window.listener_for(this, |this, _, window, cx| {
+                this.new_variable(None, window, cx)
+            }));
         let new_secret = Button::secondary("connection-new-secret", "New secret")
             .leading(Icon::Plus)
-            .on_click(cx.listener(|this, _, window, cx| this.new_secret(None, window, cx)));
+            .on_click(window.listener_for(this, |this, _, window, cx| {
+                this.new_secret(None, window, cx)
+            }));
         let new_limit = Button::secondary("connection-new-limit", "New limit")
             .leading(Icon::Plus)
-            .on_click(cx.listener(|this, _, window, cx| this.new_limit(None, window, cx)));
+            .on_click(
+                window.listener_for(this, |this, _, window, cx| this.new_limit(None, window, cx)),
+            );
         let variables_field = Field::new(
             "connection-variables-field",
             "Variables of its environment",
@@ -3027,13 +3068,13 @@ impl ConnectionsSection {
                                 .child(
                                     presence(
                                         "connection-command-block",
-                                        self.reach == Reach::Command,
+                                        s.reach == Reach::Command,
                                         command,
                                     )
                                     .space(space::LG),
                                 )
                                 .child(
-                                    presence("connection-url-block", self.reach == Reach::Url, url)
+                                    presence("connection-url-block", s.reach == Reach::Url, url)
                                         .space(space::LG),
                                 ),
                         ),
@@ -3043,7 +3084,7 @@ impl ConnectionsSection {
             .child(
                 presence(
                     "connection-variables-block",
-                    self.reach == Reach::Command,
+                    s.reach == Reach::Command,
                     variables_field,
                 )
                 .space(space::LG),
@@ -3051,7 +3092,7 @@ impl ConnectionsSection {
             .child(
                 presence(
                     "connection-secrets-block",
-                    self.reach == Reach::Url,
+                    s.reach == Reach::Url,
                     secrets_field,
                 )
                 .space(space::LG),
@@ -3059,8 +3100,7 @@ impl ConnectionsSection {
             .child(
                 presence(
                     "connection-idle-minutes-block",
-                    self.reach == Reach::Command
-                        && drives_a_browser(&fields.command.read(cx).value()),
+                    s.reach == Reach::Command && drives_a_browser(&fields.command.read(cx).value()),
                     idle_minutes,
                 )
                 .space(space::LG),
@@ -3068,7 +3108,7 @@ impl ConnectionsSection {
             .child(
                 presence(
                     "connection-client-id-block",
-                    self.reach == Reach::Url,
+                    s.reach == Reach::Url,
                     client_id,
                 )
                 .space(space::LG),
@@ -3076,19 +3116,19 @@ impl ConnectionsSection {
             .child(spaced(space::LG, limits_field))
             .test_support();
         // What a modal keeps in sight is a column without a gap: nothing to fold but the line.
-        let error = problem_line("connection-error", self.form_error.clone(), px(0.), cx);
+        let error = problem_line("connection-error", s.form_error.clone(), px(0.), cx);
         modal.sentence(sentence).child(body).kept(error).action(
             Button::primary(
                 "save-connection",
-                match (self.saving, original.is_some()) {
+                match (s.saving, original.is_some()) {
                     (true, true) => "Saving…",
                     (true, false) => "Adding…",
                     (false, true) => "Save",
                     (false, false) => "Add",
                 },
             )
-            .disabled(self.saving)
-            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            .disabled(s.saving)
+            .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
         )
     }
 
@@ -3129,13 +3169,13 @@ impl ConnectionsSection {
     /// its setting; it unfolds into its whole text and the four choices. `part` names what the row
     /// holds: a row of a group and a row of "What changed" have ids of their own.
     fn action_row(
-        &self,
+        section: &WeakEntity<Self>,
         review: &Review,
         diff: &Diff,
         at: usize,
         part: &dyn Fn(&str) -> ElementId,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> AnyElement {
         let p = palette(cx);
         let action = &diff.actions[at];
@@ -3204,7 +3244,7 @@ impl ConnectionsSection {
             .children(change.map(|change| Tag::new(part("change"), change)))
             .child(tipped_when_cut(said, SharedString::from(about), window, cx));
 
-        let this = cx.entity().downgrade();
+        let this = section.clone();
         let key = action.name.clone();
         let opened = review.opened.contains(&action.name);
         let mut row =
@@ -3213,7 +3253,7 @@ impl ConnectionsSection {
                 .on_toggle(move |open, _, cx| {
                     let now = cx.background_executor().now();
                     this.update(cx, |this, cx| {
-                        if let Some(review) = this.review.as_mut() {
+                        if let Some(mut review) = this.review_mut() {
                             match open {
                                 true => {
                                     review.folding.remove(&key);
@@ -3254,13 +3294,13 @@ impl ConnectionsSection {
                     true => CheckState::Checked,
                     false => CheckState::Empty,
                 };
-                let this = cx.entity().downgrade();
+                let this = section.clone();
                 let key = action.name.clone();
                 row = row.leading(
                     Checkbox::new(part("pick"), state, format!("Select {}", action.name))
                         .on_change(move |state, _, cx| {
                             this.update(cx, |this, cx| {
-                                if let Some(review) = this.review.as_mut() {
+                                if let Some(mut review) = this.review_mut() {
                                     match state {
                                         CheckState::Checked => review.picked.insert(key.clone()),
                                         _ => review.picked.remove(&key),
@@ -3273,7 +3313,7 @@ impl ConnectionsSection {
                 );
             }
             let chosen = slot_of(&setting);
-            let (this, key) = (cx.entity().downgrade(), action.name.clone());
+            let (this, key) = (section.clone(), action.name.clone());
             row = row.trailing(
                 Select::new(
                     part("setting"),
@@ -3309,7 +3349,7 @@ impl ConnectionsSection {
                     .iter()
                     .enumerate()
                     .map(|(index, (key, title, line, _))| {
-                        let (this, name) = (cx.entity().downgrade(), action.name.clone());
+                        let (this, name) = (section.clone(), action.name.clone());
                         let id = match &choose {
                             ElementId::Name(id) => ElementId::Name(format!("{id}-{key}").into()),
                             other => ElementId::NamedChild(Arc::new(other.clone()), (*key).into()),
@@ -3334,7 +3374,12 @@ impl ConnectionsSection {
 
     /// The instructions as one row that unfolds into their lines: what the server says to agents
     /// about itself, third-party text.
-    fn instructions_row(&self, diff: &Diff, review: &Review, cx: &mut Context<Self>) -> AnyElement {
+    fn instructions_row(
+        section: &WeakEntity<Self>,
+        diff: &Diff,
+        review: &Review,
+        cx: &mut App,
+    ) -> AnyElement {
         let p = palette(cx);
         let now = diff.instructions_now.as_deref();
         let changed = !diff.first && diff.instructions_pinned.as_deref() != now;
@@ -3360,7 +3405,7 @@ impl ConnectionsSection {
                 None => "It gives no instructions.".to_owned(),
             },
         };
-        let this = cx.entity().downgrade();
+        let this = section.clone();
         Unfolding::new("connection-review-instructions", review.instructions_open)
             .line(
                 div()
@@ -3413,7 +3458,7 @@ impl ConnectionsSection {
             )
             .on_toggle(move |open, _, cx| {
                 this.update(cx, |this, cx| {
-                    if let Some(review) = this.review.as_mut() {
+                    if let Some(mut review) = this.review_mut() {
                         review.instructions_open = open;
                     }
                     cx.notify();
@@ -3426,12 +3471,12 @@ impl ConnectionsSection {
     /// What the review lists: the instructions, the rows (of "What changed" and of the groups, or
     /// of the groups alone in a first review), the limits and the names refused.
     fn review_body(
-        &self,
+        section: &WeakEntity<Self>,
         diff: &Diff,
         review: &Review,
         query: &str,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> AnyElement {
         let p = palette(cx);
         let heading = |id: &str, title: &str| {
@@ -3453,7 +3498,7 @@ impl ConnectionsSection {
                     let part = move |part: &str| -> ElementId {
                         ElementId::Name(format!("connection-review-change-{name}-{part}").into())
                     };
-                    let content = self.action_row(review, diff, at, &part, window, cx);
+                    let content = Self::action_row(section, review, diff, at, &part, window, cx);
                     Item::new(
                         ElementId::Name(format!("connection-review-change-{}", row.key).into()),
                         row.placement,
@@ -3462,7 +3507,7 @@ impl ConnectionsSection {
                     .into_any_element()
                 })
                 .collect();
-            let this = cx.entity().downgrade();
+            let this = section.clone();
             let since = diff
                 .pinned
                 .as_deref()
@@ -3483,7 +3528,7 @@ impl ConnectionsSection {
                 group = group.sentence(since);
             }
             if review.has_boxes(diff, "changes") {
-                group = group.select(review.tick_of(&names), self.tick_group(names, cx));
+                group = group.select(review.tick_of(&names), Self::tick_group(section, names));
             }
             group.gap(space::SM)
         });
@@ -3496,11 +3541,12 @@ impl ConnectionsSection {
                 .rows()
                 .map(|row| {
                     let part = |name: &str| row.part(name);
-                    let content = self.action_row(review, diff, *row.value, &part, window, cx);
+                    let content =
+                        Self::action_row(section, review, diff, *row.value, &part, window, cx);
                     Item::new(row.id(), row.placement, content).into_any_element()
                 })
                 .collect();
-            let this = cx.entity().downgrade();
+            let this = section.clone();
             let names = review.tickable_in(diff, rows.rows().map(|row| *row.value));
             let mut group = Group::new(format!("connection-review-group-{key}"), title, rows.len())
                 .sentence(sentence)
@@ -3512,7 +3558,7 @@ impl ConnectionsSection {
                 .children(items)
                 .gap(space::SM);
             if review.has_boxes(diff, key) {
-                group = group.select(review.tick_of(&names), self.tick_group(names, cx));
+                group = group.select(review.tick_of(&names), Self::tick_group(section, names));
             }
             groups.push(group);
         }
@@ -3530,7 +3576,7 @@ impl ConnectionsSection {
                 .children(groups.into_iter().map(IntoElement::into_any_element))
                 .into_any_element(),
             false => {
-                let this = cx.entity().downgrade();
+                let this = section.clone();
                 let finding = (!query.is_empty() || review.filter != "all") && in_groups > 0;
                 Summary::new(
                     "connection-review-unchanged",
@@ -3541,7 +3587,7 @@ impl ConnectionsSection {
                 .unfolded_by(finding)
                 .on_toggle(move |open, _, cx| {
                     this.update(cx, |this, cx| {
-                        if let Some(review) = this.review.as_mut() {
+                        if let Some(mut review) = this.review_mut() {
                             review.unchanged_open = open;
                         }
                         cx.notify();
@@ -3612,7 +3658,10 @@ impl ConnectionsSection {
                 .test_support()
         });
         stack(space::MD)
-            .child(spaced(space::MD, self.instructions_row(diff, review, cx)))
+            .child(spaced(
+                space::MD,
+                Self::instructions_row(section, diff, review, cx),
+            ))
             .children(changes.map(|changes| spaced(space::MD, changes)))
             .child(spaced(space::MD, listed))
             .child(none)
@@ -3653,7 +3702,7 @@ impl ConnectionsSection {
 
     /// The chips that filter the review: every action, what changed (a re-review), then each
     /// setting. Each counts what it would show under what is searched.
-    fn review_chips(&self, diff: &Diff, review: &Review, cx: &mut Context<Self>) -> FilterChips {
+    fn review_chips(section: &WeakEntity<Self>, diff: &Diff, review: &Review) -> FilterChips {
         let count = |key: &str| {
             diff.actions
                 .iter()
@@ -3680,7 +3729,7 @@ impl ConnectionsSection {
             .position(|(key, _)| *key == review.filter)
             .unwrap_or(0);
         let order: Vec<String> = keys.iter().map(|(key, _)| (*key).to_owned()).collect();
-        let this = cx.entity().downgrade();
+        let this = section.clone();
         FilterChips::new(
             "connection-review-filter",
             "Filter the actions",
@@ -3690,7 +3739,7 @@ impl ConnectionsSection {
         )
         .on_choose(move |index, _, cx| {
             this.update(cx, |this, cx| {
-                if let Some(review) = this.review.as_mut() {
+                if let Some(mut review) = this.review_mut() {
                     review.filter = order[index].clone();
                 }
                 cx.notify();
@@ -3702,12 +3751,7 @@ impl ConnectionsSection {
     /// What the review leaves to the judge and where it does not, over every action it holds
     /// (not the ones the search shows): a sentence and a thin bar split by setting. The numbers
     /// change as the text does, the split over a panel's time.
-    fn review_split(
-        diff: &Diff,
-        review: &Review,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn review_split(diff: &Diff, review: &Review, window: &mut Window, cx: &mut App) -> AnyElement {
         let p = palette(cx);
         let held: Vec<&ActionDiff> = diff
             .actions
@@ -3807,13 +3851,13 @@ impl ConnectionsSection {
     /// name and range), and why `login` would be refused, which the user reads before Accept.
     /// What it changed unfolds under it.
     fn adapter_block(
-        &self,
+        section: &WeakEntity<Self>,
         adapter: &AdapterSaid,
         review: &Review,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> AnyElement {
         let p = palette(cx);
-        let this = cx.entity().downgrade();
+        let this = section.clone();
         let said = div()
             .id("connection-review-adapter")
             .aria_label(SharedString::from(adapter.said.clone()))
@@ -3847,7 +3891,7 @@ impl ConnectionsSection {
             ))
             .on_toggle(move |open, _, cx| {
                 this.update(cx, |this, cx| {
-                    if let Some(review) = this.review.as_mut() {
+                    if let Some(mut review) = this.review_mut() {
                         review.adapter_open = open;
                     }
                     cx.notify();
@@ -3865,12 +3909,17 @@ impl ConnectionsSection {
     }
 
     /// The bar of the rows ticked, and what the review is set to, which stay in sight.
-    fn review_kept(&self, diff: &Diff, review: &Review, cx: &mut Context<Self>) -> AnyElement {
+    fn review_kept(
+        section: &WeakEntity<Self>,
+        diff: &Diff,
+        review: &Review,
+        cx: &mut App,
+    ) -> AnyElement {
         let p = palette(cx);
         let mut bar =
             BulkBar::new("connection-review-bulk", review.picked_shown(diff).len()).gap(space::SM);
         for (key, title, ..) in SETTINGS {
-            let this = cx.entity().downgrade();
+            let this = section.clone();
             bar = bar.action(
                 Button::secondary(format!("connection-review-bulk-{key}"), title).on_click(
                     move |_, _, cx| {
@@ -3879,14 +3928,14 @@ impl ConnectionsSection {
                 ),
             );
         }
-        let this = cx.entity().downgrade();
+        let this = section.clone();
         let bar = bar.on_select_all(move |_, cx| {
             this.update(cx, |this, cx| this.select_all_shown(cx)).ok();
         });
-        let this = cx.entity().downgrade();
+        let this = section.clone();
         let bar = bar.on_clear(move |_, cx| {
             this.update(cx, |this, cx| {
-                if let Some(review) = this.review.as_mut() {
+                if let Some(mut review) = this.review_mut() {
                     review.picked.clear();
                 }
                 cx.notify();
@@ -3914,7 +3963,7 @@ impl ConnectionsSection {
 
     /// Sets the action `from`, and with it every row ticked when it is one of them.
     fn set_actions(&mut self, from: &str, setting: &str, cx: &mut Context<Self>) {
-        let Some(review) = self.review.as_mut() else {
+        let Some(mut review) = self.review_mut() else {
             return;
         };
         let shown = review.shown_picks();
@@ -3931,7 +3980,7 @@ impl ConnectionsSection {
 
     /// Sets every row ticked, and unticks them.
     fn set_picked(&mut self, setting: &str, cx: &mut Context<Self>) {
-        let Some(review) = self.review.as_mut() else {
+        let Some(mut review) = self.review_mut() else {
             return;
         };
         for name in review.shown_picks() {
@@ -3943,14 +3992,13 @@ impl ConnectionsSection {
 
     /// What a click on the tick of a group does to its rows: ticks them all, or unticks them all.
     fn tick_group(
-        &self,
+        section: &WeakEntity<Self>,
         names: Vec<String>,
-        cx: &mut Context<Self>,
     ) -> impl Fn(CheckState, &mut Window, &mut gpui_kit::App) + 'static {
-        let this = cx.entity().downgrade();
+        let this = section.clone();
         move |state, _, cx| {
             this.update(cx, |this, cx| {
-                if let Some(review) = this.review.as_mut() {
+                if let Some(mut review) = this.review_mut() {
                     for name in &names {
                         match state {
                             CheckState::Checked => review.picked.insert(name.clone()),
@@ -3966,7 +4014,7 @@ impl ConnectionsSection {
 
     /// Ticks every row that shows: what the search and the chip leave out is left as it was.
     fn select_all_shown(&mut self, cx: &mut Context<Self>) {
-        let Some(review) = self.review.as_mut() else {
+        let Some(mut review) = self.review_mut() else {
             return;
         };
         let Some(Ok(diff)) = review.answer.as_ref() else {
@@ -3979,7 +4027,7 @@ impl ConnectionsSection {
 
     /// Folds a group of rows, or unfolds it.
     fn fold_group(&mut self, group: &'static str, folded: bool, cx: &mut Context<Self>) {
-        if let Some(review) = self.review.as_mut() {
+        if let Some(mut review) = self.review_mut() {
             match folded {
                 true => review.folded.insert(group),
                 false => review.folded.remove(group),
@@ -3990,22 +4038,43 @@ impl ConnectionsSection {
 
     /// The review of a connection, open or closing: the window's host draws it over the page
     /// shown.
-    pub fn review_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let title = self
-            .review
-            .as_ref()
+    pub fn review_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let title = s
+            .review_ref()
             .map_or_else(String::new, |r| format!("Review {}", r.name));
-        let modal = crate::dialogs::modal(REVIEW_MODAL, title, self.review_open, cx)
+        let (open, shared) = (s.review_open, s.review.clone());
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(REVIEW_MODAL, title, open, this, cx)
             .wide()
             .takes_focus()
             .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.review_left(cx)).ok();
+                closed.update(cx, |this, cx| this.review_left(cx)).ok();
             });
-        let Some(mut review) = self.review.take() else {
+        let Some(shared) = shared else {
             return modal;
         };
+        // What the section says of the review, read before the frame is drawn: what draws it
+        // writes the window's state, never the section's.
+        let (signing, named) = {
+            let s = this.read(cx);
+            let name = shared.borrow().name.clone();
+            let named = s
+                .server(&name)
+                .map(|server| {
+                    let headers = server.headers.values().cloned();
+                    headers
+                        .chain(server.secrets.iter().map(|secret| secret.entry.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (s.signing.contains(&name), named)
+        };
+        let weak = this.downgrade();
+        let mut review = shared.borrow_mut();
         let p = palette(cx);
+        // Its search is made with its first frame, as opening it has no window: kept in the
+        // review it draws, it writes nothing of the section.
         if review.search.is_none() {
             review.search = Some(line_field("Search the actions", window, cx));
         }
@@ -4047,9 +4116,9 @@ impl ConnectionsSection {
                             .test_support()
                             .into_any_element(),
                     )),
-                    diff.adapter
-                        .as_ref()
-                        .map(|adapter| ("adapter", self.adapter_block(adapter, &review, cx))),
+                    diff.adapter.as_ref().map(|adapter| {
+                        ("adapter", Self::adapter_block(&weak, adapter, &review, cx))
+                    }),
                     Some(("split", Self::review_split(diff, &review, window, cx))),
                     Some((
                         "search",
@@ -4059,7 +4128,7 @@ impl ConnectionsSection {
                     )),
                     Some((
                         "chips",
-                        self.review_chips(diff, &review, cx).into_any_element(),
+                        Self::review_chips(&weak, diff, &review).into_any_element(),
                     )),
                 ]
                 .into_iter()
@@ -4080,9 +4149,9 @@ impl ConnectionsSection {
                     .into_any_element();
                 (
                     Some(diff.sentence()),
-                    self.review_body(diff, &review, &query, window, cx),
+                    Self::review_body(&weak, diff, &review, &query, window, cx),
                     Some(under),
-                    Some(self.review_kept(diff, &review, cx)),
+                    Some(Self::review_kept(&weak, diff, &review, cx)),
                     true,
                 )
             }
@@ -4153,7 +4222,6 @@ impl ConnectionsSection {
             .list_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        let signing = self.signing.contains(&review.name);
         let sign_in = match &answer {
             Some(Err(why)) if flottille_core::vault::asks_sign_in(why) => Some(review.name.clone()),
             _ => None,
@@ -4161,16 +4229,7 @@ impl ConnectionsSection {
         let entries: Vec<String> = match &answer {
             Some(Err(why)) if flottille_core::vault::refused_entry(why) => {
                 let mut kept: Vec<String> = Vec::new();
-                for entry in self
-                    .server(&review.name)
-                    .map(|server| {
-                        let headers = server.headers.values().cloned();
-                        headers
-                            .chain(server.secrets.iter().map(|secret| secret.entry.clone()))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-                {
+                for entry in named {
                     if !kept.contains(&entry) {
                         kept.push(entry);
                     }
@@ -4180,7 +4239,7 @@ impl ConnectionsSection {
             _ => Vec::new(),
         };
         review.answer = answer;
-        self.review = Some(review);
+        drop(review);
         let clicked = focus.clone();
         let body = div()
             .id("connection-review-body")
@@ -4190,13 +4249,15 @@ impl ConnectionsSection {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&clicked, cx);
             })
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let keys = &event.keystroke;
-                if keys.key == "a" && keys.modifiers.secondary() && !keys.modifiers.shift {
-                    cx.stop_propagation();
-                    this.select_all_shown(cx);
-                }
-            }))
+            .on_key_down(
+                window.listener_for(this, |this, event: &KeyDownEvent, _, cx| {
+                    let keys = &event.keystroke;
+                    if keys.key == "a" && keys.modifiers.secondary() && !keys.modifiers.shift {
+                        cx.stop_propagation();
+                        this.select_all_shown(cx);
+                    }
+                }),
+            )
             .w_full()
             .flex()
             .flex_col()
@@ -4225,7 +4286,9 @@ impl ConnectionsSection {
                 Button::primary("connection-review-sign-in", "Sign in")
                     .leading(Icon::Lucide("log-in"))
                     .disabled(signing)
-                    .on_click(cx.listener(move |this, _, _, cx| this.sign_in(&name, cx))),
+                    .on_click(
+                        window.listener_for(this, move |this, _, _, cx| this.sign_in(&name, cx)),
+                    ),
             );
         }
         let several = entries.len() > 1;
@@ -4243,16 +4306,16 @@ impl ConnectionsSection {
             modal = modal.action(
                 Button::primary(SharedString::from(id), SharedString::from(label))
                     .leading(Icon::Lucide("key-round"))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.edit_entry(&entry, window, cx)),
-                    ),
+                    .on_click(window.listener_for(this, move |this, _, window, cx| {
+                        this.edit_entry(&entry, window, cx)
+                    })),
             );
         }
         if ready {
             modal = modal.action(
                 Button::primary("accept-connection", "Accept")
                     .disabled(accepting)
-                    .on_click(cx.listener(|this, _, _, cx| this.accept(cx))),
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.accept(cx))),
             );
         }
         modal

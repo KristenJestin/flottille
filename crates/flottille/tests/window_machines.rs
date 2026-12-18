@@ -830,7 +830,7 @@ fn renders_while_a_dialog_is_drawn_again(
         let modals = cx.new(|_| Modals::new());
         let section = cx.new(|_| MachinesSection::new(modals.clone(), remote));
         modals.update(cx, |modals, cx| {
-            modals.add_read(
+            modals.add(
                 flottille_window::machines_page::CONNECT_MODAL,
                 &section,
                 MachinesSection::connect_dialog,
@@ -838,7 +838,7 @@ fn renders_while_a_dialog_is_drawn_again(
                 MachinesSection::connect_focus,
                 cx,
             );
-            modals.add_read(
+            modals.add(
                 flottille_window::machines_page::RENAME_MODAL,
                 &section,
                 MachinesSection::rename_dialog,
@@ -846,7 +846,7 @@ fn renders_while_a_dialog_is_drawn_again(
                 MachinesSection::rename_focus,
                 cx,
             );
-            modals.add_read(
+            modals.add(
                 flottille_window::machines_page::LOOK_MODAL,
                 &section,
                 MachinesSection::look_dialog,
