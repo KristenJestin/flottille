@@ -3366,8 +3366,8 @@ impl ProjectSettingsPage {
 
 impl ProjectSettingsPage {
     /// What the modal's header holds beside the project's name: its folder under it, and its
-    /// menu and the machine's picker on its right.
-    /// Made with the page read: the main area draws it and writes nothing of the page (#2019).
+    /// menu and the machine's picker on its right. Made with the page read: the main area draws
+    /// it and writes nothing of the page (#2019).
     pub fn modal_header(
         this: &Entity<Self>,
         window: &mut Window,

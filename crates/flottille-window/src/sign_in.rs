@@ -517,9 +517,9 @@ impl SignInSection {
 
     /// What a row offers: its state, said once (its ink and text cross-fade when it changes),
     /// the line to type when it signs in only in a terminal, and its buttons. `line` is false
-    /// where the row already says that line (a provider's own sign-in block).
-    /// Made with the section read, `this` its entity: what draws it writes nothing of it, as a
-    /// provider's row of Settings draws it (#2019).
+    /// where the row already says that line (a provider's own sign-in block). Made with the
+    /// section read, `this` its entity: what draws it writes nothing of it, as a provider's row
+    /// of Settings draws it (#2019).
     pub fn controls(
         &self,
         this: &Entity<Self>,

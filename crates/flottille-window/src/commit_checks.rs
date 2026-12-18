@@ -582,8 +582,8 @@ impl CommitChecks {
         modal
     }
 
-    /// What the dialog of `path` holds: its two fields and what its hooks propose.
-    /// The dialog of `path`'s checks, made from the section read: it writes nothing of it.
+    /// What the dialog of `path` holds: its two fields and what its hooks propose. Made from the
+    /// section read: it writes nothing of it.
     fn dialog_body(this: &Entity<Self>, path: &str, cx: &App) -> AnyElement {
         let p = palette(cx);
         let s = this.read(cx);
