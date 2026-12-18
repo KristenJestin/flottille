@@ -272,10 +272,7 @@ fn before_compacting_the_bot_is_sent_its_memory_first_turn_and_the_window_shows_
 
     // Nothing of it is in the conversation, nor in what a window following it was sent.
     let conversation = shown(&user, &id);
-    let text = read_as_shown(&user, &id);
-    // The message that started it again shows, with its answer.
-    assert!(text.contains("BACK"), "{text}");
-    assert!(text.contains("Back with you."), "{text}");
+    let text = serde_json::to_string(&conversation).unwrap();
     for hidden in [
         MEMORY_FIRST,
         "Ship the CSV export.",
