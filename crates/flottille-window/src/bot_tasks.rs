@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+use flottille_protocol::words;
 use gpui_design_system::color::mix;
 use gpui_design_system::{
     Icon, Item, Listing, Palette, Skeleton, awaiting, changing, hoverable, icon, palette, presence,
@@ -76,12 +77,7 @@ impl TaskSession {
             state: value["state"].as_str().unwrap_or("unknown").to_owned(),
             machine: text_of(&value["machine"]),
             // The subject names it by its key (`#12`), as a session's row does.
-            pull: text_of(&pull["key"]).map(|key| {
-                match pull["state"].as_str().filter(|state| !state.is_empty()) {
-                    Some(state) => format!("{key} {state}"),
-                    None => key,
-                }
-            }),
+            pull: words::task_pull_said(pull),
         }
     }
 
@@ -136,54 +132,18 @@ impl Tasks {
     }
 }
 
-/// A task's state as the window says it.
-pub fn state_said(state: &str) -> &'static str {
-    match state {
-        "in_progress" => "In progress",
-        "waiting_for_you" => "Waiting for you",
-        "done" => "Done",
-        "dropped" => "Dropped",
-        _ => "To do",
-    }
-}
-
-/// A session's state as a task's line says it.
-pub fn session_said(state: &str) -> &'static str {
-    match state {
-        "starting" => "starting",
-        "working" => "working",
-        "idle" => "at rest",
-        "ended" => "ended",
-        "failed" => "failed",
-        _ => "unknown",
-    }
-}
-
 /// The line of a card that counts its sessions: `Sessions · 2 launched · 2 running`.
 pub fn sessions_line(sessions: &[TaskSession]) -> String {
-    let running = sessions.iter().filter(|s| s.running()).count();
-    let ended = sessions.iter().filter(|s| s.state == "ended").count();
-    let failed = sessions.iter().filter(|s| s.state == "failed").count();
-    let mut line = format!("Sessions · {} launched · {running} running", sessions.len());
-    if ended > 0 {
-        line.push_str(&format!(" · {ended} ended"));
-    }
-    if failed > 0 {
-        line.push_str(&format!(" · {failed} failed"));
-    }
-    line
+    words::task_sessions_line(sessions.iter().map(|session| session.state.as_str()))
 }
 
 /// What a session's line says after its title: its state, its machine, its pull request.
 fn session_facts(session: &TaskSession) -> String {
-    let mut facts = session_said(&session.state).to_owned();
-    if let Some(machine) = &session.machine {
-        facts.push_str(&format!(" · on {machine}"));
-    }
-    if let Some(pull) = &session.pull {
-        facts.push_str(&format!(" · pull request {pull}"));
-    }
-    facts
+    words::task_session_facts(
+        &session.state,
+        session.machine.as_deref(),
+        session.pull.as_deref(),
+    )
 }
 
 fn state_colour(state: &str, p: &Palette) -> gpui_kit::Hsla {
@@ -408,7 +368,7 @@ impl Render for TaskList {
                     .into_any_element()
                 })
                 .collect();
-            let state = SharedString::from(state_said(&task.state));
+            let state = SharedString::from(words::task_state_said(&task.state));
             let title = SharedString::from(task.title.clone());
             let colour = state_colour(&task.state, &p);
             let toggles = cx.entity().downgrade();
@@ -533,7 +493,7 @@ pub fn card(
         now,
         reduce,
     );
-    let state = SharedString::from(state_said(&task.state));
+    let state = SharedString::from(words::task_state_said(&task.state));
     let colour = state_colour(&task.state, &p);
     let counted = SharedString::from(sessions_line(&task.sessions));
     let lines: Vec<AnyElement> = sessions

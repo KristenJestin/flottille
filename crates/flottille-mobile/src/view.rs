@@ -1864,46 +1864,6 @@ fn task_views(machine: &str, tasks: &BTreeMap<u64, Value>) -> Vec<TaskView> {
     open
 }
 
-/// A task's state as the window says it (`crates/flottille-window/src/bot_tasks.rs`).
-fn task_state_said(state: &str) -> &'static str {
-    match state {
-        "in_progress" => "In progress",
-        "waiting_for_you" => "Waiting for you",
-        "done" => "Done",
-        "dropped" => "Dropped",
-        _ => "To do",
-    }
-}
-
-/// A session's state as a task's line says it, as the window does.
-fn task_session_said(state: &str) -> &'static str {
-    match state {
-        "starting" => "starting",
-        "working" => "working",
-        "idle" => "at rest",
-        "ended" => "ended",
-        "failed" => "failed",
-        _ => "unknown",
-    }
-}
-
-/// The card's count of a task's sessions, as the window's: `Sessions · 2 launched · 2 running`.
-fn task_sessions_line<'a>(states: impl Iterator<Item = &'a str>) -> String {
-    let states: Vec<&str> = states.collect();
-    let count = |state: &str| states.iter().filter(|each| **each == state).count();
-    let running = states
-        .iter()
-        .filter(|state| !matches!(**state, "ended" | "failed" | "unknown"))
-        .count();
-    let mut line = format!("Sessions · {} launched · {running} running", states.len());
-    for state in ["ended", "failed"] {
-        if count(state) > 0 {
-            line.push_str(&format!(" · {} {state}", count(state)));
-        }
-    }
-    line
-}
-
 fn task_view(machine: &str, task: &Value) -> TaskView {
     let state = task["state"].as_str().unwrap_or("to_do").to_owned();
     let sessions: Vec<TaskSessionView> = task["sessions"]
@@ -1912,18 +1872,12 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         .flatten()
         .map(|session| {
             let state = session["state"].as_str().unwrap_or("unknown").to_owned();
-            let other = session["machine"].as_str().filter(|name| !name.is_empty());
-            let mut facts = task_session_said(&state).to_owned();
-            if let Some(other) = other {
-                facts.push_str(&format!(" · on {other}"));
-            }
-            let pull = &session["pull_request"];
-            if let Some(key) = pull["key"].as_str().filter(|key| !key.is_empty()) {
-                facts.push_str(&format!(" · pull request {key}"));
-                if let Some(said) = pull["state"].as_str().filter(|said| !said.is_empty()) {
-                    facts.push_str(&format!(" {said}"));
-                }
-            }
+            let other = session["machine"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            let pull = words::task_pull_said(&session["pull_request"]);
+            let facts = words::task_session_facts(&state, other, pull.as_deref());
             TaskSessionView {
                 machine: other.unwrap_or(machine).to_owned(),
                 agent: text(&session["id"]),
@@ -1936,10 +1890,10 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
     TaskView {
         id: task["id"].as_u64().unwrap_or_default(),
         title: text(&task["title"]),
-        said: task_state_said(&state).to_owned(),
+        said: words::task_state_said(&state).to_owned(),
         open: !matches!(state.as_str(), "done" | "dropped"),
         state,
-        line: task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
+        line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
         sessions,
         pull: text(&task["pull"]),
         ticket: text(&task["ticket"]),
@@ -3749,5 +3703,20 @@ mod tests {
         );
         assert_eq!(view.state().bots[0].waiting, 1);
         assert_eq!(view.state().asks[0].agent, "b1");
+    }
+
+    #[test]
+    fn a_task_s_session_is_said_as_the_window_says_it() {
+        let session = serde_json::json!({"id": "s2", "title": "Docs", "state": "idle",
+            "machine": " laptop ", "pull_request": {"key": " #7 ", "state": "open"}});
+        let view = task_view(
+            "server",
+            &task(4, "Docs", "in_progress", serde_json::json!([session])),
+        );
+        let said = &view.sessions[0];
+        assert_eq!(
+            (said.machine.as_str(), said.facts.as_str()),
+            ("laptop", "at rest · on laptop · pull request #7 open")
+        );
     }
 }
