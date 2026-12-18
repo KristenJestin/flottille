@@ -22,6 +22,8 @@
 mod geometry;
 mod life;
 mod model;
+#[cfg(test)]
+mod phone;
 #[cfg(feature = "test-support")]
 pub mod seen;
 
