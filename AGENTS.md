@@ -117,6 +117,11 @@ tags. A component that is missing or must change is added there first: a pull re
 then the bump of that tag here, in the pull request that needs it (`docs/reference/gpui.md`, "The
 stack"). Nothing of Flottille goes into the kit, and no component is drawn here instead.
 
+The one exception is a component that is **Flottille's alone**, which no other application could
+use: it lives in `flottille-window`, never in the kit. The bot's face (`src/face/`) is one. It
+uses the kit's motion (`motion.rs`'s durations and easing), colours and rules as any screen does,
+and its scenarios are Flottille's tests. The kit keeps only what any application could use.
+
 ## A command comes with its place in the window (non-negotiable)
 
 **Everything the command line does has its place in the window**, unless it is a script's
