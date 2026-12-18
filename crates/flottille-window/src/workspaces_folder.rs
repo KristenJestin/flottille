@@ -394,14 +394,26 @@ impl WorkspacesFolder {
 impl WorkspacesFolder {
     /// The dialog a folder of one's own is typed in: open while editing. A refusal is said
     /// under its field, and the dialog stays.
-    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let p = palette(cx);
-        let field = match self.field.clone() {
-            Some(field) => field,
-            None => self.make_field(window, cx),
+    pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        let s = this.read(cx);
+        let open = s.editing;
+        let modal: SharedString = match &s.project {
+            Some(project) => format!("{MODAL}-{project}").into(),
+            None => MODAL.into(),
         };
-        let this = cx.entity().downgrade();
-        let scope = self.project.clone().unwrap_or_else(|| "default".to_owned());
+        let closed = this.downgrade();
+        let modal = crate::dialogs::modal_of(modal, "Workspaces folder", open, this, cx)
+            .on_close(move |_, cx| {
+                closed.update(cx, |this, cx| this.close(cx)).ok();
+            })
+            .sentence(REACH);
+        let s = this.read(cx);
+        // Made with the section's page, or as it opens (`edit`).
+        let Some(field) = s.field.clone() else {
+            return modal;
+        };
+        let p = palette(cx);
+        let scope = s.project.clone().unwrap_or_else(|| "default".to_owned());
         let id = |part: &str| ElementId::Name(format!("workspaces-{part}-{scope}").into());
         let path = Field::new(
             id("path-field"),
@@ -410,7 +422,7 @@ impl WorkspacesFolder {
         )
         .hint("A path where <project> is replaced by the project's name and ~ is your home.");
         let problem_id = id("problem");
-        let problem = presence_of(id("problem-block"), self.problem.clone(), move |problem| {
+        let problem = presence_of(id("problem-block"), s.problem.clone(), move |problem| {
             div()
                 .id(problem_id.clone())
                 .aria_label(problem.clone())
@@ -421,20 +433,12 @@ impl WorkspacesFolder {
                 .into_any_element()
         })
         .space(space::MD);
-        let modal: SharedString = match &self.project {
-            Some(project) => format!("{MODAL}-{project}").into(),
-            None => MODAL.into(),
-        };
-        crate::dialogs::modal(modal, "Workspaces folder", self.editing, cx)
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close(cx)).ok();
-            })
-            .sentence(REACH)
+        modal
             .child(div().flex().flex_col().child(path).child(problem))
             .action(
                 Button::primary(id("save"), "Save")
-                    .disabled(!self.savable(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .disabled(!s.savable(cx))
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
 }
