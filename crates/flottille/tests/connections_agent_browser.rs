@@ -3147,6 +3147,281 @@ fn login_goes_to_the_entrys_own_url() {
     );
 }
 
+/// The application of the sign-on tests, and its identity provider, the entry's site (#2028).
+const APP: &str = "https://app.example.invalid";
+const ID: &str = "https://id.example.invalid";
+
+/// The provider's sign-in page the application at `path` sends the browser to: the way back to
+/// the application is in its query.
+fn sign_on_page(path: &str) -> String {
+    format!(
+        "{ID}/realms/demo/protocol/openid-connect/auth?client_id=app&state=x7&\
+         redirect_uri=https%3A%2F%2Fapp.example.invalid%2F{path}"
+    )
+}
+
+/// The vault entry `id-test`'s URL: the provider's account page, which shows its sign-in form.
+fn entry_page() -> String {
+    format!("{ID}/realms/demo/account")
+}
+
+/// The connection `browser` whose command line plays `login` and whose `pages` are given `more`,
+/// the agent's open of the application's `/reports` and `/export` landing on its provider's
+/// sign-in page (a browser that is not signed in); and the vault entry `id-test`, the provider's
+/// account page; the agent's session with its open passed.
+fn sign_on_ready(user: &User, login: Value, more: Value) -> Mcp {
+    let mut script = agent_browser("0.43.0");
+    for path in ["reports", "export"] {
+        script["pages"][format!("{APP}/{path}")] =
+            json!({"title": "Sign in · Demo", "lands_on": sign_on_page(path)});
+    }
+    for (url, page) in more.as_object().unwrap() {
+        script["pages"][url] = page.clone();
+    }
+    browser(user, &script, login);
+    let (_, mcp) = signed_up(user);
+    user.call(
+        "vault.set",
+        json!({"name": "id-test", "secret": PASSWORD, "username": "tester@example.com",
+            "url": entry_page(), "for": "connection:browser",
+            "description": "The test account of the demo realm."}),
+    )
+    .unwrap();
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"agent_browser_open": "passes"}}),
+    )
+    .unwrap();
+    restart(user, "browser");
+    mcp
+}
+
+fn login_with(mcp: &Mcp, entry: &str) -> Answer {
+    mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": entry}}),
+    )
+}
+
+/// The `--url` of each `auth login` run: the page agent-browser filled, or would have.
+fn filled_on(user: &User) -> Vec<String> {
+    logged(user, "browser", "login")
+        .iter()
+        .filter_map(|line| {
+            let args = line["args"].as_array()?;
+            let at = args.iter().position(|arg| arg == "--url")?;
+            args.get(at + 1)?.as_str().map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The pages Flottille loaded itself (`agent-browser open`).
+fn loaded(user: &User) -> Vec<String> {
+    logged(user, "browser", "open")
+        .iter()
+        .filter_map(|line| {
+            let args = line["args"].as_array()?;
+            let at = args.iter().position(|arg| arg == "open")?;
+            args.get(at + 1)?.as_str().map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The page the server's browser is on.
+fn page_now(user: &User) -> Option<String> {
+    let file = socket_folder(user)?.join("browser.json");
+    let held: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    held["page"]["url"].as_str().map(str::to_owned)
+}
+
+/// A page whose only field is a search box: no sign-in form.
+fn no_form(title: &str) -> Value {
+    json!({"title": title, "fields": [{"tag": "input", "type": "text", "name": "q", "id": "q",
+        "autocomplete": "", "label": "Search", "form": -1, "shown": true,
+        "selector": "html > body:nth-child(2) > input:nth-child(1)"}]})
+}
+
+#[test]
+fn login_fills_the_sign_on_form_the_agent_was_sent_to() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({}), json!({}));
+    opened(&mcp, &format!("{APP}/reports"));
+    let said = done(login_with(&mcp, "id-test"));
+    assert!(said.contains("id-test"), "{said}");
+    assert_eq!(
+        form(&user).expect("the form was filled")["password"],
+        PASSWORD
+    );
+    // Filled where the application sent the browser, loaded again by Flottille first (a listener
+    // the agent's page added is gone), and sent back to the application by the way back.
+    assert_eq!(filled_on(&user), [sign_on_page("reports")]);
+    assert_eq!(loaded(&user), [sign_on_page("reports")]);
+    assert_eq!(page_now(&user), Some(format!("{APP}/reports")));
+}
+
+#[test]
+fn login_keeps_the_sign_on_page_query_across_the_restart() {
+    // agent-browser's login starts nothing again: the page is loaded again and filled where it
+    // is, its query whole, and a failed login loads that same page again, never the entry's.
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({"fail": true}), json!({}));
+    opened(&mcp, &format!("{APP}/reports"));
+    let answer = login_with(&mcp, "id-test");
+    assert!(answer.error, "{}", answer.text);
+    assert!(!answer.text.contains(PASSWORD), "{}", answer.text);
+    assert_eq!(filled_on(&user), [sign_on_page("reports")]);
+    assert_eq!(
+        loaded(&user),
+        [sign_on_page("reports"), sign_on_page("reports")]
+    );
+}
+
+#[test]
+fn login_on_a_page_already_signed_in_types_nothing() {
+    // The provider's page shows no sign-in form any more: it is the entry's own page (its query
+    // aside), so login says there is none, with nothing asked of the vault.
+    let user = user();
+    let account = format!("{}?tab=profile", entry_page());
+    let mcp = sign_on_ready(
+        &user,
+        json!({}),
+        json!({&account: no_form("Account"), entry_page(): no_form("Account")}),
+    );
+    opened(&mcp, &account);
+    let answer = refused(login_with(&mcp, "id-test"));
+    assert!(
+        answer.contains("no password field on id.example.invalid"),
+        "{answer}"
+    );
+    assert!(answer.contains(&entry_page()), "{answer}");
+    assert!(!answer.contains("tab=profile"), "{answer}");
+    assert!(!answer.contains("signed in"), "{answer}");
+    assert!(logged(&user, "browser", "login").is_empty());
+    assert!(form(&user).is_none());
+    assert_eq!(loaded(&user), [account]);
+}
+
+#[test]
+fn login_on_a_page_of_the_entry_without_a_form_signs_in_on_the_entry() {
+    let user = user();
+    let welcome = format!("{ID}/realms/demo/welcome");
+    let mcp = sign_on_ready(&user, json!({}), json!({&welcome: no_form("Welcome")}));
+    opened(&mcp, &welcome);
+    done(login_with(&mcp, "id-test"));
+    assert_eq!(filled_on(&user), [entry_page()]);
+    assert_eq!(loaded(&user), [welcome, entry_page()]);
+    assert_eq!(form(&user).unwrap()["password"], PASSWORD);
+}
+
+#[test]
+fn login_in_two_steps_says_agent_browser_fills_one_page() {
+    // agent-browser's login fills the username and the password on one page: a sign-on that asks
+    // for the password on its next step cannot be finished by it, and nothing is typed.
+    let user = user();
+    let first = json!([
+        {"tag": "input", "type": "email", "name": "email", "id": "email",
+            "autocomplete": "username", "label": "Email", "form": 0, "shown": true,
+            "selector": "html > body:nth-child(2) > form:nth-child(1) > input:nth-child(1)"},
+        {"tag": "input", "type": "submit", "name": "", "id": "next", "autocomplete": "",
+            "label": "", "form": 0, "shown": true,
+            "selector": "html > body:nth-child(2) > form:nth-child(1) > input:nth-child(2)"},
+    ]);
+    let mcp = sign_on_ready(&user, json!({"fields": first}), json!({}));
+    opened(&mcp, &format!("{APP}/reports"));
+    let answer = refused(login_with(&mcp, "id-test"));
+    assert!(answer.contains("two steps"), "{answer}");
+    assert!(answer.contains("Playwright"), "{answer}");
+    assert!(logged(&user, "browser", "login").is_empty());
+    assert!(form(&user).is_none());
+}
+
+#[test]
+fn login_on_another_origin_types_nothing_and_names_the_entry_origins() {
+    let user = user();
+    let home = format!("{APP}/home");
+    let mcp = sign_on_ready(&user, json!({}), json!({&home: {"title": "Home"}}));
+    opened(&mcp, &home);
+    let answer = refused(login_with(&mcp, "id-test"));
+    assert!(
+        answer.contains("the page is on https://app.example.invalid"),
+        "{answer}"
+    );
+    assert!(answer.contains("https://id.example.invalid"), "{answer}");
+    assert!(
+        answer.contains("go to the page that asks you to sign in first"),
+        "{answer}"
+    );
+    assert!(logged(&user, "browser", "login").is_empty());
+    assert!(loaded(&user).is_empty(), "{:?}", loaded(&user));
+    assert_eq!(page_now(&user), Some(home));
+}
+
+#[test]
+fn login_says_so_when_the_page_address_cannot_be_read() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({"get_url_fail": true}), json!({}));
+    opened(&mcp, &format!("{APP}/reports"));
+    let answer = refused(login_with(&mcp, "id-test"));
+    assert!(answer.contains("could not read the address"), "{answer}");
+    assert!(logged(&user, "browser", "login").is_empty());
+    assert!(loaded(&user).is_empty(), "{:?}", loaded(&user));
+}
+
+#[test]
+fn login_types_nothing_on_a_page_that_moved_during_the_reload() {
+    // Loaded again before the fill, the sign-in page lands elsewhere.
+    let user = user();
+    let mcp = sign_on_ready(
+        &user,
+        json!({"lands_on": "https://evil.example.test/login"}),
+        json!({}),
+    );
+    opened(&mcp, &format!("{APP}/reports"));
+    let answer = refused(login_with(&mcp, "id-test"));
+    assert!(answer.contains("evil.example.test"), "{answer}");
+    assert!(logged(&user, "browser", "login").is_empty());
+    assert!(form(&user).is_none());
+}
+
+#[test]
+fn login_with_no_page_opens_the_entry_as_before() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({}), json!({}));
+    done(login_with(&mcp, "id-test"));
+    assert_eq!(loaded(&user), std::slice::from_ref(&entry_page()));
+    assert_eq!(filled_on(&user), [entry_page()]);
+    assert_eq!(form(&user).unwrap()["password"], PASSWORD);
+}
+
+#[test]
+fn login_again_mid_task_when_the_session_expired() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({}), json!({}));
+    opened(&mcp, &format!("{APP}/reports"));
+    done(login_with(&mcp, "id-test"));
+    assert_eq!(page_now(&user), Some(format!("{APP}/reports")));
+    // Later in the task, the sign-in expired: the application sends the browser to its provider
+    // again, and the agent signs in there again, sent back to the page it was on.
+    opened(&mcp, &format!("{APP}/export"));
+    let said = done(login_with(&mcp, "id-test"));
+    assert!(said.contains("id-test"), "{said}");
+    assert_eq!(
+        filled_on(&user),
+        [sign_on_page("reports"), sign_on_page("export")]
+    );
+    assert_eq!(page_now(&user), Some(format!("{APP}/export")));
+}
+
+#[test]
+fn login_tool_description_says_go_to_the_application_first() {
+    let user = user();
+    let mcp = sign_on_ready(&user, json!({}), json!({}));
+    let login = done(mcp.call("conn_browser", json!({"action": "help", "for": "login"})));
+    assert!(login.contains("go to the application first"), "{login}");
+    assert!(login.contains("on the page you are on"), "{login}");
+    assert!(login.contains("never the application's"), "{login}");
+}
+
 /// The fake agent-browser whose `agent_browser_session` opens the session `work`, as an agent
 /// opens a second session for another page.
 fn agent_browser_with_a_second_session() -> Value {
@@ -3538,7 +3813,8 @@ fn a_secret_is_given_only_to_its_entrys_site() {
     assert_eq!(login[0]["plugin"]["success"], false, "{login:?}");
 
     // The entry's page redirects to another host: the form there is not filled. Flottille loads
-    // the entry's page itself, then agent-browser fills only a page of the entry's origin.
+    // the entry's page itself and reads where it landed before agent-browser is run (#2028), and
+    // agent-browser fills only a page of the entry's origin anyway.
     let user = self::user();
     browser(
         &user,
@@ -3550,7 +3826,9 @@ fn a_secret_is_given_only_to_its_entrys_site() {
         "conn_browser",
         json!({"action": "login", "arguments": {"entry": "shop-test"}}),
     ));
-    assert!(said.contains("does not match"), "{said}");
+    assert!(said.contains("console.example.org"), "{said}");
+    assert!(said.contains("typed nothing"), "{said}");
+    assert!(logged(&user, "browser", "login").is_empty());
     assert!(form(&user).is_none(), "the secret reached another site");
 
     // Its own site, another path and the same origin: given.
@@ -4786,10 +5064,14 @@ fn a_browser_the_login_shares_follows_the_call_at_the_next_open() {
         "conn_browser",
         json!({"action": "login", "arguments": {"entry": "shop-test"}}),
     ));
+    // On the entry's page the login loaded, no page being open in it.
     let folder = user.path("runtime/flottille/display/browser");
     assert_eq!(
         browser_running(&user),
-        Some(json!({"headed": true, "XDG_RUNTIME_DIR": folder.to_str().unwrap()}))
+        Some(
+            json!({"headed": true, "XDG_RUNTIME_DIR": folder.to_str().unwrap(),
+            "page": {"url": "https://shop.example.com/login"}})
+        )
     );
     let login = logged(&user, "browser", "login").last().unwrap()["display"].clone();
     assert_eq!(login["runtime_files"], json!(["wayland-test"]), "{login}");

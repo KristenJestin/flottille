@@ -186,21 +186,27 @@ pub static PLAYWRIGHT: Adapter = Adapter {
     actions: &[
         Own {
             name: LOGIN,
-            description: "Signs in to a site in the browser with a vault entry of the user's: \
-                      Flottille opens the entry's own URL, and types the entry's username and \
-                      secret into the page's login form, and you never see the secret. entry is \
-                      the name of a vault entry bound to this connection, with the URL of its \
-                      site: an entry without a URL, a username or a secret cannot be used.",
+            description: "Signs in with a vault entry of the user's on the page you are on: \
+                      go to the application first, follow it to the page that asks you to sign \
+                      in (its sign-on, often another site), and call login there, at any moment \
+                      it asks again. When that page is of the origin of one of the entry's URLs, \
+                      Flottille types the entry's username and secret into its form, and you \
+                      never see the secret; on a page of another origin nothing is typed, and \
+                      with no page open it opens the entry's URL first. entry is the name of a \
+                      vault entry bound to this connection, its URL the sign-on's, never the \
+                      application's: an entry without a URL, a username or a secret cannot be \
+                      used.",
             schema: login_schema,
             switched: false,
         },
         RESPONSES_OWN,
     ],
-    line: "To sign in to a site, use the action login with the name of a vault entry. The \
-           browser is headless: browser_navigate takes headed, Flottille's own argument, true to \
-           show it on the user's screen, only when the user must act in the page (sign in, a \
-           captcha) or see it, never to read a page; left out or false it runs headless, and \
-           the next browser_navigate without headed hides it again. The browser keeps its \
+    line: "To sign in to a site, use the action login with the name of a vault entry, on the \
+           page that asks you to sign in. The browser is headless: browser_navigate takes \
+           headed, Flottille's own argument, true to show it on the user's screen, only when \
+           the user must act in the page (sign in, a captcha) or see it, never to read a page; \
+           left out or false it runs headless, and the next browser_navigate without headed \
+           hides it again. The browser keeps its \
            profile when it changes. Its cookies, storage and saved state are not yours to read: \
            browser_evaluate, browser_run_code_unsafe, browser_network_request(s), \
            browser_drop and browser_pdf_save are off, as is any action whose name holds \
@@ -405,7 +411,7 @@ pub(super) const SECRET_NAME: &str = "FLOTTILLE_LOGIN_SECRET";
 fn login_schema() -> Value {
     json!({"type": "object", "properties": {
         "entry": {"type": "string", "description": "The name of a vault entry bound to this connection."},
-        "url": {"type": "string", "description": "Which of the entry's URLs to open, when it has several (vault lists them); left out, its first."},
+        "url": {"type": "string", "description": "With no page open, which of the entry's URLs to open first, when it has several (vault lists them); left out, its first."},
         "session": {"type": "string", "description": SESSION_SAID},
     }, "required": ["entry"], "additionalProperties": false})
 }
@@ -2407,6 +2413,75 @@ pub(super) fn secrets_line(value: &str) -> Option<String> {
     Some(format!("{SECRET_NAME}={quote}{value}{quote}\n"))
 }
 
+/// The page a login fills, from `on`, the address the browser is on (#2028): that very address,
+/// its query included (a sign-on page carries the way back to its application there), when it is
+/// of the origin of one of `urls`, the entry `entry`'s; why nothing is typed when it is of another
+/// origin; and `None` when no web page is open, where the login opens the entry's own URL.
+pub(super) fn sign_in_page(
+    on: Option<&str>,
+    entry: &str,
+    urls: &[String],
+) -> Option<Result<String, String>> {
+    let page = on.and_then(web_address)?;
+    if urls.iter().any(|own| same_origin(&page, own)) {
+        return Some(Ok(page));
+    }
+    let origin = |url: &str| {
+        url::Url::parse(url)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default()
+    };
+    let mut own: Vec<String> = Vec::new();
+    for url in urls {
+        let origin = origin(url);
+        if !own.contains(&origin) {
+            own.push(origin);
+        }
+    }
+    Some(Err(format!(
+        "the page is on {}, not on the vault entry {entry}'s {}: go to the page that asks you to \
+         sign in first (the application sends you to it), then call login there. Flottille typed \
+         nothing",
+        origin(&page),
+        own.join(", ")
+    )))
+}
+
+/// Whether `page` is one of the entry's own pages, of `urls` (its origin and its path; its query
+/// aside).
+pub(super) fn entry_s_own(page: &str, urls: &[String]) -> bool {
+    let Ok(page) = url::Url::parse(page) else {
+        return false;
+    };
+    urls.iter().any(|own| {
+        url::Url::parse(own)
+            .is_ok_and(|own| own.origin() == page.origin() && own.path() == page.path())
+    })
+}
+
+/// `page` without its query and fragment, as an answer says it: they may carry what the agent
+/// does not see.
+pub(super) fn without_query(page: &str) -> String {
+    match url::Url::parse(page) {
+        Ok(mut url) => {
+            url.set_query(None);
+            url.set_fragment(None);
+            url.to_string()
+        }
+        Err(_) => page.to_owned(),
+    }
+}
+
+/// How long a page has to show its password field before a username alone is taken for the
+/// first step of a sign-in in two (#2028): a page's script may draw the form after the load.
+pub(super) const FIRST_STEP_WAIT: Duration = Duration::from_secs(1);
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed::Failed(why)
+    }
+}
+
 /// What the pipe of a login's secret is named after, in the vault folder.
 pub(super) const SECRETS_PIPE: &str = "secrets-";
 
@@ -2701,64 +2776,128 @@ pub(super) fn fields_of(said: &str) -> Option<Vec<Field>> {
     serde_json::from_value(result_of(said)?).ok()
 }
 
+/// Whether `field` may be filled or clicked: shown, and its selector the path Flottille's script
+/// makes, ending on the field's own tag (the page can answer in place of the script).
+fn usable(field: &Field) -> bool {
+    field.shown && path_end(&field.selector) == Some(field.tag.as_str())
+}
+
+/// Whether `field` is an `<input>` of one of `kinds`.
+fn input(field: &Field, kinds: &[&str]) -> bool {
+    field.tag == "input" && kinds.contains(&field.kind.as_str())
+}
+
+/// Whether `field` says it takes a username or an email.
+fn said_a_username(field: &Field) -> bool {
+    let words = format!("{} {} {}", field.label, field.name, field.id).to_lowercase();
+    field.kind == "email"
+        || field.autocomplete.contains("username")
+        || field.autocomplete.contains("email")
+        || ["user", "email", "e-mail", "login", "identifier", "account"]
+            .iter()
+            .any(|word| words.contains(word))
+}
+
+/// The submit button of the form `form` after the field at `at`, its selector guarded: a path the
+/// page moved under (it drew itself again after the look) matches nothing rather than another
+/// field. A `<button>` without a `type` is a submit button; an `<input>` says its type.
+fn submit_after(fields: &[Field], at: usize, form: i64) -> Option<String> {
+    let submit = fields[at + 1..]
+        .iter()
+        .filter(|field| usable(field))
+        .find(|field| {
+            field.form == form
+                && ((field.tag == "button" && field.kind == "submit")
+                    || input(field, &["submit", "image"]))
+        })?;
+    let guard = match (submit.tag.as_str(), submit.kind.as_str()) {
+        ("input", "image") => "[type=\"image\"]",
+        ("input", _) => "[type=\"submit\"]",
+        _ => ":not([type=\"button\"]):not([type=\"reset\"])",
+    };
+    Some(format!("{}{guard}", submit.selector))
+}
+
+/// Where the first usable password field is.
+fn password_at(fields: &[Field]) -> Option<usize> {
+    fields
+        .iter()
+        .position(|field| usable(field) && input(field, &["password"]))
+}
+
+/// A field to fill and the button that sends its form: one step of a sign-in in two (#2028).
+pub(super) struct Step {
+    pub field: String,
+    pub submit: String,
+}
+
+/// The first step of a sign-in in two (#2028): a page with no password field, whose username
+/// field (one that says so, else the last text field of a form with a submit button) and the
+/// submit button of its form; `None` for any other page.
+pub(super) fn first_step(fields: &[Field]) -> Option<Step> {
+    if password_at(fields).is_some() {
+        return None;
+    }
+    let texts: Vec<(usize, &Field)> = fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| {
+            usable(field) && field.form >= 0 && input(field, &["text", "email", "tel"])
+        })
+        .collect();
+    let (at, username) = texts
+        .iter()
+        .rev()
+        .find(|(_, field)| said_a_username(field))
+        .or(texts.last())?;
+    let submit = submit_after(fields, *at, username.form)?;
+    Some(Step {
+        field: format!("{}:not([type=\"password\"])", username.selector),
+        submit,
+    })
+}
+
+/// The second step of a sign-in in two: its password field and the submit button of its form.
+pub(super) fn password_step(fields: &[Field], host: &str) -> Result<Step, String> {
+    let at = password_at(fields).ok_or_else(|| format!("no password field on {host}"))?;
+    let password = &fields[at];
+    let submit = submit_after(fields, at, password.form)
+        .ok_or_else(|| format!("no submit button in the sign-in form on {host}"))?;
+    Ok(Step {
+        field: format!("{}[type=\"password\"]", password.selector),
+        submit,
+    })
+}
+
+/// Whether the page shows a password field: a page without one has no sign-in form to fill.
+pub(super) fn has_password(fields: &[Field]) -> bool {
+    password_at(fields).is_some()
+}
+
 /// The sign-in form among `fields`: the first password field shown, the username or email field
 /// before it in its form (said so by its type, its autocomplete, its label or its name, else the
 /// nearest text field), and the submit button of that form after it. What is missing is said with
 /// the page's host alone.
 pub(super) fn chosen(fields: &[Field], host: &str) -> Result<SignIn, String> {
-    // The page can answer in place of Flottille's script: a selector is used only when it is the
-    // path the script makes, ending on the field's own tag.
-    let usable =
-        |field: &&Field| field.shown && path_end(&field.selector) == Some(field.tag.as_str());
-    let input = |field: &Field, kinds: &[&str]| {
-        field.tag == "input" && kinds.contains(&field.kind.as_str())
-    };
-    let at = fields
-        .iter()
-        .position(|field| usable(&field) && input(field, &["password"]))
-        .ok_or_else(|| format!("no password field on {host}"))?;
+    let at = password_at(fields).ok_or_else(|| format!("no password field on {host}"))?;
     let password = &fields[at];
     let before: Vec<&Field> = fields[..at]
         .iter()
-        .filter(usable)
+        .filter(|field| usable(field))
         .filter(|field| field.form == password.form && input(field, &["text", "email", "tel"]))
         .collect();
-    let said_so = |field: &&&Field| {
-        let words = format!("{} {} {}", field.label, field.name, field.id).to_lowercase();
-        field.kind == "email"
-            || field.autocomplete.contains("username")
-            || field.autocomplete.contains("email")
-            || ["user", "email", "e-mail", "login", "identifier", "account"]
-                .iter()
-                .any(|word| words.contains(word))
-    };
     let username = before
         .iter()
         .rev()
-        .find(said_so)
+        .find(|field| said_a_username(field))
         .or(before.last())
         .ok_or_else(|| format!("no username or email field before the password field on {host}"))?;
-    let submit = fields[at + 1..]
-        .iter()
-        .filter(usable)
-        .find(|field| {
-            field.form == password.form
-                && ((field.tag == "button" && field.kind == "submit")
-                    || input(field, &["submit", "image"]))
-        })
+    let submit = submit_after(fields, at, password.form)
         .ok_or_else(|| format!("no submit button in the sign-in form on {host}"))?;
-    // Each guarded: a path the page moved under (it drew itself again after the look) matches
-    // nothing rather than another field, so the secret never goes into a field a snapshot shows.
-    // A `<button>` without a `type` is a submit button; an `<input>` says its type.
-    let submit_guard = match (submit.tag.as_str(), submit.kind.as_str()) {
-        ("input", "image") => "[type=\"image\"]",
-        ("input", _) => "[type=\"submit\"]",
-        _ => ":not([type=\"button\"]):not([type=\"reset\"])",
-    };
     Ok(SignIn {
         username: format!("{}:not([type=\"password\"])", username.selector),
         password: format!("{}[type=\"password\"]", password.selector),
-        submit: format!("{}{submit_guard}", submit.selector),
+        submit,
     })
 }
 
