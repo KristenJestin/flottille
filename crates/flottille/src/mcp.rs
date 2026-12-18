@@ -601,6 +601,7 @@ const SERVED: [Definition; 41] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["list", "show", "result", "create", "edit", "pause", "resume", "run", "remove"]},
+                "project": {"type": "string", "description": "A bot's: another project of its scope, whose routines it acts on."},
                 "routine": {"type": "string", "description": "show, result, edit, pause, resume, run, remove: the routine's name."},
                 "name": {"type": "string", "description": "create: its name, unique; edit: its new name."},
                 "prompt": {"type": "string", "description": "create, edit: what each run's session is asked, the user's words."},

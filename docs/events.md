@@ -668,10 +668,14 @@ one. `{"machine"}`: another machine's list of bots changed.
 ### `bot_task.changed`
 
 `{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
-moved, attached sessions to or reopened one of its tasks (`docs/bots.md`, "Its tasks"). The bot's
-conversation holds two events of its own: `bot.task_card` `{"task", "title"}`, the task's card,
-posted once when work on it starts, which the window draws from the task as it is now; and
-`bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was dropped.
+moved, attached sessions to or reopened one of its tasks (`docs/bots.md`, "Its tasks").
+
+### `bot.task_card`, `bot.task_dropped`
+
+Two events of the bot's conversation, beside an agent's: `bot.task_card` `{"task", "title"}`, the
+task's card, posted once when work on it starts, which the window draws from the task as it is
+now; and `bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was
+dropped.
 
 ### `bot.removed`
 

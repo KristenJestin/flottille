@@ -1786,6 +1786,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX bot_tasks_of_bot ON bot_tasks (bot);
 "#,
     ),
+    (
+        "routine_bot",
+        r#"
+    -- The bot that owns a routine (`docs/bots.md`, "Its routines"): the one that made it with the
+    -- tool `routine`, which each run's result wakes. None for the user's own, and again once the
+    -- bot is removed.
+    ALTER TABLE routines ADD COLUMN bot TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
