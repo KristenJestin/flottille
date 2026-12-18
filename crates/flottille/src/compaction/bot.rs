@@ -343,16 +343,30 @@ fn remembered(daemon: &Arc<Daemon>, agent: &str) {
             "summary_chars": checkpoint.chars().count()}),
         &[],
     );
-    agents::order(
-        daemon,
-        agent,
-        Order::Compact(Box::new(Compacted {
-            summary: Some(checkpoint),
-            before: asked.before,
-            by_agent: true,
-            interrupted: false,
-        })),
-    );
+    // Its digest is built again, as of now: a bot lives for months (`docs/memory.md`, "A bot's
+    // memory"). Built from git, then the new session starts.
+    let compacted = Compacted {
+        summary: Some(checkpoint),
+        before: asked.before,
+        by_agent: true,
+        interrupted: false,
+        digest: None,
+    };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return agents::order(daemon, agent, Order::Compact(Box::new(compacted)));
+    };
+    let (daemon, agent) = (daemon.clone(), agent.to_owned());
+    handle.spawn(async move {
+        let digest = match crate::bots::of_record(&daemon, &agent) {
+            Some(bot) => crate::memory::digest::of_bot(&daemon, &bot).await,
+            None => None,
+        };
+        let compacted = Compacted {
+            digest,
+            ..compacted
+        };
+        agents::order(&daemon, &agent, Order::Compact(Box::new(compacted)));
+    });
 }
 
 /// The checkpoint the bot wrote, in its fixed sections: each in its order, `None.` when the bot

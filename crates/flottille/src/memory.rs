@@ -1027,6 +1027,8 @@ fn answers(store: &Store, event: &Event) -> Vec<Recorded> {
 #[serde(deny_unknown_fields)]
 struct List {
     project: Option<String>,
+    /// A bot's own memory, which no other list holds.
+    bot: Option<String>,
     scope: Option<String>,
     words: Option<String>,
     since: Option<String>,
@@ -1153,12 +1155,17 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
             if let Some(project) = &asked.project {
                 crate::projects::load_project(daemon, project)?;
             }
+            if let Some(bot) = &asked.bot
+                && !crate::bots::is_bot(daemon, bot)
+            {
+                return Err(Failure::new("not-found", format!("there is no bot {bot}")));
+            }
             if let Some(scope) = &asked.scope
-                && !matches!(scope.as_str(), "project" | "global" | "both")
+                && !matches!(scope.as_str(), "project" | "global" | "bot" | "both")
             {
                 return Err(Failure::new(
                     "invalid-params",
-                    format!("scope is project, global or both, not {scope}"),
+                    format!("scope is project, global, bot or both, not {scope}"),
                 ));
             }
             let all_states = match asked.state.as_deref() {
@@ -1171,9 +1178,16 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
                     ));
                 }
             };
+            // A bot's list is its own memory alone, unless a scope says more.
+            let scope = match (&asked.bot, &asked.project, asked.scope) {
+                (Some(_), None, None) => Some("bot".to_owned()),
+                (_, _, scope) => scope,
+            };
             let filter = Filter {
                 project: asked.project,
-                scope: asked.scope,
+                projects: Vec::new(),
+                bot: asked.bot,
+                scope,
                 kind: asked.kind,
                 words: asked.words,
                 since: asked

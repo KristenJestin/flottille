@@ -18,7 +18,7 @@ pub use hub::{Global, HubCopy, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, global_plain, wr
 
 const ENTRY: &str = "e.n, e.id, e.project, e.type, e.at, e.written_at, e.updated_at, e.by, e.title, \
     e.body, e.fields, e.files, e.commits, e.state, e.corrected, e.outside, e.filled, e.pinned, \
-    e.noted_by";
+    e.noted_by, e.bot";
 
 /// Whether two texts are the same JSON, whatever their spacing and the order of their keys.
 fn same_json(one: &str, other: &str) -> bool {
@@ -50,6 +50,7 @@ pub(super) fn entry_row(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
         filled: row.get(16)?,
         pinned: row.get(17)?,
         noted_by: json_of(row.get(18)?),
+        bot: row.get(19)?,
         sources: Vec::new(),
         links: Vec::new(),
     })
@@ -103,6 +104,39 @@ fn cursor_of(text: &str) -> Result<Cursor> {
         at: at.parse().map_err(|_| invalid())?,
         n: n.parse().map_err(|_| invalid())?,
     })
+}
+
+/// Which owners' entries `filter` reads, as a condition: its projects', the global ones, its
+/// bot's own, as its scope says (`both`: every one of them). A global entry is of no project and
+/// no bot; a bot's own is never read unless the filter names that bot.
+fn scope_condition(filter: &Filter, values: &mut Vec<Sql>) -> String {
+    let scope = filter.scope.as_deref().unwrap_or("both");
+    let projects: Vec<&String> = filter.project.iter().chain(&filter.projects).collect();
+    let mut owners: Vec<String> = Vec::new();
+    if matches!(scope, "project" | "both") && !projects.is_empty() {
+        let mut named = Vec::new();
+        for project in projects {
+            values.push(Sql::Text(project.clone()));
+            named.push(format!("?{}", values.len()));
+        }
+        owners.push(format!("e.project IN ({})", named.join(", ")));
+    }
+    if let Some(bot) = filter
+        .bot
+        .as_ref()
+        .filter(|_| matches!(scope, "bot" | "both"))
+    {
+        values.push(Sql::Text(bot.clone()));
+        owners.push(format!("e.bot = ?{}", values.len()));
+    }
+    // The global ones when asked, and when nothing else is: no project and no bot named.
+    if scope == "global" || scope == "both" || owners.is_empty() && scope == "project" {
+        owners.push("(e.project IS NULL AND e.bot IS NULL)".into());
+    }
+    match owners.is_empty() {
+        true => "0".into(),
+        false => format!("({})", owners.join(" OR ")),
+    }
 }
 
 /// The pull request or ticket `asked` (`212`, `#212`, `api#212`, `ABC-41`) as a condition on a
@@ -309,21 +343,7 @@ impl Store {
         };
         let mut values: Vec<Sql> = Vec::new();
         let mut conditions: Vec<String> = Vec::new();
-        let scope = filter.scope.as_deref().unwrap_or("both");
-        match (&filter.project, scope) {
-            (None, _) | (Some(_), "global") => conditions.push("e.project IS NULL".into()),
-            (Some(project), "project") => {
-                values.push(Sql::Text(project.clone()));
-                conditions.push(format!("e.project = ?{}", values.len()));
-            }
-            (Some(project), _) => {
-                values.push(Sql::Text(project.clone()));
-                conditions.push(format!(
-                    "(e.project = ?{} OR e.project IS NULL)",
-                    values.len()
-                ));
-            }
-        }
+        conditions.push(scope_condition(filter, &mut values));
         if let Some(kind) = &filter.kind {
             values.push(Sql::Text(kind.clone()));
             conditions.push(format!("e.type = ?{}", values.len()));
@@ -628,16 +648,16 @@ pub struct WriterState {
 }
 
 impl Store {
-    /// Keeps a note, in one transaction with its event (`memory.noted`), unless its agent or its
-    /// session (`noted_by.session`) took `cap` already: `None` then, and nothing kept.
-    pub fn add_memory_note(&mut self, note: &Note, cap: u64) -> Result<Option<(Note, Event)>> {
+    /// Keeps a note, in one transaction with its event (`memory.noted`), unless one of `keys`
+    /// (its agent, its session; a bot's day) took `cap` already: `None` then, and nothing kept.
+    pub fn add_memory_note(
+        &mut self,
+        note: &Note,
+        cap: u64,
+        keys: &[String],
+    ) -> Result<Option<(Note, Event)>> {
         let transaction = self.connection.transaction()?;
-        let session = note.noted_by["session"].as_str().unwrap_or(&note.agent);
-        let keys = [
-            format!("agent:{}", note.agent),
-            format!("session:{session}"),
-        ];
-        for key in &keys {
+        for key in keys {
             let taken: u64 = transaction
                 .query_row(
                     "SELECT count FROM memory_noted WHERE key = ?1",
@@ -650,7 +670,7 @@ impl Store {
                 return Ok(None);
             }
         }
-        for key in &keys {
+        for key in keys {
             transaction.execute(
                 "INSERT INTO memory_noted (key, count) VALUES (?1, 1) \
                  ON CONFLICT (key) DO UPDATE SET count = count + 1",
@@ -776,8 +796,8 @@ impl Store {
         let now = now_ms();
         let n: i64 = transaction.query_row(
             "INSERT INTO memory_entries (id, project, type, at, written_at, updated_at, by, \
-             title, body, fields, files, outside, noted_by) \
-             VALUES ('M-new', ?1, ?2, ?3, ?4, ?4, '\"writer\"', ?5, ?6, ?7, ?8, ?9, ?10) \
+             title, body, fields, files, outside, noted_by, bot) \
+             VALUES ('M-new', ?1, ?2, ?3, ?4, ?4, '\"writer\"', ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
              RETURNING n",
             params![
                 written.project,
@@ -789,16 +809,17 @@ impl Store {
                 written.fields.to_string(),
                 written.files.to_string(),
                 serde_json::to_string(&written.outside)?,
-                Value::Array(written.noted_by.clone()).to_string()
+                Value::Array(written.noted_by.clone()).to_string(),
+                written.bot
             ],
             |row| row.get(0),
         )?;
-        match written.project {
-            Some(_) => {
+        match (&written.project, &written.bot) {
+            (Some(_), _) | (None, Some(_)) => {
                 transaction
                     .execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
             }
-            None => {
+            (None, None) => {
                 let id = super::memory_corrections::fresh_global_id(&transaction)?;
                 transaction.execute(
                     "UPDATE memory_entries SET id = ?2 WHERE n = ?1",
@@ -817,8 +838,8 @@ impl Store {
         events.push(append_event(
             &transaction,
             "memory.written",
-            json!({"id": entry.id, "project": entry.project, "scope": entry.scope(),
-                "type": entry.kind, "by": entry.by}),
+            json!({"id": entry.id, "project": entry.project, "bot": entry.bot,
+                "scope": entry.scope(), "type": entry.kind, "by": entry.by}),
         )?);
         if let Some(replaced) = &written.replaces
             && let Some(old) = number_of(&transaction, replaced)?
@@ -965,6 +986,7 @@ impl Store {
     pub fn memory_candidates(
         &self,
         project: Option<&str>,
+        bot: Option<&str>,
         kind: &str,
         title: &str,
         sources: &[Source],
@@ -984,10 +1006,10 @@ impl Store {
             );
             let mut statement = self.connection.prepare_cached(&format!(
                 "SELECT {ENTRY} FROM memory_entries e JOIN memory_words ON memory_words.rowid = e.n \
-                 WHERE e.project IS ?1 AND e.type = ?2 AND e.state = 'current' \
+                 WHERE e.project IS ?1 AND e.bot IS ?4 AND e.type = ?2 AND e.state = 'current' \
                  AND memory_words MATCH ?3 ORDER BY bm25(memory_words) LIMIT 50"
             ))?;
-            let rows = statement.query_map(params![project, kind, query], entry_row)?;
+            let rows = statement.query_map(params![project, kind, query, bot], entry_row)?;
             for entry in rows {
                 let entry = entry?;
                 let shared = shared_words(&words, &title_words(&entry.title));
@@ -1001,8 +1023,8 @@ impl Store {
             .filter(|source| matches!(source.kind.as_str(), "ticket" | "pull"))
             .collect();
         if !items.is_empty() || !files.is_empty() {
-            let project = project.map_or(Sql::Null, |project| Sql::Text(project.into()));
-            let mut values: Vec<Sql> = vec![project, Sql::Text(kind.into())];
+            let text = |of: Option<&str>| of.map_or(Sql::Null, |of| Sql::Text(of.into()));
+            let mut values: Vec<Sql> = vec![text(project), Sql::Text(kind.into()), text(bot)];
             let mut conditions = Vec::new();
             for source in &items {
                 values.push(Sql::Text(source.kind.clone()));
@@ -1023,8 +1045,8 @@ impl Store {
                 ));
             }
             let mut statement = self.connection.prepare(&format!(
-                "SELECT {ENTRY} FROM memory_entries e WHERE e.project IS ?1 AND e.type = ?2 \
-                 AND e.state = 'current' AND ({}) ORDER BY e.at DESC LIMIT 50",
+                "SELECT {ENTRY} FROM memory_entries e WHERE e.project IS ?1 AND e.bot IS ?3 \
+                 AND e.type = ?2 AND e.state = 'current' AND ({}) ORDER BY e.at DESC LIMIT 50",
                 conditions.join(" OR ")
             ))?;
             let rows = statement.query_map(params_from_iter(values), entry_row)?;
@@ -1298,7 +1320,11 @@ mod tests {
         let (_dir, mut store) = store();
         let mut take = |agent: &str, session: &str| {
             store
-                .add_memory_note(&note_of(agent, session), 20)
+                .add_memory_note(
+                    &note_of(agent, session),
+                    20,
+                    &crate::memory::note_keys(&note_of(agent, session), None),
+                )
                 .unwrap()
                 .is_some()
         };

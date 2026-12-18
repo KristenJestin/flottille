@@ -278,6 +278,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let removed = transaction.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
         transaction.execute("DELETE FROM bot_tasks WHERE bot = ?1", params![id])?;
+        // Its own memory, which nobody else reads; what it noted in a project's stays there.
+        transaction.execute("DELETE FROM memory_entries WHERE bot = ?1", params![id])?;
         // Its helpers, its agent record's children, go with it, before it.
         let seqs: Vec<i64> = {
             let mut statement = transaction.prepare(

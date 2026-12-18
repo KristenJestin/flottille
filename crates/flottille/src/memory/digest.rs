@@ -1,7 +1,8 @@
 //! The digest (`docs/memory.md`, "The digest"): the few solid lines of its project's memory a root
 //! session is given at its start, as a delivery of its own just before its first message, framed
 //! as data and escaped. Built once, when that message is sent: a replaced session is sent the
-//! same again, and no session is told of what is written after its start.
+//! same again, and no session is told of what is written after its start. A bot's is built when
+//! it is made and again at each compaction (`of_bot`).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -381,6 +382,122 @@ pub async fn of(daemon: &Daemon, agent: &Agent) -> Option<String> {
     compose(&project, now, &parts, size)
 }
 
+fn more_of_its_own(left: usize, _: u64) -> String {
+    format!("… and {left} more: `memory recall` with `scope` bot")
+}
+
+fn more_of_its_projects(left: usize, now: u64) -> String {
+    more_of_the_project(left, now)
+}
+
+/// The digest of a bot (`docs/memory.md`, "A bot's memory"): the user's preferences, its own
+/// memory, then the projects of its scope of the last 7 days, each line saying its project. Built
+/// when it is made and again at each compaction, as of then; `None` when it is given none.
+pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<String> {
+    if !super::on_in(daemon, &bot.home) {
+        return None;
+    }
+    let size = super::digest_size(&daemon.paths);
+    if size == 0 {
+        return None;
+    }
+    let now = now_ms();
+    let user = read_all(
+        daemon,
+        Filter {
+            scope: Some("global".into()),
+            kind: Some("preference".into()),
+            ..Filter::default()
+        },
+    );
+    let own = read_all(
+        daemon,
+        Filter {
+            bot: Some(bot.id.clone()),
+            scope: Some("bot".into()),
+            ..Filter::default()
+        },
+    );
+    let mut projects = crate::memory_tool::projects_of(daemon, bot).into_iter();
+    let recent = match projects.next() {
+        Some(first) => read_all(
+            daemon,
+            Filter {
+                project: Some(first),
+                projects: projects.collect(),
+                scope: Some("project".into()),
+                since: Some(now.saturating_sub(RECENT_DAYS * DAY)),
+                ..Filter::default()
+            },
+        ),
+        None => Vec::new(),
+    };
+    let rewritten = |entry: &Entry| {
+        entry.corrected
+            && daemon
+                .read(|store| store.memory_rewritten(&entry.id))
+                .unwrap_or(false)
+    };
+    let solid_of = |entries: &[Entry]| -> Vec<(Entry, bool)> {
+        entries
+            .iter()
+            .map(|entry| (entry.clone(), rewritten(entry)))
+            .filter(|(entry, rewritten)| solid(entry, *rewritten))
+            .collect()
+    };
+    let (user, own, recent) = (solid_of(&user), solid_of(&own), solid_of(&recent));
+    let all: Vec<&Entry> = user
+        .iter()
+        .chain(&own)
+        .chain(&recent)
+        .map(|(entry, _)| entry)
+        .collect();
+    let stale = stale(daemon, &all).await;
+    let lines = |entries: &[(Entry, bool)]| -> Vec<Said> {
+        entries
+            .iter()
+            .filter(|(entry, _)| !stale.contains(&entry.id))
+            .map(|(entry, rewritten)| Said {
+                at: entry.at,
+                kind: entry.kind.clone(),
+                text: match &entry.project {
+                    Some(project) => format!("{project}: {}", printed(entry, *rewritten)),
+                    None => printed(entry, *rewritten),
+                },
+            })
+            .collect()
+    };
+    let parts = [
+        Part {
+            heading: "The user".into(),
+            lines: lines(&user),
+            more: more_of_the_user,
+        },
+        Part {
+            heading: "Your own memory".into(),
+            lines: lines(&own),
+            more: more_of_its_own,
+        },
+        Part {
+            heading: format!("Your projects, the last {RECENT_DAYS} days"),
+            lines: lines(&recent),
+            more: more_of_its_projects,
+        },
+    ];
+    compose(&bot.home, now, &parts, size)
+}
+
+/// Queues the digest of the bot `id` for its first message, when it is made: nothing when it is
+/// given none.
+pub async fn give_bot(daemon: &Daemon, id: &str) {
+    let Some(bot) = crate::bots::of_record(daemon, id) else {
+        return;
+    };
+    if let Some(digest) = of_bot(daemon, &bot).await {
+        crate::deliveries::queue(daemon, id, KIND, Some(id_of(id)), &digest);
+    }
+}
+
 /// Queues the digest of `agent` before its first message, which rings it: nothing when it is
 /// given none. Its id is the key: it is never queued twice.
 pub async fn give(daemon: &Daemon, agent: &Agent) {
@@ -423,6 +540,7 @@ mod tests {
             n: 1,
             id: id.into(),
             project: Some("web".into()),
+            bot: None,
             kind: kind.into(),
             at: NOW - DAY,
             written_at: NOW,

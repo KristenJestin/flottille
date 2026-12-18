@@ -85,23 +85,84 @@ pub(crate) fn sources_of(asked: Vec<SourceAsked>) -> Result<Vec<Source>, Outcome
         .collect()
 }
 
-/// A call of a session's agent.
+/// Whose memory a call reads (`docs/memory.md`, "A bot's memory"): a session reads its project's
+/// entries and the global ones; a bot, those of the projects of its scope, the global ones and its
+/// own, which no other bot and no session reads.
+pub(crate) struct Reader {
+    /// The session's project; a bot's home.
+    pub project: String,
+    pub bot: Option<flottille_core::bot::Bot>,
+}
+
+impl Reader {
+    /// The reader of `grant`: a bot, the memory writer filing a bot's notes (which reads as that
+    /// bot), or a session.
+    pub fn of(daemon: &Daemon, grant: &Grant) -> Reader {
+        let bot = crate::bots::of_record(daemon, &grant.agent).or_else(|| {
+            crate::memory_writer::bot_of_run(&grant.agent)
+                .and_then(|bot| crate::bots::of_record(daemon, &bot))
+        });
+        Reader {
+            project: bot
+                .as_ref()
+                .map_or_else(|| grant.place.project.clone(), |bot| bot.home.clone()),
+            bot,
+        }
+    }
+
+    /// The projects whose entries it reads: its own; a bot's, each project of its scope this
+    /// machine has whose memory is on.
+    pub fn projects(&self, daemon: &Daemon) -> Vec<String> {
+        let Some(bot) = &self.bot else {
+            return vec![self.project.clone()];
+        };
+        projects_of(daemon, bot)
+    }
+
+    /// Whether it reads `entry`.
+    fn reads(&self, daemon: &Daemon, entry: &Entry) -> bool {
+        match (&entry.project, &entry.bot, &self.bot) {
+            (Some(project), _, None) => *project == self.project,
+            (Some(project), _, Some(_)) => self.projects(daemon).contains(project),
+            (None, Some(owner), Some(bot)) => *owner == bot.id,
+            (None, Some(_), None) => false,
+            (None, None, _) => true,
+        }
+    }
+}
+
+/// The projects of `bot`'s scope this machine has, whose memory is on: those a bot recalls from.
+pub(crate) fn projects_of(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Vec<String> {
+    // Read without the projects' lock, as a bot's tools are.
+    flottille_core::registry::Registry::new(&daemon.paths)
+        .load_all()
+        .map(|loaded| loaded.projects)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|project| bot.scope.covers(&bot.home, &project.name))
+        .map(|project| project.name)
+        .filter(|project| crate::memory::on_in(daemon, project))
+        .collect()
+}
+
+/// A call of a session's agent, or a bot's.
 pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let asked: Asked = match crate::mcp::arguments(TOOL, args) {
         Ok(asked) => asked,
         Err(outcome) => return outcome,
     };
-    let project = grant.place.project.clone();
+    let reader = Reader::of(daemon, grant);
+    let project = reader.project.clone();
     if !crate::memory::on_in(daemon, &project) {
         return Outcome::Refused(format!(
             "refused: the memory is off in project {project}: nothing is noted nor recalled"
         ));
     }
     match asked.action.as_str() {
-        "note" => note(daemon, grant, asked),
-        "recall" => recall(daemon, &project, asked),
+        "note" => note(daemon, grant, asked, reader.bot.as_ref()),
+        "recall" => recall(daemon, &reader, asked),
         "show" => match asked.id {
-            Some(id) => show(daemon, &project, &id),
+            Some(id) => show(daemon, &reader, &id),
             None => Outcome::Invalid("show: name the entry's id".into()),
         },
         "types" => types(daemon),
@@ -112,8 +173,19 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
 }
 
 /// Who noted, as the writer and the user are told: the agent, its session and the session's
-/// title, its role, its place and branch.
-fn noted_by(daemon: &Daemon, grant: &Grant) -> Value {
+/// title, its role, its place and branch; a bot, its name too.
+fn noted_by(daemon: &Daemon, grant: &Grant, bot: Option<&flottille_core::bot::Bot>) -> Value {
+    if let Some(bot) = bot {
+        return json!({
+            "agent": grant.agent,
+            "session": grant.agent,
+            "title": bot.name,
+            "role": crate::roles::BOT.name,
+            "bot": bot.name,
+            "place": "main",
+            "branch": null,
+        });
+    }
     let agent = daemon
         .read(|store| store.agent(&grant.agent))
         .ok()
@@ -180,7 +252,19 @@ fn read_outside(daemon: &Daemon, agent: &str) -> bool {
         })
 }
 
-fn note(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
+/// The day a note is taken on, in UTC: a bot's cap counts per day.
+fn today() -> String {
+    Timestamp::from_millisecond(now_ms() as i64)
+        .map(|at| at.strftime("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+fn note(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    asked: Asked,
+    bot: Option<&flottille_core::bot::Bot>,
+) -> Outcome {
     let text = asked.text.unwrap_or_default();
     let text = text.trim();
     if text.is_empty() {
@@ -203,7 +287,7 @@ fn note(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         id: 0,
         project: grant.place.project.clone(),
         agent: grant.agent.clone(),
-        noted_by: noted_by(daemon, grant),
+        noted_by: noted_by(daemon, grant, bot),
         at: now_ms(),
         text: masked(text),
         why: masked(why),
@@ -214,9 +298,12 @@ fn note(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     let cap = crate::memory::retention(&daemon.paths)
         .unwrap_or_default()
         .notes;
+    // A bot lives for months: its cap counts per day, not per session.
+    let day = bot.map(|_| today());
+    let keys = flottille_core::memory::note_keys(&note, day.as_deref());
     // Kept before it is answered: a note is never lost.
     let kept = daemon.write(|store| {
-        let kept = store.add_memory_note(&note, cap)?;
+        let kept = store.add_memory_note(&note, cap, &keys)?;
         Ok(match kept {
             Some((note, event)) => (Some(note), Some(event)),
             None => (None, None),
@@ -230,6 +317,10 @@ fn note(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
                 note.name()
             ))
         }
+        Ok(None) if bot.is_some() => Outcome::Refused(format!(
+            "refused: you have noted {cap} things today: keep what is left in your notebook, \
+             and note it tomorrow"
+        )),
         Ok(None) => Outcome::Refused(format!(
             "refused: you have noted {cap} things in this session: put what is left in your \
              report"
@@ -260,6 +351,10 @@ pub(crate) fn author(entry: &Entry) -> String {
         Some("writer") => {
             let notes = entry.noted_by.as_array().map_or(&[][..], Vec::as_slice);
             match notes.first() {
+                Some(first) if first["bot"].is_string() => format!(
+                    "the memory writer, noted by {} (bot)",
+                    first["bot"].as_str().unwrap_or_default()
+                ),
                 Some(first) => format!(
                     "the memory writer, noted by {} ({})",
                     first["agent"].as_str().unwrap_or("an agent"),
@@ -299,9 +394,10 @@ fn marks(entry: &Entry) -> Vec<String> {
 
 /// One entry as an agent reads it, its body cut to `body` characters.
 pub(crate) fn entry_text(entry: &Entry, body: usize) -> String {
-    let scope = match &entry.project {
-        Some(project) => format!("project {project}"),
-        None => "global".to_owned(),
+    let scope = match (&entry.project, &entry.bot) {
+        (Some(project), _) => format!("project {project}"),
+        (None, Some(_)) => "this bot's own".to_owned(),
+        (None, None) => "global".to_owned(),
     };
     let mut text = format!(
         "{} · {} · {scope} · {} · by {}\n  {}",
@@ -366,11 +462,20 @@ fn invalid(failure: crate::projects::Failure) -> Outcome {
     Outcome::Invalid(failure.message)
 }
 
-fn recall(daemon: &Daemon, project: &str, asked: Asked) -> Outcome {
-    if let Some(scope) = &asked.scope
-        && !matches!(scope.as_str(), "project" | "global" | "both")
-    {
-        return Outcome::Invalid(format!("scope is project, global or both, not {scope}"));
+fn recall(daemon: &Daemon, reader: &Reader, asked: Asked) -> Outcome {
+    let project = reader.project.as_str();
+    if let Some(scope) = &asked.scope {
+        match (scope.as_str(), &reader.bot) {
+            ("project" | "global" | "both", _) | ("bot", Some(_)) => {}
+            (_, Some(_)) => {
+                return Outcome::Invalid(format!(
+                    "scope is project, global, bot or both, not {scope}"
+                ));
+            }
+            (_, None) => {
+                return Outcome::Invalid(format!("scope is project, global or both, not {scope}"));
+            }
+        }
     }
     let all_states = match asked.state.as_deref() {
         None | Some("current") => false,
@@ -411,8 +516,11 @@ fn recall(daemon: &Daemon, project: &str, asked: Asked) -> Outcome {
             searched.push(format!("{name} {value}"));
         }
     }
+    let mut projects = reader.projects(daemon).into_iter();
     let filter = Filter {
-        project: Some(project.to_owned()),
+        project: projects.next(),
+        projects: projects.collect(),
+        bot: reader.bot.as_ref().map(|bot| bot.id.clone()),
         scope: asked.scope,
         kind: asked.kind,
         words: asked.words,
@@ -439,8 +547,12 @@ fn recall(daemon: &Daemon, project: &str, asked: Asked) -> Outcome {
             true => "everything".to_owned(),
             false => searched.join(", "),
         };
+        let read = match &reader.bot {
+            Some(_) => "the projects of your scope, the global ones and your own".to_owned(),
+            None => format!("project {project} and the global ones"),
+        };
         return Outcome::Done(format!(
-            "No entry in the memory of project {project} and the global ones: searched {searched}."
+            "No entry in the memory of {read}: searched {searched}."
         ));
     }
     let mut text = entries
@@ -454,15 +566,18 @@ fn recall(daemon: &Daemon, project: &str, asked: Asked) -> Outcome {
     Outcome::Done(framed(project, &text))
 }
 
-fn show(daemon: &Daemon, project: &str, id: &str) -> Outcome {
+fn show(daemon: &Daemon, reader: &Reader, id: &str) -> Outcome {
     let entry = match daemon.read(|store| store.memory_entry(id)) {
         Ok(entry) => entry,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
-    // Another project's entry is as unknown as one there is none of.
+    // Another project's entry, or a bot's own, is as unknown as one there is none of.
     match entry {
-        Some(entry) if entry.project.as_deref().is_none_or(|of| of == project) => {
-            Outcome::Done(framed(project, &entry_text(&entry, usize::MAX)))
+        Some(entry) if reader.reads(daemon, &entry) => {
+            Outcome::Done(framed(&reader.project, &entry_text(&entry, usize::MAX)))
+        }
+        _ if reader.bot.is_some() => {
+            Outcome::Refused(format!("refused: there is no entry {id} in your memory"))
         }
         _ => Outcome::Refused(format!("refused: there is no entry {id} in this project")),
     }

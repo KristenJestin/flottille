@@ -153,8 +153,7 @@ fn no_note_waiting(user: &User) {
 }
 
 #[test]
-fn a_bots_note_about_a_project_lands_in_its_memory_tagged_with_the_bot_and_a_session_recalls_it()
-{
+fn a_bots_note_about_a_project_lands_in_its_memory_tagged_with_the_bot_and_a_session_recalls_it() {
     let user = user(json!([
         {"when": BATCH, "do": [memory(json!({"action": "write", "type": "decision",
             "scope": "project", "project": "kit",
@@ -214,7 +213,8 @@ fn a_sessions_note_in_a_project_of_the_bots_scope_is_recalled_by_the_bot() {
             memory(json!({"action": "recall", "words": "upload"})),
             {"say": "Recalled the uploads."}]}
     ]));
-    let in_scope = bot(&user, "Ada", json!(["app"]));
+    // Its home is kit: app is read as a project of its scope.
+    let in_scope = bot_of(&user, "Ada", "kit", json!(["kit", "app"]));
     let out_of_scope = bot_of(&user, "Bea", "kit", json!(["kit"]));
     session(&user, "app", "NOTE-UPLOADS");
     no_note_waiting(&user);
@@ -229,7 +229,12 @@ fn a_sessions_note_in_a_project_of_the_bots_scope_is_recalled_by_the_bot() {
 
     // A bot whose scope leaves app out reads nothing of it.
     let before = answers(&user).len();
-    tell(&user, &out_of_scope, "RECALL-UPLOADS", "Recalled the uploads.");
+    tell(
+        &user,
+        &out_of_scope,
+        "RECALL-UPLOADS",
+        "Recalled the uploads.",
+    );
     let recalled = answers_since(&user, before);
     assert!(!recalled.contains("fake storage"), "{recalled}");
 }
@@ -379,12 +384,20 @@ fn after_a_compaction_the_bots_digest_holds_an_entry_written_since_its_start() {
     eventually("its new session's first prompt", || {
         user.received_requests("session/prompt")
             .iter()
-            .any(|prompt| prompt["params"]["prompt"].to_string().contains("<checkpoint>"))
+            .any(|prompt| {
+                prompt["params"]["prompt"]
+                    .to_string()
+                    .contains("<checkpoint>")
+            })
     });
     let prompts = user.received_requests("session/prompt");
     let at = prompts
         .iter()
-        .position(|prompt| prompt["params"]["prompt"].to_string().contains("<checkpoint>"))
+        .position(|prompt| {
+            prompt["params"]["prompt"]
+                .to_string()
+                .contains("<checkpoint>")
+        })
         .unwrap();
     let resumed = prompts[at]["params"]["prompt"].to_string();
     assert!(resumed.contains("<flottille_memory"), "{resumed}");

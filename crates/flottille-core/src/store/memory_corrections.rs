@@ -109,7 +109,8 @@ fn back_to_current(connection: &Connection, olds: &[i64]) -> Result<Vec<Event>> 
 }
 
 fn changed(entry: &Entry, change: &str) -> Value {
-    json!({"id": entry.id, "project": entry.project, "scope": entry.scope(), "change": change})
+    json!({"id": entry.id, "project": entry.project, "bot": entry.bot, "scope": entry.scope(),
+        "change": change})
 }
 
 fn type_json(row: &rusqlite::Row) -> rusqlite::Result<Value> {
@@ -141,14 +142,15 @@ impl Store {
     pub fn user_write_memory(&mut self, written: &UserWritten) -> Result<(Entry, Vec<Event>)> {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
-        let id = match written.project {
-            Some(_) => "M-new".to_owned(),
-            None => fresh_global_id(&transaction)?,
+        let local = written.project.is_some() || written.bot.is_some();
+        let id = match local {
+            true => "M-new".to_owned(),
+            false => fresh_global_id(&transaction)?,
         };
         let n: i64 = transaction.query_row(
             "INSERT INTO memory_entries (id, project, type, at, written_at, updated_at, by, \
-             title, body, fields) VALUES (?1, ?2, ?3, ?4, ?5, ?5, '\"user\"', ?6, ?7, ?8) \
-             RETURNING n",
+             title, body, fields, bot) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, '\"user\"', ?6, ?7, ?8, ?9) RETURNING n",
             params![
                 id,
                 written.project,
@@ -157,11 +159,12 @@ impl Store {
                 now,
                 written.title,
                 written.body,
-                written.fields.to_string()
+                written.fields.to_string(),
+                written.bot
             ],
             |row| row.get(0),
         )?;
-        if written.project.is_some() {
+        if local {
             transaction.execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
         }
         add_sources(&transaction, n, &written.sources)?;
@@ -170,8 +173,8 @@ impl Store {
         events.push(append_event(
             &transaction,
             "memory.written",
-            json!({"id": entry.id, "project": entry.project, "scope": entry.scope(),
-                "type": entry.kind, "by": entry.by}),
+            json!({"id": entry.id, "project": entry.project, "bot": entry.bot,
+                "scope": entry.scope(), "type": entry.kind, "by": entry.by}),
         )?);
         if let Some(replaced) = &written.replaces {
             let (old, _) = existing(&transaction, replaced)?;
@@ -197,7 +200,7 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let (n, before) = existing(&transaction, id)?;
         not_recorded(&before, "edited")?;
-        if before.project.is_none() {
+        if before.global() {
             clean(
                 check,
                 &texts_of(
@@ -279,8 +282,8 @@ impl Store {
             [n],
         )?;
         transaction.execute(
-            "UPDATE memory_entries SET id = ?2, project = ?3, files = '{}', commits = '{}', \
-             updated_at = ?4 WHERE n = ?1",
+            "UPDATE memory_entries SET id = ?2, project = ?3, bot = NULL, files = '{}', \
+             commits = '{}', updated_at = ?4 WHERE n = ?1",
             params![n, new_id, project, now_ms()],
         )?;
         {
@@ -291,7 +294,10 @@ impl Store {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|by| json!({"role": by["role"], "at": by["at"]}))
+                .map(|by| match by.get("bot") {
+                    Some(bot) => json!({"role": by["role"], "at": by["at"], "bot": bot}),
+                    None => json!({"role": by["role"], "at": by["at"]}),
+                })
                 .collect();
             transaction.execute(
                 "UPDATE memory_entries SET noted_by = ?2 WHERE n = ?1",

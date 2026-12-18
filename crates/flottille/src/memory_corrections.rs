@@ -41,6 +41,8 @@ struct SourceAsked {
 #[serde(deny_unknown_fields)]
 struct Write {
     project: Option<String>,
+    /// The bot of an entry of the `bot` scope: its own memory.
+    bot: Option<String>,
     scope: String,
     #[serde(rename = "type")]
     kind: String,
@@ -342,18 +344,36 @@ fn fits_the_hub(daemon: &Daemon, plain: &Value) -> Result<(), Failure> {
 }
 
 fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
-    let project = place(daemon, &asked.scope, asked.project)?;
+    let bot = match (asked.scope.as_str(), asked.bot) {
+        ("bot", Some(bot)) if asked.project.is_none() => {
+            if !crate::bots::is_bot(daemon, &bot) {
+                return Err(Failure::new("not-found", format!("there is no bot {bot}")));
+            }
+            Some(bot)
+        }
+        ("bot", _) => {
+            return Err(invalid(
+                "an entry of a bot's own memory names its bot, and no project",
+            ));
+        }
+        (_, Some(_)) => return Err(invalid("only an entry of the bot scope names a bot")),
+        (_, None) => None,
+    };
+    let project = match &bot {
+        Some(_) => None,
+        None => place(daemon, &asked.scope, asked.project)?,
+    };
     let kind = type_of(daemon, &asked.kind)?;
     open_to_user(&kind, project.as_deref())?;
     let sources = sources_of(asked.sources.unwrap_or_default())?;
-    if project.is_none() && !sources.is_empty() {
+    if project.is_none() && bot.is_none() && !sources.is_empty() {
         return Err(invalid(
             "a global entry has no source inside a project: leave sources out",
         ));
     }
     if let Some(replaced) = &asked.replaces {
         let old = known(daemon, replaced)?;
-        if old.project != project || old.kind != asked.kind {
+        if old.project != project || old.bot != bot || old.kind != asked.kind {
             return Err(invalid(format!(
                 "{replaced} is not a {} of the same scope: an entry replaces one of its own kind",
                 asked.kind
@@ -362,6 +382,7 @@ fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
     }
     let written = UserWritten {
         project,
+        bot,
         kind: asked.kind,
         at: match &asked.at {
             Some(at) => crate::memory::instant(at, false)?,
@@ -373,7 +394,7 @@ fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
         sources,
         replaces: asked.replaces,
     };
-    if written.project.is_none() {
+    if written.project.is_none() && written.bot.is_none() {
         clean(daemon, &written.title, &written.body, &written.fields)?;
         let links = written
             .replaces
@@ -422,7 +443,7 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
             .map(|at| crate::memory::instant(at, false))
             .transpose()?,
     };
-    if entry.project.is_none() {
+    if entry.global() {
         let mut changed = entry.clone();
         changed.title = edited.title.clone().unwrap_or(changed.title);
         changed.body = edited.body.clone().unwrap_or(changed.body);
@@ -438,7 +459,7 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
 fn move_to(daemon: &Arc<Daemon>, asked: Move) -> Result<Value, Failure> {
     let entry = known(daemon, &asked.id)?;
     let project = place(daemon, &asked.scope, asked.project)?;
-    if project == entry.project {
+    if project == entry.project && entry.bot.is_none() {
         return Err(invalid(format!(
             "{} is there already: a move names another project, or the other scope",
             asked.id

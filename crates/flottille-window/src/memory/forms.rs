@@ -18,27 +18,18 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::tab::Then;
-use super::{Entry, Kind, field_label};
-use crate::actions::Command;
+use super::{Entry, Kind, Owner, field_label};
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced, stack};
 
 fn ask(
     shell: &ShellOf,
-    project: &str,
+    owner: &Owner,
     method: &str,
     params: Value,
     then: Then,
     cx: &mut gpui_kit::App,
 ) {
-    perform_later(
-        shell,
-        Command::Ask {
-            method: method.to_owned(),
-            params,
-            then: crate::extensions::Then::Memory(super::Then::Tab(project.to_owned(), then)),
-        },
-        cx,
-    );
+    perform_later(shell, owner.command(method, params, then), cx);
 }
 
 /// The form's fields, made the first time it opens (a field needs the window).
@@ -52,6 +43,8 @@ struct Fields {
 
 pub struct EntryForm {
     shell: ShellOf,
+    /// A project's tab, or a bot's own memory, whose new entries are its own.
+    owner: Owner,
     project: String,
     open: bool,
     /// The entry edited; none for a new one.
@@ -72,10 +65,11 @@ pub struct EntryForm {
 }
 
 impl EntryForm {
-    pub fn new(shell: ShellOf, project: String) -> Self {
+    pub fn new(shell: ShellOf, owner: Owner) -> Self {
         Self {
             shell,
-            project,
+            project: owner.project().unwrap_or_default().to_owned(),
+            owner,
             open: false,
             editing: None,
             fields: None,
@@ -108,7 +102,12 @@ impl EntryForm {
 
     /// The types a new entry may be of, in the scope chosen.
     fn writable(&self) -> Vec<&Kind> {
-        let scope = if self.global { "global" } else { "project" };
+        // A bot's own entry is of no project, as a global one is.
+        let scope = if self.global || self.owner.bot().is_some() {
+            "global"
+        } else {
+            "project"
+        };
         self.kinds
             .iter()
             .filter(|kind| kind.written_by_the_user() && kind.takes(scope))
@@ -287,9 +286,13 @@ impl EntryForm {
             }
             None => {
                 params["type"] = json!(self.kind);
-                match self.global {
-                    true => params["scope"] = json!("global"),
-                    false => {
+                match (self.global, self.owner.bot()) {
+                    (_, Some(bot)) => {
+                        params["scope"] = json!("bot");
+                        params["bot"] = json!(bot);
+                    }
+                    (true, None) => params["scope"] = json!("global"),
+                    (false, None) => {
                         params["scope"] = json!("project");
                         params["project"] = json!(self.project);
                         let sources: Vec<Value> = self
@@ -308,7 +311,7 @@ impl EntryForm {
         self.problem = None;
         ask(
             &self.shell,
-            &self.project,
+            &self.owner,
             method,
             params,
             Then::Saved { editing },
@@ -466,7 +469,15 @@ impl Render for EntryForm {
                 )
                 .space(space::MD),
             )
-            .child(presence("memory-form-scope-block", new, scope).space(space::MD))
+            // A bot's own entry is kept in its memory: there is nothing to choose.
+            .child(
+                presence(
+                    "memory-form-scope-block",
+                    new && self.owner.bot().is_none(),
+                    scope,
+                )
+                .space(space::MD),
+            )
             .child(spaced(
                 space::MD,
                 Field::new(
@@ -525,6 +536,7 @@ impl Render for EntryForm {
 /// Move: to the other scope, or to another project.
 pub struct MoveForm {
     shell: ShellOf,
+    owner: Owner,
     project: String,
     open: bool,
     entry: Option<Entry>,
@@ -536,10 +548,11 @@ pub struct MoveForm {
 }
 
 impl MoveForm {
-    pub fn new(shell: ShellOf, project: String) -> Self {
+    pub fn new(shell: ShellOf, owner: Owner) -> Self {
         Self {
             shell,
-            project,
+            project: owner.project().unwrap_or_default().to_owned(),
+            owner,
             open: false,
             entry: None,
             places: Vec::new(),
@@ -598,7 +611,7 @@ impl MoveForm {
         self.problem = None;
         ask(
             &self.shell,
-            &self.project,
+            &self.owner,
             "memory.move",
             params,
             Then::Moved {

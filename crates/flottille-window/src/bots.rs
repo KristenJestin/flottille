@@ -37,6 +37,7 @@ pub const HOME_IN_SCOPE: &str = "The home project is always in the scope";
 /// The ⋯ menu's entries of a bot's page.
 pub const SETTINGS_ENTRY: &str = "Settings…";
 pub const NOTEBOOK_ENTRY: &str = "Notebook";
+pub const MEMORY_ENTRY: &str = "Memory";
 pub const MARK_DEFAULT: &str = "Mark as default";
 pub const REMOVE_BOT: &str = "Remove bot…";
 
@@ -80,6 +81,9 @@ pub fn bot_settings_entry_id() -> ElementId {
 }
 pub fn bot_notebook_entry_id() -> ElementId {
     "bot-menu-notebook".into()
+}
+pub fn bot_memory_entry_id() -> ElementId {
+    "bot-menu-memory".into()
 }
 pub fn bot_default_entry_id() -> ElementId {
     "bot-menu-default".into()
@@ -1541,8 +1545,99 @@ impl Render for BotNotebook {
     }
 }
 
-/// The ⋯ menu of a bot's page: its settings, its notebook (read only), its task history, Mark as
-/// default, Remove bot…; no Stop, no Start.
+/// A bot's own memory, from its page's "⋯" (`docs/memory.md`, "A bot's memory"): the list and
+/// actions of a project's Memory tab, of the entries only this bot reads, asked of the machine it
+/// runs on, in the kit's modal.
+pub struct BotMemory {
+    /// The bot's id and name, and its list, while it is open; what it showed last stays while it
+    /// fades out.
+    shown: Option<(String, String, Entity<crate::memory::MemoryTab>)>,
+    open: bool,
+}
+
+impl BotMemory {
+    pub fn new() -> Self {
+        Self {
+            shown: None,
+            open: false,
+        }
+    }
+
+    /// Opens the memory of the bot `id`, named `name`, with `tab`, its list.
+    pub fn show(
+        &mut self,
+        id: &str,
+        name: &str,
+        tab: Entity<crate::memory::MemoryTab>,
+        cx: &mut Context<Self>,
+    ) {
+        self.shown = Some((id.to_owned(), name.to_owned(), tab));
+        self.open = true;
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        cx.notify();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The list of the bot `id`'s memory, while it is open.
+    pub fn tab_of(&self, id: &str) -> Option<Entity<crate::memory::MemoryTab>> {
+        self.shown
+            .as_ref()
+            .filter(|(shown, _, _)| self.open && shown == id)
+            .map(|(_, _, tab)| tab.clone())
+    }
+
+    /// The list shown, while it is open.
+    pub fn tab(&self) -> Option<Entity<crate::memory::MemoryTab>> {
+        self.shown
+            .as_ref()
+            .filter(|_| self.open)
+            .map(|(_, _, tab)| tab.clone())
+    }
+}
+
+impl Default for BotMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Render for BotMemory {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self
+            .shown
+            .as_ref()
+            .map(|(_, name, _)| name.clone())
+            .unwrap_or_default();
+        let closes = cx.entity().downgrade();
+        let modal = crate::dialogs::modal("bot-memory", format!("{name}'s memory"), self.open, cx)
+            .large()
+            .takes_focus()
+            .on_close(move |_, cx| {
+                closes.update(cx, |this, cx| this.close(cx)).ok();
+            });
+        match &self.shown {
+            Some((_, _, tab)) => modal.child(
+                div()
+                    .id("bot-memory-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(tab.clone()),
+            ),
+            None => modal,
+        }
+    }
+}
+
+/// The ⋯ menu of a bot's page: its settings, its notebook (read only), its task history, its
+/// memory, Mark as default, Remove bot…; no Stop, no Start.
 pub fn page_menu(
     shell: WeakEntity<Shell>,
     bot: &str,
@@ -1550,14 +1645,16 @@ pub fn page_menu(
     cx: &mut App,
 ) -> Entity<Menu> {
     let _ = window;
-    let (settings, notebook, tasks, default, remove) = (
+    let (settings, notebook, tasks, memory, default, remove) = (
+        shell.clone(),
         shell.clone(),
         shell.clone(),
         shell.clone(),
         shell.clone(),
         shell,
     );
-    let (a, n, t, b, c) = (
+    let (a, n, t, m, b, c) = (
+        bot.to_owned(),
         bot.to_owned(),
         bot.to_owned(),
         bot.to_owned(),
@@ -1593,6 +1690,16 @@ pub fn page_menu(
                 move |_, cx| {
                     tasks
                         .update(cx, |shell, cx| shell.open_bot_tasks(&t, cx))
+                        .ok();
+                },
+            )
+            .entry(
+                bot_memory_entry_id(),
+                MEMORY_ENTRY,
+                Some(Icon::Text),
+                move |_, cx| {
+                    memory
+                        .update(cx, |shell, cx| shell.open_bot_memory(&m, cx))
                         .ok();
                 },
             )

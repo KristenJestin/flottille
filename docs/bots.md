@@ -199,6 +199,16 @@ for, its next steps. No types. The user can read it and never has to.
 - **`bot.notebook`** reads it (`docs/protocol.md`), on the bot's machine.
 - **Its compaction** asks it to bring its notebook up to date first ("Its compaction").
 
+## Its memory
+
+Three kinds of memory, each with one role (`docs/memory.md`, "A bot's memory"): a project's,
+shared by the project's sessions and bots, where a bot's note about the project goes, tagged with
+the bot ("noted by Dev"); the global memory, read by every session and every bot; and **its own**,
+what concerns its role and way of working, which only it reads. The memory writer sorts each of its
+notes into one of them. It recalls from the projects of its scope, the global memory and its own;
+its notes count 20 a day; its digest is built when it is made and again at each compaction. Its
+notebook is not memory. Removing the bot removes its own memory; what it noted in a project stays.
+
 ## Its compaction
 
 A bot lives for months, and its compaction is invisible: the user almost never sees it, and
@@ -319,7 +329,9 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its "⋯"**: Settings… (name, role, mode, models, home project, scope, look, and the machine it
   runs on; its home is one of the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), Tasks (its task history: each task done with its proof, each
-  dropped with its reason, the latest first, read from its machine), Mark as default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
+  dropped with its reason, the latest first, read from its machine), Memory (its own memory, read
+  from its machine: the list and actions of a project's Memory tab, its entries alone), Mark as
+  default, Remove bot… (the one confirmation). No Stop, no Start. Save sends only what
   changed.
 - **Its scope in its settings**: "All projects", or, unticked, a checkbox per project, the home
   project checked and disabled, its tooltip saying why (`The home project is always in the

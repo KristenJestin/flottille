@@ -1795,6 +1795,16 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE routines ADD COLUMN bot TEXT;
 "#,
     ),
+    (
+        "memory_bot",
+        r#"
+    -- A bot's own memory (`docs/memory.md`, "A bot's memory"): an entry of no project whose `bot`
+    -- is the bot's id is that bot's alone, read by no other bot and no session, never sent to the
+    -- hub. A global entry has neither.
+    ALTER TABLE memory_entries ADD COLUMN bot TEXT;
+    CREATE INDEX memory_entries_of_bot ON memory_entries (bot, at, n) WHERE bot IS NOT NULL;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

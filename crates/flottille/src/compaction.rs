@@ -1420,6 +1420,7 @@ fn handed(daemon: &Arc<Daemon>, agent: &str) {
                     before: handoff.before,
                     by_agent: true,
                     interrupted: handoff.interrupted,
+                    digest: None,
                 })),
             );
         }
@@ -1469,6 +1470,7 @@ pub fn handoff_failed(daemon: &Daemon, agent: &str, reason: &str) -> Option<Comp
         before: handoff.before,
         by_agent: true,
         interrupted: handoff.interrupted,
+        digest: None,
     })
 }
 
@@ -1545,6 +1547,9 @@ pub struct Compacted {
     pub by_agent: bool,
     /// Flottille cut the agent's turn to ask for it.
     pub interrupted: bool,
+    /// The digest of the memory built for the new session, in place of the one given at the
+    /// start: a bot's, built again at each compaction (`docs/memory.md`, "A bot's memory").
+    pub digest: Option<String>,
 }
 
 /// `agent.compacting`: the compaction began, `source` writing the summary (`compactor`, or the
@@ -1721,6 +1726,7 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
         before,
         by_agent: false,
         interrupted: false,
+        digest: None,
     })
 }
 

@@ -23,6 +23,7 @@ use gpui_design_system::{
     awaiting, enter, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
@@ -31,8 +32,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::forms::{EntryForm, MoveForm};
-use super::{Entry, Kind, entries_of, field_label, kinds_of};
-use crate::actions::Command;
+use super::{Entry, Kind, Owner, entries_of, field_label, kinds_of};
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced};
 use crate::shell::Selection;
 
@@ -109,6 +109,9 @@ fn day_of(ms: u64) -> (String, String) {
 
 pub struct MemoryTab {
     shell: ShellOf,
+    /// A project's, or a bot's own memory.
+    owner: Owner,
+    /// The project of a project's tab; empty for a bot's.
     project: String,
     /// Whether the memory is on in the project, on this machine and in its own file: the tab shows
     /// while it is; `None` until the daemon said.
@@ -149,17 +152,33 @@ pub struct MemoryTab {
 
 impl MemoryTab {
     pub fn new(shell: ShellOf, project: String, cx: &mut Context<Self>) -> Self {
+        Self::of(shell, Owner::Project(project), cx)
+    }
+
+    /// The list of a bot's own memory (`docs/memory.md`, "A bot's memory"): the same list and
+    /// actions, its entries alone, asked of the machine it runs on.
+    pub fn for_bot(
+        shell: ShellOf,
+        id: String,
+        machine: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::of(shell, Owner::Bot { id, machine }, cx)
+    }
+
+    fn of(shell: ShellOf, owner: Owner, cx: &mut Context<Self>) -> Self {
         let form = {
-            let (shell, project) = (shell.clone(), project.clone());
-            cx.new(|_| EntryForm::new(shell, project))
+            let (shell, owner) = (shell.clone(), owner.clone());
+            cx.new(|_| EntryForm::new(shell, owner))
         };
         let mover = {
-            let (shell, project) = (shell.clone(), project.clone());
-            cx.new(|_| MoveForm::new(shell, project))
+            let (shell, owner) = (shell.clone(), owner.clone());
+            cx.new(|_| MoveForm::new(shell, owner))
         };
         Self {
             shell,
-            project,
+            project: owner.project().unwrap_or_default().to_owned(),
+            owner,
             on: None,
             settings_asked: 0,
             started: false,
@@ -227,28 +246,24 @@ impl MemoryTab {
         }
     }
 
+    /// Whose memory it shows.
+    pub fn owner(&self) -> &Owner {
+        &self.owner
+    }
+
     fn ask(&self, method: &str, params: Value, then: Then, cx: &mut App) {
-        perform_later(
-            &self.shell,
-            Command::Ask {
-                method: method.to_owned(),
-                params,
-                then: crate::extensions::Then::Memory(super::Then::Tab(self.project.clone(), then)),
-            },
-            cx,
-        );
+        perform_later(&self.shell, self.owner.command(method, params, then), cx);
     }
 
     /// Asks whether the memory is on in the project: read when the page opens, for its tab.
     pub fn read_settings(&mut self, cx: &mut App) {
         self.settings_asked += 1;
         let asked = self.settings_asked;
-        self.ask(
-            "memory.settings",
-            json!({"project": self.project}),
-            Then::Settings { asked },
-            cx,
-        );
+        let params = match self.owner.project() {
+            Some(project) => json!({"project": project}),
+            None => json!({}),
+        };
+        self.ask("memory.settings", params, Then::Settings { asked }, cx);
     }
 
     /// Reads the list, and the types, the first time the tab is shown.
@@ -328,8 +343,11 @@ impl MemoryTab {
 
     /// What the filters ask the daemon: the same for each page.
     fn list_params(&self, cx: &App) -> Value {
-        let mut params = json!({"project": self.project, "scope": SCOPES[self.scope].0,
-            "state": "all", "limit": PAGE});
+        let mut params = match &self.owner {
+            Owner::Project(project) => json!({"project": project, "scope": SCOPES[self.scope].0,
+                "state": "all", "limit": PAGE}),
+            Owner::Bot { id, .. } => json!({"bot": id, "state": "all", "limit": PAGE}),
+        };
         let texts = [
             ("words", self.words(cx)),
             ("since", self.typed_text(|t| &t.since, cx)),
@@ -645,7 +663,12 @@ impl MemoryTab {
 
     fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut sources: Vec<(String, String)> = Vec::new();
-        if let Some(shell) = self.shell.upgrade() {
+        // A bot's own entry is of no project: nothing of one is its source.
+        if let Some(shell) = self
+            .shell
+            .upgrade()
+            .filter(|_| self.owner.project().is_some())
+        {
             let shell = shell.read(cx);
             for session in shell.snapshot().live_sessions_of(&self.project) {
                 sources.push((format!("session:{}", session.id), session.title.clone()));
@@ -680,6 +703,9 @@ impl MemoryTab {
         cx: &mut Context<Self>,
     ) {
         let (project, kind, value) = (self.project.clone(), kind.to_owned(), value.to_owned());
+        if self.owner.project().is_none() && kind != "session" {
+            return;
+        }
         self.shell
             .update(cx, |shell, cx| match kind.as_str() {
                 "session" => shell.open(Selection::Session(value), window, cx),
@@ -896,7 +922,8 @@ impl MemoryTab {
                     .flex_wrap()
                     .items_end()
                     .gap(space::LG)
-                    .child(scope)
+                    // A bot's own memory is one scope.
+                    .when(self.owner.project().is_some(), |row| row.child(scope))
                     .child(labelled(
                         "memory-type-filter-label",
                         "Type",
@@ -1385,13 +1412,21 @@ impl Render for MemoryTab {
         self.make_typed(window, cx);
         // Every page's count, as the daemon says it, not the rows read so far.
         let count = self.total.unwrap_or(self.shown().len() as u64);
-        let header = Section::new("memory-entries", "Memory")
-            .count(count.to_string())
-            .sentence(
+        let sentence = match &self.owner {
+            Owner::Project(_) => {
                 "What happened in this project and why, each dated: what Flottille recorded, \
                  what the memory writer filed from the agents' notes, and your own entries. The \
-                 global ones are read in every project.",
-            )
+                 global ones are read in every project."
+            }
+            Owner::Bot { .. } => {
+                "What this bot keeps of its role and its way of working, each dated: what the \
+                 memory writer filed from its notes, and your own entries. Only this bot reads \
+                 them; what it learns of a project is in that project's memory."
+            }
+        };
+        let header = Section::new("memory-entries", "Memory")
+            .count(count.to_string())
+            .sentence(sentence)
             .action(
                 Button::secondary("memory-new", "New entry")
                     .leading(Icon::Plus)
