@@ -69,7 +69,7 @@ class BotFaceTest {
         val node = found.single()
         assertTrue(
             "Ada's face saying $said is on screen: placed ${node.layoutInfo.isPlaced}, at ${node.boundsInRoot}, " +
-                "in ${node.layoutInfo.coordinates.findRootCoordinates().size}",
+                "its bounds in the window ${node.boundsInWindow}",
             node.layoutInfo.isPlaced && node.boundsInRoot.width > 0f && node.boundsInRoot.height > 0f,
         )
     }
