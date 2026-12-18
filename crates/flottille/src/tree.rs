@@ -1465,7 +1465,8 @@ pub fn doing(daemon: &Daemon, agent: &Agent) -> String {
     if daemon.waiting_provider.lock().unwrap().contains(&agent.id) {
         return "waiting on the provider".into();
     }
-    if crate::compaction::running(daemon, &agent.id) {
+    // A bot's compaction is nobody's to see.
+    if crate::compaction::running(daemon, &agent.id) && agent.role != crate::roles::BOT.name {
         return "compacting the conversation".into();
     }
     match agent.state {
@@ -3393,6 +3394,8 @@ pub(crate) fn summary_known(
         .get(&agent.id)
         .cloned()
         .unwrap_or((Value::Null, Value::Null));
+    let hushed = agent.role == crate::roles::BOT.name
+        && crate::compaction::bot::at_rest_meanwhile(daemon, &agent.id);
     json!({
         "id": agent.id,
         "provider": agent.provider,
@@ -3431,7 +3434,8 @@ pub(crate) fn summary_known(
         "launched_from": crate::launches::launched_from_of(known.launches.get(&agent.id)),
         "depth": agent.depth,
         "epoch": agent.epoch,
-        "state": agent.state,
+        // A bot's compaction is nobody's to see: it reads at rest meanwhile (`bots::state`).
+        "state": if hushed { AgentState::Idle } else { agent.state },
         "state_reason": agent.state_reason,
         "created_at": agent.created_at,
         "active_at": agent.active_at,
@@ -3453,7 +3457,7 @@ pub(crate) fn summary_known(
         "tools_reload": agents::reloading(daemon, &agent.id),
         // Flottille's compaction of it runs (`docs/design.md` §5.8): the compactor at work, or the
         // agent writing its handoff.
-        "compacting": crate::compaction::running(daemon, &agent.id),
+        "compacting": !hushed && crate::compaction::running(daemon, &agent.id),
         // It waits for its quota's reset (`docs/design.md` §5.9): when, and whether it resumes.
         "quota": crate::quota::shown_of(daemon, agent, known.quota.get(&agent.id)),
         // What it is about, derived from what it took in hand and kept as last said

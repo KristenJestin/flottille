@@ -761,7 +761,8 @@ impl Daemon {
     ///
     /// A read that finds the queue full commits it, `fsync` included: the lock report then names
     /// that reader as the one who held the store, not the stream.
-    pub fn say(self: &Arc<Self>, agent: &str, name: &str, data: Value, activity: bool) {
+    pub fn say(self: &Arc<Self>, agent: &str, name: &str, mut data: Value, activity: bool) {
+        crate::compaction::hush(self, agent, &mut data);
         let mut events = self.events.lock().unwrap();
         events
             .said
@@ -1783,6 +1784,10 @@ async fn send_events(daemon: &Daemon, mut subscription: Subscription, out: mpsc:
             }
             for event in page {
                 subscription.last = event.seq;
+                // A bot's compaction is never shown.
+                if crate::compaction::is_quiet(&event) {
+                    continue;
+                }
                 if out.send(Message::event(event)).await.is_err() {
                     return;
                 }
@@ -1793,6 +1798,9 @@ async fn send_events(daemon: &Daemon, mut subscription: Subscription, out: mpsc:
                 Ok(event) if event.seq <= subscription.last => {}
                 Ok(event) => {
                     subscription.last = event.seq;
+                    if crate::compaction::is_quiet(&event) {
+                        continue;
+                    }
                     if out.send(Message::event(event)).await.is_err() {
                         return;
                     }

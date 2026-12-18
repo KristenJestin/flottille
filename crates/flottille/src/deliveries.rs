@@ -39,6 +39,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 14] = [
     "launched",
     "resume",
     crate::compaction::HANDOFF_KIND,
+    crate::compaction::bot::KIND,
     "mode",
     "tools",
     "reminder",
@@ -591,6 +592,10 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     if crate::compaction::handing(daemon, agent) {
         queued.retain(|d| d.kind == crate::compaction::HANDOFF_KIND);
     }
+    // A bot asked to file its memory: the same.
+    if crate::compaction::bot::remembering(daemon, agent) {
+        queued.retain(|d| d.kind == crate::compaction::bot::KIND);
+    }
     // A message sent now is the whole prompt (after what starts a session): the others wait for
     // the next one, in their order.
     if queued.iter().any(|d| d.urgency == approval::REDIRECT) {
@@ -610,6 +615,7 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
         .iter()
         .map(|d| (d.kind.clone(), d.id.clone()))
         .collect();
+    crate::compaction::bot::taking(daemon, &found, &kinds);
     took(daemon, agent, &kinds);
     let typed = if taken.iter().any(|d| d.typed.is_some()) {
         taken

@@ -122,6 +122,12 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
             let mut shown = shown(daemon, &bot);
+            // When it was last compacted, which its conversation never shows.
+            shown["compacted_at"] = daemon
+                .read(|store| store.last_agent_events(&bot.id, "agent.compacted", 1))?
+                .first()
+                .map(|event| event.at)
+                .into();
             if matches!(bot.look, Look::Picture(_))
                 && let Some(picture) = daemon.read(|store| store.bot_picture(&bot.id))?
             {
@@ -241,6 +247,12 @@ pub fn state(daemon: &Daemon, id: &str) -> BotState {
     match record {
         None => BotState::Offline,
         Some(agent) => match agent.state {
+            // A turn of its compaction's is nobody's to see.
+            AgentState::Starting | AgentState::Working
+                if crate::compaction::bot::at_rest_meanwhile(daemon, id) =>
+            {
+                BotState::AtRest
+            }
             AgentState::Starting | AgentState::Working => BotState::Working,
             AgentState::Ended | AgentState::Failed => BotState::Offline,
             AgentState::Idle if died_last(daemon, id) => BotState::Offline,
@@ -402,6 +414,7 @@ pub fn bot_tools(
         (true, NOTEBOOK),
         (true, HELPER),
         (true, crate::bot_tasks::TOOL),
+        (true, crate::bot_history::TOOL),
     ] {
         let named = format!("{}{tool}", provider.tool_prefix);
         if given && !tools.contains(&named) {
