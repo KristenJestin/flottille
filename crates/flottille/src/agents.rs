@@ -2264,7 +2264,7 @@ async fn fresh(
             .map(|settings| crate::compaction::kept_now(daemon, id, &settings))
             .unwrap_or(crate::compaction::KEPT);
         let resume = crate::compaction::bot::fresh_body(daemon, id, &reason, kept);
-        return renew(daemon, id, &reason, counted, None, resume, true);
+        return renew(daemon, id, &reason, counted, None, resume, true, None);
     }
     let Some(compacted) = summarised(daemon, id, orders).await else {
         return false;
