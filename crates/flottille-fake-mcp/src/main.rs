@@ -112,9 +112,15 @@
 //! With `open` among its arguments (and no `mcp`), it plays `agent-browser open <url>`: its log line
 //! `open` says its arguments and folder, and it empties the form, as a page loaded afresh does;
 //! `open_fail` in `login` makes it fail instead. It keeps the address of the page it lands on
-//! beside the form (`lands_on` in `login`: a page that redirects there), and `auth login
-//! --no-navigate` checks that page's origin against `--url`'s, as agent-browser does, failing
-//! before the plugin is asked. `asks_for` in `login` asks the plugin for that URL instead of
+//! beside the form (`lands_on` in `login`: a page that redirects there; `pages` of the script,
+//! `{url: {"title", "lands_on"}}`, also move the page an agent's `agent_browser_open` opens, and
+//! give a page its own `fields`), and in the browser that
+//! runs, whose page is the one open for the server and the command line alike; `get url` prints
+//! that page's address (`about:blank` without one, logged `get_url`; `get_url_fail` in `login`
+//! fails it); `auth login --no-navigate`
+//! checks that page's origin against `--url`'s, as agent-browser does, failing before the plugin
+//! is asked; and `after` in `login` moves the page there once the form is sent, else the
+//! `redirect_uri` of the page's query, as a sign-on sends the browser back. `asks_for` in `login` asks the plugin for that URL instead of
 //! `--url`'s. `--url` and `--item` are read as `--url <url>` or
 //! `--url=<url>`. Its log line, `login`, says its
 //! arguments, its folder and what the plugin answered, never a password. The lines `start`, `login`
@@ -228,6 +234,13 @@ fn main() {
         .any(|pair| pair[0] == "auth" && pair[1] == "login")
     {
         return agent_browser::login(&args, &script, &log);
+    }
+    if !serves
+        && args
+            .windows(2)
+            .any(|pair| pair[0] == "get" && pair[1] == "url")
+    {
+        return agent_browser::get_url(&args, &script, &log);
     }
     if !serves && args.iter().any(|arg| arg == "eval") {
         return agent_browser::eval(&args, &script, &log);
@@ -391,7 +404,16 @@ fn main() {
                 let tool = params["name"].as_str().unwrap_or_default().to_owned();
                 let started = now_ms();
                 write_log(&log, json!({"event": "received", "tool": tool}));
-                let answer = answer_of(&script["answers"][&tool], &params["arguments"]);
+                let mut answer = answer_of(&script["answers"][&tool], &params["arguments"]);
+                // agent-browser's open of a page of `pages`: the page it lands on (#2028).
+                if browser.is_none()
+                    && tool == "agent_browser_open"
+                    && let Some(url) = params["arguments"]["url"].as_str()
+                    && let Some(page) = script["pages"][url].as_object()
+                {
+                    let landed = page.get("lands_on").and_then(Value::as_str).unwrap_or(url);
+                    answer["page"] = json!({"url": landed, "title": page.get("title")});
+                }
                 let played = browser.as_mut().and_then(|browser| {
                     browser.call(&tool, &params["arguments"], &answer, &script)
                 });

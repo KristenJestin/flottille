@@ -15,7 +15,8 @@
 //! Its tools, as the script's `tools` list them, behave as Playwright's when the script gives them
 //! no answer of their own (`answers`, which still apply, `error` among them):
 //! - `browser_navigate` opens `url` (`pages` of the script: `{url: {"title", "lands_on"}}`, a page
-//!   that redirects to `lands_on`);
+//!   that redirects to `lands_on`; with `until_signed_in`, only while the profile keeps no sign-in,
+//!   as an application sends a browser to its sign-on page);
 //! - `browser_tabs` lists the tabs, the current one marked, and takes `new` (selected), `select`
 //!   and `close` by `index` (#1801); an answer's `opens_tab` (`{"url", "title"}`) opens a tab the
 //!   action does not select, as a link with `target=_blank` does;
@@ -29,12 +30,18 @@
 //!   background (`pages()[<index>]`, logged `tab_shot`), a picture of its address; and the
 //!   daemon's close of the tabs of a session that ended (`const closing = [<ids>]`, logged
 //!   `tabs_closed`, `close_tabs_fail` failing it), answering how many tabs are left;
-//! - `browser_evaluate` of Flottille's look at a form answers the fields of `login.fields` (a
-//!   standard sign-in form without it; `login.eval_fail` fails it);
+//! - `browser_evaluate` of Flottille's look at a form answers the fields of the page's own
+//!   `fields` in `pages` (its address with or without its query), else of `login.fields` (a
+//!   standard sign-in form without either; `login.eval_fail` fails it); `login.two_step` draws the
+//!   username and its submit alone until that submit is clicked, then the password and its submit
+//!   (#2028); `login.moves_on_look` moves the page there as it is looked at;
 //! - `browser_type` fills the field of its `target` in the form file `login.form`, a secret's name
 //!   typed as the secret's value, as Playwright does (`login.type_fail` fails it; `login.moves_to`
-//!   moves the page there once the username is typed);
-//! - `browser_click` sends the form (`sent`), and the profile keeps the sign-in;
+//!   moves the page there once the username is typed, `login.moves_after_secret` once the secret
+//!   is);
+//! - `browser_click` sends the form (`sent`), and the profile keeps the sign-in; the page goes to
+//!   `login.after`, else to the `redirect_uri` of its query, as a sign-on sends the browser back;
+//! - `login.address_fail` fails the daemon's read of the page's address;
 //! - `browser_close` closes the browser;
 //! - an action whose answer says `chooser: true` opens a file chooser, Playwright's modal state:
 //!   any other tool is refused (`does not handle the modal state`) until `browser_file_upload`
@@ -214,7 +221,13 @@ impl Playwright {
                     .unwrap_or("about:blank")
                     .to_owned();
                 let page = &script["pages"][&url];
-                let landed = page["lands_on"].as_str().unwrap_or(&url).to_owned();
+                let redirects =
+                    page["until_signed_in"] != true || !self.profile.join("signed_in").exists();
+                let landed = page["lands_on"]
+                    .as_str()
+                    .filter(|_| redirects)
+                    .unwrap_or(&url)
+                    .to_owned();
                 let title = page["title"].as_str().unwrap_or("Page").to_owned();
                 held["page"] = json!({"url": landed, "title": title});
                 if page["no_frames"] == true {
@@ -397,6 +410,10 @@ impl Playwright {
                     std::thread::sleep(Duration::from_millis(wait));
                     write_log(&self.log, json!({"event": "settle", "at": now_ms()}));
                     Some(text("### Result\n\"settled\""))
+                } else if code.contains("page.url()") && login["address_fail"] == true {
+                    Some(error(
+                        "Error: Target page, context or browser has been closed",
+                    ))
                 } else if code.contains("page.url()") {
                     write_log(&self.log, json!({"event": "address"}));
                     let read = json!({"url": held["page"]["url"]}).to_string();
@@ -420,12 +437,25 @@ impl Playwright {
                     .is_some_and(|f| f.contains("querySelectorAll('input, button')")) =>
             {
                 write_log(&self.log, json!({"event": "eval"}));
+                if let Some(moved) = login["moves_on_look"].as_str() {
+                    held["page"]["url"] = json!(moved);
+                }
                 match login["eval_fail"].as_str() {
                     Some(why) => Some(error(why)),
                     None => {
-                        let fields = match &login["fields"] {
-                            Value::Null => standard_form(),
-                            fields => fields.clone(),
+                        let url = held["page"]["url"].as_str().unwrap_or_default();
+                        let bare = url.split(['?', '#']).next().unwrap_or_default();
+                        let own = [url, bare]
+                            .into_iter()
+                            .map(|at| &script["pages"][at]["fields"])
+                            .find(|fields| !fields.is_null());
+                        let fields = match (own, &login["fields"]) {
+                            (Some(fields), _) => fields.clone(),
+                            (None, _) if login["two_step"] == true => {
+                                two_steps(held["step"] == "password")
+                            }
+                            (None, Value::Null) => standard_form(),
+                            (None, fields) => fields.clone(),
                         };
                         Some(text(&format!(
                             "### Result\n```json\n{fields}\n```\n{}",
@@ -464,6 +494,11 @@ impl Playwright {
                     {
                         held["page"]["url"] = json!(moved);
                     }
+                    if field == "password"
+                        && let Some(moved) = login["moves_after_secret"].as_str()
+                    {
+                        held["page"]["url"] = json!(moved);
+                    }
                     let code = match secret {
                         Some((name, _)) => {
                             format!("await page.locator('{target}').fill(process.env['{name}']);")
@@ -478,16 +513,29 @@ impl Playwright {
             }
             "browser_click" if arguments["target"].is_string() => {
                 let target = arguments["target"].as_str().unwrap_or_default();
-                if let Some(form) = login["form"].as_str()
-                    && let Some(mut filled) = read_json(form)
+                let filled = login["form"]
+                    .as_str()
+                    .and_then(|form| Some((form, read_json(form)?)));
+                if let Some((form, mut filled)) = filled.clone()
                     && filled["typed"]["password"].is_string()
                 {
                     filled["sent"] = json!(true);
                     let _ = std::fs::write(form, filled.to_string());
                     let _ = std::fs::write(self.profile.join("signed_in"), "yes");
-                    if let Some(after) = login["after"].as_str() {
+                    let back = login["after"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| way_back(held["page"]["url"].as_str().unwrap_or_default()));
+                    if let Some(after) = back {
                         held["page"] = json!({"url": after, "title": "Signed in"});
                     }
+                    held["step"] = Value::Null;
+                } else if let Some((_, filled)) = &filled
+                    && login["two_step"] == true
+                    && filled["typed"]["username"].is_string()
+                {
+                    // The username sent alone: the sign-on asks for the password next.
+                    held["step"] = json!("password");
                 }
                 Some(self.acted(
                     &held,
@@ -849,6 +897,44 @@ fn page_section(held: &Value) -> String {
 }
 
 /// The fields of a standard sign-in form, as Flottille's look describes them.
+/// The `redirect_uri` of `url`'s query, as a sign-on page carries the way back to its application.
+fn way_back(url: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    let value = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("redirect_uri="))?;
+    Some(
+        value
+            .replace("%3A", ":")
+            .replace("%2F", "/")
+            .replace("%3F", "?")
+            .replace("%3D", "=")
+            .replace("%26", "&"),
+    )
+}
+
+/// A sign-in in two steps (#2028): the username and its submit, then, once it was sent, the
+/// password and its submit, in the same form.
+fn two_steps(password: bool) -> Value {
+    let at = |n: u8| format!("html > body:nth-child(2) > form:nth-child(1) > input:nth-child({n})");
+    match password {
+        false => json!([
+            {"tag": "input", "type": "email", "name": "email", "id": "email",
+                "autocomplete": "username", "label": "Email", "form": 0, "shown": true,
+                "selector": at(1)},
+            {"tag": "input", "type": "submit", "name": "", "id": "next", "autocomplete": "",
+                "label": "", "form": 0, "shown": true, "selector": at(2)},
+        ]),
+        true => json!([
+            {"tag": "input", "type": "password", "name": "password", "id": "password",
+                "autocomplete": "current-password", "label": "Password", "form": 0,
+                "shown": true, "selector": at(1)},
+            {"tag": "input", "type": "submit", "name": "", "id": "go", "autocomplete": "",
+                "label": "", "form": 0, "shown": true, "selector": at(2)},
+        ]),
+    }
+}
+
 fn standard_form() -> Value {
     let at = |n: u8| format!("html > body:nth-child(2) > form:nth-child(1) > input:nth-child({n})");
     json!([

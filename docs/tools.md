@@ -1330,7 +1330,11 @@ as before → after and **Dismiss**, **Edit** and **Accept**, Accept being the u
 its checks; the outcome comes later as a `vault` delivery. A proposal that changes nothing, or a
 second one for an entry while one waits, is refused. `{"action": "propose", "name": "sso", "why":
 "the dev realm's login", "rename": "dev-sso", "group": "Dev SSO", "add_url":
-"https://id.example.com/realms/qa/"}`.
+"https://id.example.com/realms/qa/"}`. A browser connection's login entry is the sign-on: its
+URL is the identity provider's sign-in page, never an application's, and an address only one
+branch has (a preview's) is never proposed into it; the agent goes to the application and calls
+`login` on the sign-on page the application sends it to (`docs/extensions.md`, "Adapters"). The
+tool's description says so.
 
 **`vault {action: "propose_remove", name, why}`** proposes to remove an entry; **`vault {action:
 "propose_merge", keep, remove, why}`** to fold `remove` into `keep` (`docs/vault.md`, "Merging two
