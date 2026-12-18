@@ -5,6 +5,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -98,9 +100,9 @@ class BotsTest {
 
         rule.onNodeWithTag("bots").assertIsDisplayed()
         rule.onNodeWithTag("bot:server:b1").assertIsDisplayed()
-        rule.onNodeWithTag("bot-state:b1").assertTextContains("at rest")
+        rule.onNodeWithTag("bot-state:b1", useUnmergedTree = true).assertTextContains("at rest")
         // A bot whose machine is off is said offline, and still listed.
-        rule.onNodeWithTag("bot-state:b2").assertTextContains("offline")
+        rule.onNodeWithTag("bot-state:b2", useUnmergedTree = true).assertTextContains("offline")
         val bots = rule.onNodeWithTag("bots").getBoundsInRoot()
         val session = rule.onNodeWithTag("session:server:s1").getBoundsInRoot()
         assertTrue("the Bots section heads the list", bots.top < session.top)
@@ -108,7 +110,7 @@ class BotsTest {
         // Its state changes on its row; a question waiting is counted.
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(default = false, state = "working", waiting = 1), bea))
         rule.waitForIdle()
-        rule.onNodeWithTag("bot-state:b1").assertTextContains("in a turn · 1 waiting")
+        rule.onNodeWithTag("bot-state:b1", useUnmergedTree = true).assertTextContains("in a turn · 1 waiting")
 
         // A tap opens its page.
         rule.onNodeWithTag("bot:server:b1").performClick()
@@ -175,10 +177,12 @@ class BotsTest {
         val phone = phone(asks = listOf(ask))
         start(phone)
 
-        rule.onNodeWithTag("ask:12").assertIsDisplayed()
-        rule.onNodeWithTag("option:0:Merge").performClick()
+        // Needs you, under the page, has the same card: this is the page's.
+        fun onPage(tag: String) = rule.onNode(hasTestTag(tag) and hasAnyAncestor(hasTestTag("page")))
+        onPage("ask:12").assertIsDisplayed()
+        onPage("option:0:Merge").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("ask-answer").performClick()
+        onPage("ask-answer").performClick()
         rule.waitForIdle()
         assertEquals(listOf(FakePhone.AskAnswered("server", "b1", 12, listOf(Reply(listOf("Merge"), "")))), phone.askAnswers)
     }
@@ -193,11 +197,11 @@ class BotsTest {
         phone.state.value = phone.state.value.copy(conversation = adaPage(tasks = listOf(export)))
         rule.waitForIdle()
         rule.onNodeWithTag("bot-tasks").assertIsDisplayed()
-        rule.onNodeWithTag("task:3").assertTextContains("Add the export", substring = true)
-        rule.onNodeWithTag("task-state:3").assertTextContains("In progress")
+        rule.onNodeWithText("Add the export", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("In progress")
         // Its sessions are folded under it; a tap unfolds them, and one opens its page.
         rule.onNodeWithTag("task-sessions:3").assertDoesNotExist()
-        rule.onNodeWithText("Add the export").performClick()
+        rule.onNodeWithTag("task:3").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("task-session:3:s1").assertIsDisplayed()
         rule.onNodeWithTag("task-session:3:s1").performClick()
@@ -216,14 +220,14 @@ class BotsTest {
 
         phone.state.value = phone.state.value.copy(conversation = adaPage(entries = card, tasks = listOf(export)))
         rule.waitForIdle()
-        rule.onNodeWithTag("task-card-state:3").assertTextContains("In progress")
+        rule.onNodeWithTag("task-card-state:3", useUnmergedTree = true).assertTextContains("In progress")
         rule.onNodeWithText("Sessions · 1 launched · 1 running").assertIsDisplayed()
 
         val done = export.copy(state = "done", said = "Done", open = false, proof = "https://forge.example.net/app/pull/7")
         phone.state.value = phone.state.value.copy(conversation = adaPage(entries = card, tasks = listOf(done)))
         rule.waitForIdle()
-        rule.onNodeWithTag("task-card-state:3").assertTextContains("Done")
-        rule.onNodeWithTag("task-card-end:3").assertTextContains("https://forge.example.net/app/pull/7")
+        rule.onNodeWithTag("task-card-state:3", useUnmergedTree = true).assertTextContains("Done")
+        rule.onNodeWithTag("task-card-end:3", useUnmergedTree = true).assertTextContains("https://forge.example.net/app/pull/7")
         // Done, it leaves the light list, the last one taking the list with it.
         rule.onNodeWithTag("bot-tasks").assertDoesNotExist()
     }
