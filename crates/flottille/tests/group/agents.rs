@@ -25,6 +25,8 @@ mod bot_compaction;
 mod bot_helpers;
 #[path = "../bot_memory.rs"]
 mod bot_memory;
+#[path = "../bot_memory_cli.rs"]
+mod bot_memory_cli;
 #[path = "../bot_notebook.rs"]
 mod bot_notebook;
 #[path = "../bot_questions.rs"]

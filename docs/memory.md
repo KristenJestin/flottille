@@ -701,6 +701,10 @@ notebook").
   filed from a bot's note. A bot's own memory is in its page's "⋯" → Memory: the list and the
   actions of a project's Memory tab (Pin, Edit, Move, Copy to my rules, Remove, New entry), its
   entries alone, with no Scope filter; a new entry there is of its memory.
+- **On the command line** (`docs/cli.md`, "The memory"): `memory list --bot <bot>` lists its own
+  memory, `memory write --bot <bot>` writes in it, and `memory move <id> --to-bot <bot>` moves an
+  entry of its machine into it, each through the same methods as the window, asked of the bot's
+  machine wherever it is typed.
 
 ## In the window
 

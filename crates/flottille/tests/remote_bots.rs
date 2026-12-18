@@ -269,3 +269,67 @@ fn a_bot_on_another_machine_notes_and_recalls_through_the_same_code() {
         recalled.text
     );
 }
+
+#[test]
+fn the_memory_of_a_bot_on_another_machine_is_listed_written_and_moved_into_from_the_command_line() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    // From the pc's command line, with no --machine: the bot's machine is asked.
+    let written = json_of(pc.user.run(&[
+        "memory",
+        "write",
+        "--bot",
+        "Ada",
+        "--type",
+        "memo",
+        "--title",
+        "Report to the user in three lines",
+        "--json",
+    ]));
+    assert_eq!(written["entry"]["scope"], "bot", "{written}");
+    assert_eq!(written["entry"]["bot"], id.as_str());
+    let on_server = server.user.call("memory.list", json!({"bot": id})).unwrap();
+    assert_eq!(
+        on_server["entries"][0]["title"], "Report to the user in three lines",
+        "{on_server}"
+    );
+
+    let listed_from_pc = json_of(pc.user.run(&["memory", "list", "--bot", "Ada", "--json"]));
+    assert_eq!(
+        listed_from_pc["entries"][0]["title"], "Report to the user in three lines",
+        "{listed_from_pc}"
+    );
+
+    // An entry of the server's project moves into the bot's memory, on the server.
+    let entry = server
+        .user
+        .call(
+            "memory.write",
+            json!({"scope": "project", "project": "app", "type": "memo",
+                "title": "Ada reports on Fridays"}),
+        )
+        .unwrap()["entry"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let moved = json_of(
+        pc.user
+            .run(&["memory", "move", &entry, "--to-bot", "Ada", "--json"]),
+    );
+    assert_eq!(moved["entry"]["scope"], "bot", "{moved}");
+    let own = server.user.call("memory.list", json!({"bot": id})).unwrap();
+    assert_eq!(own["entries"].as_array().unwrap().len(), 2, "{own}");
+
+    // The pc keeps nothing of it.
+    assert!(pc.user.call("memory.list", json!({"bot": id})).is_err());
+}
