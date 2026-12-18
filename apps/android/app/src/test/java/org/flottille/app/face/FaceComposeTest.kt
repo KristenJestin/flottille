@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -129,7 +130,10 @@ class FaceComposeTest {
         // A change jumps.
         expression = Expression.Asking
         advance(0.1)
+        rule.onNode(SemanticsMatcher.expectValue(FaceExpressionKey, "Asking")).assertExists()
+        assertTrue("a frame of the change", drawings.size > drawn)
         val asking = Life(1, Expression.Asking, Head.Pill, doubleArrayOf(87.0, 171.0, 90.0), FaceSize.Small).draw(0.0, true, false)
+        assertEquals("not a blink", 0.0, drawings.last().blink, 0.0)
         assertEquals(asking.roll, drawings.last().roll, 1e-9)
         val after = drawings.size
         advance(3.0)
