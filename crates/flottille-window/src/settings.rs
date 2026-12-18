@@ -25,7 +25,7 @@ use gpui_design_system::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, AppContext as _, Context, ElementId, Entity, InteractiveElement,
+    AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, InteractiveElement,
     IntoElement, ParentElement, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt as _, Transformation, WeakEntity, Window,
     div, px, radians,
@@ -3911,15 +3911,20 @@ impl SettingsPage {
     /// that run agents, each with its state; choosing one shows it (`Shell::choose_machine`), as
     /// opening one of its sessions does. None while this machine is in no member list or knows no
     /// other runner.
-    /// The machine's picker, in the modal's header beside its title, which is its label.
+    /// The machine's picker, in the modal's header beside its title, which is its label. Made
+    /// with the page read: the main area draws it and writes nothing of the page (#2016).
     pub fn machine_chooser(
-        &self,
+        this: &Entity<Self>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> Option<AnyElement> {
+        let (machines, shell, machine_menu) = {
+            let page = this.read(cx);
+            (page.machines.clone(), page.shell.clone(), page.machine_menu)
+        };
         let (choices, present) = crate::machines::kept(
             "settings-machine-kept",
-            self.machines
+            machines
                 .read(cx)
                 .machines()
                 .map(crate::machines::choices)
@@ -3932,7 +3937,7 @@ impl SettingsPage {
             .iter()
             .position(|choice| choice.name == shown)
             .unwrap_or(0);
-        let (page, shell) = (cx.entity().downgrade(), self.shell.clone());
+        let page = this.downgrade();
         let toggle = page.clone();
         let (all_page, all_shell) = (page.clone(), shell.clone());
         let all = crate::machines::AllMachines {
@@ -3959,7 +3964,7 @@ impl SettingsPage {
                 &choices,
                 chosen,
                 Some(all),
-                self.machine_menu,
+                machine_menu,
                 move |_, cx| {
                     toggle
                         .update(cx, |page, cx| {

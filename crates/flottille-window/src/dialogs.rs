@@ -14,7 +14,7 @@
 use std::rc::Rc;
 
 use gpui_design_system::{Confirm, Modal};
-use gpui_kit::{AnyWeakEntity, App, Context, ElementId, EntityId, Global, SharedString};
+use gpui_kit::{AnyWeakEntity, App, Context, ElementId, Entity, EntityId, Global, SharedString};
 
 /// What is told when the window goes from no dialog open to one, or back.
 pub type OnChange = Rc<dyn Fn(bool, &mut App)>;
@@ -29,7 +29,12 @@ struct Dialogs {
 impl Global for Dialogs {}
 
 fn said<T: 'static>(id: &ElementId, open: bool, cx: &mut Context<T>) {
-    let owner = cx.entity_id();
+    let (owner, weak) = (cx.entity_id(), AnyWeakEntity::from(cx.weak_entity()));
+    said_by(id, open, owner, weak, cx);
+}
+
+/// What [`said`] does for the view `weak`, whose id is `owner`.
+fn said_by(id: &ElementId, open: bool, owner: EntityId, weak: AnyWeakEntity, cx: &mut App) {
     // Read first, written only on a change: writing a global tells its observers, and every
     // draw of every dialog would have the window drawn again.
     let at = cx.try_global::<Dialogs>().and_then(|dialogs| {
@@ -61,7 +66,6 @@ fn said<T: 'static>(id: &ElementId, open: bool, cx: &mut Context<T>) {
                     }
                 });
             }
-            let weak = AnyWeakEntity::from(cx.weak_entity());
             cx.default_global::<Dialogs>()
                 .open
                 .push((id.clone(), owner, weak));
@@ -92,6 +96,21 @@ pub fn modal<T: 'static>(
 ) -> Modal {
     let id = id.into();
     said(&id, open, cx);
+    Modal::new(id, title).open(open)
+}
+
+/// The kit's `Modal` of the entity `of`, open as `open` says, made with the entity read, never
+/// updated: a view written while the window draws has every view that read it drawn again
+/// (#2016).
+pub fn modal_of<T: 'static>(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    open: bool,
+    of: &Entity<T>,
+    cx: &mut App,
+) -> Modal {
+    let id = id.into();
+    said_by(&id, open, of.entity_id(), of.downgrade().into(), cx);
     Modal::new(id, title).open(open)
 }
 
