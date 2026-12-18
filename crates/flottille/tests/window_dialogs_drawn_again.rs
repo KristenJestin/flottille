@@ -180,12 +180,13 @@ fn reading(
     move |cx: &mut VisualTestContext| reader.read_with(cx, |r, _| r.renders)
 }
 
-/// The dialog `modal` of `section`, opened by `open`, then its Cancel button hovered and left,
+/// The dialog `modal` of `section`, which the window's host holds as `hosted`, opened by `open`, then its Cancel button hovered and left,
 /// which draws the dialog again, and the view around it drawn again, as the shell is at each
 /// change of the sessions: how many times the view that reads the section was drawn meanwhile.
 fn renders_while_a_dialog_is_drawn_again<T: 'static>(
     around: &Entity<Around>,
     section: Entity<T>,
+    hosted: &str,
     modal: &str,
     open: impl FnOnce(&mut T, &mut Window, &mut Context<T>),
     cx: &mut VisualTestContext,
@@ -200,7 +201,8 @@ fn renders_while_a_dialog_is_drawn_again<T: 'static>(
     let renders = reading(around, Box::new(move |cx| _ = read.read(cx)), cx);
     let before = renders(cx);
     let shell = around.read_with(cx, |a, _| a.shell.clone());
-    let draws = |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.dialog_draws(modal, cx));
+    let draws =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.dialog_draws(hosted, cx));
     let drawn_before = draws(cx);
     // The pointer moved as the platform moves it: the kit's `hover` draws the whole window
     // first, which would draw the reader too.
@@ -256,6 +258,7 @@ fn the_about_dialog_drawn_again_leaves_the_views_that_read_it_as_they_are(cx: &m
         &around,
         section,
         flottille_window::about::MODAL,
+        flottille_window::about::MODAL,
         |s, window, cx| s.edit(window, cx),
         cx,
     );
@@ -272,6 +275,7 @@ fn the_title_rule_dialog_drawn_again_leaves_the_views_that_read_it_as_they_are(
     let renders = renders_while_a_dialog_is_drawn_again(
         &around,
         section,
+        flottille_window::conventions::GLOBAL_TITLE_RULE_MODAL,
         "global-title-rule-dialog",
         |s, window, cx| s.edit(window, cx),
         cx,
@@ -290,6 +294,7 @@ fn the_travelled_folder_dialog_drawn_again_leaves_the_views_that_read_it_as_they
         &around,
         section,
         flottille_window::travelled_folder::MODAL,
+        flottille_window::travelled_folder::MODAL,
         |s, window, cx| s.edit(window, cx),
         cx,
     );
@@ -306,6 +311,7 @@ fn the_workspaces_folder_dialog_drawn_again_leaves_the_views_that_read_it_as_the
     let renders = renders_while_a_dialog_is_drawn_again(
         &around,
         section,
+        flottille_window::workspaces_folder::MODAL,
         flottille_window::workspaces_folder::MODAL,
         |s, window, cx| s.edit(window, cx),
         cx,
@@ -324,6 +330,7 @@ fn the_vault_entry_dialog_drawn_again_leaves_the_views_that_read_the_vault_as_th
         &around,
         section,
         flottille_window::vault::MODAL,
+        flottille_window::vault::MODAL,
         |s, window, cx| s.add(window, cx),
         cx,
     );
@@ -340,6 +347,7 @@ fn the_vault_sharing_dialog_drawn_again_leaves_the_views_that_read_the_vault_as_
     let renders = renders_while_a_dialog_is_drawn_again(
         &around,
         section,
+        flottille_window::vault::SHARE_MODAL,
         flottille_window::vault::SHARE_MODAL,
         |s, _, cx| s.share_with("forge-token", cx),
         cx,
@@ -362,6 +370,7 @@ fn the_sign_in_dialog_drawn_again_leaves_the_views_that_read_the_sign_ins_as_the
         &around,
         section,
         flottille_window::sign_in::MODAL,
+        flottille_window::sign_in::MODAL,
         |s, window, cx| s.start("gh", window, cx),
         cx,
     );
@@ -378,6 +387,7 @@ fn the_account_dialog_drawn_again_leaves_the_views_that_read_the_accounts_as_the
     let renders = renders_while_a_dialog_is_drawn_again(
         &around,
         section,
+        flottille_window::accounts::MODAL,
         flottille_window::accounts::MODAL,
         |s, window, cx| s.add(window, cx),
         cx,
@@ -396,6 +406,7 @@ fn the_connection_form_drawn_again_leaves_the_views_that_read_the_connections_as
         &around,
         section,
         flottille_window::extensions::connections::FORM_MODAL,
+        flottille_window::extensions::connections::FORM_MODAL,
         |s, window, cx| s.add(window, cx),
         cx,
     );
@@ -412,6 +423,7 @@ fn the_connection_review_drawn_again_leaves_the_views_that_read_the_connections_
     let renders = renders_while_a_dialog_is_drawn_again(
         &around,
         section,
+        flottille_window::extensions::connections::REVIEW_MODAL,
         flottille_window::extensions::connections::REVIEW_MODAL,
         |s, _, cx| s.open_review("notes", cx),
         cx,
@@ -430,6 +442,7 @@ fn the_connection_sharing_drawn_again_leaves_the_views_that_read_the_connections
         &around,
         section,
         flottille_window::extensions::connections::SHARE_MODAL,
+        flottille_window::extensions::connections::SHARE_MODAL,
         |s, _, cx| s.share_with("notes", cx),
         cx,
     );
@@ -446,6 +459,7 @@ fn the_memory_keep_dialog_drawn_again_leaves_the_views_that_read_the_memory_as_t
     let renders = renders_while_a_dialog_is_drawn_again(
         &around,
         section,
+        flottille_window::memory::settings::KEEP_MODAL,
         flottille_window::memory::settings::KEEP_MODAL,
         |s, window, cx| s.open_keep(window, cx),
         cx,
@@ -464,6 +478,7 @@ fn the_memory_given_dialog_drawn_again_leaves_the_views_that_read_the_memory_as_
         &around,
         section,
         flottille_window::memory::settings::GIVEN_MODAL,
+        flottille_window::memory::settings::GIVEN_MODAL,
         |s, window, cx| s.open_given(window, cx),
         cx,
     );
@@ -480,6 +495,7 @@ fn the_memory_type_dialog_drawn_again_leaves_the_views_that_read_the_memory_as_t
     let renders = renders_while_a_dialog_is_drawn_again(
         &around,
         section,
+        flottille_window::memory::settings::TYPE_MODAL,
         flottille_window::memory::settings::TYPE_MODAL,
         |s, window, cx| s.open_type(None, window, cx),
         cx,
