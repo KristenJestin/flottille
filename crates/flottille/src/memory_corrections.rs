@@ -649,9 +649,7 @@ pub fn cut(daemon: &Arc<Daemon>) {
         .into_iter()
         .filter(|project| crate::memory::on_in(daemon, project))
         .collect();
-    if projects.is_empty() {
-        return;
-    }
+    // With no project on, the bots' own memories are still bounded.
     if let Err(error) = daemon.write_all(|store| {
         let events = store.cut_memory(
             &projects,

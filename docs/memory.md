@@ -683,6 +683,10 @@ notebook").
   entries and its own (`recall`'s `scope`: `project`, `global`, `bot` or `both`, the default);
   `show` gives one of those, any other id unknown. The memory of its home project must be on, as a
   session's project's must, for it to have the tool.
+- **It is bounded as the others are** (#2011): at the cut ("On disk"), its entries older than the
+  days of a project's go, as a project's do, and above 1,000 entries its oldest go first, never a
+  pinned one, one another entry links to, nor one that replaces another; `memory.cut` says how many
+  went, with the bot. It is cut while the memory is on on its machine.
 - **Its note cap counts per day** (UTC), not per session: 20 notes a day, refused past them (`you
   have noted 20 things today: …`), taken again the next day.
 - **Its digest is built when it is made and again at each compaction**, as of then, never once for
@@ -796,7 +800,9 @@ their own among the purposes, and their own part of "Where the tokens go".
   the user removes them (or as many days as the setting says). Above **20,000 entries** in a
   project, the oldest recorded ones go first, then the oldest written ones not pinned, and a notice
   says once how many went. It runs in the sweep that already runs about once an hour (`design.md`
-  §5.7), with no timer of its own. The global entries are bounded by the hub's 1,000.
+  §5.7), with no timer of its own. The global entries are bounded by the hub's 1,000. A bot's own
+  memory is cut by the same days, and above **1,000 entries** of a bot, as many as the hub keeps of
+  the global ones, its oldest go first, never a pinned one ("A bot's memory").
 - The digest reads a bounded slice through indexes (scope, project and date, type): its time does
   not grow with the memory.
 - A project removed takes its entries with it, at the next sweep, as its items go (`items.md`).

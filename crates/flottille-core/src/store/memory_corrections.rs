@@ -452,8 +452,9 @@ impl Store {
     /// recorded one, named as a source by an entry written (its session, pull request, ticket or
     /// request); then, above `cap` entries in a project, the oldest recorded go first, then the
     /// oldest written, never a pinned one, one another entry links to, nor one that replaces
-    /// another. One `memory.cut` per project that lost any, saying how many went and why. The
-    /// global entries are the hub's to bound.
+    /// another. Each bot's own memory (`docs/memory.md`, "A bot's memory") is bounded so too, by
+    /// the same days, above `BOT_ENTRIES` entries of a bot. One `memory.cut` per project or bot
+    /// that lost any, saying how many went and why. The global entries are the hub's to bound.
     pub fn cut_memory(
         &mut self,
         projects: &[String],
@@ -464,11 +465,13 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
         let on = serde_json::to_string(projects)?;
-        let mut cut: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        // Keyed by owner: a project, or a bot's own memory.
+        let mut cut: BTreeMap<Owner, (u64, u64)> = BTreeMap::new();
         let mut aged = |recorded: bool, days: u64| -> Result<()> {
             let mut statement = transaction.prepare_cached(
                 "DELETE FROM memory_entries AS e \
-                 WHERE e.project IN (SELECT value FROM json_each(?4)) \
+                 WHERE (e.project IN (SELECT value FROM json_each(?4)) \
+                     OR e.project IS NULL AND e.bot IS NOT NULL) \
                  AND (e.by = ?1) = ?2 AND e.pinned = 0 AND e.at < ?3 \
                  AND NOT EXISTS (SELECT 1 FROM memory_links l \
                      WHERE l.from_entry = e.n OR l.to_entry = e.n) \
@@ -476,16 +479,14 @@ impl Store {
                      JOIN memory_sources k ON k.kind = r.kind AND k.value = r.value \
                      JOIN memory_entries w ON w.n = k.entry \
                      WHERE r.entry = e.n AND w.n != e.n AND w.by != ?1 \
-                     AND w.project = e.project \
+                     AND w.project IS e.project AND w.bot IS e.bot \
                      AND r.kind IN ('session', 'pull', 'ticket', 'request')) \
-                 RETURNING project",
+                 RETURNING project, bot",
             )?;
             let before = now.saturating_sub(days.saturating_mul(DAY));
-            let rows = statement.query_map(params![FLOTTILLE, recorded, before, on], |row| {
-                row.get::<_, String>(0)
-            })?;
-            for project in rows {
-                cut.entry(project?).or_default().0 += 1;
+            let rows = statement.query_map(params![FLOTTILLE, recorded, before, on], owner)?;
+            for owner in rows {
+                cut.entry(owner?).or_default().0 += 1;
             }
             Ok(())
         };
@@ -494,39 +495,55 @@ impl Store {
             aged(false, days)?;
         }
         aged(true, recorded_days)?;
-        let over: Vec<(String, u64)> = {
+        let over: Vec<(Owner, u64, u64)> = {
             let mut statement = transaction.prepare(
-                "SELECT project, count(*) FROM memory_entries \
+                "SELECT project, NULL, count(*), ?1 FROM memory_entries \
                  WHERE project IN (SELECT value FROM json_each(?2)) \
-                 GROUP BY project HAVING count(*) > ?1",
+                 GROUP BY project HAVING count(*) > ?1 \
+                 UNION ALL \
+                 SELECT NULL, bot, count(*), ?3 FROM memory_entries \
+                 WHERE project IS NULL AND bot IS NOT NULL \
+                 GROUP BY bot HAVING count(*) > ?3",
             )?;
-            let rows =
-                statement.query_map(params![cap, on], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let rows = statement.query_map(params![cap, on, BOT_ENTRIES], |row| {
+                Ok((owner(row)?, row.get(2)?, row.get(3)?))
+            })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        for (project, count) in over {
+        for ((project, bot), count, cap) in over {
             // The recorded first (`by = flottille` is 1), the oldest first.
             let gone = transaction.execute(
                 "DELETE FROM memory_entries WHERE n IN (SELECT e.n FROM memory_entries e \
-                 WHERE e.project = ?1 AND e.pinned = 0 \
+                 WHERE e.project IS ?1 AND e.bot IS ?4 AND e.pinned = 0 \
                  AND NOT EXISTS (SELECT 1 FROM memory_links l WHERE l.to_entry = e.n \
                      OR (l.from_entry = e.n AND l.kind = 'replaces')) \
                  ORDER BY e.by = ?2 DESC, e.at, e.n LIMIT ?3)",
-                params![project, FLOTTILLE, count - cap],
+                params![project, FLOTTILLE, count - cap, bot],
             )?;
-            cut.entry(project).or_default().1 += gone as u64;
+            cut.entry((project, bot)).or_default().1 += gone as u64;
         }
         let mut events = Vec::new();
-        for (project, (aged, over_cap)) in cut {
-            events.push(append_event(
-                &transaction,
-                "memory.cut",
-                json!({"project": project, "aged": aged, "over_cap": over_cap}),
-            )?);
+        for ((project, bot), (aged, over_cap)) in cut {
+            let data = match bot {
+                Some(bot) => json!({"bot": bot, "aged": aged, "over_cap": over_cap}),
+                None => json!({"project": project, "aged": aged, "over_cap": over_cap}),
+            };
+            events.push(append_event(&transaction, "memory.cut", data)?);
         }
         transaction.commit()?;
         Ok(events)
     }
+}
+
+/// The entries a bot's own memory keeps at most, as the hub keeps of the global ones
+/// (`docs/memory.md`, "On disk").
+pub const BOT_ENTRIES: u64 = 1_000;
+
+/// Whose entries they are: a project's, or a bot's own (`None`, the bot's id).
+type Owner = (Option<String>, Option<String>);
+
+fn owner(row: &rusqlite::Row) -> rusqlite::Result<Owner> {
+    Ok((row.get(0)?, row.get(1)?))
 }
 
 #[cfg(test)]
