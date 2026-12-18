@@ -4233,9 +4233,10 @@ its written entries older than their days go when their days are set, then its r
 older than theirs, unless pinned, linked to another entry, or, for a recorded one, named as a
 source by a written entry of the project (the same session, pull request, ticket or request);
 then, above `entries` in a project, its oldest recorded entries go first, then its oldest written
-ones, never a pinned one, one another entry links to, nor one that replaces another. A project
-that lost any emits `memory.cut`. Nothing is cut while the memory is off, on this machine or in
-the project, nor while `memory.toml` cannot be read.
+ones, never a pinned one, one another entry links to, nor one that replaces another. Each bot's own
+memory is cut so too, by the same days, above 1,000 entries of the bot. A project or a bot that
+lost any emits `memory.cut`. Nothing is cut while the memory is off, on this machine or in the
+project, nor while `memory.toml` cannot be read.
 
 **Notes and the memory writer** (`docs/memory.md`, "Who writes", "The memory writer"). A session's
 agent calls `memory {action: "note"}`: the note is kept before the call is answered

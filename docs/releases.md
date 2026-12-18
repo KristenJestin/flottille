@@ -106,6 +106,14 @@ for HEAD and its branch by default):
   the commit is fixed. Example: the Specs pull request is developed on `feat/specs` and reaches
   `dev` as one squash whose body ends with `Release-As: 0.2.0`; the next stable is `0.2.0`
   instead of `0.1.x`, the betas after it `0.2.0-beta.N`, and the release after that `0.2.1`.
+- **Dev's betas number above the ones a rewrite replaced.** A published release's tag stays
+  forever, even once the release is deleted (GitHub's immutable releases take the name for
+  good), so when dev's history is rewritten (dev rebuilt as the 0.6 line once the 0.7 work had
+  reached it by mistake), its count would give names already taken, or lower than the latest
+  beta, which the beta channel and the phone would never install over it. A beta of dev is
+  therefore `X.Y.Z-beta.(K + N)`, with `K` the highest `M` of the tags `vX.Y.Z-beta.M` on a
+  commit its history does not hold (0 when there is none). It moves nothing else: the stable
+  version, an alpha, a line's.
 - **Above every stable line.** A version of `dev` (and of its branches) is never at or below a
   release a stable line made: when it would be, it is the next minor above the highest of them,
   so a `v0.3.1` made on `stable/0.3` never makes `dev` compute `0.3.x`. A stable line's releases
