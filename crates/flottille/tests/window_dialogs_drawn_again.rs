@@ -199,6 +199,9 @@ fn renders_while_a_dialog_is_drawn_again<T: 'static>(
     let read = section.clone();
     let renders = reading(around, Box::new(move |cx| _ = read.read(cx)), cx);
     let before = renders(cx);
+    let shell = around.read_with(cx, |a, _| a.shell.clone());
+    let draws = |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.dialog_draws(modal, cx));
+    let drawn_before = draws(cx);
     // The pointer moved as the platform moves it: the kit's `hover` draws the whole window
     // first, which would draw the reader too.
     let on_cancel = cx.update(|window, _| window.find(cancel.clone()).bounds().center());
@@ -214,6 +217,11 @@ fn renders_while_a_dialog_is_drawn_again<T: 'static>(
         around.update(cx, |_, cx| cx.notify());
         frame(cx);
     }
+    // A hover that drew nothing again would leave nothing to count.
+    assert!(
+        draws(cx) > drawn_before,
+        "the dialog {modal} is drawn again as its Cancel button is hovered"
+    );
     renders(cx) - before
 }
 

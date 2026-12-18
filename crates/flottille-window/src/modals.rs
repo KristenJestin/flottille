@@ -12,6 +12,7 @@
 //! Opening is `Modals::open`, called by whatever fills the form: a page's button and a request's
 //! Edit go through the same call, whichever page is shown.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_design_system::Modal;
@@ -37,6 +38,8 @@ struct Slot {
     back: Focus,
     /// Whether it was open when the host was last drawn: one that closed gives the focus back.
     was_open: bool,
+    /// How many times its view drew it, for a modal of a section ([`Modals::draws`]).
+    draws: Rc<Cell<usize>>,
 }
 
 /// The dialogs open changed: one opened or closed. The window's root, which says which overlays
@@ -59,11 +62,14 @@ pub struct Modals {
 struct Part<S: 'static> {
     section: Entity<S>,
     draw: fn(&Entity<S>, &mut Window, &mut App) -> Modal,
+    /// Counted in a cell the slot shares: a count kept in an entity would be a write.
+    draws: Rc<Cell<usize>>,
     _watching: Subscription,
 }
 
 impl<S: 'static> Render for Part<S> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.draws.set(self.draws.get() + 1);
         (self.draw)(&self.section, window, cx)
     }
 }
@@ -75,30 +81,6 @@ impl Modals {
             fallback: None,
             _watching: Vec::new(),
         }
-    }
-
-    /// The slot of the modal `view` of `section`.
-    fn push<S: 'static>(
-        &mut self,
-        id: &'static str,
-        section: &Entity<S>,
-        view: AnyView,
-        open: fn(&S) -> bool,
-        focus: fn(&S, &App) -> Option<FocusHandle>,
-        cx: &mut Context<Self>,
-    ) {
-        let (opened, focused) = (section.clone(), section.clone());
-        self.slots.push(Slot {
-            id,
-            owner: section.entity_id(),
-            view,
-            open: Rc::new(move |cx| open(opened.read(cx))),
-            focus: Rc::new(move |cx| focus(focused.read(cx), cx)),
-            back: Rc::new(|_| None),
-            was_open: false,
-        });
-        self._watching
-            .push(cx.observe(section, |_, _, cx| cx.notify()));
     }
 
     /// A modal that belongs to the entity `section`: `draw` makes it each frame (open or closing)
@@ -113,15 +95,29 @@ impl Modals {
         focus: fn(&S, &App) -> Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
+        let draws = Rc::new(Cell::new(0));
         let view = {
-            let section = section.clone();
+            let (section, draws) = (section.clone(), draws.clone());
             cx.new(|cx| Part {
                 _watching: cx.observe(&section, |_, _, cx| cx.notify()),
                 section,
                 draw,
+                draws,
             })
         };
-        self.push(id, section, view.into(), open, focus, cx);
+        let (opened, focused) = (section.clone(), section.clone());
+        self.slots.push(Slot {
+            id,
+            owner: section.entity_id(),
+            view: view.into(),
+            open: Rc::new(move |cx| open(opened.read(cx))),
+            focus: Rc::new(move |cx| focus(focused.read(cx), cx)),
+            back: Rc::new(|_| None),
+            was_open: false,
+            draws,
+        });
+        self._watching
+            .push(cx.observe(section, |_, _, cx| cx.notify()));
     }
 
     /// A view that draws its own modal (`view`): `open` says whether it is.
@@ -154,6 +150,7 @@ impl Modals {
             focus: Rc::new(|_| None),
             back: Rc::new(move |cx| back(kept.read(cx))),
             was_open: false,
+            draws: Rc::default(),
         });
         self._watching
             .push(cx.observe(view, |_, _, cx| cx.notify()));
@@ -185,6 +182,16 @@ impl Modals {
         if self.slots.len() != held {
             cx.notify();
         }
+    }
+
+    /// How many times the modals `id` of sections were drawn: what tells a test the dialog was
+    /// drawn again.
+    pub fn draws(&self, id: &str) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.id == id)
+            .map(|slot| slot.draws.get())
+            .sum()
     }
 
     /// How many dialogs are held, open or not.

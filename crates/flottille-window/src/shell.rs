@@ -3725,6 +3725,11 @@ impl Shell {
     }
 
     /// How many dialogs the window holds, open or not: each machine's Settings has its own.
+    /// How many times the window's host drew the dialog `id` ([`Modals::draws`]).
+    pub fn dialog_draws(&self, id: &str, cx: &App) -> usize {
+        self.shared.modals.read(cx).draws(id)
+    }
+
     pub fn dialogs_held(&self, cx: &App) -> usize {
         self.shared.modals.read(cx).held()
     }
