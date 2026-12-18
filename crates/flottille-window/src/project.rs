@@ -359,6 +359,14 @@ impl ProjectPage {
             .update(cx, |routines, cx| routines.show_list(cx));
     }
 
+    /// Shows the Routines tab on the page of the routine `id`.
+    pub fn show_routine(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.switched = true;
+        self.choose(PageTab::Routines, cx);
+        self.routines
+            .update(cx, |routines, cx| routines.show_routine(id, cx));
+    }
+
     /// Shows the Routines tab on the result of a run.
     pub fn show_routine_result(&mut self, routine: &str, run: u64, cx: &mut Context<Self>) {
         self.switched = true;

@@ -1787,6 +1787,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "routine_bot",
+        r#"
+    -- The bot that owns a routine (`docs/bots.md`, "Its routines"): the one that made it with the
+    -- tool `routine`, which each run's result wakes. None for the user's own, and again once the
+    -- bot is removed.
+    ALTER TABLE routines ADD COLUMN bot TEXT;
+"#,
+    ),
+    (
         "bot_stale_tasks",
         r#"
     -- Tasks that do not move (`docs/bots.md`): after `stale_days` days without movement, a task

@@ -356,6 +356,54 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_bots_settings_with_its_routines(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full",
+                "default": true}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || {
+        user.call("agent.show", json!({"agent": bot})).unwrap()["agent"]["state"] == "idle"
+    });
+    let mcp = Mcp::initialize(&url, &authorization);
+    let made = mcp.call(
+        "routine",
+        json!({"action": "create", "name": "Reviews", "prompt": "List my reviews",
+            "schedule": "weekdays 08:30"}),
+    );
+    assert!(!made.error, "{}", made.text);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| {
+        cx.update(|window, _| window.try_find("bot-header").is_some())
+    });
+    settle(&shell, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&bot, window, cx)
+    });
+    until(&shell, cx, "its routine in its settings", |cx| {
+        cx.update(|window, _| window.try_find("bot-routine-Reviews").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_pinned_session(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let id = idle_session(&user);

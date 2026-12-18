@@ -186,10 +186,12 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     (provider.forget_agent)(&daemon.paths, &agent.id);
                 }
             }
+            let routines = crate::routines::owned_by(daemon, &bot.id);
             daemon.write(|store| {
                 store.remove_bot(&bot.id)?;
                 Ok(((), None::<flottille_core::protocol::Event>))
             })?;
+            crate::routines::bot_removed(daemon, &routines);
             crate::deliveries::forget_images(&daemon.paths, &bot.id);
             let _ = daemon.emit("bot.removed", json!({"bot": bot.id}));
             Ok(json!({"bot": bot.id}))
@@ -500,13 +502,12 @@ fn outside((home, scope): &(String, Scope), project: &str) -> String {
     )
 }
 
-/// The project a bot's call of `forge` or `workspace` (`project`) or of `tickets`
+/// The project a bot's call of `forge`, `workspace` or `routine` (`project`) or of `tickets`
 /// (`in_project`, `project` being the tracker's there) names, as given.
 fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     let key = match tool {
-        "forge" | "workspace" | "sessions" | "session_read" | "session_send" | "agent_launch" => {
-            "project"
-        }
+        "forge" | "workspace" | "routine" | "sessions" | "session_read" | "session_send"
+        | "agent_launch" => "project",
         "tickets" => "in_project",
         _ => return None,
     };
@@ -533,7 +534,7 @@ fn project_of_session(daemon: &Daemon, id: &str) -> Option<String> {
 pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
     let Some(bot) = scope_of(daemon, caller) else {
         // A session acts in its own project: another is a bot's to name.
-        return (matches!(tool, "forge" | "workspace" | "tickets")
+        return (matches!(tool, "forge" | "workspace" | "tickets" | "routine")
             && project_named(tool, args).is_some())
         .then(|| {
             format!(
@@ -569,7 +570,8 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     (!scope.covers(home, &project)).then(|| outside(&bot, &project))
 }
 
-/// The call of a bot's `forge`, `workspace` or `tickets` that names another project of its scope:
+/// The call of a bot's `forge`, `workspace`, `routine` or `tickets` that names another project of
+/// its scope, a routine of it included, which keeps its project when the bot's home moves:
 /// the grant of that project's main checkout, and the arguments without the project, so that the
 /// tool, the gate and the result are that project's as they are for its own sessions. `None` for
 /// any other call.
@@ -579,7 +581,7 @@ pub fn placed(
     tool: &str,
     args: &Value,
 ) -> Option<(crate::mcp::Grant, Value)> {
-    if !matches!(tool, "forge" | "workspace" | "tickets") {
+    if !matches!(tool, "forge" | "workspace" | "tickets" | "routine") {
         return None;
     }
     let project = project_named(tool, args)?.to_owned();
