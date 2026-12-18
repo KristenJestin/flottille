@@ -355,12 +355,18 @@ expression follows the bot's state:
 | offline | offline |
 | its state not read yet | loading |
 
-Its compaction is not seen, so it does not change the face. In the sidebar's rows the face is 22
-px and still: it blinks, now and then glances with its head following, and changes; at rest it
-draws no frame, and a row drawn again keeps its built drawing when its pose did not change. On the
-bot's page header it is alive (breathing, glances, sways). With reduced motion an expression is a
-still and a change jumps. New bot and its settings choose the head in a picker and the colour in
-the palette's swatches, the face chosen shown beside them.
+Its compaction is not seen, so it does not change the face. A face is still wherever a bot is
+shown: in the sidebar's rows (22 px), on its page's header (22 px) and beside a bell's group or a
+session's row it leads (14 px, the slot's own size). It blinks, now and then glances with its head
+following, and changes; asleep or offline, it draws no frame. Each face is a view of its own, so
+that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's built
+drawing when its pose did not change. The header's face is not alive (breathing, sways): GPUI
+draws the view around a face again from its last frame only where nothing in it is deferred and it
+is in no layer, and a page with a composer is not such a view, so a face alive there would build
+the whole page on every frame. With reduced motion an expression is a still and a change jumps. New bot and its
+settings choose the head in a picker and the colour in the palette's swatches, the face chosen
+shown beside them, still too: a dialog is drawn in a layer, around which GPUI never draws from the
+last frame.
 
 ## Machines are one
 
