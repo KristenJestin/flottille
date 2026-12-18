@@ -410,3 +410,96 @@ fn after_a_compaction_the_bots_digest_holds_an_entry_written_since_its_start() {
         "{resumed}"
     );
 }
+
+#[test]
+fn removing_a_bot_removes_its_own_memory_and_keeps_what_it_noted_in_projects() {
+    let user = user(json!([
+        {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
+            "scope": "project", "project": "kit",
+            "title": "The kit mirror is read only on Sundays", "notes": ["N-1"]}))]},
+        {"when": "NOTE-KIT", "do": [
+            memory(json!({"action": "note", "text": "The kit mirror is read only on Sundays"})),
+            {"say": "Noted about kit."}]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "NOTE-KIT", "Noted about kit.");
+    no_note_waiting(&user);
+    let own = user
+        .call(
+            "memory.write",
+            json!({"scope": "bot", "bot": ada, "type": "memo",
+                "title": "Report to the user in three lines"}),
+        )
+        .unwrap()["entry"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let noted = listed(&user, json!({"project": "kit", "scope": "project"}));
+    assert_eq!(noted.len(), 1, "{noted:#?}");
+
+    user.call("bot.remove", json!({"bot": ada})).unwrap();
+
+    assert!(user.call("memory.show", json!({"id": own})).is_err());
+    let kept = listed(&user, json!({"project": "kit", "scope": "project"}));
+    assert_eq!(kept.len(), 1, "{kept:#?}");
+    assert_eq!(kept[0]["id"], noted[0]["id"]);
+    assert_eq!(kept[0]["noted_by"][0]["bot"], "Ada", "{}", kept[0]);
+}
+
+/// The prompts of the memory writer's runs.
+fn writer_prompts(user: &User) -> Vec<String> {
+    user.received_requests("session/prompt")
+        .into_iter()
+        .filter_map(|request| {
+            request["params"]["prompt"][0]["text"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .filter(|text| text.starts_with(BATCH))
+        .collect()
+}
+
+#[test]
+fn notes_left_open_by_a_daemon_stop_are_never_filed_with_a_bots_in_one_run() {
+    let user = user(json!([
+        {"when": BATCH, "do": [{"say": "Nothing filed."}]},
+        {"when": "SESSION-HELLO", "do": [{"say": "Hello from the session."}]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    let opened = user.received_requests("session/new").len();
+    tell(&user, &ada, "hello", "Hello from the bot.");
+    let (url, authorization) = server_of(&user, opened);
+    let bot_mcp = Mcp::initialize(&url, &authorization);
+    let opened = user.received_requests("session/new").len();
+    session(&user, "app", "SESSION-HELLO");
+    let (url, authorization) = server_of(&user, opened);
+    let session_mcp = Mcp::initialize(&url, &authorization);
+
+    // Noted outside any turn: no turn ends to make them a batch before the daemon stops.
+    let noted = bot_mcp.call(
+        "memory",
+        json!({"action": "note", "text": "BOT-FACT the user wants short reports"}),
+    );
+    assert!(!noted.error, "{}", noted.text);
+    let noted = session_mcp.call(
+        "memory",
+        json!({"action": "note", "text": "SESSION-FACT the upload tests need the fake storage"}),
+    );
+    assert!(!noted.error, "{}", noted.text);
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // At its next start, what was left open is filed, each agent's apart.
+    user.call("memory.notes", json!({})).unwrap();
+    eventually("both notes given to the writer", || {
+        let prompts = writer_prompts(&user);
+        ["BOT-FACT", "SESSION-FACT"]
+            .iter()
+            .all(|fact| prompts.iter().any(|prompt| prompt.contains(fact)))
+    });
+    for prompt in writer_prompts(&user) {
+        assert!(
+            !(prompt.contains("BOT-FACT") && prompt.contains("SESSION-FACT")),
+            "{prompt}"
+        );
+    }
+}

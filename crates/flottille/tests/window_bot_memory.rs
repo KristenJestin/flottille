@@ -270,3 +270,116 @@ fn an_entry_a_bot_noted_in_a_project_says_noted_by_the_bot_in_its_memory_tab(
     let row = format!("memory-entry-{id}");
     shows(&shell, cx, &format!("{row}-line"), "noted by Ada");
 }
+
+/// A window in front of `machine` that signs what it asks another machine, as the binary does.
+fn window_signing<'a>(
+    machine: &crate::remote::Machine,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let user = &machine.user;
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: Connect = Arc::new(user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(
+        user.path("state/flottille/remote"),
+    ));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    let folder = machine.folder();
+    let sign: flottille_window::link::Sign = Arc::new(move |target, request| {
+        let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = flottille_link::Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
+    });
+    shell.update(cx, |shell, _| shell.sign_with(sign));
+    (shell, cx)
+}
+
+fn add_app(user: &User) {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_memory_of_a_bot_on_another_machine_is_listed_there_and_remove_takes_the_row_away(
+    cx: &mut TestAppContext,
+) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_app(&pc.user);
+    add_app(&server.user);
+    let ada = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let own = write(
+        &server.user,
+        json!({"scope": "bot", "bot": ada, "type": "memo",
+            "title": "Report to the user in three lines"}),
+    );
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        present(cx, &format!("bot-row-{ada}"))
+    });
+    settle(&shell, cx);
+    shell.update(cx, |shell, cx| shell.open_bot_memory(&ada, cx));
+
+    // Read from the server, where the bot runs.
+    let row = format!("memory-entry-{own}");
+    shows(&shell, cx, &row, "Report to the user in three lines");
+
+    click(&shell, cx, &row);
+    click(&shell, cx, &format!("{row}-more"));
+    click(&shell, cx, "memory-entry-remove");
+    until(&shell, cx, "the confirmation", |cx| {
+        present(cx, "memory-remove-confirm-action")
+    });
+    click(&shell, cx, "memory-remove-confirm-action");
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while server.user.call("memory.show", json!({"id": own})).is_ok() {
+        assert!(Instant::now() < deadline, "the entry is never removed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // That machine's events never reach this window: the list is read again.
+    until(&shell, cx, "its row folds away", |cx| {
+        settle_once(cx);
+        !present(cx, &row)
+    });
+}
+
+fn settle_once(cx: &mut VisualTestContext) {
+    for _ in 0..10 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
