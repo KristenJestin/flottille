@@ -281,7 +281,11 @@ class PhoneViewTest {
             bots = listOf(
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
-                    state = "working", default = true, waiting = 2u,
+                    state = "working", default = true, waiting = 2u, faceHead = "", faceColour = "",
+                ),
+                org.flottille.core.ffi.BotView(
+                    machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
+                    state = "at_rest", default = false, waiting = 0u, faceHead = "dome", faceColour = "teal",
                 ),
             ),
         ).copy(
@@ -304,7 +308,13 @@ class PhoneViewTest {
                 tasksRead = true,
             ),
         ).toPhoneView()
-        assertEquals(Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2), view.bots.single())
+        assertEquals(
+            listOf(
+                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2),
+                Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal"),
+            ),
+            view.bots,
+        )
         val page = view.conversation!!
         assertTrue(page.bot && page.tasksRead)
         assertEquals(Entry(6, "task", "Add the export", task = 3), page.entries.single())

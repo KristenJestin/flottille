@@ -85,8 +85,9 @@ data class OpenedTunnel(val tunnel: Tunnel, val url: String)
 
 /**
  * A bot of the user's (`docs/bots.md`): someone they talk to, its own object and no session, on
- * [machine]. Its look is one of [colour] (`#rrggbb`), [icon] (a name of the window's set) or a
- * [picture] ([Phone.botPicture]). [state] is `working`, `at_rest` or `offline`; [default] marks the
+ * [machine]. Its look is one of [colour] (`#rrggbb`), [icon] (a name of the window's set), a
+ * [picture] ([Phone.botPicture]) or a face, [faceHead] in [faceColour] by their names (`dome`,
+ * `teal`; empty for another look). [state] is `working`, `at_rest` or `offline`; [default] marks the
  * bot the app opens on; [waiting] counts its questions to the user.
  */
 data class Bot(
@@ -99,6 +100,8 @@ data class Bot(
     val state: String = "at_rest",
     val default: Boolean = false,
     val waiting: Int = 0,
+    val faceHead: String = "",
+    val faceColour: String = "",
 )
 
 /**
