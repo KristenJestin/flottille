@@ -372,6 +372,43 @@ fn a_beta_is_numbered_after_the_previous_one() {
 }
 
 #[test]
+fn a_rebuilt_dev_numbers_its_betas_after_the_ones_it_replaced() {
+    let repo = Repo::new();
+    repo.commit("feat(core): start");
+    repo.tag("v0.3.0");
+    repo.git(&["checkout", "--quiet", "-b", "dev"]);
+    // Dev's betas up to 0.3.1-beta.31, some of their tags pruned, then its history rewritten:
+    // their tags stay, on commits the new history does not hold.
+    repo.commit("feat(agents): what goes to the next version (#13)");
+    repo.tag("v0.3.1-beta.12");
+    repo.commit("feat(agents): more of it (#14)");
+    repo.tag("v0.3.1-beta.31");
+    // Neither another version's betas nor another channel's builds count.
+    repo.tag("v0.4.0-beta.90");
+    repo.tag("v0.3.1-next.90");
+    repo.tag("v0.3.1-beta.x");
+    repo.git(&["checkout", "--quiet", "-B", "dev", "v0.3.0"]);
+    repo.commit("fix(cli): a typo (#15)");
+    assert_eq!(repo.next(&["beta"]), "0.3.1-beta.32");
+    repo.commit("fix(gui): a row (#16)");
+    repo.tag("v0.3.1-beta.33");
+    // Its own betas, which it holds, do not move it.
+    assert_eq!(repo.next(&["beta"]), "0.3.1-beta.33");
+    repo.commit("fix(gui): another row (#17)");
+    assert_eq!(repo.next(&["beta"]), "0.3.1-beta.34");
+    // The stable version and an alpha are not moved by them.
+    assert_eq!(repo.next(&["stable"]), "0.3.1");
+    assert_eq!(
+        repo.next(&["alpha", "--branch", "feat/x"]),
+        "0.3.1-alpha.feat-x.3"
+    );
+    // Nor the version after the release.
+    repo.release("0.3.1");
+    repo.commit("fix(store): a lock (#18)");
+    assert_eq!(repo.next(&["beta"]), "0.3.2-beta.1");
+}
+
+#[test]
 fn pre_release_tags_are_not_stable_ones() {
     let repo = Repo::new();
     repo.commit("feat(core): start");
