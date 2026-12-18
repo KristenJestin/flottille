@@ -812,7 +812,7 @@ pub struct BotSettings {
 }
 
 /// The days a task may go without movement, as the select offers them.
-const STALE_DAYS: std::ops::RangeInclusive<u32> = 1..=30;
+const STALE_DAYS: std::ops::RangeInclusive<u32> = 1..=flottille_core::bot::STALE_DAYS_MAX;
 
 /// A count of days as the select says it.
 fn days_said(days: u32) -> String {
@@ -853,7 +853,7 @@ impl BotSettings {
             helpers_model: line_field("the provider's default", window, cx),
             mode: 1,
             home: 0,
-            stale_days: 3,
+            stale_days: flottille_core::bot::STALE_DAYS,
             scope_all: false,
             scope: Vec::new(),
             scope_projects: Vec::new(),
@@ -1251,7 +1251,12 @@ impl Render for BotSettings {
             STALE_DAYS
                 .clone()
                 .position(|days| days == self.stale_days)
-                .unwrap_or(2),
+                .or_else(|| {
+                    STALE_DAYS
+                        .clone()
+                        .position(|days| days == flottille_core::bot::STALE_DAYS)
+                })
+                .unwrap_or_default(),
         )
         .on_choose(move |at, _, cx| {
             days_of

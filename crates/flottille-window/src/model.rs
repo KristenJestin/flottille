@@ -128,11 +128,11 @@ impl Bot {
             default: value["default"] == true,
             sessions_model: value["models"]["sessions"].as_str().map(str::to_owned),
             helpers_model: value["models"]["helpers"].as_str().map(str::to_owned),
-            // A light list of another machine says none: 3, until `bot.show` reads it.
+            // A light list of another machine says none: the default, until `bot.show` reads it.
             stale_days: value["stale_days"]
                 .as_u64()
                 .and_then(|days| u32::try_from(days).ok())
-                .unwrap_or(3),
+                .unwrap_or(flottille_core::bot::STALE_DAYS),
         })
     }
 
