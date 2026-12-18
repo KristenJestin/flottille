@@ -498,10 +498,10 @@ impl Render for TaskList {
             let stuck = presence(
                 ElementId::Name(format!("bot-task-{id}-stuck-shown").into()),
                 task.stuck_days.is_some(),
-                div()
-                    .pl(px(11.) + space::SM + space::SM)
-                    .pb(space::XS)
-                    .child(changing(task_stuck_fade_id(id), stuck, move |stuck| {
+                div().pl(space::XL).pb(space::XS).child(changing(
+                    task_stuck_fade_id(id),
+                    stuck,
+                    move |stuck| {
                         div()
                             .id(task_stuck_id(id))
                             .text_size(px(12.))
@@ -510,7 +510,8 @@ impl Render for TaskList {
                             .child(stuck)
                             .test_support()
                             .into_any_element()
-                    })),
+                    },
+                )),
             );
             let content = div()
                 .flex()
