@@ -391,3 +391,34 @@ fn a_secret_in_a_bot_create_is_masked_on_its_card_and_in_the_new_bot() {
     assert!(!role.contains(TOKEN), "{role}");
     assert!(role.starts_with("Use the token "), "{role}");
 }
+
+#[test]
+fn a_bot_creates_a_bot_with_a_face() {
+    let user = user();
+    let (_, mcp) = bot(&user, "full", json!("all"));
+    let face = json!({"face": {"head": "dome", "colour": "teal"}});
+    let schema = mcp
+        .tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "bot_create")
+        .expect("bot_create listed")["inputSchema"]["properties"]["look"]
+        .to_string();
+    assert!(schema.contains("face"), "{schema}");
+
+    passed(&mcp.call("bot_create", nova(json!({"look": face}))));
+    assert_eq!(named(&user, "Nova").unwrap()["look"], face);
+
+    // A face the window cannot draw is refused, saying what it takes.
+    let answer = mcp.call(
+        "bot_create",
+        json!({"name": "Iris", "instructions": "Docs.",
+            "look": {"face": {"head": "star", "colour": "teal"}}}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("a face's head is one of"),
+        "{}",
+        answer.text
+    );
+    assert!(named(&user, "Iris").is_none());
+}

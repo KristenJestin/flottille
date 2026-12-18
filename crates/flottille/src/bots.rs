@@ -1425,8 +1425,9 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
     let look = asked.look.unwrap_or(Look::Colour(CREATED_LOOK.into()));
     if matches!(look, Look::Picture(_)) {
         return Outcome::Invalid(
-            "refused: a bot you create looks like a colour ({\"colour\": \"#rrggbb\"}) or an icon \
-             ({\"icon\": \"<name>\"}); the user gives it a picture in its settings"
+            "refused: a bot you create looks like a face ({\"face\": {\"head\", \"colour\"}}), a \
+             colour ({\"colour\": \"#rrggbb\"}) or an icon ({\"icon\": \"<name>\"}); the user \
+             gives it a picture in its settings"
                 .into(),
         );
     }
