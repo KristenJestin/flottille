@@ -872,20 +872,36 @@ impl RoutinesTab {
         // An agent's routine says whose it is, and which agent changed it last: the user reads it
         // as theirs to keep or remove. Either line unfolds when an agent's write brings it in.
         let routine_id = routine.id.clone();
-        let by = |id: &'static str, label: &'static str, title: Option<String>| {
+        let by = |id: &'static str, glyph: Icon, label: &'static str, title: Option<String>| {
             // The routine's own: another routine's page never carries this line's last text
             // while it folds.
             let block = ElementId::Name(format!("{id}-{routine_id}-block").into());
             presence_of(block, title.map(SharedString::from), move |title| {
-                LabelledLine::new(id, Icon::Edit, label, title.clone())
+                LabelledLine::new(id, glyph, label, title.clone())
                     .child(title)
                     .into_any_element()
             })
             .space(LINE_GAP)
         };
-        let owned_by = by("routine-owned-by", "Owned by", routine.bot.clone());
-        let made_by = by("routine-made-by", "Made by", routine.made_by.clone());
-        let edited_by = by("routine-edited-by", "Edited by", routine.edited_by.clone());
+        // Its bot holds it: the key of who owns it, not the pen of who wrote it.
+        let owned_by = by(
+            "routine-owned-by",
+            Icon::Key,
+            "Owned by",
+            routine.bot.clone(),
+        );
+        let made_by = by(
+            "routine-made-by",
+            Icon::Edit,
+            "Made by",
+            routine.made_by.clone(),
+        );
+        let edited_by = by(
+            "routine-edited-by",
+            Icon::Edit,
+            "Edited by",
+            routine.edited_by.clone(),
+        );
         let facts = stack(LINE_GAP)
             .child(fact(
                 "routine-trigger",
