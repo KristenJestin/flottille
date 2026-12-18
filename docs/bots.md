@@ -48,7 +48,7 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   mode as one in its home is (a card in Ask, the judge in Auto, through in Full), never held for
   the user every time as a session's launch in another project is, and the session takes the bot's
   mode there ("The sessions it launches").
-- **`forge` and `workspace`** take `project`, **`tickets`** takes `in_project` (its `project` is
+- **`forge`, `workspace` and `routine`** take `project`, **`tickets`** takes `in_project` (its `project` is
   the tracker's): a project of its scope, acted on as from its main checkout, so that it closes a
   ticket or removes a workspace anywhere it works without asking a session to.
 - **Outside it, refused before anything is asked**, with no request and nothing of that project
@@ -148,9 +148,11 @@ watched yet.
 A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing remade
 (`docs/research/bot.md`, "Routines").
 
-- **It makes and edits them with `routine`**, as any root does, on its home project, through the
-  gate in its mode (`docs/tools.md`, "Routines"): a routine never gets more than its mode, and one
-  left in `ask` or `auto` is the user's to decide. A routine it makes is **owned by it** (`bot`
+- **It makes and edits them with `routine`**, as any root does, through the gate in its mode, in
+  any project of its scope: `project` names one, its home when left out, as `forge` takes it
+  ("Its scope"). A routine keeps its project when the bot's home moves; the bot names it with
+  `project` to read or change it there. A routine never gets more than its mode, and one left in
+  `ask` or `auto` is the user's to decide (`docs/tools.md`, "Routines"). A routine it makes is **owned by it** (`bot`
   on the routine, `docs/protocol.md`, "The routine methods"); one it only edits stays its owner's.
 - **A run of one runs as every run does**: a new root session of its project, the routine's own,
   in the routine's mode, never led by the bot. Its notification rings as the routine's `rings`

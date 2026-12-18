@@ -3878,8 +3878,11 @@ session of the routine's project, at its time or when its event comes. A routine
   it. The user edits and removes such a routine as any other. A run of such a routine starts no
   higher than that session's mode at the time of the run: `auto` runs in Ask while it is in Ask
   (an ended session's last mode; Ask when it is gone), and the run's `mode` says the one it got.
+  Cleared when it names a bot and that bot is removed: the routine is the user's then, and runs
+  in its own mode.
 - `edited_by`: the session whose agent edited it last with the tool `routine`, as `made_by`
-  is given; null while no agent has. The user's own edits leave it as it is.
+  is given; null while no agent has. The user's own edits leave it as it is; cleared, as
+  `made_by`, when its bot is removed.
 - `bot`: the bot that owns it (`docs/bots.md`, "Its routines"), `{"id", "name"}`, its name as
   it is now: the bot that made it with the tool `routine`, which each run's end wakes. Null for
   one the user or a session made, and once the bot is removed: the routine stays, the user's.

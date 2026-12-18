@@ -506,6 +506,7 @@ fn a_session_that_is_no_bot_naming_another_project_is_refused() {
         ("forge", json!({"action": "list", "project": "site"})),
         ("workspace", json!({"action": "list", "project": "site"})),
         ("tickets", json!({"action": "list", "in_project": "site"})),
+        ("routine", json!({"action": "list", "project": "site"})),
     ] {
         let refused = mcp.call(tool, args);
         assert!(refused.error, "{tool}: {}", refused.text);

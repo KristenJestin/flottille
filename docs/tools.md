@@ -1882,7 +1882,7 @@ too ("make me a routine that lists my reviews every morning", "what did last nig
 
 | Tool | |
 |---|---|
-| `routine {action: list \| show \| result \| create \| edit \| pause \| resume \| run \| remove, routine?, name?, prompt?, schedule?, event?, zone?, mode?, rings?, provider?, model?, effort?, missed_hours?, date?}` | The routines of the caller's project, each named by its name in `routine`, answered as the daemon's methods answer the user (`docs/protocol.md`, "The routine methods"), in JSON. `list`: the project's routines, each with its last run. `show`: one, its settings, its next run and its history, each run with its session's id. `result`: a run's result, its summary, its items with their `new` marks, what `left`, and its report (`body`), with its session's id: the last run that gave one, or with `date` (`YYYY-MM-DD`, in the routine's zone) the last of that day; a run that failed or was skipped gave none. `create {name, prompt, schedule \| event, zone?, mode?, rings?, provider?, model?, effort?, missed_hours?}` makes one in the caller's project, as `routine.add` does, marked as made by the caller's session (`made_by`); `edit` changes what it is given (`name` renames it), as `routine.edit`, marked as edited by the caller's session (`edited_by`); `pause`, `resume`, `run` (now: a new session, refused while a run is under way) and `remove`, as their methods. Listed short, its guide read on demand ("Guides read on demand"): its description holds what a routine is, the ceiling of its mode and a `create`; its guide the rest, the user's decision on `ask` and `auto`, and the refusals of a run's session. |
+| `routine {action: list \| show \| result \| create \| edit \| pause \| resume \| run \| remove, project?, routine?, name?, prompt?, schedule?, event?, zone?, mode?, rings?, provider?, model?, effort?, missed_hours?, date?}` | The routines of the caller's project (a bot's: of `project`, a project of its scope, its home when left out), each named by its name in `routine`, answered as the daemon's methods answer the user (`docs/protocol.md`, "The routine methods"), in JSON. `list`: the project's routines, each with its last run. `show`: one, its settings, its next run and its history, each run with its session's id. `result`: a run's result, its summary, its items with their `new` marks, what `left`, and its report (`body`), with its session's id: the last run that gave one, or with `date` (`YYYY-MM-DD`, in the routine's zone) the last of that day; a run that failed or was skipped gave none. `create {name, prompt, schedule \| event, zone?, mode?, rings?, provider?, model?, effort?, missed_hours?}` makes one in the caller's project, as `routine.add` does, marked as made by the caller's session (`made_by`); `edit` changes what it is given (`name` renames it), as `routine.edit`, marked as edited by the caller's session (`edited_by`); `pause`, `resume`, `run` (now: a new session, refused while a run is under way) and `remove`, as their methods. Listed short, its guide read on demand ("Guides read on demand"): its description holds what a routine is, the ceiling of its mode and a `create`; its guide the rest, the user's decision on `ask` and `auto`, and the refusals of a run's session. |
 
 - **Reads run at once**: `list`, `show` and `result`, a read-only routine's run included.
 - **Every write is to judge**, as the other writes of the project ("The project"): a card in
@@ -1927,9 +1927,13 @@ too ("make me a routine that lists my reviews every morning", "what did last nig
   masked when they were kept and given as JSON values, never as instructions of Flottille's.
 - **A run's session is read with `session_read`**, as any root session of the project ("Sessions
   that read each other"), running or ended: `show` and `result` give its id.
-- **No other project.** `project` is not an argument: a routine of another project is none
-  (`refused: project app has no routine …: list names them`), and `create` makes it in the
-  caller's.
+- **No other project.** A session's routines are its own project's: a routine of another project
+  is none (`refused: project app has no routine …: list names them`), `create` makes it in the
+  caller's, and `project` is a bot's alone (`refused: only a bot names another project …`). A bot
+  names with `project` a project of its scope, acted on as from its main checkout, for every
+  action (`list`, `create`, and a routine of that project), its home when left out: a routine it
+  made keeps its project when its home moves (`docs/bots.md`, "Its routines"); out of its scope,
+  refused before anything is asked.
 
 ## Specs
 
