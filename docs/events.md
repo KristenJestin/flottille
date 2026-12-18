@@ -678,6 +678,12 @@ task's card, posted once when work on it starts, which the window draws from the
 now; and `bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was
 dropped.
 
+### `bot.created_by`
+
+An event of the conversation of a bot another bot created (`docs/bots.md`, "The bots it
+creates"), its first: `{"by", "line"}`, the creator's name and the line that says it,
+`Created by Ada`. Nothing else records who created it.
+
 ### `bot.removed`
 
 `{"bot"}`: the bot, its conversation and its settings are gone.
