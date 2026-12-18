@@ -310,8 +310,12 @@ impl Store {
         transaction.execute("DELETE FROM agents WHERE parent = ?1", params![id])?;
         transaction.execute("DELETE FROM agents WHERE id = ?1", params![id])?;
         {
+            // A call of its that was refused or failed is counted beside its event, which the
+            // count references: it goes first.
+            let mut unserved = transaction.prepare("DELETE FROM unserved_calls WHERE seq = ?1")?;
             let mut statement = transaction.prepare("DELETE FROM events WHERE seq = ?1")?;
             for seq in seqs {
+                unserved.execute(params![seq])?;
                 statement.execute(params![seq])?;
             }
         }
