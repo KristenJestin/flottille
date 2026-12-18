@@ -383,3 +383,125 @@ fn settle_once(cx: &mut VisualTestContext) {
         cx.run_until_parked();
     }
 }
+
+/// From the row `row` of a Memory tab, its Move dialog open.
+fn open_move(shell: &Entity<Shell>, cx: &mut VisualTestContext, row: &str) {
+    click(shell, cx, row);
+    click(shell, cx, &format!("{row}-more"));
+    click(shell, cx, "memory-entry-move");
+    until(shell, cx, "the dialog opens", |cx| {
+        present(cx, "memory-move-form")
+    });
+}
+
+/// Waits until `id` is an entry of the bot `bot`'s own memory on `user`'s machine.
+fn in_bots_memory(user: &User, bot: &str, id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let shown = user.call("memory.show", json!({"id": id}));
+        if shown.is_ok_and(|shown| shown["entry"]["bot"] == bot) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{id} never goes to {bot}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[gpui_kit::test]
+fn a_project_entry_moved_into_a_bot_leaves_the_list_and_is_in_the_bots_memory(
+    cx: &mut TestAppContext,
+) {
+    let user = user(json!([]));
+    let ada = made(&user, "Ada");
+    let id = write(
+        &user,
+        json!({"scope": "project", "project": "app", "type": "memo",
+            "title": "Say the plan before a long task"}),
+    );
+    let (shell, cx) = window(&user, cx);
+    click(&shell, cx, "project-app");
+    click(&shell, cx, "project-tabs-memory");
+    let row = format!("memory-entry-{id}");
+    shows(&shell, cx, &row, "Say the plan before a long task");
+
+    open_move(&shell, cx, &row);
+    click(&shell, cx, "memory-move-to");
+    // The bots under their look and name, beside the scope and the projects.
+    let option = format!("memory-move-to-bot-{ada}");
+    shows(&shell, cx, &option, "Ada");
+    assert_eq!(
+        gpui_design_system::seen::colour(format!("{option}-leading")),
+        gpui_design_system::color::parse_hex("#4f8cf7"),
+        "its look: a bot in its colour"
+    );
+    click(&shell, cx, &option);
+    click(&shell, cx, "memory-move-save");
+    in_bots_memory(&user, &ada, &id);
+    until(&shell, cx, "the row folds away", |cx| {
+        settle_once(cx);
+        !present(cx, &row)
+    });
+
+    // It is in the bot's "⋯" → Memory.
+    shell.update(cx, |shell, cx| shell.open_bot_memory(&ada, cx));
+    shows(&shell, cx, &row, "Say the plan before a long task");
+}
+
+#[gpui_kit::test]
+fn a_project_entry_of_another_machine_moves_into_a_bot_of_that_machine(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_app(&pc.user);
+    add_app(&server.user);
+    let ada = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"icon": "search"}}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = write(
+        &server.user,
+        json!({"scope": "project", "project": "app", "type": "memo",
+            "title": "The server's queue drains at night"}),
+    );
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        present(cx, &format!("bot-row-{ada}"))
+    });
+    settle(&shell, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
+    });
+    until(&shell, cx, "the server's page of app", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machine_shown().as_deref() == Some("server")
+                && s.main().read(cx).project_page().is_some()
+        })
+    });
+    click(&shell, cx, "project-tabs-memory");
+    let row = format!("memory-entry-{id}");
+    shows(&shell, cx, &row, "The server's queue drains at night");
+
+    open_move(&shell, cx, &row);
+    click(&shell, cx, "memory-move-to");
+    let option = format!("memory-move-to-bot-{ada}");
+    shows(&shell, cx, &option, "Ada");
+    click(&shell, cx, &option);
+    click(&shell, cx, "memory-move-save");
+    // Moved on the server, where the entry and the bot are.
+    in_bots_memory(&server.user, &ada, &id);
+    until(&shell, cx, "the row folds away", |cx| {
+        settle_once(cx);
+        !present(cx, &row)
+    });
+
+    shell.update(cx, |shell, cx| shell.open_bot_memory(&ada, cx));
+    shows(&shell, cx, &row, "The server's queue drains at night");
+}

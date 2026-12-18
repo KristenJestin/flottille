@@ -159,6 +159,21 @@ pub fn avatar(bot: &Bot, size: f32, picture: Option<Arc<gpui_kit::Image>>, cx: &
     }
 }
 
+/// The bot as a choice of a select, `key` its key: its name, after a mark of its look (its icon,
+/// or a bot in its colour).
+pub fn option(bot: &Bot, key: String) -> SelectOption {
+    let chosen = SelectOption::new(key, bot.name.clone());
+    match &bot.look {
+        BotLook::Icon(name) => chosen.leading(
+            BOT_ICONS
+                .iter()
+                .find(|(key, _, _)| key == name)
+                .map_or(Icon::Terminal, |(_, _, glyph)| *glyph),
+        ),
+        look => chosen.leading(crate::glyphs::BOT).tint(ground(look)),
+    }
+}
+
 /// The colour of a state's dot.
 fn state_colour(state: &str, cx: &App) -> gpui_kit::Hsla {
     let p = palette(cx);
