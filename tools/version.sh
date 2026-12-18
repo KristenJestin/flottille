@@ -19,7 +19,9 @@
 # footer in a commit of the line sets the next version when it is above the computed one, and is
 # refused (exit 1, naming the commit) when it is below or not X.Y.Z. The version is always above
 # every release of a stable line: the next minor above the highest one, when it would not be.
-# The stable version is the beta's without its pre-release. N counts the commits since the mark.
+# The stable version is the beta's without its pre-release. N counts the commits since the mark;
+# on dev's beta, after the highest `vX.Y.Z-beta.M` tag of a commit the history does not hold: a
+# dev whose history was rewritten numbers its betas above the ones it replaced, whose tags stay.
 # On a stable line `stable/X.Y`, the last release is the highest `vX.Y.*` tag of its own history,
 # only the patch moves, above every `vX.Y.*` tag wherever it is, and `Release-As` is refused; a
 # line's release is the annotated tag the `Release` workflow makes, its message naming the line.
@@ -197,7 +199,16 @@ case "$channel" in
     elif [ -n "$upcoming" ]; then
       echo "$next-next.$count"
     else
-      echo "$next-beta.$count"
+      # Above the betas of this version a rewritten history published: their names are taken
+      # for good, and the beta channel would never take a lower one.
+      after=0 pattern="^v${next//./\\.}-beta\\.(0|[1-9][0-9]*)$"
+      while IFS= read -r tag; do
+        [[ $tag =~ $pattern ]] || continue
+        built=${BASH_REMATCH[1]}
+        [ "$built" -gt "$after" ] || continue
+        git merge-base --is-ancestor "$tag^{commit}" "$at" 2>/dev/null || after=$built
+      done < <(git tag --list "v$next-beta.*")
+      echo "$next-beta.$((count + after))"
     fi
     ;;
   alpha)
