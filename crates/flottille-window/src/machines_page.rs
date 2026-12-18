@@ -599,33 +599,48 @@ impl MachinesSection {
 
     // ── The dialogs ───────────────────────────────────────────────────────────────────────
 
-    /// Connect to your hub: the code, then the card this machine proposes, confirmed.
-    pub fn connect_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let this = cx.entity().downgrade();
-        let chosen = cx.entity().downgrade();
+    /// Connect to your hub: the code, then the card this machine proposes, confirmed. Drawn from
+    /// the section read: it writes nothing of it (#2016).
+    pub fn connect_dialog(section: &Entity<Self>, _window: &mut Window, cx: &mut App) -> Modal {
+        let this = section.downgrade();
+        let chosen = section.downgrade();
+        let saved = section.downgrade();
+        let s = section.read(cx);
+        let (icon, role, code, name) = (
+            s.connect_icon,
+            s.connect_role,
+            s.connect_code.clone(),
+            s.connect_name.clone(),
+        );
+        let (replaces, open, error, connecting) = (
+            s.connect_replaces,
+            s.connect_open,
+            s.connect_error.clone(),
+            s.connecting,
+        );
         // Five kinds: a select, as the kit's radio choices take four at most.
         let icons = Select::new(
             "connect-icon",
             ICONS
                 .iter()
                 .map(|(key, title)| SelectOption::new(*key, *title)),
-            self.connect_icon,
+            icon,
         )
         .on_choose(move |at, _, cx| {
             chosen.update(cx, |this, cx| this.choose_icon(at, cx)).ok();
         });
-        let chosen = cx.entity().downgrade();
+        let chosen = section.downgrade();
         let roles = ROLES
             .iter()
             .fold(
                 RadioChoices::new("connect-role", "This device can"),
                 |choices, (key, title, line)| choices.choice(*key, *title, *line),
             )
-            .chosen(self.connect_role)
+            .chosen(role)
             .on_choose(move |at, _, cx| {
                 chosen.update(cx, |this, cx| this.choose_role(at, cx)).ok();
             });
-        let code = self.connect_code.clone().map(|field| {
+        let code = code.map(|field| {
             spaced(
                 space::LG,
                 Field::new(
@@ -636,7 +651,7 @@ impl MachinesSection {
                 .hint("It holds your hub's address and key: nothing else to type."),
             )
         });
-        let name = self.connect_name.clone().map(|field| {
+        let name = name.map(|field| {
             spaced(
                 space::LG,
                 Field::new(
@@ -646,11 +661,11 @@ impl MachinesSection {
                 ),
             )
         });
-        let (title, said, save) = match self.connect_replaces {
+        let (title, said, save) = match replaces {
             true => ("Pair again", PAIR_AGAIN_SAID, "Pair again"),
             false => ("Connect to your hub", CONNECT_SAID, "Connect"),
         };
-        crate::dialogs::modal(CONNECT_MODAL, title, self.connect_open, cx)
+        crate::dialogs::modal_of(CONNECT_MODAL, title, open, section, cx)
             .sentence(said)
             .takes_focus()
             .on_close(move |_, cx| {
@@ -672,87 +687,87 @@ impl MachinesSection {
                         space::LG,
                         Field::new("connect-role-field", "This device can", roles),
                     ))
-                    .child(problem_line(
-                        "connect-problem",
-                        self.connect_error.clone(),
-                        space::MD,
-                        cx,
-                    )),
+                    .child(problem_line("connect-problem", error, space::MD, cx)),
             )
             .action(
                 Button::primary("connect-save", save)
-                    .disabled(self.connecting)
-                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+                    .disabled(connecting)
+                    .on_click(move |_, _, cx| {
+                        saved.update(cx, |this, cx| this.connect(cx)).ok();
+                    }),
             )
     }
 
-    pub fn rename_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let said = self.renaming.clone().unwrap_or_default();
-        let this = cx.entity().downgrade();
-        let field = self.rename.clone().map(|field| {
+    /// Rename a device. Drawn from the section read: it writes nothing of it (#2016).
+    pub fn rename_dialog(section: &Entity<Self>, _window: &mut Window, cx: &mut App) -> Modal {
+        let s = section.read(cx);
+        let (renaming, field, changing) = (s.renaming.clone(), s.rename.clone(), s.changing);
+        let open = renaming.is_some();
+        let said = renaming.unwrap_or_default();
+        let (this, saved) = (section.downgrade(), section.downgrade());
+        let field = field.map(|field| {
             Field::new(
                 "member-rename-field",
                 "Name",
                 boxed_short("member-rename-name", Input::new(&field), cx),
             )
         });
-        crate::dialogs::modal(
-            RENAME_MODAL,
-            format!("Rename {said}"),
-            self.renaming.is_some(),
-            cx,
-        )
-        .takes_focus()
-        .on_close(move |_, cx| {
-            this.update(cx, |this, cx| {
-                this.renaming = None;
-                cx.notify();
+        crate::dialogs::modal_of(RENAME_MODAL, format!("Rename {said}"), open, section, cx)
+            .takes_focus()
+            .on_close(move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.renaming = None;
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .children(field)
-        .action(
-            Button::primary("member-rename-save", "Rename")
-                .disabled(self.changing)
-                .on_click(cx.listener(|this, _, _, cx| this.rename(cx))),
-        )
+            .children(field)
+            .action(
+                Button::primary("member-rename-save", "Rename")
+                    .disabled(changing)
+                    .on_click(move |_, _, cx| {
+                        saved.update(cx, |this, cx| this.rename(cx)).ok();
+                    }),
+            )
     }
 
     /// Change look: the five icons as a select, the eight colours as swatches, and the row as it
-    /// will be, which follows the choice before anything is saved.
-    pub fn look_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
-        let said = self.looking.clone().unwrap_or_default();
-        let this = cx.entity().downgrade();
-        let chosen = cx.entity().downgrade();
+    /// will be, which follows the choice before anything is saved. Drawn from the section read:
+    /// it writes nothing of it (#2016).
+    pub fn look_dialog(section: &Entity<Self>, _window: &mut Window, cx: &mut App) -> Modal {
+        let s = section.read(cx);
+        let (looking, icon, colour, busy) =
+            (s.looking.clone(), s.look_icon, s.look_colour, s.changing);
+        let open = looking.is_some();
+        let said = looking.unwrap_or_default();
+        let (this, saved) = (section.downgrade(), section.downgrade());
+        let chosen = section.downgrade();
         let icons = Select::new(
             "look-icon",
             ICONS
                 .iter()
                 .map(|(key, title)| SelectOption::new(*key, *title)),
-            self.look_icon,
+            icon,
         )
         .on_choose(move |at, _, cx| {
             chosen
                 .update(cx, |this, cx| this.choose_look_icon(at, cx))
                 .ok();
         });
-        let chosen = cx.entity().downgrade();
+        let chosen = section.downgrade();
         let colours = COLOURS
             .iter()
             .fold(
                 Swatches::new("look-colour", "This device's colour"),
                 |swatches, (key, title, _)| swatches.swatch(Swatch::new(*key, *title, shade(key))),
             )
-            .chosen(self.look_colour)
+            .chosen(colour)
             .on_choose(move |at, _, cx| {
                 chosen
                     .update(cx, |this, cx| this.choose_look_colour(at, cx))
                     .ok();
             });
-        let words = SharedString::from(format!(
-            "{} in {}",
-            ICONS[self.look_icon].0, COLOURS[self.look_colour].0
-        ));
+        let words = SharedString::from(format!("{} in {}", ICONS[icon].0, COLOURS[colour].0));
         let p = palette(cx);
         let name = SharedString::from(said.clone());
         let preview = changing("look-preview-fade", words, move |words| {
@@ -773,11 +788,11 @@ impl MachinesSection {
                 .test_support()
                 .into_any_element()
         });
-        let _ = window;
-        crate::dialogs::modal(
+        crate::dialogs::modal_of(
             LOOK_MODAL,
             format!("Change the look of {said}"),
-            self.looking.is_some(),
+            open,
+            section,
             cx,
         )
         .sentence("How this device is drawn here and on your other machines.")
@@ -806,8 +821,10 @@ impl MachinesSection {
         )
         .action(
             Button::primary("member-look-save", "Save")
-                .disabled(self.changing)
-                .on_click(cx.listener(|this, _, _, cx| this.save_look(cx))),
+                .disabled(busy)
+                .on_click(move |_, _, cx| {
+                    saved.update(cx, |this, cx| this.save_look(cx)).ok();
+                }),
         )
     }
 

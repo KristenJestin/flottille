@@ -565,9 +565,7 @@ impl MainArea {
                 )
             }
             _ => {
-                let chooser = self
-                    .settings
-                    .update(cx, |page, cx| page.machine_chooser(window, cx));
+                let chooser = SettingsPage::machine_chooser(&self.settings, window, cx);
                 let modal = Modal::new("settings-dialog", "Settings")
                     .fitting()
                     .open(open)
