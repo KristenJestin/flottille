@@ -6,6 +6,7 @@
 //! and a value it cannot follow is said there. Everything is read from `settings.shared` and
 //! `connection.list`; the daemon checks and keeps.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_design_system::color::mix;
@@ -18,9 +19,9 @@ use gpui_design_system::{
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Map, Value, json};
 
@@ -548,7 +549,7 @@ pub struct AllSettings {
     edits: Edits,
     fields: Option<Fields>,
     /// The connections of All machines' list, as they come and go.
-    rows: Listing<Shareable>,
+    rows: RefCell<Listing<Shareable>>,
     /// A save, or the way back to all machines' value, waits for the daemon.
     waiting: bool,
     _subscriptions: Vec<Subscription>,
@@ -561,7 +562,7 @@ impl AllSettings {
             shown: None,
             edits: Edits::default(),
             fields: None,
-            rows: Listing::default(),
+            rows: RefCell::new(Listing::default()),
             waiting: false,
             _subscriptions: Vec::new(),
         }
@@ -835,9 +836,15 @@ impl AllSettings {
             .map_or_else(String::new, |shown| field_shows(shown, name))
     }
 
-    fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Fields {
-        if let Some(fields) = &self.fields {
-            return fields.clone();
+    /// Whether the fields are made: they are before the page is drawn.
+    pub fn has_fields(&self) -> bool {
+        self.fields.is_some()
+    }
+
+    /// Makes the fields, once, before the page draws them: drawing writes nothing (#2019).
+    pub fn make_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fields.is_some() {
+            return;
         }
         let days = line_field("30, or off", window, cx);
         let remind = line_field("3, or off", window, cx);
@@ -889,8 +896,7 @@ impl AllSettings {
                     }
                 }));
         }
-        self.fields = Some(fields.clone());
-        fields
+        self.fields = Some(fields);
     }
 
     /// The line under a value no machine shared: what it shows is Flottille's default. It unfolds
@@ -922,7 +928,7 @@ impl AllSettings {
     /// moves to the focus colour over `HOVER` as the field takes the focus, and back. The kit has
     /// no text area of its own (a candidate for it).
     fn text_block(
-        &self,
+        this: &Entity<Self>,
         name: &'static str,
         fields: &Fields,
         window: &mut Window,
@@ -960,12 +966,18 @@ impl AllSettings {
                     .children(field)
                     .test_support(),
             ))
-            .child(self.default_line(name, cx))
+            .child(this.read(cx).default_line(name, cx))
             .into_any_element()
     }
 
     /// A value chosen among words, as a segmented control.
-    fn words(&self, name: &'static str, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    fn words(
+        &self,
+        name: &'static str,
+        label: &'static str,
+        this: &Entity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         let words = words_of(name);
         let chosen = self.edits.words.get(name).copied().unwrap_or_else(|| {
             let value = self
@@ -978,7 +990,7 @@ impl AllSettings {
             .iter()
             .map(|(value, said)| (value.trim_matches('"'), *said))
             .collect();
-        let this = cx.entity().downgrade();
+        let this = this.downgrade();
         let id = name.replace('.', "-");
         div()
             .flex()
@@ -1007,7 +1019,8 @@ impl AllSettings {
         &self,
         name: &'static str,
         offered: &[crate::extensions::Listed],
-        cx: &mut Context<Self>,
+        this: &Entity<Self>,
+        cx: &App,
     ) -> AnyElement {
         let (_, extension, key) = SUBSETS
             .iter()
@@ -1031,7 +1044,7 @@ impl AllSettings {
         let id = name.replace('.', "-");
         let switches = options.iter().map(|option| {
             let on = chosen.contains(option);
-            let this = cx.entity().downgrade();
+            let this = this.downgrade();
             let (chosen, option, options) = (chosen.clone(), option.clone(), options.clone());
             Switch::new(
                 ElementId::Name(format!("all-{id}-{option}").into()),
@@ -1077,7 +1090,7 @@ impl AllSettings {
         &self,
         name: &'static str,
         models: Vec<ModelEntry>,
-        cx: &mut Context<Self>,
+        this: &Entity<Self>,
     ) -> ModelChoice {
         let (chosen, effort) = self
             .edits
@@ -1085,7 +1098,7 @@ impl AllSettings {
             .get(name)
             .cloned()
             .unwrap_or_else(|| chosen_of(&self.text(name)));
-        let this = cx.entity().downgrade();
+        let this = this.downgrade();
         let mut choice = ModelChoice::new(format!("all-{name}"), model_label(name), chosen).choice(
             OWN,
             "Each machine's own",
@@ -1113,13 +1126,27 @@ impl AllSettings {
     /// The section `section` of All machines, its models offered from `models` (without
     /// `efforts` for the judge, which takes none).
     pub fn section(
-        &mut self,
+        this: &Entity<Self>,
         section: &'static str,
         models: Vec<ModelEntry>,
         offered: &[crate::extensions::Listed],
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> AnyElement {
+        // Drawn from what it holds, read: a view written while the page draws has every view
+        // that read it drawn again (#2019). Its fields are made before.
+        let fields = this
+            .read(cx)
+            .fields
+            .clone()
+            .expect("the fields are made before All machines is drawn");
+        let mut texts: BTreeMap<&str, AnyElement> = names_of(section)
+            .iter()
+            .filter(|name| TEXTS.contains(name))
+            .map(|name| (*name, Self::text_block(this, name, &fields, window, cx)))
+            .collect();
+        let mut text = |name: &str| texts.remove(name).expect("a guidance text of the section");
+        let s = this.read(cx);
         let p = palette(cx);
         let card = || {
             div()
@@ -1133,29 +1160,26 @@ impl AllSettings {
                 .border_color(p.line)
         };
         let (title, sentence, body): (&str, &str, AnyElement) = match section {
-            "all-new-sessions" => {
-                let fields = self.fields(window, cx);
-                (
-                    "New sessions",
-                    "What a session starts on, and how it is titled, on every machine that \
-                     chose nothing.",
-                    card()
-                        .child(self.model("new_session", models, cx))
-                        .child(
-                            Field::new(
-                                "all-title-rule",
-                                "Title rule",
-                                boxed("all-title-rule-box", Input::new(&fields.title_rule), cx),
-                            )
-                            .optional()
-                            .hint(
-                                "One line, in your words; a project's own rule wins. Empty: \
-                                 each machine's own.",
-                            ),
+            "all-new-sessions" => (
+                "New sessions",
+                "What a session starts on, and how it is titled, on every machine that \
+                 chose nothing.",
+                card()
+                    .child(s.model("new_session", models, this))
+                    .child(
+                        Field::new(
+                            "all-title-rule",
+                            "Title rule",
+                            boxed("all-title-rule-box", Input::new(&fields.title_rule), cx),
                         )
-                        .into_any_element(),
-                )
-            }
+                        .optional()
+                        .hint(
+                            "One line, in your words; a project's own rule wins. Empty: \
+                             each machine's own.",
+                        ),
+                    )
+                    .into_any_element(),
+            ),
             "all-models" => {
                 let without_efforts: Vec<ModelEntry> = models
                     .iter()
@@ -1167,7 +1191,7 @@ impl AllSettings {
                         "judge" => without_efforts.clone(),
                         _ => models.clone(),
                     };
-                    body = body.child(self.model(name, offered, cx));
+                    body = body.child(s.model(name, offered, this));
                 }
                 (
                     "Models",
@@ -1176,12 +1200,11 @@ impl AllSettings {
                 )
             }
             "all-sessions" => {
-                let fields = self.fields(window, cx);
-                let chosen = self.edits.resume.unwrap_or_else(|| {
-                    let value = self.text("sessions.resume_at_reset");
+                let chosen = s.edits.resume.unwrap_or_else(|| {
+                    let value = s.text("sessions.resume_at_reset");
                     RESUME.iter().position(|v| *v == value).unwrap_or(0)
                 });
-                let this = cx.entity().downgrade();
+                let this = this.downgrade();
                 let resume = Segmented::new(
                     "all-resume",
                     "Resume when the quota resets",
@@ -1221,33 +1244,30 @@ impl AllSettings {
                         .into_any_element(),
                 )
             }
-            "all-workspaces" => {
-                let fields = self.fields(window, cx);
-                (
-                    "Workspaces folder",
-                    "",
-                    card()
-                        .child(
-                            Field::new(
-                                "all-folder",
-                                "Where workspaces go",
-                                boxed("all-folder-box", Input::new(&fields.folder), cx),
-                            )
-                            .optional()
-                            .hint(
-                                "A folder under your home holding <project>. Empty: each \
-                                 machine's own.",
-                            ),
+            "all-workspaces" => (
+                "Workspaces folder",
+                "",
+                card()
+                    .child(
+                        Field::new(
+                            "all-folder",
+                            "Where workspaces go",
+                            boxed("all-folder-box", Input::new(&fields.folder), cx),
                         )
-                        .into_any_element(),
-                )
-            }
+                        .optional()
+                        .hint(
+                            "A folder under your home holding <project>. Empty: each \
+                             machine's own.",
+                        ),
+                    )
+                    .into_any_element(),
+            ),
             "all-updates" => {
-                let chosen = self.edits.updates.unwrap_or_else(|| {
-                    let value = self.text("update.check");
+                let chosen = s.edits.updates.unwrap_or_else(|| {
+                    let value = s.text("update.check");
                     UPDATES.iter().position(|v| *v == value).unwrap_or(0)
                 });
-                let this = cx.entity().downgrade();
+                let this = this.downgrade();
                 // Four choices of a form saved as one, their words long: a select (rule 4), never a
                 // segmented choice, which acts at once.
                 let check = Field::new(
@@ -1278,31 +1298,22 @@ impl AllSettings {
                     card().child(check).into_any_element(),
                 )
             }
-            "all-rules" => {
-                let fields = self.fields(window, cx);
-                (
-                    "Rules",
-                    "How every agent works, on each machine that wrote none of its own.",
-                    card()
-                        .child(self.text_block("rules", &fields, window, cx))
-                        .into_any_element(),
-                )
-            }
-            "all-guidance" => {
-                let fields = self.fields(window, cx);
-                (
-                    "Guidance",
-                    "What the Auto judge and the compaction model follow, on each machine that \
-                     wrote none of its own.",
-                    card()
-                        .child(self.text_block("judge.guidance", &fields, window, cx))
-                        .child(self.text_block("compaction.guidance", &fields, window, cx))
-                        .into_any_element(),
-                )
-            }
+            "all-rules" => (
+                "Rules",
+                "How every agent works, on each machine that wrote none of its own.",
+                card().child(text("rules")).into_any_element(),
+            ),
+            "all-guidance" => (
+                "Guidance",
+                "What the Auto judge and the compaction model follow, on each machine that \
+                 wrote none of its own.",
+                card()
+                    .child(text("judge.guidance"))
+                    .child(text("compaction.guidance"))
+                    .into_any_element(),
+            ),
             "all-review" => {
-                let fields = self.fields(window, cx);
-                let mut body = card().child(self.subset("review.passes", offered, cx));
+                let mut body = card().child(s.subset("review.passes", offered, this, cx));
                 for name in [
                     "review.guidance",
                     "review.guidance.spec",
@@ -1310,7 +1321,7 @@ impl AllSettings {
                     "review.guidance.standards",
                     "review.guidance.security",
                 ] {
-                    body = body.child(self.text_block(name, &fields, window, cx));
+                    body = body.child(text(name));
                 }
                 (
                     "Review",
@@ -1318,83 +1329,79 @@ impl AllSettings {
                     body.into_any_element(),
                 )
             }
-            "all-tool-results" => {
-                let fields = self.fields(window, cx);
-                (
-                    "Long tool results",
-                    "",
-                    card()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    Field::new(
-                                        "all-tool-results-limit",
-                                        "Cut a result longer than (characters)",
-                                        boxed_short(
-                                            "all-tool-results-limit-box",
-                                            Input::new(&fields.limit),
-                                            cx,
-                                        ),
-                                    )
-                                    .hint("4000 or more, or off. Empty: each machine's own."),
+            "all-tool-results" => (
+                "Long tool results",
+                "",
+                card()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Field::new(
+                                    "all-tool-results-limit",
+                                    "Cut a result longer than (characters)",
+                                    boxed_short(
+                                        "all-tool-results-limit-box",
+                                        Input::new(&fields.limit),
+                                        cx,
+                                    ),
                                 )
-                                .child(self.default_line("tool_results.limit", cx)),
-                        )
-                        .child(self.words(
-                            "tool_results.unchanged",
-                            "Say a page read already is unchanged",
-                            cx,
-                        ))
-                        .child(self.words(
-                            "tool_results.outline",
-                            "Offer the outline of a file",
-                            cx,
-                        ))
-                        .child(self.words("tool_results.filters", "Filter command output", cx))
-                        .into_any_element(),
-                )
-            }
+                                .hint("4000 or more, or off. Empty: each machine's own."),
+                            )
+                            .child(s.default_line("tool_results.limit", cx)),
+                    )
+                    .child(s.words(
+                        "tool_results.unchanged",
+                        "Say a page read already is unchanged",
+                        this,
+                        cx,
+                    ))
+                    .child(s.words(
+                        "tool_results.outline",
+                        "Offer the outline of a file",
+                        this,
+                        cx,
+                    ))
+                    .child(s.words("tool_results.filters", "Filter command output", this, cx))
+                    .into_any_element(),
+            ),
             "all-appearance" => (
                 "Appearance",
                 THEMES_STAY,
                 card()
-                    .child(self.words("appearance.shade", "Shade", cx))
+                    .child(s.words("appearance.shade", "Shade", this, cx))
                     .into_any_element(),
             ),
-            "all-specs" => {
-                let fields = self.fields(window, cx);
-                (
-                    "Specs",
-                    "",
-                    card()
-                        .child(self.words("specs.mode", "From a ticket", cx))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    Field::new(
-                                        "all-specs-language",
-                                        "Written in",
-                                        boxed_short(
-                                            "all-specs-language-box",
-                                            Input::new(&fields.language),
-                                            cx,
-                                        ),
-                                    )
-                                    .hint("A language tag. Empty: each machine's own."),
+            "all-specs" => (
+                "Specs",
+                "",
+                card()
+                    .child(s.words("specs.mode", "From a ticket", this, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Field::new(
+                                    "all-specs-language",
+                                    "Written in",
+                                    boxed_short(
+                                        "all-specs-language-box",
+                                        Input::new(&fields.language),
+                                        cx,
+                                    ),
                                 )
-                                .child(self.default_line("specs.language", cx)),
-                        )
-                        .into_any_element(),
-                )
-            }
+                                .hint("A language tag. Empty: each machine's own."),
+                            )
+                            .child(s.default_line("specs.language", cx)),
+                    )
+                    .into_any_element(),
+            ),
             "all-subscriptions" => {
                 let mut body = card();
                 for name in names_of(section) {
-                    body = body.child(self.subset(name, offered, cx));
+                    body = body.child(s.subset(name, offered, this, cx));
                 }
                 (
                     "Automatic subscriptions",
@@ -1406,7 +1413,7 @@ impl AllSettings {
                 "Connections",
                 "Reached over https:// and naming no vault entry. Each machine signs in for \
                  itself: no sign-in is shared.",
-                self.connection_switches(card(), cx),
+                s.connection_switches(card(), this, cx),
             ),
         };
         let save = div()
@@ -1415,11 +1422,16 @@ impl AllSettings {
             // Not drawn at rest: it unfolds once something differs from what is saved.
             .child(presence(
                 ElementId::Name(format!("{section}-save-block").into()),
-                !self.changed(section, cx).is_empty(),
+                !s.changed(section, cx).is_empty(),
                 div().pt(space::MD).child(
                     Button::primary(SharedString::from(format!("{section}-save")), "Save")
-                        .disabled(self.waiting)
-                        .on_click(cx.listener(move |this, _, _, cx| this.save(section, cx))),
+                        .disabled(s.waiting)
+                        .on_click({
+                            let this = this.downgrade();
+                            move |_, _, cx| {
+                                this.update(cx, |this, cx| this.save(section, cx)).ok();
+                            }
+                        }),
                 ),
             ));
         let mut drawn = Section::new(SharedString::from(section.to_owned()), title.to_owned());
@@ -1433,14 +1445,19 @@ impl AllSettings {
 
     /// A switch for each connection that may be shared, in a list: one that comes unfolds, one
     /// that goes folds away.
-    fn connection_switches(&mut self, card: gpui_kit::Div, cx: &mut Context<Self>) -> AnyElement {
+    fn connection_switches(
+        &self,
+        card: gpui_kit::Div,
+        this: &Entity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         let Some(shown) = self.shown.clone() else {
             return card.into_any_element();
         };
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         let listed = shown.connections.iter();
-        self.rows.sync(
+        self.rows.borrow_mut().sync(
             listed.map(|connection| (connection.name.clone(), connection.clone())),
             now,
             reduce,
@@ -1453,13 +1470,14 @@ impl AllSettings {
         let mut card = card;
         let drawn: Vec<_> = self
             .rows
+            .borrow()
             .rows()
             .map(|row| (row.placement, row.value.clone()))
             .collect();
         for (placement, connection) in drawn {
             let name = connection.name.clone();
             let on = chosen.contains(&name);
-            let this = cx.entity().downgrade();
+            let this = this.downgrade();
             let chosen = chosen.clone();
             let switch = Switch::new(
                 SharedString::from(format!("all-connection-{name}")),
@@ -1505,7 +1523,7 @@ impl AllSettings {
             .flex_col()
             .child(presence(
                 "all-connections-list-block",
-                !self.rows.is_empty(),
+                !self.rows.borrow().is_empty(),
                 card,
             ))
             .child(presence(
