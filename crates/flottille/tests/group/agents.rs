@@ -23,6 +23,8 @@ mod approvals;
 mod bot_compaction;
 #[path = "../bot_helpers.rs"]
 mod bot_helpers;
+#[path = "../bot_memory.rs"]
+mod bot_memory;
 #[path = "../bot_notebook.rs"]
 mod bot_notebook;
 #[path = "../bot_questions.rs"]

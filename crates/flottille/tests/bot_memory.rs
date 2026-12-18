@@ -1,0 +1,399 @@
+//! The scenarios of a bot's memory (`docs/bots.md`, "Its memory"; `docs/memory.md`, "A bot's
+//! memory"): three kinds of memory, each with one role. A bot's note about a project goes into
+//! that project's memory, tagged with the bot; its note about its own way of working into its own
+//! memory, which only it reads; the global entries are read by every bot and every session. Its
+//! note cap counts per day, and its digest is built again at each compaction. The fake ACP agent
+//! plays the bots, the sessions and the memory writer, by the prompt each is given; throwaway
+//! repositories and temporary XDG folders, never a real agent.
+
+use crate::common;
+
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use serde_json::{Value, json};
+
+/// What the writer's prompt starts with: the turns of the fake that play the writer match it.
+const BATCH: &str = "File the notes of this batch";
+
+/// The checkpoint the bot writes in the memory-first turn of its compaction.
+const CHECKPOINT: &str = "## Goal\nAnswer the user.\n## Next\nWait for their next message.";
+
+/// A call of `memory`, by the bot, a session or the writer.
+fn memory(arguments: Value) -> Value {
+    json!({"mcp": {"tool": "memory", "arguments": arguments}})
+}
+
+/// A user whose bots, sessions and memory writer are the fake agent playing `turns` (after the
+/// turns of a bot's compaction), with projects `app` and `kit`.
+fn user(turns: Value) -> User {
+    let user = User::with_fake_agent()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1")
+        .with_env("FLOTTILLE_BOT_BACK_MS", "1500");
+    let mut all = vec![
+        json!({"when": "<checkpoint>", "do": [{"say": "Picking up."},
+            {"usage": {"used": 25_000, "size": 200_000}}]}),
+        json!({"when": "Before Flottille compacts your conversation", "do": [{"say": CHECKPOINT}]}),
+        json!({"when": "FULL", "do": [{"say": "A long piece of work."},
+            {"usage": {"used": 150_000, "size": 200_000}}]}),
+        json!({"when": "hello", "do": [{"say": "Hello from the bot."}]}),
+    ];
+    all.extend(turns.as_array().unwrap().iter().cloned());
+    user.fake_script(json!({"turns": all}));
+    let config = user.path("config/flottille");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("memory.toml"),
+        "[writer]\nprovider = \"claude\"\n",
+    )
+    .unwrap();
+    for name in ["app", "kit"] {
+        let folder = user.path(&format!("work/{name}"));
+        user.git_init(&folder);
+        std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
+        user.git(&folder, &["add", "."]);
+        user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+        user.call("project.add", json!({"folder": folder, "name": name}))
+            .unwrap();
+    }
+    user
+}
+
+fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A bot `name` of home `app`, covering `scope`.
+fn bot(user: &User, name: &str, scope: Value) -> String {
+    bot_of(user, name, "app", scope)
+}
+
+fn bot_of(user: &User, name: &str, home: &str, scope: Value) -> String {
+    user.call(
+        "bot.create",
+        json!({"name": name, "look": {"colour": "#3b82f6"}, "role": "", "home": home,
+            "scope": scope}),
+    )
+    .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn said(user: &User, id: &str) -> String {
+    user.call("agent.show", json!({"agent": id})).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["name"] == "agent.message")
+        .filter_map(|event| event["data"]["text"].as_str())
+        .collect()
+}
+
+/// Tells the bot `message`, which its turn answers with `answer`.
+fn tell(user: &User, id: &str, message: &str, answer: &str) {
+    user.call("bot.send", json!({"bot": id, "message": message}))
+        .unwrap();
+    eventually(&format!("the bot's answer to {message}"), || {
+        said(user, id).contains(answer)
+    });
+}
+
+fn agent_state(user: &User, id: &str) -> String {
+    user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A root of `project` told `message`, once its first turn ended: its id.
+fn session(user: &User, project: &str, message: &str) -> String {
+    let answer = user
+        .call("agent.run", json!({"project": project, "message": message}))
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("its first turn", || {
+        matches!(agent_state(user, &id).as_str(), "idle" | "failed")
+    });
+    id
+}
+
+/// What the tools answered the fake's calls, each as its text, oldest first.
+fn answers(user: &User) -> Vec<String> {
+    user.received()
+        .into_iter()
+        .filter_map(|entry| entry.get("mcp").map(|mcp| mcp["body"].to_string()))
+        .collect()
+}
+
+/// The answers of the calls made since `before` of them.
+fn answers_since(user: &User, before: usize) -> String {
+    answers(user)[before..].join("\n")
+}
+
+fn listed(user: &User, params: Value) -> Vec<Value> {
+    user.call("memory.list", params).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn no_note_waiting(user: &User) {
+    eventually("every note filed", || {
+        user.call("memory.notes", json!({})).unwrap()["notes"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+}
+
+#[test]
+fn a_bots_note_about_a_project_lands_in_its_memory_tagged_with_the_bot_and_a_session_recalls_it()
+{
+    let user = user(json!([
+        {"when": BATCH, "do": [memory(json!({"action": "write", "type": "decision",
+            "scope": "project", "project": "kit",
+            "title": "Releases of kit are cut on Fridays only",
+            "fields": {"why": "the store reviews builds over the weekend"},
+            "notes": ["N-1"]}))]},
+        {"when": "NOTE-KIT", "do": [
+            memory(json!({"action": "note",
+                "text": "kit releases are cut on Fridays only",
+                "why": "the store reviews builds over the weekend"})),
+            {"say": "Noted about kit."}]},
+        {"when": "RECALL-FRIDAYS", "do": [
+            memory(json!({"action": "recall", "words": "Fridays"})),
+            {"say": "recalled"}]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "NOTE-KIT", "Noted about kit.");
+    no_note_waiting(&user);
+
+    // In kit's memory, though the bot's home is app, tagged with the bot.
+    let kit = listed(&user, json!({"project": "kit", "scope": "project"}));
+    assert_eq!(kit.len(), 1, "{kit:#?}");
+    let entry = &kit[0];
+    assert_eq!(entry["scope"], "project", "{entry}");
+    assert_eq!(entry["project"], "kit", "{entry}");
+    assert_eq!(entry["by"], "writer", "{entry}");
+    assert_eq!(entry["noted_by"][0]["agent"], ada.as_str(), "{entry}");
+    assert_eq!(entry["noted_by"][0]["bot"], "Ada", "{entry}");
+    assert!(
+        listed(&user, json!({"project": "app", "scope": "project"}))
+            .iter()
+            .all(|entry| entry["type"] != "decision")
+    );
+
+    // A session of kit recalls it, said as noted by the bot.
+    let before = answers(&user).len();
+    session(&user, "kit", "RECALL-FRIDAYS");
+    let recalled = answers_since(&user, before);
+    assert!(
+        recalled.contains("Releases of kit are cut on Fridays only"),
+        "{recalled}"
+    );
+    assert!(recalled.contains("noted by Ada"), "{recalled}");
+}
+
+#[test]
+fn a_sessions_note_in_a_project_of_the_bots_scope_is_recalled_by_the_bot() {
+    let user = user(json!([
+        {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
+            "scope": "project", "title": "The upload tests need the fake storage built first",
+            "notes": ["N-1"]}))]},
+        {"when": "NOTE-UPLOADS", "do": [
+            memory(json!({"action": "note",
+                "text": "Build fake-storage before the upload tests"})),
+            {"say": "noted"}]},
+        {"when": "RECALL-UPLOADS", "do": [
+            memory(json!({"action": "recall", "words": "upload"})),
+            {"say": "Recalled the uploads."}]}
+    ]));
+    let in_scope = bot(&user, "Ada", json!(["app"]));
+    let out_of_scope = bot_of(&user, "Bea", "kit", json!(["kit"]));
+    session(&user, "app", "NOTE-UPLOADS");
+    no_note_waiting(&user);
+
+    let before = answers(&user).len();
+    tell(&user, &in_scope, "RECALL-UPLOADS", "Recalled the uploads.");
+    let recalled = answers_since(&user, before);
+    assert!(
+        recalled.contains("The upload tests need the fake storage built first"),
+        "{recalled}"
+    );
+
+    // A bot whose scope leaves app out reads nothing of it.
+    let before = answers(&user).len();
+    tell(&user, &out_of_scope, "RECALL-UPLOADS", "Recalled the uploads.");
+    let recalled = answers_since(&user, before);
+    assert!(!recalled.contains("fake storage"), "{recalled}");
+}
+
+#[test]
+fn a_bots_note_about_its_way_of_working_lands_in_its_own_memory_that_only_it_recalls() {
+    let user = user(json!([
+        {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
+            "scope": "bot", "title": "Report to the user in three lines at most",
+            "notes": ["N-1"]}))]},
+        {"when": "NOTE-WAY", "do": [
+            memory(json!({"action": "note",
+                "text": "The user wants my reports in three lines at most"})),
+            {"say": "Noted my way."}]},
+        {"when": "RECALL-WAY", "do": [
+            memory(json!({"action": "recall", "words": "three lines"})),
+            {"say": "Recalled my way."}]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    let bea = bot(&user, "Bea", json!("all"));
+    tell(&user, &ada, "NOTE-WAY", "Noted my way.");
+    no_note_waiting(&user);
+
+    let own = listed(&user, json!({"bot": ada}));
+    assert_eq!(own.len(), 1, "{own:#?}");
+    assert_eq!(own[0]["scope"], "bot", "{}", own[0]);
+    assert_eq!(own[0]["bot"], ada.as_str(), "{}", own[0]);
+    assert_eq!(own[0]["noted_by"][0]["bot"], "Ada", "{}", own[0]);
+    // Neither global nor of a project.
+    assert!(listed(&user, json!({})).is_empty());
+    assert!(listed(&user, json!({"project": "app"})).is_empty());
+    assert!(listed(&user, json!({"bot": bea})).is_empty());
+
+    let title = "Report to the user in three lines at most";
+    let before = answers(&user).len();
+    tell(&user, &ada, "RECALL-WAY", "Recalled my way.");
+    let recalled = answers_since(&user, before);
+    assert!(recalled.contains(title), "{recalled}");
+    // Shown to it by its id; to nobody else.
+    let id = own[0]["id"].as_str().unwrap();
+
+    let before = answers(&user).len();
+    tell(&user, &bea, "RECALL-WAY", "Recalled my way.");
+    assert!(!answers_since(&user, before).contains(title));
+    let before = answers(&user).len();
+    session(&user, "app", "RECALL-WAY");
+    assert!(!answers_since(&user, before).contains(title));
+
+    user.fake_script(json!({"turns": [
+        {"when": "SHOW", "do": [memory(json!({"action": "show", "id": id})), {"say": "shown"}]}
+    ]}));
+    let before = answers(&user).len();
+    session(&user, "app", "SHOW");
+    let shown = answers_since(&user, before);
+    assert!(!shown.contains(title), "{shown}");
+    assert!(shown.contains(&format!("no entry {id}")), "{shown}");
+}
+
+#[test]
+fn every_bot_and_every_session_recall_the_global_entries() {
+    let user = user(json!([
+        {"when": "RECALL-GLOBAL", "do": [
+            memory(json!({"action": "recall", "words": "squash"})),
+            {"say": "Recalled the global ones."}]}
+    ]));
+    user.call(
+        "memory.write",
+        json!({"scope": "global", "type": "memo", "title": "Never squash commits by hand"}),
+    )
+    .unwrap();
+    let ada = bot(&user, "Ada", json!(["app"]));
+    let bea = bot(&user, "Bea", json!("all"));
+    let title = "Never squash commits by hand";
+    for id in [&ada, &bea] {
+        let before = answers(&user).len();
+        tell(&user, id, "RECALL-GLOBAL", "Recalled the global ones.");
+        assert!(answers_since(&user, before).contains(title));
+    }
+    for project in ["app", "kit"] {
+        let before = answers(&user).len();
+        session(&user, project, "RECALL-GLOBAL");
+        assert!(answers_since(&user, before).contains(title));
+    }
+}
+
+#[test]
+fn a_bot_takes_20_notes_a_day_the_21st_is_refused_and_the_next_day_it_notes_again() {
+    let user = user(json!([]));
+    let ada = bot(&user, "Ada", json!("all"));
+    let opened = user.received_requests("session/new").len();
+    tell(&user, &ada, "hello", "Hello from the bot.");
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let note = |n: usize| {
+        mcp.call(
+            "memory",
+            json!({"action": "note", "text": format!("Fact number {n} worth keeping")}),
+        )
+    };
+    for n in 1..=20 {
+        let taken = note(n);
+        assert!(!taken.error, "{n}: {}", taken.text);
+    }
+    let refused = note(21);
+    assert!(refused.error, "{}", refused.text);
+    assert!(refused.text.contains("20 things today"), "{}", refused.text);
+
+    user.call("test.advance", json!({"ms": 24 * 3_600_000u64}))
+        .unwrap();
+    let taken = note(22);
+    assert!(!taken.error, "{}", taken.text);
+}
+
+#[test]
+fn after_a_compaction_the_bots_digest_holds_an_entry_written_since_its_start() {
+    let user = user(json!([]));
+    user.call(
+        "memory.write",
+        json!({"scope": "project", "project": "app", "type": "memo",
+            "title": "The staging database is reset every night"}),
+    )
+    .unwrap();
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "hello", "Hello from the bot.");
+    let first = user.received_requests("session/prompt");
+    let first = first.iter().map(|p| p["params"]["prompt"].to_string());
+    let first: Vec<String> = first.collect();
+    assert!(
+        first
+            .iter()
+            .any(|prompt| prompt.contains("The staging database is reset every night")),
+        "its digest at its start: {first:#?}"
+    );
+
+    // Written after its start: its first digest did not have it.
+    user.call(
+        "memory.write",
+        json!({"scope": "project", "project": "kit", "type": "memo",
+            "title": "The kit mirror moved to the new host"}),
+    )
+    .unwrap();
+    let opened = user.received_requests("session/new").len();
+    tell(&user, &ada, "FULL", "A long piece of work.");
+    eventually("its new session", || {
+        user.received_requests("session/new").len() > opened
+    });
+    eventually("its new session's first prompt", || {
+        user.received_requests("session/prompt")
+            .iter()
+            .any(|prompt| prompt["params"]["prompt"].to_string().contains("<checkpoint>"))
+    });
+    let prompts = user.received_requests("session/prompt");
+    let at = prompts
+        .iter()
+        .position(|prompt| prompt["params"]["prompt"].to_string().contains("<checkpoint>"))
+        .unwrap();
+    let resumed = prompts[at]["params"]["prompt"].to_string();
+    assert!(resumed.contains("<flottille_memory"), "{resumed}");
+    assert!(
+        resumed.contains("The kit mirror moved to the new host"),
+        "{resumed}"
+    );
+    assert!(
+        resumed.contains("The staging database is reset every night"),
+        "{resumed}"
+    );
+}
