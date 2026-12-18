@@ -10611,7 +10611,10 @@ fn a_browser_stops_when_the_sessions_that_used_it_have_ended() {
     eventually("the browser stops", || {
         connection(&user, "browser")["running"] == false
     });
-    assert!(browser_running(&user).is_none());
+    // Its Chrome is what stops: the fake server's `browser.json` goes only when it leaves on its
+    // own, before the daemon ends its session, which it may not.
+    let chrome = last_browser(&user).unwrap()["chrome"].as_u64().unwrap();
+    eventually("its Chrome ends", || !pid_alive(chrome));
     assert_ne!(agent_state(&user, &bystander), "ended");
 }
 
