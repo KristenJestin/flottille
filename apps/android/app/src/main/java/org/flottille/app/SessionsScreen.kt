@@ -173,6 +173,8 @@ private class Folds(context: Context) {
         fun lead(session: SessionRow) = "lead:${session.machine}:${session.agent}"
 
         const val ENDED = "ended"
+
+        const val BOTS = "bots"
     }
 }
 
@@ -297,6 +299,8 @@ fun SessionsScreen(
     onOpen: (machine: String, agent: String) -> Unit,
     /** New session; none for a `viewer`, which starts nothing (#1768). */
     onNew: (() -> Unit)? = null,
+    /** What reads a bot's picture; none draws its colour. */
+    phone: org.flottille.core.Phone? = null,
 ) {
     val palette = LocalPalette.current
     val context = LocalContext.current
@@ -314,7 +318,7 @@ fun SessionsScreen(
                 )
             }
         }
-        SessionList(view, zone, at, tree, folds, onOpen, Modifier.weight(1f))
+        SessionList(view, zone, at, tree, folds, onOpen, Modifier.weight(1f), phone)
     }
 }
 
@@ -327,10 +331,12 @@ private fun SessionList(
     folds: Folds,
     onOpen: (String, String) -> Unit,
     modifier: Modifier,
+    phone: org.flottille.core.Phone?,
 ) {
     val palette = LocalPalette.current
+    val botsOpen = folds.isOpen(Folds.BOTS, default = true)
     Entrance(1, modifier.fillMaxSize()) {
-        if (tree.lines.isEmpty() && tree.endedCount == 0) {
+        if (tree.lines.isEmpty() && tree.endedCount == 0 && view.bots.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(Space.Xl), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
                 Label("No sessions yet", style = Type.Heading)
                 Label("The sessions of your machines show here as they start.", color = palette.mute)
@@ -338,6 +344,23 @@ private fun SessionList(
         } else {
             Column(Modifier.fillMaxSize()) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = Space.Md)) {
+                    // The Bots section heads the list (`docs/bots.md`, "In the window"), folded as the others.
+                    if (view.bots.isNotEmpty()) {
+                        item(key = "bots") {
+                            BotsHeader(botsOpen, view.bots, Modifier.animateItem(fadeInSpec = Motion.spec(Motion.ENTER), placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = Motion.spec(Motion.HOVER))) {
+                                folds.toggle(Folds.BOTS, default = true)
+                            }
+                        }
+                    }
+                    if (botsOpen) {
+                        items(view.bots, key = { "bot:${it.machine}:${it.bot}" }) { bot ->
+                            BotRow(
+                                bot,
+                                phone,
+                                Modifier.animateItem(fadeInSpec = Motion.spec(Motion.ENTER), placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = Motion.spec(Motion.HOVER)),
+                            ) { onOpen(bot.machine, bot.bot) }
+                        }
+                    }
                     items(tree.lines, key = { it.key }) { line ->
                         // A row inserted, removed or moved unfolds, folds away or slides, never jumps.
                         val move = Modifier.animateItem(
@@ -384,6 +407,77 @@ private fun pressFill(source: MutableInteractionSource, enabled: Boolean = true)
         label = "row fill",
     )
     return fill
+}
+
+/** "Bots": its chevron, and folded, the most urgent of what it hides (a question waiting). */
+@Composable
+private fun BotsHeader(open: Boolean, bots: List<org.flottille.core.Bot>, modifier: Modifier, onToggle: () -> Unit) {
+    val palette = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    val hidden = when {
+        bots.any { it.waiting > 0 } -> Mark.Needs
+        bots.any { it.state == "working" } -> Mark.Running
+        else -> Mark.Rest
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(pressFill(source))
+            .testTag("bots")
+            .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
+            .padding(start = 20.dp, end = Space.Lg, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Chevron(open)
+        Label("Bots", style = Type.Label.copy(fontWeight = FontWeight.Medium), color = palette.mute)
+        Label("${bots.size}", modifier = Modifier.weight(1f), style = Type.Small, color = palette.faint)
+        AnimatedVisibility(!open && hidden != Mark.Rest, enter = fadeIn(Motion.spec(Motion.HOVER)), exit = fadeOut(Motion.spec(Motion.HOVER))) {
+            MarkView(hidden, said = hidden.said, tag = "bots:mark", ago = "")
+        }
+    }
+}
+
+/**
+ * A bot's row: its avatar, its name, its state (in a turn, at rest, offline) and how many of its
+ * questions wait; a tap opens its page. Its state's words and its mark cross-fade; an offline
+ * bot's row is greyed and still opens (its conversation waits for its machine).
+ */
+@Composable
+private fun BotRow(bot: org.flottille.core.Bot, phone: org.flottille.core.Phone?, modifier: Modifier, onOpen: () -> Unit) {
+    val palette = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    val ink by animateColorAsState(if (bot.state == "offline") palette.faint else palette.text, Motion.spec(Motion.PANEL), label = "bot ink")
+    val said = buildString {
+        append(botStateSaid(bot.state))
+        if (bot.waiting > 0) append(" · ${bot.waiting} waiting")
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(pressFill(source))
+            .testTag("bot:${bot.machine}:${bot.bot}")
+            .semantics(mergeDescendants = true) { stateDescription = said }
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onOpen)
+            .padding(start = 36.dp, end = Space.Lg, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BotAvatar(phone, bot)
+        Label(bot.name, modifier = Modifier.weight(1f), style = Type.Body, color = ink)
+        Crossfade(said, animationSpec = Motion.spec(Motion.HOVER), label = "bot state") {
+            Label(it, Modifier.testTag("bot-state:${bot.bot}"), style = Type.Small, color = if (bot.waiting > 0) palette.wait else palette.faint)
+        }
+        val mark = when {
+            bot.waiting > 0 -> Mark.Needs
+            bot.state == "working" -> Mark.Running
+            else -> Mark.Rest
+        }
+        Crossfade(mark, animationSpec = Motion.spec(Motion.HOVER), label = "bot mark") {
+            if (it != Mark.Rest) MarkView(it, said = it.said, tag = "bot-mark:${bot.bot}", ago = "")
+        }
+    }
 }
 
 @Composable

@@ -30,6 +30,9 @@ pub struct ViewState {
     /// that refused the phone is not dialled again: `hub` says the refusal alone.
     pub reconnecting: bool,
     pub machines: Vec<MachineView>,
+    /// The user's bots (`docs/bots.md`), which head the Sessions destination: those of every
+    /// machine, the oldest first.
+    pub bots: Vec<BotView>,
     /// The members of the user's list, in the order they were added: this device among them.
     pub members: Vec<MemberView>,
     /// The sessions of every machine, by project: a project of the same name on two machines is
@@ -198,6 +201,65 @@ pub struct SubjectView {
     pub line: String,
 }
 
+/// A bot of the user's (`docs/bots.md`): someone they talk to, its own object and no session. Its
+/// machine lists it (`bot.list`); while that machine is not linked, it is as another machine lists
+/// it, and `offline`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BotView {
+    /// The machine it runs on: its page and its methods go there.
+    pub machine: String,
+    pub bot: String,
+    pub name: String,
+    /// Its look, one of the three: a colour (`#rrggbb`), an icon of the window's set, or a
+    /// picture (`Core::bot_picture` reads it).
+    pub colour: String,
+    pub icon: String,
+    pub picture: bool,
+    /// `working` (a turn runs), `at_rest`, or `offline` (its process down, or its machine not
+    /// linked): it comes back by itself.
+    pub state: String,
+    /// The bot the app opens on; one at most is marked on a machine.
+    pub default: bool,
+    /// Its questions that wait for the user.
+    pub waiting: u32,
+}
+
+/// A task of a bot's (`docs/bots.md`, "Its tasks"), as `bot.tasks` and `bot_task.changed` give it
+/// now: what its line in the light list and its card in the conversation say.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TaskView {
+    pub id: u64,
+    pub title: String,
+    /// `to_do`, `in_progress`, `waiting_for_you`, `done` or `dropped`.
+    pub state: String,
+    /// The state as the window says it (`In progress`).
+    pub said: String,
+    /// Not done nor dropped: in the light list.
+    pub open: bool,
+    pub sessions: Vec<TaskSessionView>,
+    /// The card's count of its sessions: `Sessions · 2 launched · 2 running`.
+    pub line: String,
+    pub pull: String,
+    pub ticket: String,
+    /// The link that proves it done; empty until it is.
+    pub proof: String,
+    /// Why it was dropped; empty unless it was.
+    pub reason: String,
+}
+
+/// A session attached to a task, as its machine last said it: its page opens on [`machine`].
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TaskSessionView {
+    pub machine: String,
+    pub agent: String,
+    pub title: String,
+    /// `starting`, `working`, `idle`, `ended`, `failed` or `unknown`.
+    pub state: String,
+    /// What its line says after its title: its state, its machine when another, its pull request
+    /// (`at rest · on laptop · pull request #7 open`).
+    pub facts: String,
+}
+
 /// The conversation of the session the app follows (`Core::follow`): its latest page of events,
 /// live, with what the page needs to draw its controls.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -222,6 +284,13 @@ pub struct ConversationView {
     /// The commands of the followed session that run and have an address, oldest first: each opens
     /// through a tunnel.
     pub runs: Vec<RunView>,
+    /// The page is a bot's (`docs/bots.md`): its tasks above its messages, no mode, no tree.
+    pub bot: bool,
+    /// A bot's tasks, the open ones the oldest first, then those done or dropped, the latest
+    /// first: its light list and what its cards draw. Empty for a session.
+    pub tasks: Vec<TaskView>,
+    /// Whether its tasks were read: until then a card's state and its count are skeletons.
+    pub tasks_read: bool,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -234,8 +303,8 @@ pub struct RunView {
     pub url: String,
 }
 
-/// One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link` or `delivery`, and its
-/// text.
+/// One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link`, `delivery`, or a bot's
+/// `task` and `dropped`, and its text.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Entry {
     /// The number of the event the entry starts at: stable, and what orders the page.
@@ -254,6 +323,9 @@ pub struct Entry {
     /// The paths of files an `agent` entry writes that the daemon said lead to a file or a folder
     /// of the session's place (`agent.path_shown`): the page makes them links.
     pub files: Vec<FileLink>,
+    /// The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped`
+    /// entry (the line that says why, its `text`) is of; 0 for the rest.
+    pub task: u64,
 }
 
 /// A path of a file or a folder a message writes, which the machine of its session serves
@@ -401,6 +473,8 @@ pub(crate) struct View {
     /// The runners, in the list's order, with whether each is linked.
     machines: Vec<MachineView>,
     members: Vec<MemberView>,
+    /// The bots by the machine they run on and their id.
+    bots: BTreeMap<(String, String), BotHeld>,
     /// The sessions by machine and agent.
     sessions: BTreeMap<(String, String), Session>,
     /// Each routine of each machine, by machine and routine id: what it holds for the user, as
@@ -440,6 +514,35 @@ struct Followed {
     mode: String,
     more: bool,
     children: Vec<ChildView>,
+    /// It is a bot's page.
+    bot: bool,
+    /// A bot's tasks by id, as `bot.tasks` and `bot_task.changed` gave them; read once `tasks_read`.
+    tasks: BTreeMap<u64, Value>,
+    tasks_read: bool,
+}
+
+/// A bot as a machine listed it (`bot.list`) or its events said it since.
+struct BotHeld {
+    name: String,
+    look: Value,
+    state: String,
+    default: bool,
+    created: u64,
+    /// Its own machine listed it; else another machine did, which its own one replaces.
+    own: bool,
+}
+
+impl BotHeld {
+    fn of(bot: &Value, own: bool) -> BotHeld {
+        BotHeld {
+            name: text(&bot["name"]),
+            look: bot["look"].clone(),
+            state: bot["state"].as_str().unwrap_or("at_rest").to_owned(),
+            default: bot["default"] == true,
+            created: bot["created_at"].as_u64().unwrap_or_default(),
+            own,
+        }
+    }
 }
 
 /// A request as the daemon gave it. Who asked and who forwarded it are named when the view is
@@ -623,6 +726,7 @@ impl View {
     pub(crate) fn forget(&mut self, machine: &str) {
         self.machines.retain(|view| view.name != machine);
         self.sessions.retain(|(of, _), _| of != machine);
+        self.bots.retain(|(of, _), _| of != machine);
         self.listed.remove(machine);
         self.workspaces.retain(|(of, _, _), _| of != machine);
         self.children.retain(|(of, _), _| of != machine);
@@ -793,7 +897,66 @@ impl View {
             mode: String::new(),
             more: false,
             children: Vec::new(),
+            bot: self.is_bot(machine, agent),
+            tasks: BTreeMap::new(),
+            tasks_read: false,
         });
+    }
+
+    /// Whether `agent` of `machine` is a bot the view lists.
+    pub(crate) fn is_bot(&self, machine: &str, agent: &str) -> bool {
+        self.bots
+            .contains_key(&(machine.to_owned(), agent.to_owned()))
+    }
+
+    /// What `machine` lists of the bots (`bot.list`): its own, which replace what it listed before
+    /// and what other machines listed of them, and those of other machines, kept until their own
+    /// machine lists them.
+    pub(crate) fn bots(&mut self, machine: &str, listed: &Value) {
+        let bots = listed["bots"].as_array().cloned().unwrap_or_default();
+        let own: Vec<&Value> = bots.iter().filter(|bot| bot["machine"].is_null()).collect();
+        self.bots.retain(|(of, id), _| {
+            of != machine || own.iter().any(|bot| bot["id"].as_str() == Some(id))
+        });
+        for bot in &bots {
+            let Some(id) = bot["id"].as_str() else {
+                continue;
+            };
+            match bot["machine"].as_str() {
+                None => {
+                    self.bots
+                        .insert((machine.to_owned(), id.to_owned()), BotHeld::of(bot, true));
+                }
+                // Another machine's, as this one lists it: never over what its own machine said.
+                Some(other) if other != machine => {
+                    let key = (other.to_owned(), id.to_owned());
+                    if self.bots.get(&key).is_none_or(|held| !held.own) {
+                        self.bots.insert(key, BotHeld::of(bot, false));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// The tasks of the followed bot, as `bot.tasks` gave them: the open ones and the history.
+    pub(crate) fn tasks(&mut self, machine: &str, bot: &str, tasks: &Value) {
+        let Some(followed) = self
+            .followed
+            .as_mut()
+            .filter(|f| f.machine == machine && f.agent == bot)
+        else {
+            return;
+        };
+        for task in ["open", "history"]
+            .iter()
+            .flat_map(|list| tasks[*list].as_array().into_iter().flatten())
+        {
+            if let Some(id) = task["id"].as_u64() {
+                followed.tasks.insert(id, task.clone());
+            }
+        }
+        followed.tasks_read = true;
     }
 
     /// The page is left: nothing of it is kept.
@@ -937,6 +1100,66 @@ impl View {
                     text(&data["project"]),
                     text(&data["workspace"]),
                 ));
+            }
+            // The rest of what it is comes with the list its machine is asked again
+            // (`Core`'s watch).
+            "bot.created" => {
+                if let Some(id) = data["bot"].as_str() {
+                    let made = serde_json::json!({"name": data["name"], "created_at": at});
+                    self.bots
+                        .entry((machine.to_owned(), id.to_owned()))
+                        .or_insert_with(|| BotHeld::of(&made, true));
+                }
+            }
+            "bot.updated" => {
+                if let Some(id) = data["bot"]["id"].as_str()
+                    && data["bot"]["machine"].is_null()
+                {
+                    let held = BotHeld::of(&data["bot"], true);
+                    let key = (machine.to_owned(), id.to_owned());
+                    // `default: true` unmarks the bot that was: its machine says each one.
+                    let created = self.bots.get(&key).map(|was| was.created);
+                    self.bots.insert(
+                        key,
+                        BotHeld {
+                            created: created.unwrap_or(held.created),
+                            ..held
+                        },
+                    );
+                }
+            }
+            "bot.state" => {
+                if let Some(held) = data["bot"]
+                    .as_str()
+                    .and_then(|id| self.bots.get_mut(&(machine.to_owned(), id.to_owned())))
+                {
+                    held.state = text(&data["state"]);
+                }
+                if let Some(followed) = &mut self.followed
+                    && followed.machine == machine
+                    && data["bot"].as_str() == Some(followed.agent.as_str())
+                {
+                    followed.state = match data["state"].as_str() {
+                        Some("working") => "working",
+                        Some("offline") => "offline",
+                        _ => "idle",
+                    }
+                    .to_owned();
+                }
+            }
+            "bot.removed" => {
+                if let Some(id) = data["bot"].as_str() {
+                    self.bots.remove(&(machine.to_owned(), id.to_owned()));
+                }
+            }
+            "bot_task.changed" => {
+                if let Some(followed) = &mut self.followed
+                    && followed.machine == machine
+                    && followed.agent == agent
+                    && let Some(id) = data["task"]["id"].as_u64()
+                {
+                    followed.tasks.insert(id, data["task"].clone());
+                }
             }
             "agent.created" if !is_session(data) => self.child(machine, &agent, data),
             "agent.created" => {
@@ -1390,14 +1613,15 @@ impl View {
             hub: self.hub.clone(),
             reconnecting: self.reconnecting,
             machines: self.machines.clone(),
+            bots: self.bot_views(),
             members: self.members.clone(),
             projects,
             conversation: self.followed.as_ref().map(|followed| {
-                let session = self
-                    .sessions
-                    .get(&(followed.machine.clone(), followed.agent.clone()));
+                let key = (followed.machine.clone(), followed.agent.clone());
+                let session = self.sessions.get(&key);
                 let title = session
                     .map(|session| session.title.clone())
+                    .or_else(|| self.bots.get(&key).map(|bot| bot.name.clone()))
                     .filter(|title| !title.is_empty())
                     .unwrap_or_else(|| text(&followed.info["title"]));
                 ConversationView {
@@ -1417,6 +1641,9 @@ impl View {
                     ),
                     children: followed.children.clone(),
                     runs: runs(followed.events.values()),
+                    bot: followed.bot,
+                    tasks: task_views(&followed.machine, &followed.tasks),
+                    tasks_read: followed.tasks_read,
                 }
             }),
             requests: self
@@ -1442,6 +1669,39 @@ impl View {
                 })
                 .collect(),
         }
+    }
+
+    /// The bots of every machine, the oldest first: `offline` while their machine is not linked.
+    fn bot_views(&self) -> Vec<BotView> {
+        let mut bots: Vec<(&(String, String), &BotHeld)> = self.bots.iter().collect();
+        bots.sort_by(|(a, held_a), (b, held_b)| held_a.created.cmp(&held_b.created).then(a.cmp(b)));
+        bots.into_iter()
+            .map(|((machine, id), held)| {
+                let linked = self
+                    .machines
+                    .iter()
+                    .any(|view| view.name == *machine && view.online);
+                BotView {
+                    machine: machine.clone(),
+                    bot: id.clone(),
+                    name: held.name.clone(),
+                    colour: text(&held.look["colour"]),
+                    icon: text(&held.look["icon"]),
+                    picture: held.look["picture"] == true,
+                    state: if linked {
+                        held.state.clone()
+                    } else {
+                        "offline".to_owned()
+                    },
+                    default: held.default,
+                    waiting: self
+                        .asks
+                        .iter()
+                        .filter(|((of, _), ask)| of == machine && ask.agent == *id)
+                        .count() as u32,
+                }
+            })
+            .collect()
     }
 
     /// Every project of every machine, the most recent first.
@@ -1590,6 +1850,58 @@ impl View {
     }
 }
 
+/// A bot's tasks as its page draws them: the open ones the oldest first, then the history, the
+/// latest first, as `bot.tasks` orders them. A session of the bot's machine opens on it.
+fn task_views(machine: &str, tasks: &BTreeMap<u64, Value>) -> Vec<TaskView> {
+    let (mut open, mut closed): (Vec<TaskView>, Vec<TaskView>) = tasks
+        .values()
+        .map(|task| task_view(machine, task))
+        .partition(|task| task.open);
+    let at = |id: u64, field: &str| tasks[&id][field].as_u64().unwrap_or_default();
+    open.sort_by_key(|task| (at(task.id, "created_at"), task.id));
+    closed.sort_by_key(|task| std::cmp::Reverse((at(task.id, "updated_at"), task.id)));
+    open.extend(closed);
+    open
+}
+
+fn task_view(machine: &str, task: &Value) -> TaskView {
+    let state = task["state"].as_str().unwrap_or("to_do").to_owned();
+    let sessions: Vec<TaskSessionView> = task["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|session| {
+            let state = session["state"].as_str().unwrap_or("unknown").to_owned();
+            let other = session["machine"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            let pull = words::task_pull_said(&session["pull_request"]);
+            let facts = words::task_session_facts(&state, other, pull.as_deref());
+            TaskSessionView {
+                machine: other.unwrap_or(machine).to_owned(),
+                agent: text(&session["id"]),
+                title: text(&session["title"]),
+                state,
+                facts,
+            }
+        })
+        .collect();
+    TaskView {
+        id: task["id"].as_u64().unwrap_or_default(),
+        title: text(&task["title"]),
+        said: words::task_state_said(&state).to_owned(),
+        open: !matches!(state.as_str(), "done" | "dropped"),
+        state,
+        line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
+        sessions,
+        pull: text(&task["pull"]),
+        ticket: text(&task["ticket"]),
+        proof: text(&task["proof"]),
+        reason: text(&task["reason"]),
+    }
+}
+
 /// The entries of a conversation's events, oldest first: the pieces of one reply (or one thought)
 /// are one entry, and a prompt is one entry per delivery it holds (`child`: the page is a child's,
 /// whose brief is its parent's words). `children` names the children a report comes from.
@@ -1641,10 +1953,14 @@ fn entries<'a>(
             // Only the links of the web and of a dev server open on the phone; a file of the
             // machine is not on it.
             "agent.link_shown" if data["kind"] == "url" => ("link", false),
+            // A bot's task: its card, drawn from the task as it is now, and the line of a drop.
+            "bot.task_card" => ("task", false),
+            "bot.task_dropped" => ("dropped", false),
             _ => continue,
         };
         let text = match kind {
-            "tool" => text(&data["title"]),
+            "tool" | "task" => text(&data["title"]),
+            "dropped" => text(&data["line"]),
             "link" => Some(text(&data["title"]))
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| text(&data["host"])),
@@ -1674,6 +1990,10 @@ fn entries<'a>(
                 delivery: String::new(),
                 summary: String::new(),
                 files: Vec::new(),
+                task: data["task"]
+                    .as_u64()
+                    .filter(|_| kind == "task" || kind == "dropped")
+                    .unwrap_or_default(),
             }),
         }
         message = if piece { id } else { None };
@@ -1718,6 +2038,7 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
             delivery: delivery.to_owned(),
             summary,
             files: Vec::new(),
+            task: 0,
         };
         out.push(match kind.as_str() {
             "" | "user" => entry("user", body, "", String::new()),
@@ -1770,6 +2091,7 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 delivery: String::new(),
                 summary: String::new(),
                 files: Vec::new(),
+                task: 0,
             }),
         }
     }
@@ -3111,6 +3433,290 @@ mod tests {
         assert_eq!(
             kept,
             vec![("laptop".to_owned(), 3), ("server".to_owned(), 13)]
+        );
+    }
+
+    /// A view linked to `server` and `laptop`, as the members and the links say them.
+    fn linked_to(names: &[&str]) -> View {
+        let mut view = View::default();
+        for name in names {
+            view.machines.push(MachineView {
+                name: (*name).to_owned(),
+                role: "runner".to_owned(),
+                online: true,
+                state: PeerState::Online.to_string(),
+                since: 0,
+                why: String::new(),
+                through_hub: true,
+            });
+        }
+        view
+    }
+
+    fn bot(id: &str, name: &str, state: &str, created: u64) -> Value {
+        serde_json::json!({"id": id, "name": name, "role": "", "look": {"colour": "#4f8cf7"},
+            "mode": "ask", "home": "app", "scope": "all", "machine": null, "default": false,
+            "state": state, "created_at": created, "updated_at": created})
+    }
+
+    fn bots_of(view: &View) -> Vec<(String, String, String, bool)> {
+        view.state()
+            .bots
+            .iter()
+            .map(|bot| {
+                (
+                    bot.machine.clone(),
+                    bot.name.clone(),
+                    bot.state.clone(),
+                    bot.default,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_view_state_lists_the_bots_with_their_states_and_marks_the_default() {
+        let mut view = linked_to(&["server", "laptop"]);
+        let mut ada = bot("b1", "Ada", "working", 10);
+        ada["default"] = serde_json::json!(true);
+        let mut ghost = bot("b2", "Bea", "offline", 20);
+        ghost["machine"] = serde_json::json!("laptop");
+        // The server lists its own bot and the laptop's, as it last heard of it.
+        view.bots("server", &serde_json::json!({"bots": [ada, ghost.clone()]}));
+        assert_eq!(
+            bots_of(&view),
+            [
+                (
+                    "server".to_owned(),
+                    "Ada".to_owned(),
+                    "working".to_owned(),
+                    true
+                ),
+                (
+                    "laptop".to_owned(),
+                    "Bea".to_owned(),
+                    "offline".to_owned(),
+                    false
+                ),
+            ]
+        );
+        assert_eq!(view.state().bots[0].colour, "#4f8cf7");
+
+        // The laptop's own list is the one that counts for its bot.
+        view.bots(
+            "laptop",
+            &serde_json::json!({"bots": [bot("b2", "Bea", "at_rest", 20)]}),
+        );
+        assert_eq!(bots_of(&view)[1].2, "at_rest");
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "working", 10), ghost]}),
+        );
+        assert_eq!(
+            bots_of(&view)[1].2,
+            "at_rest",
+            "never over its own machine's word"
+        );
+
+        // Its state, its settings, its removal, as their events say.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 30,
+                "data": {"bot": "b1", "state": "at_rest"}}),
+        );
+        let mut renamed = bot("b2", "Bee", "at_rest", 20);
+        renamed["default"] = serde_json::json!(true);
+        view.apply(
+            "laptop",
+            &serde_json::json!({"name": "bot.updated", "at": 31, "data": {"bot": renamed}}),
+        );
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.updated", "at": 32,
+                "data": {"bot": bot("b1", "Ada", "at_rest", 10)}}),
+        );
+        assert_eq!(
+            bots_of(&view),
+            [
+                (
+                    "server".to_owned(),
+                    "Ada".to_owned(),
+                    "at_rest".to_owned(),
+                    false
+                ),
+                (
+                    "laptop".to_owned(),
+                    "Bee".to_owned(),
+                    "at_rest".to_owned(),
+                    true
+                ),
+            ]
+        );
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.removed", "at": 33, "data": {"bot": "b1"}}),
+        );
+        assert_eq!(bots_of(&view).len(), 1);
+    }
+
+    #[test]
+    fn a_bot_whose_machine_is_not_linked_is_offline() {
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.online("server", PeerState::Offline, false, "its link ended");
+        assert_eq!(bots_of(&view)[0].2, "offline");
+        view.online("server", PeerState::Online, true, "");
+        assert_eq!(bots_of(&view)[0].2, "at_rest");
+    }
+
+    #[test]
+    fn a_bot_made_elsewhere_heads_the_list_at_once() {
+        let mut view = linked_to(&["server"]);
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.created", "at": 40,
+                "data": {"bot": "b9", "name": "Cy", "agent": "b9"}}),
+        );
+        assert_eq!(
+            bots_of(&view),
+            [(
+                "server".to_owned(),
+                "Cy".to_owned(),
+                "at_rest".to_owned(),
+                false
+            )]
+        );
+    }
+
+    fn task(id: u64, title: &str, state: &str, sessions: Value) -> Value {
+        serde_json::json!({"id": id, "bot": "b1", "title": title, "state": state,
+            "sessions": sessions, "pull": null, "ticket": null, "proof": null, "reason": null,
+            "created_at": id, "updated_at": id})
+    }
+
+    #[test]
+    fn a_task_added_by_the_bot_appears_in_the_light_list_its_sessions_under_it() {
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        view.shown(
+            "server",
+            "b1",
+            &serde_json::json!({"agent": {"id": "b1", "title": "", "parent": null,
+                "state": "idle"}, "events": [], "more": false}),
+        );
+        let page = view.state().conversation.unwrap();
+        assert!(page.bot && !page.tasks_read && page.tasks.is_empty());
+        assert_eq!(page.title, "Ada");
+
+        view.tasks(
+            "server",
+            "b1",
+            &serde_json::json!({"bot": "b1", "open": [],
+            "history": [task(1, "Old one", "done", serde_json::json!([]))]}),
+        );
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot_task.changed", "seq": 5, "at": 50,
+                "data": {"bot": "b1", "agent": "b1", "task": task(2, "Add the export",
+                    "in_progress", serde_json::json!([
+                        {"id": "s1", "title": "Export", "state": "working", "machine": null,
+                         "pull_request": {"key": "#7", "state": "open"}},
+                        {"id": "s2", "title": "Docs", "state": "idle", "machine": "laptop",
+                         "pull_request": null}]))}}),
+        );
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.task_card", "seq": 6, "at": 51,
+                "data": {"agent": "b1", "task": 2, "title": "Add the export"}}),
+        );
+        let page = view.state().conversation.unwrap();
+        assert!(page.tasks_read);
+        let tasks: Vec<(u64, &str, bool)> = page
+            .tasks
+            .iter()
+            .map(|task| (task.id, task.said.as_str(), task.open))
+            .collect();
+        assert_eq!(tasks, [(2, "In progress", true), (1, "Done", false)]);
+        let export = &page.tasks[0];
+        assert_eq!(export.line, "Sessions · 2 launched · 2 running");
+        let sessions: Vec<(&str, &str, &str)> = export
+            .sessions
+            .iter()
+            .map(|s| (s.machine.as_str(), s.agent.as_str(), s.facts.as_str()))
+            .collect();
+        assert_eq!(
+            sessions,
+            [
+                ("server", "s1", "working · pull request #7 open"),
+                ("laptop", "s2", "at rest · on laptop"),
+            ]
+        );
+        let card = page.entries.last().unwrap();
+        assert_eq!(
+            (card.kind.as_str(), card.task, card.text.as_str()),
+            ("task", 2, "Add the export")
+        );
+
+        // Dropped: it leaves the light list, and its line is said in the conversation.
+        let mut dropped = task(2, "Add the export", "dropped", serde_json::json!([]));
+        dropped["reason"] = serde_json::json!("a duplicate");
+        dropped["updated_at"] = serde_json::json!(60);
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot_task.changed", "seq": 7, "at": 60,
+                "data": {"bot": "b1", "agent": "b1", "task": dropped}}),
+        );
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.task_dropped", "seq": 8, "at": 60,
+                "data": {"agent": "b1", "task": 2, "title": "Add the export",
+                    "reason": "a duplicate", "line": "Dropped \"Add the export\": a duplicate"}}),
+        );
+        let page = view.state().conversation.unwrap();
+        assert!(page.tasks.iter().all(|task| !task.open));
+        assert_eq!(page.tasks[0].reason, "a duplicate");
+        let line = page.entries.last().unwrap();
+        assert_eq!(
+            (line.kind.as_str(), line.task, line.text.as_str()),
+            ("dropped", 2, "Dropped \"Add the export\": a duplicate")
+        );
+    }
+
+    #[test]
+    fn a_bot_s_question_counts_on_its_row() {
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.asked", "seq": 3, "at": 20,
+                "data": {"agent": "b1", "to": "user", "question": "Merge it?"}}),
+        );
+        assert_eq!(view.state().bots[0].waiting, 1);
+        assert_eq!(view.state().asks[0].agent, "b1");
+    }
+
+    #[test]
+    fn a_task_s_session_is_said_as_the_window_says_it() {
+        let session = serde_json::json!({"id": "s2", "title": "Docs", "state": "idle",
+            "machine": " laptop ", "pull_request": {"key": " #7 ", "state": "open"}});
+        let view = task_view(
+            "server",
+            &task(4, "Docs", "in_progress", serde_json::json!([session])),
+        );
+        let said = &view.sessions[0];
+        assert_eq!(
+            (said.machine.as_str(), said.facts.as_str()),
+            ("laptop", "at rest · on laptop · pull request #7 open")
         );
     }
 }

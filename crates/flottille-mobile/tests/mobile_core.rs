@@ -4841,3 +4841,310 @@ async fn a_file_of_a_message_is_copied_to_the_phone_with_agent_file() {
     );
     place.served.stop().await;
 }
+
+/// A bot of the runner's, as `bot.list` gives it (`docs/protocol.md`, "The bot methods").
+fn ada(default: bool) -> Value {
+    json!({"id": "b1", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"}, "mode": "ask",
+        "models": {"sessions": null, "helpers": null}, "home": "app", "scope": "all",
+        "machine": null, "default": default, "state": "at_rest", "created_at": 1,
+        "updated_at": 1})
+}
+
+/// The phone linked to a runner whose bot is Ada, its page followed.
+async fn on_ada_s_page(place: &Place) -> (Arc<Core>, Arc<Taken>) {
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [ada(true)]}));
+    place.runner.show(
+        json!({"id": "b1", "title": "", "parent": null, "state": "idle", "gate_mode": "ask"}),
+        None,
+    );
+    place.runner.answer(
+        "agent.tree",
+        tree_of(
+            json!([{"agent": {"id": "b1", "parent": null}, "doing": "idle",
+            "waiting_on": null, "needs_user": false, "questions": []}]),
+        ),
+    );
+    place
+        .runner
+        .answer("bot.tasks", json!({"bot": "b1", "open": [], "history": []}));
+    let (phone, taken) = place.linked().await;
+    until(&phone, "Ada listed", |view| !view.bots.is_empty()).await;
+    phone
+        .follow("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    (phone, taken)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_view_state_lists_the_bots_and_marks_the_default() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [ada(true)]}));
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "Ada listed", |view| !view.bots.is_empty()).await;
+    let bot = &view.bots[0];
+    assert_eq!(
+        (
+            bot.machine.as_str(),
+            bot.bot.as_str(),
+            bot.name.as_str(),
+            bot.state.as_str(),
+            bot.default
+        ),
+        ("server", "b1", "Ada", "at_rest", true)
+    );
+
+    // A bot made at the desk comes whole: its machine's list is read again.
+    let mut bea = ada(false);
+    bea["id"] = json!("b2");
+    bea["name"] = json!("Bea");
+    bea["look"] = json!({"icon": "rocket"});
+    bea["created_at"] = json!(2);
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [ada(true), bea]}));
+    place.runner.emit(
+        "bot.created",
+        json!({"bot": "b2", "name": "Bea", "agent": "b2"}),
+    );
+    let view = until(&phone, "Bea's look", |view| {
+        view.bots.len() == 2 && view.bots[1].icon == "rocket"
+    })
+    .await;
+    assert_eq!(view.bots[1].name, "Bea");
+
+    // A turn starts: the row says it.
+    place
+        .runner
+        .emit("bot.state", json!({"bot": "b1", "state": "working"}));
+    until(&phone, "Ada working", |view| {
+        view.bots[0].state == "working"
+    })
+    .await;
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_from_the_phone_reaches_the_bot_and_its_reply_streams_in() {
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    let view = phone.view();
+    let page = the_page(&view);
+    assert!(page.bot);
+    assert_eq!(page.title, "Ada");
+
+    phone
+        .send_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            "Ship the export".to_owned(),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("bot.send")[0]),
+        json!({"bot": "b1", "message": "Ship the export"})
+    );
+    assert!(place.runner.taken("agent.send").is_empty());
+
+    place.runner.emit(
+        "agent.prompted",
+        json!({"agent": "b1", "text": "Ship the export"}),
+    );
+    place
+        .runner
+        .emit("bot.state", json!({"bot": "b1", "state": "working"}));
+    for piece in ["On it", ", I split it in two."] {
+        place.runner.emit(
+            "agent.message",
+            json!({"agent": "b1", "text": piece, "message_id": "m1"}),
+        );
+    }
+    let view = until(&phone, "the reply streamed in", |view| {
+        view.conversation.as_ref().is_some_and(|page| {
+            page.entries
+                .last()
+                .is_some_and(|entry| entry.text == "On it, I split it in two.")
+        })
+    })
+    .await;
+    assert!(the_page(&view).working);
+
+    // The limits of a message hold as they do for a session's.
+    let why = phone
+        .send_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            " ".to_owned(),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(why.to_string(), "the message is empty");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ask_card_answered_on_the_phone_answers_the_bot_s_ask() {
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    let asked = place.runner.emit(
+        "agent.asked",
+        json!({"agent": "b1", "to": "user", "question": "Merge #7?",
+            "questions": [{"question": "Merge #7?",
+                "options": [{"label": "Merge"}, {"label": "Wait"}]}]}),
+    );
+    let view = until(&phone, "the bot's ask", |view| !view.asks.is_empty()).await;
+    assert_eq!(
+        (view.asks[0].agent.as_str(), view.asks[0].asked),
+        ("b1", asked)
+    );
+    assert_eq!(view.bots[0].waiting, 1);
+
+    phone
+        .answer_ask(
+            "server".to_owned(),
+            "b1".to_owned(),
+            asked,
+            vec![Reply {
+                choices: vec!["Merge".to_owned()],
+                text: String::new(),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("agent.answer")[0]),
+        json!({"agent": "b1", "question": asked, "answers": [{"choices": ["Merge"]}]})
+    );
+    place
+        .runner
+        .emit("agent.answered", json!({"agent": "b1", "asked": asked}));
+    let view = until(&phone, "the ask answered", |view| view.asks.is_empty()).await;
+    assert_eq!(view.bots[0].waiting, 0);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_added_by_the_bot_appears_in_the_phone_s_light_list() {
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    assert_eq!(
+        params_of(&place.runner.taken("bot.tasks")[0]),
+        json!({"bot": "b1"})
+    );
+    let view = phone.view();
+    assert!(the_page(&view).tasks_read && the_page(&view).tasks.is_empty());
+
+    place.runner.emit(
+        "bot_task.changed",
+        json!({"bot": "b1", "agent": "b1", "task": {"id": 3, "bot": "b1",
+            "title": "Add the export", "state": "in_progress",
+            "sessions": [{"id": "s1", "title": "Export", "state": "working", "machine": null,
+                "pull_request": null}],
+            "pull": null, "ticket": null, "proof": null, "reason": null,
+            "created_at": 5, "updated_at": 5}}),
+    );
+    place.runner.emit(
+        "bot.task_card",
+        json!({"agent": "b1", "task": 3, "title": "Add the export"}),
+    );
+    let view = until(&phone, "the task and its card", |view| {
+        view.conversation
+            .as_ref()
+            .is_some_and(|page| !page.tasks.is_empty() && !page.entries.is_empty())
+    })
+    .await;
+    let page = the_page(&view);
+    let task = &page.tasks[0];
+    assert_eq!(
+        (task.title.as_str(), task.said.as_str(), task.open),
+        ("Add the export", "In progress", true)
+    );
+    assert_eq!(
+        (
+            task.sessions[0].machine.as_str(),
+            task.sessions[0].agent.as_str()
+        ),
+        ("server", "s1")
+    );
+    assert_eq!(
+        (page.entries[0].kind.as_str(), page.entries[0].task),
+        ("task", 3)
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_for_a_bot_s_question_carries_its_kind_and_ids_only() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [ada(false)]}));
+    place.runner.answer(
+        "notifications.list",
+        json!({"notifications": [{"id": 4, "at": 1, "kind": "question", "session": "b1",
+            "project": "app", "workspace": null, "title": "Ada asks you",
+            "excerpt": "Merge #7?", "read_at": null, "resolved": false, "needs_you": true,
+            "request": null}],
+            "unread": {"needs_you": 1, "new": 0}}),
+    );
+    let (phone, _taken) = place.linked().await;
+    // Only a kind and ids ride through the hub: a title would be refused on both sides.
+    assert!(
+        serde_json::from_value::<flottille_link::Notice>(
+            json!({"kind": "question", "notification": 4, "session": "b1", "title": "Ada"})
+        )
+        .is_err()
+    );
+    place
+        .runner
+        .notify(json!({"kind": "question", "notification": 4, "session": "b1"}))
+        .await;
+    let view = until(&phone, "the notice", |view| !view.notices.is_empty()).await;
+    let notice = &view.notices[0];
+    assert_eq!(
+        (
+            notice.kind.as_str(),
+            notice.notification,
+            notice.session.as_str()
+        ),
+        ("question", 4, "b1")
+    );
+    // Its words are read from the bot's machine, and its session is the bot whose page it opens.
+    assert_eq!(notice.title, "Ada asks you");
+    assert!(view.bots.iter().any(|bot| bot.bot == notice.session));
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_s_picture_is_read_from_its_machine() {
+    let place = Place::new().await;
+    let mut pictured = ada(false);
+    pictured["look"] = json!({"picture": true});
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [pictured.clone()]}));
+    pictured["picture"] = json!(base64::engine::general_purpose::STANDARD.encode(png()));
+    place.runner.answer("bot.show", json!({"bot": pictured}));
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "Ada listed", |view| !view.bots.is_empty()).await;
+    assert!(view.bots[0].picture);
+    let bytes = phone
+        .bot_picture("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(bytes, png());
+    assert_eq!(
+        params_of(&place.runner.taken("bot.show")[0]),
+        json!({"bot": "b1"})
+    );
+    place.served.stop().await;
+}

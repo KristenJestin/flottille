@@ -119,6 +119,13 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
         core.send(machine, agent, text, pictures, quotes)
 
+    /** A message of the user to the bot `bot` (`bot.send`), checked as [send] checks one. */
+    suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
+        core.sendBot(machine, bot, text, pictures, quotes)
+
+    /** The picture of a bot whose look is one. */
+    suspend fun botPicture(machine: String, bot: String): ByteArray = core.botPicture(machine, bot)
+
     /** The answers to the ask `asked`, one [Reply] per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         core.answerAsk(machine, agent, asked.toULong(), replies)

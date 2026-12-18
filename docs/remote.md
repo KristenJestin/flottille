@@ -1961,6 +1961,44 @@ top bar, a gear icon with its description; its page's Back is an arrow icon).
   one comes (`ENTER`, `HOVER`); the tab change cross-fades (`ENTER`, `HOVER`), and the selected
   tab's fill and ink, the icon's with them, move over `PANEL`.
 
+**The bots on the phone, as built (#1969).** The same bots as the window's (`docs/bots.md`), on
+the machine each runs on; "Machines are one": the phone asks that machine, as for a session.
+
+- **The core**: each runner's `bot.list` at its load, its own bots kept by their machine, those
+  it lists of another machine kept until that machine's own list says them; `bot.created` (the
+  list read again), `bot.updated`, `bot.state` and `bot.removed` keep them. The view state's
+  `bots` gives each its machine, id, name, look (a colour, an icon, a picture `bot_picture` reads
+  with `bot.show`), state (`working`, `at_rest`, `offline`, and `offline` while its machine is not
+  linked), `default` and the questions it waits on (`waiting`). Following a bot reads its page
+  (`agent.show`, `agent.tree`) and its tasks (`bot.tasks`), which `bot_task.changed` keeps: the
+  conversation carries `bot`, `tasks` (the open ones the oldest first, then the history; each
+  with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`)
+  and `tasks_read`; its entries gain `task` (`bot.task_card`, drawn from the task as it is now) and
+  `dropped` (`bot.task_dropped`'s line). `send_bot` is `bot.send`, with the limits of `send`; an
+  ask of a bot's is answered with `answer_ask`, its id the agent.
+- **Sessions** starts with the **Bots** section, folded as a project is: a row per bot, its
+  avatar, its name and its state (`in a turn`, `at rest`, `offline`, and `· 1 waiting`); a tap
+  opens its page, an offline bot's too.
+- **The app opens on the default bot's page** once its machine listed it, unless the user went
+  elsewhere first; with no default bot it opens on Needs you as before.
+- **The bot's page** is the session page with the bot's header (its avatar, its name, its state;
+  no mode, no tree, no menu), the light list of its open tasks above the messages (nothing when
+  there is none; a tap on a task unfolds its sessions, each opening its page on its machine), its
+  task cards and drop lines in the conversation (a card's state and count are skeletons until the
+  tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send`.
+- **Notifications**: a bot's question is a `question` notice naming the bot's id as its session,
+  by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
+- **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
+  cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the task list unfolds with
+  its first task and folds away with its last, a task's line unfolds and fades in, folds away when
+  done or dropped, its title and state cross-fade, its chevron turns and its sessions unfold
+  (`PANEL`, `ENTER`); a session attached to a task unfolds and fades in under its line and on its
+  card, and folds away when it leaves; a card's changed lines cross-fade, its skeleton fades into
+  its words and its proof or reason unfolds; a picture fades in over the avatar's colour; another
+  page in the page's place (another bot, a session of a task) cross-fades in over the one leaving,
+  which stays drawn as it was and follows nothing (`PANEL`). The task words are
+  `flottille_protocol::words`, the window's own.
+
 ## Notifications
 
 - **Through the hub, no push service** (decided by the maintainer on 2026-11-20): neither a

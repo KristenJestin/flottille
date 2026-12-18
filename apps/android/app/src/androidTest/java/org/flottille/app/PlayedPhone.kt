@@ -97,6 +97,10 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
 
+    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
+
+    override suspend fun botPicture(machine: String, bot: String): ByteArray = throw PhoneException("no picture on the played phone")
+
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) = Unit
 
     override suspend fun answer(machine: String, number: Long, allow: Boolean) {

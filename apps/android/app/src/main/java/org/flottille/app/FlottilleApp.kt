@@ -116,7 +116,21 @@ fun FlottilleApp(
         var page by rememberSaveable(stateSaver = SessionKey.Saver) { mutableStateOf(open) }
         var shownPage by remember { mutableStateOf(page) }
         if (page != null) shownPage = page
+        // What each page last drew while it was shown: a page leaving is drawn from it, still.
+        val stillViews = remember { mutableMapOf<SessionKey, org.flottille.core.PhoneView>() }
         LaunchedEffect(open) { if (open != null) page = open }
+        // The app opens on the default bot's page (`docs/bots.md`), once its machine listed it,
+        // unless the user went somewhere first; with no default bot it stays on Needs you.
+        var settled by rememberSaveable { mutableStateOf(open != null) }
+        LaunchedEffect(page, tab) { if (page != null || tab != Tab.NeedsYou) settled = true }
+        LaunchedEffect(view.bots) {
+            if (!settled) {
+                view.bots.firstOrNull { it.default }?.let {
+                    settled = true
+                    page = SessionKey(it.machine, it.bot)
+                }
+            }
+        }
         // Pictures shared to the app wait for the user to say where they go: never sent unasked.
         var carried by remember(shared) { mutableStateOf(shared) }
         val scope = rememberCoroutineScope()
@@ -193,10 +207,23 @@ fun FlottilleApp(
                     exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
                 ) {
                     BackHandler { page = null }
-                    shownPage?.let { key ->
+                    // Another page in its place (a bot's, a session of its task) cross-fades in over
+                    // the one leaving, which stays drawn as it was and follows nothing.
+                    AnimatedContent(
+                        targetState = shownPage,
+                        // The page leaving stays whole under the one fading in, then goes: Main never
+                        // shows through.
+                        transitionSpec = {
+                            fadeIn(Motion.spec(Motion.PANEL)) togetherWith fadeOut(Motion.spec(Motion.PRESS, delay = Motion.PANEL))
+                        },
+                        label = "page",
+                    ) { key ->
+                        if (key == null) return@AnimatedContent
+                        val shown = key == page
+                        if (shown) stillViews[key] = view
                         SessionPage(
                             phone = phone,
-                            view = view,
+                            view = if (shown) view else stillViews[key] ?: view,
                             key = key,
                             zone = zone,
                             pictures = pictures,
@@ -209,6 +236,11 @@ fun FlottilleApp(
                             onBack = { page = null },
                             tunnels = tunnels,
                             now = now,
+                            onOpenSession = { machine, agent ->
+                                onOpenSession(machine, agent)
+                                page = SessionKey(machine, agent)
+                            },
+                            follows = shown,
                         )
                     }
                 }
@@ -295,7 +327,7 @@ private fun Main(
             ) { shown ->
                 when (shown) {
                     Tab.NeedsYou -> NeedsYouScreen(phone, view, onOpenSession, onToast)
-                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession, onNewSession.takeIf { view.role != "viewer" })
+                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession, onNewSession.takeIf { view.role != "viewer" }, phone)
                     Tab.Machines -> MachinesScreen(view, zone)
                 }
             }
