@@ -147,7 +147,10 @@ the bot role's fixed part (`crates/flottille/roles/bot.md`).
 No task stays stuck, and none gets lost (`docs/research/bot.md`, "Tasks"). The sweep that already
 runs (`crates/flottille/src/sweep.rs`) reads each open task's **last movement**: its last change
 by the bot (its state, its title, a session attached, a link), or the last turn of a session
-attached to it, on this machine or another (a session in a turn moves it now).
+attached to it, on this machine or another (a session in a turn moves it now). Machines are one:
+the task keeps the last turn it saw of each session (`seen`), so a session that ended and left
+every list still counts from its last turn, wherever it ran. A turn that a machine now off last
+said was running counts from that session's last known turn, as an ended one does.
 
 - **After N days without movement** (3 by default, the bot's setting `stale_days`, 1 to 30), the
   bot is woken (`task-stale`): `"Add the export" has not moved for 3 days: carry it on with a
