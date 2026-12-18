@@ -185,12 +185,7 @@ fn asked(daemon: &Daemon, agent: &str) -> String {
         .iter()
         .map(|section| format!("## {section}"))
         .collect();
-    let previous = daemon
-        .read(|store| store.last_agent_events(agent, "agent.compacted", 1))
-        .ok()
-        .and_then(|events| events.into_iter().next())
-        .and_then(|event| event.data["summary"].as_str().map(str::to_owned));
-    let previous = match previous {
+    let previous = match last_checkpoint(daemon, agent) {
         Some(previous) => format!(
             "Your checkpoint of the last compaction, to update rather than start over:\n\n\
              <previous_checkpoint>\n{}\n</previous_checkpoint>",
@@ -217,6 +212,15 @@ fn asked(daemon: &Daemon, agent: &str) -> String {
         sections.join("\n"),
         escaped(&state(daemon, agent)),
     )
+}
+
+/// The checkpoint the bot wrote at its last compaction, if it was ever compacted.
+fn last_checkpoint(daemon: &Daemon, agent: &str) -> Option<String> {
+    daemon
+        .read(|store| store.last_agent_events(agent, "agent.compacted", 1))
+        .ok()
+        .and_then(|events| events.into_iter().next())
+        .and_then(|event| event.data["summary"].as_str().map(str::to_owned))
 }
 
 /// What Flottille holds of the bot's work: its open tasks, each with its sessions and their
@@ -431,20 +435,66 @@ pub fn died(daemon: &Arc<Daemon>, agent: &str, reason: &str) {
     }
 }
 
-/// What the bot's new session is sent: its checkpoint, every message the user wrote to it, word
-/// for word, and its latest messages as they were.
+/// What the bot's new session is sent after its compaction: its checkpoint, every message the
+/// user wrote to it, word for word, and its latest messages as they were.
 pub(super) fn body(daemon: &Daemon, agent: &str, checkpoint: &str, kept: u64) -> String {
-    let mut body = format!(
+    opened(
+        daemon,
+        agent,
         "Your conversation was compacted by Flottille: this new session starts from your \
          instructions (your notebook is in them), the checkpoint you wrote at the end of your \
-         last session, every message the user wrote to you and your latest messages. The user \
-         sees nothing of this message. The exact earlier text is in your history: search it \
-         with history.\n\n\
-         Your checkpoint, written from your notebook, your tasks and Flottille's state; where it \
-         disagrees with what you find now, what you find wins:\n\n\
-         <checkpoint>\n{}\n</checkpoint>",
-        escaped(checkpoint)
+         last session, every message the user wrote to you and your latest messages.",
+        Some(checkpoint),
+        kept,
+    )
+}
+
+/// What the bot's new session is sent when its own could not go on (`reason`: it could not be
+/// loaded, it was stuck): as after its compaction, from the checkpoint of its last one, and
+/// nobody sees it either (`docs/bots.md`, "Its compaction"). No compactor is asked for it.
+pub fn fresh_body(daemon: &Daemon, agent: &str, reason: &str, kept: u64) -> String {
+    let checkpoint = last_checkpoint(daemon, agent);
+    let from = match checkpoint {
+        Some(_) => "the checkpoint you wrote at your last compaction",
+        None => "your checkpoint (you have none: you were never compacted)",
+    };
+    opened(
+        daemon,
+        agent,
+        &format!(
+            "Flottille started you again in a new session: {reason}. It starts from your \
+             instructions (your notebook is in them), {from}, every message the user wrote to \
+             you and your latest messages."
+        ),
+        checkpoint.as_deref(),
+        kept,
+    )
+}
+
+/// `opening`, then the checkpoint when there is one, every message the user wrote to the bot and
+/// its latest messages.
+fn opened(
+    daemon: &Daemon,
+    agent: &str,
+    opening: &str,
+    checkpoint: Option<&str>,
+    kept: u64,
+) -> String {
+    let mut body = format!(
+        "{opening} The user sees nothing of this message. The exact earlier text is in your \
+         history: search it with history."
     );
+    match checkpoint {
+        Some(checkpoint) => body.push_str(&format!(
+            "\n\nYour checkpoint, written from your notebook, your tasks and Flottille's state; \
+             where it disagrees with what you find now, what you find wins:\n\n\
+             <checkpoint>\n{}\n</checkpoint>",
+            escaped(checkpoint)
+        )),
+        None => body.push_str(
+            "\n\nYou have no checkpoint yet: check the real state of your work before you act.",
+        ),
+    }
     let messages = user_messages(daemon, agent);
     body.push_str(
         "\n\nEvery message the user wrote to you, word for word, oldest first:\n\n<user_messages>\n",
