@@ -2,7 +2,7 @@
 //! memory"): three kinds of memory, each with one role. A bot's note about a project goes into
 //! that project's memory, tagged with the bot; its note about its own way of working into its own
 //! memory, which only it reads; the global entries are read by every bot and every session. Its
-//! note cap counts per day, and its digest is built again at each compaction. The fake ACP agent
+//! note cap counts per day, and its digest is built again at each new session. The fake ACP agent
 //! plays the bots, the sessions and the memory writer, by the prompt each is given; throwaway
 //! repositories and temporary XDG folders, never a real agent.
 
@@ -28,6 +28,11 @@ fn memory(arguments: Value) -> Value {
 /// A user whose bots, sessions and memory writer are the fake agent playing `turns` (after the
 /// turns of a bot's compaction), with projects `app` and `kit`.
 fn user(turns: Value) -> User {
+    scripted(turns, |_| {})
+}
+
+/// `user`, with `edit` made to the fake agent's script once its turns are in.
+fn scripted(turns: Value, edit: impl FnOnce(&mut Value)) -> User {
     let user = User::with_fake_agent()
         .with_env("FLOTTILLE_TEST_CLOCK", "1")
         .with_env("FLOTTILLE_BOT_BACK_MS", "1500");
@@ -40,7 +45,9 @@ fn user(turns: Value) -> User {
         json!({"when": "hello", "do": [{"say": "Hello from the bot."}]}),
     ];
     all.extend(turns.as_array().unwrap().iter().cloned());
-    user.fake_script(json!({"turns": all}));
+    let mut script = json!({"turns": all});
+    edit(&mut script);
+    user.fake_script(script);
     let config = user.path("config/flottille");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -409,6 +416,93 @@ fn after_a_compaction_the_bots_digest_holds_an_entry_written_since_its_start() {
         resumed.contains("The staging database is reset every night"),
         "{resumed}"
     );
+}
+
+/// What the first prompt of a bot's session that replaces a lost one says.
+const STARTED_AGAIN: &str = "Flottille started you again in a new session";
+
+/// The decision the bot notes, in the user's own words, which its writer files in the bot's own
+/// memory: solid, so said in its digest.
+const DECIDED: &str = "always keep the legacy importer";
+
+/// A user whose bot notes `DECIDED` when told `NOTE-DECISION`, answers the first prompt of a new
+/// session first, whatever it holds, and `edit` made to the script.
+fn noting(edit: impl FnOnce(&mut Value)) -> User {
+    scripted(
+        json!([
+            {"when": BATCH, "do": [memory(json!({"action": "write", "type": "decision",
+                "scope": "bot", "title": "The legacy importer stays",
+                "fields": {"why": "the new one drops the old exports", "user_said": DECIDED},
+                "notes": ["N-1"]}))]},
+            {"when": "NOTE-DECISION", "do": [
+                memory(json!({"action": "note", "text": "The user decided the legacy importer stays"})),
+                {"say": "Noted the decision."}]}
+        ]),
+        |script| {
+            script["turns"].as_array_mut().unwrap().insert(
+                0,
+                json!({"when": STARTED_AGAIN, "do": [{"say": "Back with you."}]}),
+            );
+            edit(script);
+        },
+    )
+}
+
+fn bot_state(user: &User, bot: &str) -> Value {
+    user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["state"].clone()
+}
+
+/// The text of the first prompt of the session that replaced the bot's: its digest included.
+fn started_again(user: &User) -> String {
+    let mut first = None;
+    eventually("its new session's first prompt", || {
+        first = user
+            .received_requests("session/prompt")
+            .iter()
+            .map(|prompt| prompt["params"]["prompt"].to_string())
+            .find(|prompt| prompt.contains(STARTED_AGAIN));
+        first.is_some()
+    });
+    first.unwrap()
+}
+
+/// The bot told `NOTE-DECISION: <DECIDED>`, its note filed in its own memory.
+fn noted(user: &User, bot: &str) {
+    tell(
+        user,
+        bot,
+        &format!("NOTE-DECISION: {DECIDED}"),
+        "Noted the decision.",
+    );
+    no_note_waiting(user);
+    let own = listed(user, json!({"bot": bot}));
+    assert_eq!(own.len(), 1, "{own:#?}");
+}
+
+#[test]
+fn a_bots_session_lost_and_renewed_gets_a_digest_holding_what_it_noted_since_its_start() {
+    let user = noting(|script| script["load_error"] = "the session file is gone".into());
+    let ada = bot(&user, "Ada", json!("all"));
+    noted(&user, &ada);
+
+    // Its process killed and its session file gone: the next message starts a new session.
+    // The bot's process, the one told to note: not the memory writer's, started after it.
+    let pid = user
+        .received()
+        .iter()
+        .find(|record| record["received"].to_string().contains("NOTE-DECISION"))
+        .and_then(|record| record["pid"].as_i64())
+        .unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    eventually("the bot offline", || bot_state(&user, &ada) == "offline");
+    eventually("the bot back", || bot_state(&user, &ada) == "at_rest");
+    user.call("bot.send", json!({"bot": ada, "message": "BACK"}))
+        .unwrap();
+
+    let first = started_again(&user);
+    assert!(first.contains("its session is gone"), "{first}");
+    assert!(first.contains("<flottille_memory"), "{first}");
+    assert!(first.contains(DECIDED), "{first}");
 }
 
 #[test]
