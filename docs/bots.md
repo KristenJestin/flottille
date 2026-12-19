@@ -446,10 +446,13 @@ what waits for it waits there; it comes back by itself with its machine.
   a helper: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
   not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
-  page, and is read whole.
-- **While its machine is off**, a quiet line over its composer says so (`Ada runs on server, which
-  is offline since 22:14: write to it once it is back.`), from what the pages of a machine that is
-  off say (no rule of its own); it unfolds as the machine goes off and folds away once it is back.
+  page (another machine's session by its id there), and is read whole.
+- **While its machine is off**, its header and its row say `server is off` with a dashed ring in
+  place of its dot, and a quiet line over its composer says `Ada runs on server, which is off: what
+  you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
+  back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
+  22:14` where it was written, and reaches the bot once its machine is back, as a message to any
+  session of that machine does (`docs/remote.md`, "Machines are one").
 - **Its "⋯"**: Settings… (name, role, mode, models, home project, after how many days a task
   counts as not moving, scope, look, and the machine it
   runs on; its home is one of the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
