@@ -2714,6 +2714,9 @@ pub(crate) struct Away {
     pub(crate) machine: String,
     pub(crate) name: String,
     pub(crate) session: flottille_link::LightSession,
+    /// It is one of the user's sessions (`tree::users_session`), as its machine's list says: no
+    /// agent leads it but a bot.
+    pub(crate) users: bool,
 }
 
 /// The sessions other machines list, those of `project` only when one is given.
@@ -2724,11 +2727,12 @@ pub(crate) fn sessions_elsewhere(daemon: &Daemon, project: Option<&str>) -> Vec<
     remote
         .sessions_elsewhere(daemon)
         .into_iter()
-        .filter(|(_, _, session)| project.is_none_or(|project| session.project == project))
-        .map(|(machine, name, session)| Away {
+        .filter(|(_, _, session, _)| project.is_none_or(|project| session.project == project))
+        .map(|(machine, name, session, users)| Away {
             machine,
             name,
             session,
+            users,
         })
         .collect()
 }

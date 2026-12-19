@@ -37,13 +37,19 @@ A bot covers a free list of projects, or all, and **the scope is its leave**
 as they are registered, on every machine of the user's, one added later included. **A new bot
 covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings narrow it.
 
-- **`sessions`** lists the open root sessions of its scope, whoever opened them: each one's title,
-  id, project, place and state, its ticket and its pull request; `project` lists one project's.
-- **`session_read`, `session_send` and `agent_stop`** reach every root session of its scope, by
-  its id or, with `project`, its title, **with no leave per pair asked of the user**: each call is
-  judged in the bot's mode as a session's own (a read and a message as `docs/tools.md` judges them,
-  a card in Ask, the judge in Auto, through in Full), and ending a session it did not launch is
-  judged too instead of held for the user every time. Its conversation says `ended by the bot
+- **It works on the user's sessions**, those the sidebar holds: the roots the user opened, or a
+  bot launched for them, whoever opened them. A session another session launched, its child or a
+  session it leads, is that session's (its Agents panel), never the bot's: `sessions` does not
+  list it, `bot_task` attaches none, and `session_read`, `session_send` and `agent_stop` refuse it
+  (`refused: <id> is a session another session launched: …`).
+- **`sessions`** lists the open sessions of the user's of its scope: each one's title, id,
+  project, place and state, its ticket and its pull request; `project` lists one project's.
+- **`session_read`, `session_send` and `agent_stop`** reach every session of the user's of its
+  scope, by its id or, with `project`, its title, **with no leave per pair asked of the user**. A
+  read asks nothing in Auto and Full, the scope being its leave, and is a card in Ask. A message
+  and an end are judged in the bot's mode as a session's own (a message as `docs/tools.md` judges
+  it, a card in Ask, the judge in Auto, through in Full), and ending a session it did not launch
+  is judged too instead of held for the user every time. Its conversation says `ended by the bot
   <name>`.
 - **`agent_launch`** takes `project`, a project of its scope: the launch is judged in the bot's
   mode as one in its home is (a card in Ask, the judge in Auto, through in Full), never held for

@@ -73,7 +73,7 @@ fn failed(error: impl std::fmt::Display) -> Outcome {
 
 /// The session `session_read` reads, or the refusal: a root, of the caller's project or another,
 /// other than the caller (whose own, or none given, is answered with its mode, `own_mode`).
-pub fn session_of(daemon: &Daemon, id: &str) -> Result<Agent, Outcome> {
+pub fn session_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome> {
     let session = daemon
         .read(|store| store.agent(id))
         .map_err(failed)?
@@ -94,7 +94,27 @@ pub fn session_of(daemon: &Daemon, id: &str) -> Result<Agent, Outcome> {
             named(&session)
         )));
     }
+    if let Some(why) = crate::tree::not_the_users(daemon, &caller.id, &session) {
+        return Err(refused(why));
+    }
     Ok(session)
+}
+
+/// Whether a `session_read` is a bot's read of a session of the user's in its scope: the scope is
+/// its leave, so the read asks nothing but in Ask (`docs/bots.md`, "Its scope"). A read the tool
+/// refuses is none.
+pub fn bot_reads_in_scope(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
+    let Ok(read) = serde_json::from_value::<SessionRead>(args.clone()) else {
+        return false;
+    };
+    let Ok(caller) = caller_of(daemon, grant) else {
+        return false;
+    };
+    let Some(id) = other(&read, &caller) else {
+        return false;
+    };
+    session_of(daemon, &caller, id)
+        .is_ok_and(|session| crate::bots::covers(daemon, &caller.id, &session.project))
 }
 
 /// Whether a read of another project's session asks the user's leave: one the caller did not
@@ -111,7 +131,7 @@ pub fn needs_leave(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
     let Some(id) = other(&read, &caller) else {
         return false;
     };
-    match session_of(daemon, id) {
+    match session_of(daemon, &caller, id) {
         Ok(session) => {
             session.project != caller.project
                 && session.launched_by.as_deref() != Some(caller.id.as_str())
@@ -192,7 +212,7 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
     let Some(id) = other(&read, &caller) else {
         return Ok(Vec::new());
     };
-    let session = session_of(daemon, id)?;
+    let session = session_of(daemon, &caller, id)?;
     let page = asked(&read)?;
     let which = match &page.reading {
         _ if read.cursor.is_some() => "the next page of a reading it began".to_owned(),
@@ -249,7 +269,7 @@ fn page(daemon: &Daemon, grant: &Grant, args: Value) -> Result<String, Outcome> 
     let Some(id) = other(&read, &caller) else {
         return Ok(own_mode(daemon, &caller));
     };
-    let session = session_of(daemon, id)?;
+    let session = session_of(daemon, &caller, id)?;
     let asked = asked(&read)?;
     // Each message is masked of the secrets of the session's place and of the reader's before it
     // is cut: masking the page afterwards would leave the start of a secret the cut went through.
