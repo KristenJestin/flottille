@@ -715,3 +715,100 @@ fn open_picker(
     });
     settle(shell, cx);
 }
+
+#[gpui_kit::test]
+fn the_efforts_chosen_with_the_models_are_sent(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    until(&shell, cx, "the efforts known", |cx| {
+        shown(cx, "new-bot-bot-model-effort")
+    });
+    // It unfolds beside the model once the efforts are known: clicked once it is in place.
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-bot-model-effort");
+    click(&shell, cx, "new-bot-bot-model-effort-high");
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    let bot = created(&user);
+    assert_eq!(bot["models"]["bot_effort"], "high", "{bot:#}");
+}
+
+#[gpui_kit::test]
+fn the_icons_are_a_row_of_tiles_and_a_click_picks_one(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    click(&shell, cx, "new-bot-look-kind-icon");
+    let first = bounds(cx, "new-bot-icon-terminal").expect("a tile");
+    let second = bounds(cx, "new-bot-icon-service").expect("another");
+    assert_eq!(first.origin.y, second.origin.y, "in one row");
+    click(&shell, cx, "new-bot-icon-bell");
+    assert_eq!(selected(cx, "new-bot-icon-bell"), Some(true), "ringed");
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    assert_eq!(created(&user)["look"]["icon"]["name"], "bell");
+}
+
+#[gpui_kit::test]
+fn the_head_tiles_are_awake(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    click(&shell, cx, "new-bot-look-kind-face");
+    for head in flottille_core::bot::FACE_HEADS {
+        let said = label(cx, &format!("new-bot-face-{head}-face"));
+        assert_ne!(said.as_deref(), Some("Asleep"), "{head} awake");
+    }
+}
+
+#[gpui_kit::test]
+fn the_name_is_as_wide_as_the_role(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    let name = bounds(cx, "new-bot-name").unwrap();
+    let role = bounds(cx, "new-bot-role").unwrap();
+    assert_eq!(name.size.width, role.size.width);
+}
+
+#[gpui_kit::test]
+fn a_section_holds_its_title_sentence_and_first_field_close(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    let between = |cx: &mut VisualTestContext, a: &str, b: &str| gap(cx, a, b);
+    assert!(
+        between(
+            cx,
+            "new-bot-name-look-section-title",
+            "new-bot-name-look-section-sentence"
+        ) <= 4.5,
+        "the sentence right under the title"
+    );
+    let first = between(
+        cx,
+        "new-bot-name-look-section-sentence",
+        "new-bot-name-field-label",
+    );
+    assert!(
+        (first - 12.).abs() < 0.5,
+        "the first field 12 px under: {first}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_mode_is_the_kits_rows_of_a_choice(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    for mode in ["ask", "auto", "full"] {
+        assert!(
+            label(cx, &format!("new-bot-mode-{mode}-line")).is_some(),
+            "{mode} says what it means"
+        );
+    }
+    click(&shell, cx, "new-bot-mode-ask");
+    assert_eq!(selected(cx, "new-bot-mode-ask"), Some(true));
+    assert_eq!(selected(cx, "new-bot-mode-auto"), Some(false));
+}

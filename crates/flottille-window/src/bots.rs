@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Button, ChipOption, ChipPicker, Chosen, Field, Icon, Item, ListCard, ListRow, Listing, Menu,
-    ModelChoice, RadioChoices, Section, Segmented, Select, SelectOption, Swatch, Swatches, Switch,
-    TreeRow, Type as _, changed, changing, icon, palette, presence, presence_of, space, tipped,
+    Button, ChipOption, ChipPicker, ChoiceRow, Chosen, Field, Icon, Item, ListCard, ListRow,
+    Listing, Menu, ModelChoice, Segmented, Select, SelectOption, Swatch, Swatches, Switch, TreeRow,
+    Type as _, changed, changing, icon, palette, presence, presence_of, space, tipped,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-use crate::commands::{boxed, boxed_short, line_field, problem_line, spaced, stack};
+use crate::commands::{boxed, line_field, problem_line, spaced, stack};
 use crate::face::{Expression, Face, FaceSize, Head};
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook};
@@ -748,39 +748,65 @@ const TILE: f32 = 50.;
 /// them: what is one thing reads as one.
 fn sections(sections: impl IntoIterator<Item = AnyElement>, cx: &App) -> gpui_kit::Div {
     let line = palette(cx).line;
-    stack(space::XL).children(sections.into_iter().enumerate().map(|(at, section)| {
+    stack(space::LG).children(sections.into_iter().enumerate().map(|(at, section)| {
         let section = match at {
             0 => div().child(section),
             _ => div()
                 .border_t_1()
                 .border_color(line)
-                .pt(space::XL)
+                .pt(space::LG)
                 .child(section),
         };
-        spaced(space::XL, section)
+        spaced(space::LG, section)
     }))
 }
 
-/// One of the dialog's titled sections: its heading, one line saying what it is for, and what
-/// it holds, a column of fields each `space::LG` under the one before.
+/// One of the dialog's titled sections, held tight as the prototype does: its heading, one line
+/// under it saying what it is for, and what it holds `space::MD` under them, a column of fields
+/// each `space::LG` under the one before. A page's `Section` (a 30 px title row, `MD` under its
+/// sentence) is for a page, not a part of a dialog.
 fn section(
     id: String,
     title: &'static str,
     sentence: &'static str,
     fields: Vec<AnyElement>,
+    cx: &App,
 ) -> AnyElement {
+    let p = palette(cx);
     div()
         .id(SharedString::from(format!("{id}-block")))
+        .flex()
+        .flex_col()
         .child(
-            Section::new(SharedString::from(id), title)
-                .sentence(sentence)
-                .child(
-                    stack(space::LG).children(
-                        fields
-                            .into_iter()
-                            .map(|field| spaced(space::LG, field).into_any_element()),
-                    ),
+            div()
+                .id(SharedString::from(format!("{id}-title")))
+                .aria_label(title)
+                .text_size(px(13.5))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .title_text()
+                .child(title)
+                .test_support(),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-sentence")))
+                .aria_label(sentence)
+                .mt(space::XS)
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .child(sentence)
+                .test_support(),
+        )
+        // Its content as wide as the dialog, never wider: a row of selects shrinks to it.
+        .child(
+            div().mt(space::MD).flex().flex_col().min_w_0().child(
+                stack(space::LG).min_w_0().children(
+                    fields
+                        .into_iter()
+                        .map(|field| spaced(space::LG, field).into_any_element()),
                 ),
+            ),
         )
         .test_support()
         .into_any_element()
@@ -871,7 +897,7 @@ fn face_tiles<T: Looks>(
                 SharedString::from(format!("{id}-face")),
                 head,
                 colour,
-                Expression::Asleep,
+                Expression::Thinking,
             )
             .size(FaceSize::Medium)
             .mouth(choice.mouth)
@@ -931,6 +957,73 @@ fn face_tiles<T: Looks>(
         .into_any_element()
 }
 
+/// The icons as a row of tiles, each its glyph, the chosen one ringed: the ring moves to the tile
+/// chosen, and fades in half way under the pointer.
+fn icon_tiles<T: Looks>(
+    scope: &str,
+    choice: &LookChoice,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> AnyElement {
+    let p = palette(cx);
+    let tiles: Vec<AnyElement> = BOT_ICONS
+        .iter()
+        .enumerate()
+        .map(|(at, (key, title, glyph))| {
+            let chosen = choice.icon == at + 1;
+            let id = format!("{scope}-icon-{key}");
+            let picks = cx.entity().downgrade();
+            let mut tile = div()
+                .id(SharedString::from(id.clone()))
+                .aria_label(*title)
+                .aria_selected(chosen)
+                .flex_none()
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .border_1()
+                .child(icon(*glyph).size(px(16.)));
+            if !chosen {
+                tile = tile.cursor_pointer().on_click(move |_, _, cx| {
+                    picks
+                        .update(cx, |this, cx| {
+                            this.look().icon = at + 1;
+                            cx.notify();
+                        })
+                        .ok();
+                });
+            }
+            let tile = gpui_design_system::selectable(tile, chosen, move |tile, hover, chosen| {
+                tile.bg(p.hover.opacity(hover.max(chosen)))
+                    .border_color(mix(p.line2, p.text, chosen.max(hover * 0.5)))
+                    .text_color(mix(p.mute, p.text, chosen.max(hover)))
+            });
+            tipped(
+                div()
+                    .id(SharedString::from(format!("{id}-tip")))
+                    .flex_none()
+                    .child(tile),
+                *title,
+                32.,
+                window,
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect();
+    div()
+        .id(SharedString::from(format!("{scope}-icon")))
+        .aria_label("The bot's icon")
+        .flex()
+        .flex_wrap()
+        .gap(space::SM)
+        .children(tiles)
+        .test_support()
+        .into_any_element()
+}
+
 /// The look: its preview, big, beside its colour, the kind of look (its colour alone, a face,
 /// an icon or a picture: one, never two) and only the chosen kind's control, which unfolds when
 /// the kind is chosen and folds away when another is.
@@ -974,22 +1067,7 @@ fn look_row<T: Looks>(
             })
             .ok();
     });
-    let icons_of = cx.entity().downgrade();
-    let icons = Select::new(
-        format!("{scope}-icon"),
-        BOT_ICONS
-            .iter()
-            .map(|(key, title, glyph)| SelectOption::new(*key, *title).leading(*glyph)),
-        choice.icon.saturating_sub(1),
-    )
-    .on_choose(move |at, _, cx| {
-        icons_of
-            .update(cx, |this, cx| {
-                this.look().icon = at + 1;
-                cx.notify();
-            })
-            .ok();
-    });
+    let icons = icon_tiles(scope, choice, window, cx);
     let picks = cx.entity().downgrade();
     let faint = palette(cx).faint;
     let said: Option<SharedString> = match (&choice.picture, choice.has_picture) {
@@ -1002,7 +1080,7 @@ fn look_row<T: Looks>(
         .items_center()
         .gap(space::SM)
         .child(
-            Button::secondary(format!("{scope}-picture"), "Choose a picture…")
+            Button::secondary(format!("{scope}-picture"), "Upload a picture")
                 .on_click(move |_, _, cx| pick_picture(picks.clone(), cx)),
         )
         .child(gpui_design_system::presence_of(
@@ -1055,12 +1133,7 @@ fn look_row<T: Looks>(
             Field::new(format!("{scope}-look-kind-field"), "Shown as", kinds),
         ))
         .child(block(LookKind::Face, "face", "Face", faces))
-        .child(block(
-            LookKind::Icon,
-            "icon",
-            "Icon",
-            icons.into_any_element(),
-        ))
+        .child(block(LookKind::Icon, "icon", "Icon", icons))
         .child(block(
             LookKind::Picture,
             "picture",
@@ -1078,6 +1151,31 @@ fn look_row<T: Looks>(
         .into_any_element()
 }
 
+/// The role's box, under its section's title (the title is its label, said once), and the line
+/// that says what no role changes: `<scope>-role-field`, its hint `<scope>-role-field-hint`.
+fn role_field(scope: &str, role: Entity<TextareaState>, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    div()
+        .id(SharedString::from(format!("{scope}-role-field")))
+        .aria_label("Role")
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .child(boxed(SharedString::from(format!("{scope}-role")), role, cx))
+        .child(
+            div()
+                .id(SharedString::from(format!("{scope}-role-field-hint")))
+                .aria_label(GATE_STAYS_YOURS)
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(p.faint)
+                .child(GATE_STAYS_YOURS)
+                .test_support(),
+        )
+        .test_support()
+        .into_any_element()
+}
+
 /// The modes, as the radios offer them: the daemon's word, the word said, and what it means.
 const MODE_CHOICES: [(&str, &str, &str); 3] = [
     ("ask", "Ask", "Every write and every command waits for you."),
@@ -1089,24 +1187,34 @@ const MODE_CHOICES: [(&str, &str, &str); 3] = [
     ("full", "Full", "Your own terminal: nothing is held back."),
 ];
 
-/// The mode as radios, `chosen` its index in [`MODE_CHOICES`]; `set` is given the one clicked.
+/// The mode as the kit's rows of a choice, `chosen` its index in [`MODE_CHOICES`]; `set` is given the one clicked.
 fn mode_radios<V: 'static>(
     scope: &str,
     chosen: usize,
     set: fn(&mut V, usize, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let this = cx.entity().downgrade();
-    MODE_CHOICES
+    // The kit's rows of a choice: the chosen one filled and bordered, its mark filling.
+    let rows = MODE_CHOICES
         .iter()
-        .fold(
-            RadioChoices::new(SharedString::from(format!("{scope}-mode")), "Mode"),
-            |radios, (key, title, line)| radios.choice(*key, *title, *line),
-        )
-        .chosen(chosen)
-        .on_choose(move |at, _, cx| {
-            this.update(cx, |this, cx| set(this, at, cx)).ok();
-        })
+        .enumerate()
+        .map(|(at, (key, title, line))| {
+            let this = cx.entity().downgrade();
+            ChoiceRow::new(SharedString::from(format!("{scope}-mode-{key}")), *title)
+                .description(*line)
+                .chosen(at == chosen)
+                .on_click(move |_, cx| {
+                    this.update(cx, |this, cx| set(this, at, cx)).ok();
+                })
+        });
+    div()
+        .id(SharedString::from(format!("{scope}-mode")))
+        .aria_label("Mode")
+        .flex()
+        .flex_col()
+        .gap(space::XS)
+        .children(rows)
+        .test_support()
         .into_any_element()
 }
 
@@ -1115,9 +1223,9 @@ fn mode_radios<V: 'static>(
 fn model_field<V: 'static>(
     id: String,
     label: &'static str,
-    model: Option<&str>,
+    (model, effort): &ModelPick,
     providers: &crate::providers::Providers,
-    set: fn(&mut V, Option<String>, &mut Context<V>),
+    set: fn(&mut V, ModelPick, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> AnyElement {
     let provider = providers
@@ -1134,15 +1242,22 @@ fn model_field<V: 'static>(
     ModelChoice::new(id, label, chosen)
         .follows()
         .models(providers.agent_entries(Some(&provider), None))
-        .on_choose(move |chosen, _, _, cx| {
-            let model = match chosen {
-                Chosen::Model(_, model) => model.map(|m| m.to_string()),
-                _ => None,
+        .effort(effort.clone().map(Into::into))
+        .on_choose(move |chosen, effort, _, cx| {
+            // The model and its effort, kept and sent together as New session keeps them.
+            let pick = match chosen {
+                Chosen::Model(_, model) => {
+                    (model.map(|m| m.to_string()), effort.map(|e| e.to_string()))
+                }
+                _ => (None, None),
             };
-            this.update(cx, |this, cx| set(this, model, cx)).ok();
+            this.update(cx, |this, cx| set(this, pick, cx)).ok();
         })
         .into_any_element()
 }
+
+/// A model and its effort; `None` for the provider's recommended one, the model's own effort.
+type ModelPick = (Option<String>, Option<String>);
 
 /// The providers as the shell last read them.
 fn providers_of(shell: &WeakEntity<Shell>, cx: &App) -> crate::providers::Providers {
@@ -1245,8 +1360,8 @@ pub struct NewBot {
     /// sessions the user starts.
     mode: Option<usize>,
     /// The model it runs on and the one of its sessions; `None` for the provider's default.
-    bot_model: Option<String>,
-    sessions_model: Option<String>,
+    bot_model: ModelPick,
+    sessions_model: ModelPick,
     /// The machine chosen, by its name; `None` for this one.
     machine: Option<String>,
     error: Option<SharedString>,
@@ -1288,8 +1403,8 @@ impl NewBot {
             scope: Vec::new(),
             scope_search: line_field("Add a project…", window, cx),
             mode: None,
-            bot_model: None,
-            sessions_model: None,
+            bot_model: (None, None),
+            sessions_model: (None, None),
             machine: None,
             error: None,
             asking: false,
@@ -1370,12 +1485,12 @@ impl NewBot {
         })
     }
 
-    fn set_bot_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+    fn set_bot_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
         self.bot_model = model;
         cx.notify();
     }
 
-    fn set_sessions_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+    fn set_sessions_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
         self.sessions_model = model;
         cx.notify();
     }
@@ -1394,8 +1509,8 @@ impl NewBot {
         self.scope_all = true;
         self.scope.clear();
         self.mode = None;
-        self.bot_model = None;
-        self.sessions_model = None;
+        self.bot_model = (None, None);
+        self.sessions_model = (None, None);
         self.name
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.role
@@ -1427,7 +1542,12 @@ impl NewBot {
                 true => json!("all"),
                 false => json!(self.scope),
             },
-            "models": {"bot": self.bot_model, "sessions": self.sessions_model},
+            "models": {
+                "bot": self.bot_model.0,
+                "bot_effort": self.bot_model.1,
+                "sessions": self.sessions_model.0,
+                "sessions_effort": self.sessions_model.1,
+            },
         });
         if let Some(picture) = picture {
             params["picture"] = picture.into();
@@ -1514,6 +1634,7 @@ impl Render for NewBot {
                             .ok();
                     })),
                 )],
+                cx,
             )
         });
         // One under the other: side by side, a model's name would be cut.
@@ -1521,7 +1642,7 @@ impl Render for NewBot {
             model_field(
                 "new-bot-bot-model".into(),
                 "Model of the bot",
-                self.bot_model.as_deref(),
+                &self.bot_model,
                 &providers,
                 Self::set_bot_model,
                 cx,
@@ -1529,7 +1650,7 @@ impl Render for NewBot {
             model_field(
                 "new-bot-sessions-model".into(),
                 "Model of its sessions",
-                self.sessions_model.as_deref(),
+                &self.sessions_model,
                 &providers,
                 Self::set_sessions_model,
                 cx,
@@ -1544,25 +1665,19 @@ impl Render for NewBot {
                     Field::new(
                         "new-bot-name-field",
                         "Name",
-                        boxed_short("new-bot-name", Input::new(&self.name), cx),
+                        boxed("new-bot-name", Input::new(&self.name), cx),
                     )
                     .into_any_element(),
                     look,
                 ],
+                cx,
             ),
             section(
                 "new-bot-role-section".into(),
                 "Role",
                 "In your own words.",
-                vec![
-                    Field::new(
-                        "new-bot-role-field",
-                        "Role",
-                        boxed("new-bot-role", self.role.clone(), cx),
-                    )
-                    .hint(GATE_STAYS_YOURS)
-                    .into_any_element(),
-                ],
+                vec![role_field("new-bot", self.role.clone(), cx)],
+                cx,
             ),
             section(
                 "new-bot-scope-section".into(),
@@ -1579,6 +1694,7 @@ impl Render for NewBot {
                     Self::set_scope,
                     cx,
                 )],
+                cx,
             ),
             section(
                 "new-bot-mode-section".into(),
@@ -1590,12 +1706,14 @@ impl Render for NewBot {
                     Self::set_mode,
                     cx,
                 )],
+                cx,
             ),
             section(
                 "new-bot-models-section".into(),
                 "Models",
-                "Each its provider's default until you choose one.",
+                "Left alone, each uses the provider's recommended model.",
                 models,
+                cx,
             ),
         ];
         crate::dialogs::modal("new-bot-dialog", NEW_BOT, self.open, cx)
@@ -1636,9 +1754,9 @@ pub struct BotSettings {
     role: Entity<TextareaState>,
     /// The model it runs on, and those of its sessions and its helpers; `None` for the
     /// provider's default.
-    bot_model: Option<String>,
-    sessions_model: Option<String>,
-    helpers_model: Option<String>,
+    bot_model: ModelPick,
+    sessions_model: ModelPick,
+    helpers_model: ModelPick,
     /// Its mode, by its place in [`MODE_CHOICES`].
     mode: usize,
     home: usize,
@@ -1709,9 +1827,9 @@ impl BotSettings {
             projects: Vec::new(),
             name: line_field("for example Ada", window, cx),
             role,
-            bot_model: None,
-            sessions_model: None,
-            helpers_model: None,
+            bot_model: (None, None),
+            sessions_model: (None, None),
+            helpers_model: (None, None),
             mode: 1,
             home: 0,
             stale_days: flottille_core::bot::STALE_DAYS,
@@ -1807,17 +1925,17 @@ impl BotSettings {
         cx.notify();
     }
 
-    fn set_bot_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+    fn set_bot_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
         self.bot_model = model;
         cx.notify();
     }
 
-    fn set_sessions_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+    fn set_sessions_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
         self.sessions_model = model;
         cx.notify();
     }
 
-    fn set_helpers_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+    fn set_helpers_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
         self.helpers_model = model;
         cx.notify();
     }
@@ -1875,9 +1993,9 @@ impl BotSettings {
         self.role.update(cx, |field, cx| {
             field.set_value(bot.role.clone(), window, cx)
         });
-        self.bot_model = bot.bot_model.clone();
-        self.sessions_model = bot.sessions_model.clone();
-        self.helpers_model = bot.helpers_model.clone();
+        self.bot_model = (bot.bot_model.clone(), bot.bot_effort.clone());
+        self.sessions_model = (bot.sessions_model.clone(), bot.sessions_effort.clone());
+        self.helpers_model = (bot.helpers_model.clone(), bot.helpers_effort.clone());
         self.mode = MODE_CHOICES
             .iter()
             .position(|(key, _, _)| *key == bot.mode)
@@ -1941,16 +2059,22 @@ impl BotSettings {
             self.sessions_model.clone(),
             self.helpers_model.clone(),
         );
-        if models
-            != (
-                bot.bot_model.clone(),
-                bot.sessions_model.clone(),
-                bot.helpers_model.clone(),
-            )
-        {
+        let had = (
+            (bot.bot_model.clone(), bot.bot_effort.clone()),
+            (bot.sessions_model.clone(), bot.sessions_effort.clone()),
+            (bot.helpers_model.clone(), bot.helpers_effort.clone()),
+        );
+        if models != had {
             changes.insert(
                 "models".into(),
-                json!({"bot": models.0, "sessions": models.1, "helpers": models.2}),
+                json!({
+                    "bot": models.0.0,
+                    "bot_effort": models.0.1,
+                    "sessions": models.1.0,
+                    "sessions_effort": models.1.1,
+                    "helpers": models.2.0,
+                    "helpers_effort": models.2.1,
+                }),
             );
         }
         if self.stale_days != bot.stale_days {
@@ -2125,24 +2249,24 @@ fn routines_field(this: &mut BotSettings, cx: &mut Context<BotSettings>) -> AnyE
         .aria_label(NO_ROUTINES)
         .child(NO_ROUTINES)
         .test_support();
-    Field::new(
-        "bot-settings-routines-field",
-        "Routines",
-        div()
-            .flex()
-            .flex_col()
-            .child(presence(
-                "bot-settings-routines-none-block",
-                routines.is_empty(),
-                none,
-            ))
-            .child(presence(
-                "bot-settings-routines-block",
-                !routines.is_empty(),
-                card,
-            )),
-    )
-    .into_any_element()
+    // Under its section's title, which names it once.
+    div()
+        .id("bot-settings-routines-field")
+        .aria_label("Routines")
+        .flex()
+        .flex_col()
+        .child(presence(
+            "bot-settings-routines-none-block",
+            routines.is_empty(),
+            none,
+        ))
+        .child(presence(
+            "bot-settings-routines-block",
+            !routines.is_empty(),
+            card,
+        ))
+        .test_support()
+        .into_any_element()
 }
 
 /// What a bot's settings say while it owns no routine.
@@ -2219,36 +2343,63 @@ impl Render for BotSettings {
             .map(|read| crate::machines::choices(&read))
             .unwrap_or_default();
         let its = self.bot.as_ref().and_then(|bot| bot.machine.clone());
-        let machine = match choices.iter().position(|choice| choice.name == its) {
-            Some(at) => crate::machines::machine_choice(
-                "bot-settings-machine",
-                "Machine",
-                &choices,
-                at,
-                None,
-            ),
-            None => crate::machines::machine_choice(
-                "bot-settings-machine",
-                "Machine",
-                &[crate::machines::Choice {
-                    name: its.clone(),
-                    title: its.clone().unwrap_or_else(|| "This machine".to_owned()),
-                    role: None,
-                    state: String::new(),
-                    icon: "desktop".to_owned(),
-                    colour: "grey".to_owned(),
-                    online: true,
-                }],
-                0,
-                None,
-            ),
-        };
+        // Its machine, which it never leaves: said, not chosen, its icon in its colour as the
+        // picker draws it, then its role and state.
+        let shown = choices
+            .iter()
+            .find(|choice| choice.name == its)
+            .cloned()
+            .unwrap_or_else(|| crate::machines::Choice {
+                name: its.clone(),
+                title: its.clone().unwrap_or_else(|| "This machine".to_owned()),
+                role: None,
+                state: String::new(),
+                icon: "desktop".to_owned(),
+                colour: "grey".to_owned(),
+                online: true,
+            });
+        let tint = shade(&shown.colour);
+        let p = palette(cx);
+        #[cfg(feature = "test-support")]
+        crate::face::seen::note_colour(
+            &ElementId::Name("bot-settings-machine-leading".into()),
+            tint,
+        );
+        let machine = Field::new(
+            "bot-settings-machine-field",
+            "Machine",
+            div()
+                .id("bot-settings-machine")
+                .aria_label(shown.title.clone())
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    icon(crate::glyphs::device(&shown.icon))
+                        .size(px(16.))
+                        .text_color(tint),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.text)
+                        .child(shown.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(p.mute)
+                        .child(shown.line()),
+                )
+                .test_support(),
+        )
+        .into_any_element();
         // One under the other: side by side, a model's name would be cut.
         let models = vec![
             model_field(
                 "bot-settings-bot-model".into(),
                 "Model of the bot",
-                self.bot_model.as_deref(),
+                &self.bot_model,
                 &providers,
                 Self::set_bot_model,
                 cx,
@@ -2256,7 +2407,7 @@ impl Render for BotSettings {
             model_field(
                 "bot-settings-sessions-model".into(),
                 "Model of its sessions",
-                self.sessions_model.as_deref(),
+                &self.sessions_model,
                 &providers,
                 Self::set_sessions_model,
                 cx,
@@ -2264,7 +2415,7 @@ impl Render for BotSettings {
             model_field(
                 "bot-settings-helpers-model".into(),
                 "Model of its helpers",
-                self.helpers_model.as_deref(),
+                &self.helpers_model,
                 &providers,
                 Self::set_helpers_model,
                 cx,
@@ -2279,25 +2430,19 @@ impl Render for BotSettings {
                     Field::new(
                         "bot-settings-name-field",
                         "Name",
-                        boxed_short("bot-settings-name", Input::new(&self.name), cx),
+                        boxed("bot-settings-name", Input::new(&self.name), cx),
                     )
                     .into_any_element(),
                     look,
                 ],
+                cx,
             ),
             section(
                 "bot-settings-role-section".into(),
                 "Role",
                 "In your own words.",
-                vec![
-                    Field::new(
-                        "bot-settings-role-field",
-                        "Role",
-                        boxed("bot-settings-role", self.role.clone(), cx),
-                    )
-                    .hint(GATE_STAYS_YOURS)
-                    .into_any_element(),
-                ],
+                vec![role_field("bot-settings", self.role.clone(), cx)],
+                cx,
             ),
             section(
                 "bot-settings-scope-section".into(),
@@ -2307,18 +2452,21 @@ impl Render for BotSettings {
                     Field::new("bot-settings-home-field", "Home project", homes).into_any_element(),
                     scope,
                 ],
+                cx,
             ),
             section(
                 "bot-settings-mode-section".into(),
                 "Mode",
                 "Applied to the bot and to the sessions it launches.",
                 vec![mode_radios("bot-settings", self.mode, Self::set_mode, cx)],
+                cx,
             ),
             section(
                 "bot-settings-models-section".into(),
                 "Models",
-                "Each its provider's default until you choose one.",
+                "Left alone, each uses the provider's recommended model.",
                 models,
+                cx,
             ),
             section(
                 "bot-settings-tasks-section".into(),
@@ -2332,18 +2480,21 @@ impl Render for BotSettings {
                     )
                     .into_any_element(),
                 ],
+                cx,
             ),
             section(
                 "bot-settings-routines-section".into(),
                 "Routines",
-                "What it runs on its own, each run's result coming back to it.",
+                "What it runs on its own.",
                 vec![routines],
+                cx,
             ),
             section(
                 "bot-settings-machine-section".into(),
                 "Machine",
                 "Where it runs, its conversation and its memory with it.",
                 vec![machine],
+                cx,
             ),
         ];
         let settings = crate::dialogs::modal(

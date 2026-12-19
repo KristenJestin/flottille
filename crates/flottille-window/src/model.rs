@@ -80,6 +80,10 @@ pub struct Bot {
     pub bot_model: Option<String>,
     pub sessions_model: Option<String>,
     pub helpers_model: Option<String>,
+    /// The effort of each model; `None` for the model's own.
+    pub bot_effort: Option<String>,
+    pub sessions_effort: Option<String>,
+    pub helpers_effort: Option<String>,
     /// The days after which a task of its that has not moved wakes it.
     pub stale_days: u32,
 }
@@ -160,6 +164,13 @@ impl Bot {
             bot_model: value["models"]["bot"].as_str().map(str::to_owned),
             sessions_model: value["models"]["sessions"].as_str().map(str::to_owned),
             helpers_model: value["models"]["helpers"].as_str().map(str::to_owned),
+            bot_effort: value["models"]["bot_effort"].as_str().map(str::to_owned),
+            sessions_effort: value["models"]["sessions_effort"]
+                .as_str()
+                .map(str::to_owned),
+            helpers_effort: value["models"]["helpers_effort"]
+                .as_str()
+                .map(str::to_owned),
             // A light list of another machine says none: the default, until `bot.show` reads it.
             stale_days: value["stale_days"]
                 .as_u64()

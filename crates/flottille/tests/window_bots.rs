@@ -1152,7 +1152,7 @@ fn new_bot_shows_each_machine_with_its_icon_in_its_colour(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn the_settings_show_the_bots_machine_with_its_icon_in_its_colour(cx: &mut TestAppContext) {
     use crate::remote::{Machine, pc_and_server_on};
-    use gpui_design_system::seen::colour;
+    use flottille_window::face::seen::colour;
     let (_hub, pc, server) = pc_and_server_on(
         Machine::of(User::with_fake_agent()),
         User::with_fake_agent(),
