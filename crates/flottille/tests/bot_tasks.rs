@@ -815,3 +815,91 @@ fn no_task_is_ever_dropped_by_flottille_and_nothing_reaches_the_inbox_for_it() {
         "{notifications}"
     );
 }
+
+// Each session whole on its task (#2044).
+
+#[test]
+fn an_attached_session_says_its_project_its_model_and_its_ticket() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login.",
+            "workspace": "login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    eventually("its ticket", || {
+        task(&user, &bot, id)["sessions"][0]["ticket"]["key"] == "#5"
+    });
+
+    let session = &task(&user, &bot, id)["sessions"][0];
+    assert_eq!(session["project"], "app");
+    assert_eq!(
+        session["ticket"]["url"],
+        "https://github.com/acme/api/issues/5"
+    );
+    // The model by name, as its line in `agent.list` says it.
+    let listed = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == session["id"])
+        .unwrap()
+        .clone();
+    assert_eq!(session["model"], listed["runs_on"]["model"]);
+    assert!(session["model"].is_string(), "{session}");
+    assert_eq!(session["needs_you"], false);
+}
+
+#[test]
+fn a_session_whose_request_waits_for_the_user_says_it_needs_them() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            {"mcp": {"tool": "run", "arguments": {"line": "touch made.txt"}}}
+        ]}
+    ]}));
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "ask"}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || turns(&user, &bot) >= 1);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let id = add(&mcp, "Fix the login");
+    // In Ask, its launch is held for the user, who allows it.
+    let held = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    let pending = |user: &User| -> Vec<Value> {
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    eventually("its launch held", || !pending(&user).is_empty());
+    let number = pending(&user)[0]["number"].clone();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    eventually("the session attached", || {
+        task(&user, &bot, id)["sessions"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
+    });
+
+    // Its `run` is held for the user: the task's line says it waits for them.
+    eventually("its line saying it needs the user", || {
+        task(&user, &bot, id)["sessions"][0]["needs_you"] == true
+    });
+}

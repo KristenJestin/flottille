@@ -5396,14 +5396,14 @@ impl Store {
         Ok(browsers.flatten().unwrap_or(0).max(0) as usize)
     }
 
-    /// The pull request the ghost of `session` of the machine of key `machine` says its session is
-    /// about: its line's `subject.pull_request`, as that machine's `agent.tree` gives it; `None`
-    /// when it has none or no ghost of it is held.
-    pub fn ghost_pull_request(&self, machine: &str, session: &str) -> Result<Option<Value>> {
-        let pull: Option<Option<String>> = self
+    /// The line the ghost of `session` of the machine of key `machine` gives its session: its
+    /// `agent` as that machine's `agent.tree` gives it (its subject, its model); `None` when no
+    /// ghost of it is held, or its view has no line of it.
+    pub fn ghost_line(&self, machine: &str, session: &str) -> Result<Option<Value>> {
+        let line: Option<Option<String>> = self
             .connection
             .query_row(
-                "SELECT (SELECT json_extract(e.value, '$.agent.subject.pull_request') \
+                "SELECT (SELECT json_extract(e.value, '$.agent') \
                  FROM json_each(g.view, '$.tree') e \
                  WHERE json_extract(e.value, '$.agent.id') = g.session) \
                  FROM ghosts g WHERE g.machine = ?1 AND g.session = ?2 AND g.view IS NOT NULL",
@@ -5411,7 +5411,7 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(pull
+        Ok(line
             .flatten()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .filter(Value::is_object))
