@@ -170,11 +170,13 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         }
         BotAction::Send { bot, message, json } => {
             let sent = client()?.request("bot.send", json!({"bot": bot, "message": message}))?;
-            say(json, &sent, || {
-                format!(
+            say(json, &sent, || match sent["waits"].as_str() {
+                // Its machine is off: the message waits here, sent once that machine is back.
+                Some(why) => format!("Kept here until its machine is back: {why}."),
+                None => format!(
                     "Sent to {}: follow its answer with `flottille watch`.",
                     sent["bot"]["name"].as_str().unwrap_or_default()
-                )
+                ),
             });
         }
         BotAction::Set {

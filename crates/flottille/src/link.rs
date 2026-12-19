@@ -156,6 +156,8 @@ pub struct Remote {
     refused: Mutex<Refused>,
     /// The closes of sessions of this machine served, so that one is served once.
     closes: Mutex<flottille_link::ClosesServed>,
+    /// The messages kept by another machine that were served, each once.
+    writes: Mutex<flottille_link::ClosesServed>,
     /// Held while the peers' file is read and written again: apart from `peers`, so that a link
     /// coming in is not judged after a write to the disk.
     writing: Mutex<()>,
@@ -384,6 +386,7 @@ impl Remote {
             links: Default::default(),
             refused: Mutex::new(Refused::new(Instant::now())),
             closes: Mutex::new(flottille_link::ClosesServed::default()),
+            writes: Mutex::new(flottille_link::ClosesServed::default()),
             writing: Mutex::new(()),
             control: std::sync::OnceLock::new(),
             heard: tokio::sync::watch::Sender::new(Some(tokio::time::Instant::now())),
@@ -2141,6 +2144,14 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                     received.answer(crate::across::answer_of(answered, "a close"));
                 });
             }
+            // In a task of its own: the message is served as any request of the user's.
+            Message::Machine(MachineMessage::Write(request)) => {
+                let (remote, request, peer) = (remote.clone(), (**request).clone(), link.peer());
+                tokio::spawn(async move {
+                    let answered = remote.written(&peer, request).await;
+                    received.answer(crate::across::answer_of(answered, "a message"));
+                });
+            }
             // Each in a task of its own: a bundle offered is read back on this same link.
             Message::Machine(MachineMessage::Git(git)) => {
                 let git = git.clone();
@@ -2558,6 +2569,71 @@ impl Remote {
             answer["error"]["message"]
                 .as_str()
                 .map_or_else(|| "the close was not answered".to_owned(), str::to_owned),
+        ))
+    }
+}
+
+impl Remote {
+    /// What the user wrote to a session or a bot of this machine while it was off, kept by
+    /// another machine and sent now (`docs/remote.md`, "Machines are one"): served once, as the
+    /// method it was signed as, through the very path a request of theirs takes.
+    async fn written(
+        self: &Arc<Self>,
+        from: &PublicKey,
+        request: flottille_link::Request,
+    ) -> Result<Value, crate::across::Refused> {
+        use crate::across::Refused;
+        if self.daemon().is_none() {
+            return Err(Refused::Now("the daemon is stopping".to_owned()));
+        }
+        let checking = (self.clone(), request.clone());
+        let member = crate::timings::spawn_blocking(move || {
+            let (remote, request) = checking;
+            let (members, name) = remote.listed().map_err(Refused::Now)?;
+            if members.get(&request.signed.device).is_none() {
+                return Err(Refused::Now(
+                    "the message is not signed by a member this machine knows yet".to_owned(),
+                ));
+            }
+            flottille_link::kept_write(&request, &name, &members, wall_now())
+                .map_err(|error| Refused::Never(error.to_string()))
+        })
+        .await
+        .map_err(|_| Refused::Now("the message could not be checked".to_owned()))??;
+        if !self.writes.lock().unwrap().serve(&request, wall_now()) {
+            return Ok(json!({}));
+        }
+        let from = self.name_of(from).unwrap_or_default();
+        let accepted = flottille_link::Accepted {
+            device: member,
+            id: request.id.clone(),
+            method: request.signed.method.clone(),
+            params: serde_json::from_str(&request.signed.params).unwrap_or_default(),
+        };
+        let signed = serde_json::to_string(&request).unwrap_or_default();
+        let mut serving = match self.start(accepted, signed, &from).await {
+            Ok(serving) => serving,
+            Err(refused) => {
+                return Err(Refused::Never(
+                    serde_json::to_value(&*refused)
+                        .ok()
+                        .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "the message could not be served".to_owned()),
+                ));
+            }
+        };
+        let line = serving.lines.next_line().await.ok().flatten();
+        let answer: Value = line
+            .as_deref()
+            .and_then(|line| serde_json::from_str(line).ok())
+            .unwrap_or_default();
+        if answer["error"].is_null() && line.is_some() {
+            return Ok(json!({}));
+        }
+        Err(Refused::Never(
+            answer["error"]["message"]
+                .as_str()
+                .map_or_else(|| "the message was not answered".to_owned(), str::to_owned),
         ))
     }
 }
@@ -3474,11 +3550,22 @@ fn time_of_day(since: u64) -> String {
         .unwrap_or_default()
 }
 
+/// The request carried, when it is a message the user wrote ([`flottille_link::KEPT_WRITES`])
+/// with no upload of its own: what is kept for a machine that is off.
+fn kept_write(request: &Value) -> Option<flottille_link::Request> {
+    let request: flottille_link::Request = serde_json::from_value(request.clone()).ok()?;
+    let params: Value = serde_json::from_str(&request.signed.params).ok()?;
+    (flottille_link::KEPT_WRITES.contains(&request.signed.method.as_str())
+        && params["upload"].is_null())
+    .then_some(request)
+}
+
 /// A request a client of this machine signed for the machine it names (`docs/remote.md`,
 /// "Requests from another machine's clients"), written on `out` as its answer then, for a watch,
 /// the events that came back. Carried as it is: this daemon holds no device key, and the
 /// machine it is for checks it. One for this machine is checked and served here the same way.
-/// What the user sends to a machine that is off is refused, never kept. `true` when a watch the
+/// What the user writes to a machine that is off (a message) waits here and is sent once it is
+/// back; anything else it sends there is refused. `true` when a watch the
 /// other machine answered ended with its link: the connection is to end, so that its client
 /// resumes it after the last event it saw.
 pub(crate) async fn forward(
@@ -3556,6 +3643,20 @@ pub(crate) async fn forward(
         return false;
     };
     if let Err(offline) = remote.machine_link(&peer) {
+        // What the user writes to a machine that is off waits here, sent once it is back
+        // (`docs/remote.md`, "Machines are one"). Its pictures travel before it, which they
+        // cannot now: one that names an upload is refused, as before.
+        if let Some(kept) = kept_write(&request) {
+            let waits =
+                match crate::across::keep_write(&daemon, &hex_of(&peer.key), &peer.name, kept) {
+                    Ok(()) => {
+                        Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
+                    }
+                    Err(why) => error("unavailable", format!("{offline}: {why}")),
+                };
+            send(waits).await;
+            return false;
+        }
         send(error("unavailable", offline)).await;
         return false;
     }

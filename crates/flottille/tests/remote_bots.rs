@@ -166,6 +166,86 @@ fn a_message_waiting_for_the_bot_while_its_machine_is_off_is_answered_once_it_is
 }
 
 #[test]
+fn a_message_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_it_is_back() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    // Its machine off: what the user writes to it is kept on the machine that sends it.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    pc.wait_for("server", "offline");
+    let device = pc.device();
+    let kept = pc.raw(&signed(
+        &device,
+        "write-1",
+        "server",
+        "bot.send",
+        json!({"bot": id, "message": "hello", "delivery": "user-0123456789abcdef"}),
+    ));
+    let waits = kept["result"]["waits"].as_str().unwrap_or_default();
+    assert!(
+        waits.starts_with("server is offline since "),
+        "{kept}\n{}",
+        pc.log()
+    );
+    let sent = pc.on("server", &["bot", "send", &id, "hello again"]);
+    let said = String::from_utf8_lossy(&sent.stdout);
+    assert!(
+        sent.status.success() && said.starts_with("Kept here until its machine is back: "),
+        "{said}{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+
+    // Back, both reach it, in order, each once, the first by the delivery it named.
+    server.user.status();
+    eventually("the messages reach the bot", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .is_ok_and(|shown| said_to(&shown).contains("hello again"))
+    });
+    let shown = server
+        .user
+        .call("agent.show", json!({"agent": id}))
+        .unwrap();
+    let told = said_to(&shown);
+    assert_eq!(told.matches("hello").count(), 2, "{told}");
+    assert!(told.find("hello") < told.find("hello again"), "{told}");
+    // The delivery it named is the one its prompt says.
+    assert!(
+        shown["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|event| event["data"]["deliveries"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == "user-0123456789abcdef"))),
+        "{shown}"
+    );
+}
+
+/// What the user wrote to an agent, as the conversation `shown` gives it.
+fn said_to(shown: &Value) -> String {
+    shown["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["name"] == "agent.prompted")
+        .filter_map(|event| event["data"]["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
 fn the_notebook_of_a_bot_on_another_machine_is_read_on_that_machine() {
     let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
     add_app(&pc.user);
