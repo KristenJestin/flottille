@@ -283,3 +283,103 @@ fn settings_say_when_this_desktop_shows_no_notifications(cx: &mut TestAppContext
     settle(cx);
     assert_eq!(frames_pending(cx), 0, "at rest with the line shown");
 }
+
+/// The bot Ada, at home in `app`, in Ask, once it answered its first message: its id and its MCP
+/// session.
+fn bot(user: &common::User) -> (String, common::mcp::Mcp) {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "ask"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = common::mcp::server_of(user, opened);
+    eventually("the bot's answer", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    (id, common::mcp::Mcp::initialize(&url, &authorization))
+}
+
+/// The Allow of the card of request `number` in the rail, whichever origin keys it.
+fn allow_of(number: u64, cx: &mut gpui_kit::VisualTestContext) -> Option<String> {
+    [format!("allow-{number}"), format!("allow-here-{number}")]
+        .into_iter()
+        .find(|id| has(id.clone(), cx))
+}
+
+#[gpui_kit::test]
+fn a_bot_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let Some(_bus) = Bus::start(&user) else {
+        return;
+    };
+    project(&user);
+    let (target, _) = session(&user, "hello");
+    let (id, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, _| window.activate_window());
+    until(&shell, cx, "the bot listed", |cx| {
+        has(flottille_window::bots::bot_row_id(&id), cx)
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(flottille_window::bots::bot_row_id(&id), cx));
+    until(&shell, cx, "the window says the bot's page is open", |_| {
+        presence(&user)["focused"] == true && presence(&user)["session"] == id
+    });
+
+    let number = held_number(mcp.call("session_read", json!({"session": target, "last": 6})));
+
+    // Its card is in the rail, Deny and Allow, and Allow answers it.
+    until(&shell, cx, "the card's Allow", |cx| {
+        allow_of(number, cx).is_some()
+    });
+    settle(cx);
+    assert!(!has("toast-1", cx), "the page in sight rings no toast");
+    let allow = allow_of(number, cx).unwrap();
+    assert_eq!(label(allow.clone(), cx).as_deref(), Some("Allow"));
+    assert!(has(allow.replace("allow-", "deny-"), cx), "Deny beside it");
+    cx.update(|window, cx| window.click(allow, cx));
+    until(&shell, cx, "the request was allowed", |_| {
+        state_of(&user, &id, number) == "allowed"
+    });
+}
+
+#[gpui_kit::test]
+fn a_session_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let Some(_bus) = Bus::start(&user) else {
+        return;
+    };
+    project(&user);
+    let (target, _) = session(&user, "hello");
+    let (open, mcp) = session(&user, "hello again");
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, _| window.activate_window());
+    crate::window_notifications::open_session(&shell, &open, cx);
+    until(&shell, cx, "the window says which session is open", |_| {
+        presence(&user)["session"] == open
+    });
+
+    let number = held_number(mcp.call("session_read", json!({"session": target, "last": 6})));
+
+    until(&shell, cx, "the card's Allow", |cx| {
+        allow_of(number, cx).is_some()
+    });
+    settle(cx);
+    assert!(!has("toast-1", cx), "the page in sight rings no toast");
+    let allow = allow_of(number, cx).unwrap();
+    assert_eq!(label(allow.clone(), cx).as_deref(), Some("Allow"));
+    assert!(has(allow.replace("allow-", "deny-"), cx), "Deny beside it");
+    cx.update(|window, cx| window.click(allow, cx));
+    until(&shell, cx, "the request was allowed", |_| {
+        state_of(&user, &open, number) == "allowed"
+    });
+}

@@ -9,8 +9,8 @@ import kotlin.math.sin
 
 /*
  * Outlines as polygons, as the window's (`face/geometry.rs`): the smooth curve through an
- * outline, a stroke with round joins as the outline grown by half its width, and clipping (a glint
- * cut to its eye, the loading's shimmer to the head).
+ * outline, a stroke with round joins as the outline grown by half its width, a glint fitted to
+ * what the lids leave of its eye, and clipping (the loading's shimmer cut to the head).
  */
 
 /** The segments each quadratic piece of a smooth outline is flattened into. */
@@ -125,23 +125,6 @@ private fun keep(subject: List<P>, a: Double, b: Double, d: Double): List<P> {
     return out
 }
 
-/** What of `subject` lies inside the convex outline `clip`. */
-internal fun clip(subject: List<P>, clip: List<P>): List<P> {
-    val edges = clockwise(clip)
-    val n = edges.size
-    var out = subject
-    for (i in 0 until n) {
-        if (out.size < 3) return emptyList()
-        val p = edges[i]
-        val q = edges[(i + 1) % n]
-        // Inside a clockwise outline is to the right of each edge, on screen.
-        val a = -(q.y - p.y)
-        val b = q.x - p.x
-        out = keep(out, a, b, a * p.x + b * p.y)
-    }
-    return if (out.size < 3) emptyList() else out
-}
-
 /** What of `subject` lies where `lo ≤ (x + y) / 2 ≤ hi`: a band along the diagonal. */
 internal fun band(subject: List<P>, lo: Double, hi: Double): List<P> {
     val out = keep(keep(subject, 1.0, 1.0, 2.0 * lo), -1.0, -1.0, -2.0 * hi)
@@ -164,4 +147,53 @@ internal fun inside(p: P, polygon: List<P>): Boolean {
         if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) within = !within
     }
     return within
+}
+
+/** The signed distance from `p` to the closed outline (positive inside), and the nearest point on it. */
+internal fun edgeDistance(outline: List<P>, p: P): Pair<Double, P> {
+    val n = outline.size
+    var best = Double.POSITIVE_INFINITY
+    var near = p
+    for (i in 0 until n) {
+        val a = outline[(i + n - 1) % n]
+        val b = outline[i]
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val l = dx * dx + dy * dy
+        val t = if (l > 0.0) (((p.x - a.x) * dx + (p.y - a.y) * dy) / l).coerceIn(0.0, 1.0) else 0.0
+        val q = P(a.x + t * dx, a.y + t * dy)
+        val d = hypot(p.x - q.x, p.y - q.y)
+        if (d < best) {
+            best = d
+            near = q
+        }
+    }
+    return (if (inside(p, outline)) best else -best) to near
+}
+
+/** A glint fitted to an eye: its centre, its radius and the share of it shown. */
+internal data class Fitted(val centre: P, val radius: Double, val shown: Double)
+
+/**
+ * A glint fitted to what the lids leave of an eye (`outline`), as the window's (`fit_glint`): from
+ * `at`, its place on the round eye, it is pushed away from the nearest edge until it clears it by
+ * `margin`; its radius is the room left there, never more than `r0`; and the share of it shown falls
+ * to nothing as that room falls under a part of `r0`. Continuous in every input.
+ */
+internal fun fitGlint(outline: List<P>, at: P, r0: Double, margin: Double): Fitted {
+    var c = at
+    for (step in 0 until Glint.FIT_STEPS) {
+        val (d, near) = edgeDistance(outline, c)
+        val need = r0 + margin - d
+        if (need <= 0.001) break
+        val vx = c.x - near.x
+        val vy = c.y - near.y
+        val l = hypot(vx, vy).let { if (it == 0.0) 1.0 else it }
+        val away = (if (d >= 0.0) 1.0 else -1.0) * need * Glint.FIT_PUSH / l
+        c = P(c.x + vx * away, c.y + vy * away)
+    }
+    val room = edgeDistance(outline, c).first - margin
+    val r = maxOf(minOf(room, r0), 0.0)
+    val shown = if (r0 > 0.0) smoothstep((r / r0 - Glint.FIT_FADE_FROM) / Glint.FIT_FADE_BAND) else 0.0
+    return Fitted(c, r, shown)
 }

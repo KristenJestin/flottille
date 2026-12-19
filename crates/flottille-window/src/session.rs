@@ -3271,7 +3271,7 @@ impl SessionPage {
 
     /// The conversation's line about a request was clicked: the rail shows its card, at its top.
     pub fn reveal_waiting(&mut self, number: u64, cx: &mut Context<Self>) {
-        if self.layout != Layout::Wide {
+        if self.layout != Layout::Wide && self.bot.is_none() {
             crate::timings::opened("panel", cx);
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
         }
@@ -4374,8 +4374,11 @@ impl Render for SessionPage {
             .flex_col()
             .child(self.room.watch(crate::ask_dock::Part::Column))
             .child(self.section(0, header))
-            // A bot's open tasks, above its messages: nothing at all when there is none.
-            .when(self.bot.is_some(), |d| d.child(self.bot_tasks.clone()))
+            // A bot's open tasks, above its messages: nothing at all when there is none. Never
+            // shrunk under what it holds: past its height it scrolls in its own frame (#2044).
+            .when(self.bot.is_some(), |d| {
+                d.child(div().flex_none().child(self.bot_tasks.clone()))
+            })
             // The conversation gives up its room to the dock first, down to what it keeps: past
             // that the questions of the card scroll.
             .child(
@@ -4440,6 +4443,21 @@ impl Render for SessionPage {
                     .child(self.ask_dock.clone())
                     .test_support(),
             )
+            // A bot's page has no rail: the requests it holds for the user wait here, the same
+            // cards with Deny and Allow, above its composer.
+            .when(self.bot.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("bot-waiting")
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(780.))
+                        .mx_auto()
+                        .px(if narrow { space::LG } else { space::XXL })
+                        .child(self.waiting(cx))
+                        .test_support(),
+                )
+            })
             .child(self.section(1, dock))
             .test_support();
         div()
@@ -6927,8 +6945,8 @@ pub struct Row {
     sub_agents: Vec<SubAgent>,
     /// The children of other machines, which fold away when they go.
     remote_rows: Listing<SubAgent>,
-    /// A task's card: its sessions, as they come.
-    task_sessions: Listing<crate::bot_tasks::TaskSession>,
+    /// A task's card: its sessions, as they come, and their marks.
+    task_card: crate::bot_tasks::CardParts,
     card: Option<ApprovalCard>,
     icons: HashMap<String, Entity<StateIcon>>,
     pills: HashMap<String, Entity<Pill>>,
@@ -7021,7 +7039,7 @@ impl Row {
                 calls: Vec::new(),
                 sub_agents,
                 remote_rows: Listing::default().at_rest(),
-                task_sessions: Listing::default().at_rest(),
+                task_card: crate::bot_tasks::CardParts::default(),
                 card,
                 icons: HashMap::new(),
                 pills: HashMap::new(),
@@ -9595,20 +9613,22 @@ impl Row {
             Block::Answered { .. } => div().into_any_element(),
             // A bot's task's card, drawn from the task as its page last read it.
             Block::TaskCard { task, title } => {
-                let (found, shell, machine) = match self.page.upgrade() {
+                let (found, shell, machine, bot) = match self.page.upgrade() {
                     Some(page) => {
                         let page = page.read(cx);
                         let machine = page.bot.as_ref().and_then(|head| head.bot.machine.clone());
-                        (page.bot_task(*task, cx), page.shell.clone(), machine)
+                        let bot = page.bot.as_ref().map(|head| head.bot.name.clone());
+                        (page.bot_task(*task, cx), page.shell.clone(), machine, bot)
                     }
-                    None => (None, WeakEntity::new_invalid(), None),
+                    None => (None, WeakEntity::new_invalid(), None, None),
                 };
                 crate::bot_tasks::card(
                     found.as_ref(),
                     title,
-                    &mut self.task_sessions,
+                    &mut self.task_card,
                     shell,
                     machine,
+                    bot,
                     *task,
                     cx,
                 )
@@ -9664,6 +9684,11 @@ impl Row {
             None => format!("Request #{number}"),
         };
         let page = self.page.clone();
+        // A bot's page has no rail: its cards stand above its composer.
+        let points = match page.upgrade().is_some_and(|page| page.read(cx).is_bot()) {
+            true => "below ↓",
+            false => "in the rail →",
+        };
         let tones = crate::waiting::held_tones(p);
         let ink = tones.ink;
         let line = div()
@@ -9699,7 +9724,7 @@ impl Row {
                     .flex_none()
                     .mono(11.)
                     .text_color(p.faint)
-                    .child("in the rail →"),
+                    .child(points),
             )
             .on_click(move |_, _, cx| {
                 page.update(cx, |page, cx| page.reveal_waiting(number, cx))

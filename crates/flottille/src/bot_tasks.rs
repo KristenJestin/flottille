@@ -420,6 +420,8 @@ pub fn launched(daemon: &Daemon, bot: &str, task: u64, session: &str) {
 #[derive(Default)]
 struct Drawn {
     elsewhere: Option<Vec<crate::across::Away>>,
+    /// The roots of the trees a request held for the user waits in.
+    held: Option<std::collections::HashSet<String>>,
 }
 
 impl Drawn {
@@ -427,27 +429,53 @@ impl Drawn {
         self.elsewhere
             .get_or_insert_with(|| crate::across::sessions_elsewhere(daemon, None))
     }
+
+    fn held(&mut self, daemon: &Daemon) -> &std::collections::HashSet<String> {
+        self.held.get_or_insert_with(|| {
+            daemon
+                .read(|store| store.pending_requests(approval::USER))
+                .unwrap_or_default()
+                .iter()
+                .map(|request| crate::tree::root_of(daemon, &request.agent))
+                .collect()
+        })
+    }
 }
 
-/// An attached session as the task shows it: its title, its state and its pull request, drawn
-/// from what Flottille knows of it now.
+/// What a session's line in the tree says of it, as a task shows it: the model it runs on by
+/// name, its pull request (with its link), and the ticket it is about (with its page).
+fn line_facts(line: &Value) -> (Value, Value, Value) {
+    let subject = &line["subject"];
+    let pull = Some(subject["pull_request"].clone()).filter(Value::is_object);
+    let ticket = (subject["kind"] == "ticket" && subject["key"].is_string())
+        .then(|| json!({"key": subject["key"], "url": subject["url"]}));
+    let model = line["runs_on"]["model"].clone();
+    (model, json!(pull), json!(ticket))
+}
+
+/// An attached session as the task shows it: its title, its state, its project and model, whether
+/// it waits for the user, its pull request and its ticket, drawn from what Flottille knows of it
+/// now, on this machine or another (its ghost there).
 fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
     if let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) {
-        let known = crate::tree::Known::of_summaries(daemon, std::slice::from_ref(&agent)).ok();
-        let pull = known
-            .map(|known| {
-                crate::tree::summary_known(daemon, &agent, &HashMap::new(), &known)["subject"]
-                    ["pull_request"]
-                    .clone()
-            })
-            // The subject names it by its key (`#12`), with its state and its link.
-            .filter(Value::is_object);
+        let line = crate::tree::Known::of_summaries(daemon, std::slice::from_ref(&agent))
+            .ok()
+            .map(|known| crate::tree::summary_known(daemon, &agent, &HashMap::new(), &known))
+            .unwrap_or_default();
+        let (model, pull, ticket) = line_facts(&line);
+        // As its own window and its machine's list say it: a question or a request for the user.
+        let needs_you = !agent.state.is_final()
+            && (crate::tree::asks_the_user(daemon, &agent) || drawn.held(daemon).contains(id));
         return json!({
             "id": agent.id,
             "title": agent.title.clone().unwrap_or_else(|| agent.id.clone()),
             "state": agent.state.as_str(),
+            "needs_you": needs_you,
             "machine": null,
+            "project": agent.project,
+            "model": model,
             "pull_request": pull,
+            "ticket": ticket,
         });
     }
     match drawn
@@ -455,21 +483,35 @@ fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
         .iter()
         .find(|away| away.session.id == id)
     {
-        // Its pull request as the ghost this machine keeps of it says it: what that machine's
-        // own tree says, as for a session of this one.
-        Some(away) => json!({
-            "id": id,
-            "title": away.session.title,
-            "state": away.session.state,
-            "machine": away.name,
-            "pull_request": daemon
-                .read(|store| store.ghost_pull_request(&away.machine, id))
+        // Its line as the ghost this machine keeps of it says it: what that machine's own tree
+        // says, as for a session of this one, in the same words.
+        Some(away) => {
+            let line = daemon
+                .read(|store| store.ghost_line(&away.machine, id))
                 .ok()
-                .flatten(),
-        }),
+                .flatten()
+                .unwrap_or_default();
+            let (model, pull, ticket) = line_facts(&line);
+            let state = match away.session.state.as_str() {
+                "running" => "working",
+                _ => "idle",
+            };
+            json!({
+                "id": id,
+                "title": away.session.title,
+                "state": state,
+                "needs_you": away.session.state == "needs you",
+                "machine": away.name,
+                "project": away.session.project,
+                "model": model,
+                "pull_request": pull,
+                "ticket": ticket,
+            })
+        }
         // Gone from every list: closed and forgotten, or its machine off.
-        None => json!({"id": id, "title": id, "state": "unknown", "machine": null,
-            "pull_request": null}),
+        None => json!({"id": id, "title": id, "state": "unknown", "needs_you": false,
+            "machine": null, "project": null, "model": null, "pull_request": null,
+            "ticket": null}),
     }
 }
 

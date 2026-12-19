@@ -227,6 +227,14 @@ pub fn task_session_facts(state: &str, machine: Option<&str>, pull: Option<&str>
     facts
 }
 
+/// What a task's card says of who launched its sessions: `launched by Ada`.
+pub fn task_launched_by(bot: &str) -> String {
+    format!("launched by {bot}")
+}
+
+/// The words before a task's own pull request on its card, its link after them.
+pub const TASK_PULL: &str = "Pull request";
+
 /// The line of a task's card that counts its sessions, by their states: `Sessions · 2 launched ·
 /// 2 running`, then those ended and failed when there are any. One lost from every list
 /// (`unknown`) is launched and not running.
@@ -271,5 +279,6 @@ mod task_words {
         );
         assert_eq!(task_state_said("waiting_for_you"), "Waiting for you");
         assert_eq!(task_state_said("whatever"), "To do");
+        assert_eq!(task_launched_by("Ada"), "launched by Ada");
     }
 }
