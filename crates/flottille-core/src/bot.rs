@@ -110,17 +110,32 @@ impl Look {
         }
     }
 
-    /// The face look `face:<head>:<colour>` says, as the command line writes it; why not, when it
-    /// is not one.
+    /// The face look `face:<head>:<colour>[:mouth]` says, as the command line writes it; why
+    /// not, when it is not one.
     pub fn face_of(said: &str) -> Result<Look, String> {
         let mut parts = said.split(':');
-        let look = match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some("face"), Some(head), Some(colour), None) => Look::Face {
+        let mouth = |word: Option<&str>| match word.map(|w| w.trim().to_lowercase()) {
+            None => Some(false),
+            Some(word) if word == "mouth" => Some(true),
+            Some(_) => None,
+        };
+        let look = match (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            mouth(parts.next()),
+            parts.next(),
+        ) {
+            (Some("face"), Some(head), Some(colour), Some(mouth), None) => Look::Face {
                 head: head.trim().to_lowercase(),
                 colour: colour.trim().to_lowercase(),
-                mouth: false,
+                mouth,
             },
-            _ => return Err(format!("a look is face:<head>:<colour>, not {said}")),
+            _ => {
+                return Err(format!(
+                    "a look is face:<head>:<colour>[:mouth], not {said}"
+                ));
+            }
         };
         match look.refusal() {
             Some(why) => Err(why),
@@ -432,6 +447,16 @@ mod tests {
         };
         assert_eq!(Look::face_of("face:cloud:purple"), Ok(face));
         assert!(Look::face_of("face:cloud").is_err());
+        assert_eq!(
+            Look::face_of("face:cloud:purple:mouth"),
+            Ok(Look::Face {
+                head: "cloud".into(),
+                colour: "purple".into(),
+                mouth: true,
+            }),
+            "a face with a mouth"
+        );
+        assert!(Look::face_of("face:cloud:purple:nose").is_err());
         assert!(Look::face_of("face:star:purple").is_err());
         assert!(Look::face_of("colour:#3b82f6").is_err());
     }
