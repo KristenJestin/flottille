@@ -6,10 +6,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Button, CheckState, Checkbox, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Select,
-    SelectOption, Swatch, Swatches, Switch, TreeRow, Type as _, changed, changing, fade, icon,
-    palette, presence, presence_of, space, tipped,
+    Button, ChipOption, ChipPicker, Chosen, Field, Icon, Item, ListCard, ListRow, Listing, Menu,
+    ModelChoice, RadioChoices, Section, Segmented, Select, SelectOption, Swatch, Swatches, Switch,
+    TreeRow, Type as _, changed, changing, icon, palette, presence, presence_of, space, tipped,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,7 +22,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-use crate::commands::{boxed, boxed_short, line_field, problem_line, stack};
+use crate::commands::{boxed, boxed_short, line_field, problem_line, spaced, stack};
 use crate::face::{Expression, Face, FaceSize, Head};
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook};
@@ -33,8 +34,10 @@ pub const ROLE_PLACEHOLDER: &str = "What this bot may do alone, and what it asks
 pub const NEW_BOT: &str = "New bot";
 /// "All projects", the scope that follows the projects as they are registered.
 pub const ALL_PROJECTS: &str = "All projects";
-/// Why the home project's box of the scope cannot be unticked: its tooltip.
-pub const HOME_IN_SCOPE: &str = "The home project is always in the scope";
+/// What the scope says of the home project, while it is not known by its name.
+pub const HOME_IN_SCOPE: &str = "Its home project is always in.";
+/// What the role's field says under it: what no role changes.
+pub const GATE_STAYS_YOURS: &str = "Requests of the gate stay yours whatever the role says.";
 /// The ⋯ menu's entries of a bot's page.
 pub const SETTINGS_ENTRY: &str = "Settings…";
 pub const NOTEBOOK_ENTRY: &str = "Notebook";
@@ -213,9 +216,18 @@ fn ground(look: &BotLook) -> gpui_kit::Hsla {
         BotLook::Colour(colour) => {
             gpui_design_system::color::parse_hex(colour).unwrap_or_else(|| shade("grey"))
         }
-        BotLook::Face { colour, .. } => shade(colour),
+        BotLook::Face { colour, .. }
+        | BotLook::Icon {
+            colour: Some(colour),
+            ..
+        } => shade(colour),
         _ => shade("grey"),
     }
+}
+
+/// The ink of a glyph drawn on a colour of the palette: dark, as each of them is light enough.
+fn on_colour() -> gpui_kit::Hsla {
+    gpui_design_system::color::parse_hex("#141414").unwrap_or_else(|| shade("grey"))
 }
 
 /// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still, at
@@ -244,14 +256,20 @@ pub fn avatar(
         (BotLook::Picture, Some(picture)) => {
             frame.child(img(picture).size(px(size))).into_any_element()
         }
-        (BotLook::Icon(name), _) => {
+        (BotLook::Icon { name, colour }, _) => {
             let glyph = BOT_ICONS
                 .iter()
                 .find(|(key, _, _)| key == name)
                 .map_or(Icon::Terminal, |(_, _, glyph)| *glyph);
+            // On its colour, in the dark ink a colour of the palette carries; one kept before it
+            // had a colour, on grey.
+            let (ground, ink) = match colour {
+                Some(colour) => (shade(colour), on_colour()),
+                None => (p.line2, p.text),
+            };
             frame
-                .bg(p.line2)
-                .child(icon(glyph).size(px(size * 0.62)).text_color(p.text))
+                .bg(ground)
+                .child(icon(glyph).size(px(size * 0.62)).text_color(ink))
                 .into_any_element()
         }
         (look, _) => frame.bg(ground(look)).into_any_element(),
@@ -263,12 +281,18 @@ pub fn avatar(
 pub fn option(bot: &Bot, key: String) -> SelectOption {
     let chosen = SelectOption::new(key, bot.name.clone());
     match &bot.look {
-        BotLook::Icon(name) => chosen.leading(
-            BOT_ICONS
-                .iter()
-                .find(|(key, _, _)| key == name)
-                .map_or(Icon::Terminal, |(_, _, glyph)| *glyph),
-        ),
+        BotLook::Icon { name, colour } => {
+            let chosen = chosen.leading(
+                BOT_ICONS
+                    .iter()
+                    .find(|(key, _, _)| key == name)
+                    .map_or(Icon::Terminal, |(_, _, glyph)| *glyph),
+            );
+            match colour {
+                Some(colour) => chosen.tint(shade(colour)),
+                None => chosen,
+            }
+        }
         look => chosen.leading(crate::glyphs::BOT).tint(ground(look)),
     }
 }
@@ -493,10 +517,30 @@ impl Render for BotsSection {
     }
 }
 
-/// A look being chosen: a colour of the swatches, an icon (0: none), a face's head (0: none) in
-/// the colour chosen, with a mouth or not, or a picture, which wins.
+/// What a look is, beside its colour: one of these, never two.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LookKind {
+    /// Its colour alone.
+    #[default]
+    Colour,
+    Face,
+    Icon,
+    Picture,
+}
+
+/// The kinds, as the look's segmented control offers them: its key and its words.
+const LOOK_KINDS: [(LookKind, &str, &str); 4] = [
+    (LookKind::Colour, "colour", "Colour"),
+    (LookKind::Face, "face", "Face"),
+    (LookKind::Icon, "icon", "Icon"),
+    (LookKind::Picture, "picture", "Picture"),
+];
+
+/// A look being chosen: its kind, a colour of the swatches, an icon (0: none), a face's head (0:
+/// none) in the colour chosen, with a mouth or not, or a picture.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LookChoice {
+    pub kind: LookKind,
     pub colour: usize,
     pub icon: usize,
     pub face: usize,
@@ -508,6 +552,8 @@ pub struct LookChoice {
     pub picture: Option<(String, String)>,
     /// The look holds a picture already (another bot's settings): kept unless another is chosen.
     pub has_picture: bool,
+    /// The picture shown in the preview: the one chosen, or the one the bot has.
+    pub image: Option<Arc<gpui_kit::Image>>,
 }
 
 impl LookChoice {
@@ -528,14 +574,20 @@ impl LookChoice {
                     .unwrap_or(6),
                 ..Self::new()
             },
-            BotLook::Icon(name) => Self {
+            BotLook::Icon { name, colour } => Self {
+                kind: LookKind::Icon,
                 icon: BOT_ICONS
                     .iter()
                     .position(|(key, _, _)| key == name)
                     .map_or(0, |at| at + 1),
+                colour: colour
+                    .as_ref()
+                    .and_then(|colour| COLOURS.iter().position(|(key, _, _)| key == colour))
+                    .unwrap_or(6),
                 ..Self::new()
             },
             BotLook::Picture => Self {
+                kind: LookKind::Picture,
                 has_picture: true,
                 ..Self::new()
             },
@@ -544,6 +596,7 @@ impl LookChoice {
                 colour,
                 mouth,
             } => Self {
+                kind: LookKind::Face,
                 mouth: *mouth,
                 face: flottille_core::bot::FACE_HEADS
                     .iter()
@@ -562,16 +615,15 @@ impl LookChoice {
         }
     }
 
-    /// The look and the picture `bot.create` and `bot.set` take.
+    /// The look and the picture `bot.create` and `bot.set` take: its kind's, its colour while
+    /// the kind has nothing chosen yet.
     fn params(&self) -> (Value, Option<String>) {
-        match (&self.picture, self.face, self.icon) {
-            (Some((data, _)), _, _) => (json!({"picture": true}), Some(data.clone())),
-            (None, 0, 0) => (json!({"colour": colour_hex(self.colour)}), None),
-            (None, 0, at) => (json!({"icon": BOT_ICONS[at - 1].0}), None),
-            (None, at, _) => (
+        match (self.kind, &self.picture) {
+            (LookKind::Picture, Some((data, _))) => (json!({"picture": true}), Some(data.clone())),
+            (LookKind::Face, _) if self.face > 0 => (
                 {
                     let mut face = json!({
-                        "head": flottille_core::bot::FACE_HEADS[at - 1],
+                        "head": flottille_core::bot::FACE_HEADS[self.face - 1],
                         "colour": COLOURS[self.colour.min(COLOURS.len() - 1)].0,
                     });
                     // Written only when it has one, as the store keeps it.
@@ -582,6 +634,44 @@ impl LookChoice {
                 },
                 None,
             ),
+            (LookKind::Icon, _) if self.icon > 0 => (
+                json!({"icon": {
+                    "name": BOT_ICONS[self.icon - 1].0,
+                    "colour": COLOURS[self.colour.min(COLOURS.len() - 1)].0,
+                }}),
+                None,
+            ),
+            _ => (json!({"colour": colour_hex(self.colour)}), None),
+        }
+    }
+
+    /// The look is a picture it already has, none other chosen: nothing of it to send.
+    fn keeps_its_picture(&self) -> bool {
+        self.kind == LookKind::Picture && self.picture.is_none() && self.has_picture
+    }
+
+    /// Takes the kind `kind`: what the one left held is cleared (a face, an icon and a picture
+    /// never stay together), and a face or an icon starts on the first, so that it shows at once.
+    fn choose_kind(&mut self, kind: LookKind) {
+        self.kind = kind;
+        if kind != LookKind::Face {
+            self.face = 0;
+        } else if self.face == 0 {
+            self.face = 1;
+        }
+        if self.face > 0 {
+            self.shown_face = self.face;
+        }
+        if kind != LookKind::Icon {
+            self.icon = 0;
+        } else if self.icon == 0 {
+            self.icon = 1;
+        }
+        if kind != LookKind::Picture {
+            self.picture = None;
+            if !self.has_picture {
+                self.image = None;
+            }
         }
     }
 
@@ -607,11 +697,14 @@ impl LookChoice {
             Refused::NotAPicture | Refused::Unreadable => format!("{name} cannot be read"),
         })?;
         self.picture = Some((
-            base64::engine::general_purpose::STANDARD.encode(small),
+            base64::engine::general_purpose::STANDARD.encode(&small),
             name,
         ));
-        // A picture wins over a face: the picker says none.
-        self.face = 0;
+        self.image = Some(Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            small,
+        )));
+        self.choose_kind(LookKind::Picture);
         Ok(())
     }
 }
@@ -646,9 +739,181 @@ fn pick_picture<T: Looks>(this: WeakEntity<T>, cx: &mut App) {
     .detach();
 }
 
-/// The look's fields: the colours as swatches, the icon as a select (None first), and a picture
-/// of the user's, which wins over both while it is chosen.
-fn look_fields<T: Looks>(
+/// The side of the look's preview: the avatar as it will be, the hero of its section.
+const PREVIEW: f32 = 128.;
+
+/// One of the dialog's titled sections: its heading, one line saying what it is for, and what
+/// it holds, a column of fields each `space::LG` under the one before.
+fn section(
+    id: String,
+    title: &'static str,
+    sentence: &'static str,
+    fields: Vec<AnyElement>,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("{id}-block")))
+        .child(
+            Section::new(SharedString::from(id), title)
+                .sentence(sentence)
+                .child(
+                    stack(space::LG).children(
+                        fields
+                            .into_iter()
+                            .map(|field| spaced(space::LG, field).into_any_element()),
+                    ),
+                ),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// The look's preview: the avatar as the choice makes it, its face, its icon, its picture or its
+/// colour; a new kind or a new colour fades in where the former one was.
+fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut App) -> AnyElement {
+    let colour = shade(COLOURS[choice.colour.min(COLOURS.len() - 1)].0);
+    let frame = div()
+        .size(px(PREVIEW))
+        .flex_none()
+        .rounded(px(PREVIEW / 4.))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center();
+    let (key, drawn) = match (choice.kind, &choice.image) {
+        (LookKind::Face, _) if choice.face > 0 => (
+            format!("face:{}:{}", choice.face, choice.colour),
+            Face::new(
+                SharedString::from(format!("{scope}-face-preview")),
+                Head::ALL[choice.face - 1],
+                colour,
+                Expression::Thinking,
+            )
+            .size(FaceSize::Large)
+            .mouth(choice.mouth)
+            .view(window, cx),
+        ),
+        (LookKind::Icon, _) if choice.icon > 0 => (
+            format!("icon:{}:{}", choice.icon, choice.colour),
+            frame
+                .bg(colour)
+                .child(
+                    icon(BOT_ICONS[choice.icon - 1].2)
+                        .size(px(PREVIEW * 0.5))
+                        .text_color(on_colour()),
+                )
+                .into_any_element(),
+        ),
+        (LookKind::Picture, Some(image)) => (
+            format!("picture:{}", image.id()),
+            frame
+                .child(img(image.clone()).size(px(PREVIEW)))
+                .into_any_element(),
+        ),
+        _ => (
+            format!("colour:{}", choice.colour),
+            frame.bg(colour).into_any_element(),
+        ),
+    };
+    let id = SharedString::from(format!("{scope}-look-preview"));
+    let shown = changed(
+        &ElementId::Name(id.clone()),
+        &SharedString::from(key),
+        window,
+        cx,
+    );
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(PREVIEW))
+        .opacity(shown)
+        .child(drawn)
+        .test_support()
+        .into_any_element()
+}
+
+/// The heads as tiles, each a still face in the colour chosen, the chosen one ringed: the ring
+/// moves to the tile chosen, and fades in half way under the pointer.
+fn face_tiles<T: Looks>(
+    scope: &str,
+    choice: &LookChoice,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> AnyElement {
+    let p = palette(cx);
+    let colour = shade(COLOURS[choice.colour.min(COLOURS.len() - 1)].0);
+    let tiles: Vec<AnyElement> = Head::ALL
+        .into_iter()
+        .zip(FACE_HEAD_TITLES)
+        .enumerate()
+        .map(|(at, (head, title))| {
+            let chosen = choice.face == at + 1;
+            let id = format!("{scope}-face-{}", head.name());
+            let face = Face::new(
+                SharedString::from(format!("{id}-face")),
+                head,
+                colour,
+                Expression::Asleep,
+            )
+            .size(FaceSize::Medium)
+            .mouth(choice.mouth)
+            .view(window, cx);
+            let picks = cx.entity().downgrade();
+            let mut tile = div()
+                .id(SharedString::from(id.clone()))
+                .aria_label(title)
+                .aria_selected(chosen)
+                .flex_none()
+                .p(space::XS)
+                .rounded(px(10.))
+                .border_1()
+                .child(face);
+            if !chosen {
+                tile = tile.cursor_pointer().on_click(move |_, _, cx| {
+                    picks
+                        .update(cx, |this, cx| {
+                            let look = this.look();
+                            look.face = at + 1;
+                            look.shown_face = at + 1;
+                            cx.notify();
+                        })
+                        .ok();
+                });
+            }
+            let tile = gpui_design_system::selectable(tile, chosen, move |tile, hover, chosen| {
+                tile.bg(p.hover.opacity(hover)).border_color(mix(
+                    p.line,
+                    p.text,
+                    chosen.max(hover * 0.5),
+                ))
+            });
+            tipped(
+                div()
+                    .id(SharedString::from(format!("{id}-tip")))
+                    .flex_none()
+                    .child(tile),
+                title,
+                50.,
+                window,
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect();
+    div()
+        .id(SharedString::from(format!("{scope}-face")))
+        .aria_label("The bot's face")
+        .flex()
+        .flex_wrap()
+        .gap(space::SM)
+        .children(tiles)
+        .test_support()
+        .into_any_element()
+}
+
+/// The look: its preview, big, beside its colour, the kind of look (its colour alone, a face,
+/// an icon or a picture: one, never two) and only the chosen kind's control, which unfolds when
+/// the kind is chosen and folds away when another is.
+fn look_row<T: Looks>(
     scope: &str,
     choice: &LookChoice,
     window: &mut Window,
@@ -665,119 +930,45 @@ fn look_fields<T: Looks>(
         .on_choose(move |at, _, cx| {
             colours_of
                 .update(cx, |this, cx| {
-                    // A face keeps its head, in the colour chosen.
-                    let look = this.look();
-                    look.colour = at;
-                    look.icon = 0;
-                    look.picture = None;
-                    look.has_picture = false;
+                    this.look().colour = at;
                     cx.notify();
                 })
                 .ok();
         });
+    let kinds_of = cx.entity().downgrade();
+    let kinds = Segmented::new(
+        format!("{scope}-look-kind"),
+        "Shown as",
+        LOOK_KINDS.map(|(_, key, words)| (key, words)),
+        LOOK_KINDS
+            .iter()
+            .position(|(kind, _, _)| *kind == choice.kind)
+            .unwrap_or(0),
+    )
+    .on_choose(move |at, _, cx| {
+        kinds_of
+            .update(cx, |this, cx| {
+                this.look().choose_kind(LOOK_KINDS[at].0);
+                cx.notify();
+            })
+            .ok();
+    });
     let icons_of = cx.entity().downgrade();
     let icons = Select::new(
         format!("{scope}-icon"),
-        std::iter::once(SelectOption::new("none", "None: its colour")).chain(
-            BOT_ICONS
-                .iter()
-                .map(|(key, title, _)| SelectOption::new(*key, *title)),
-        ),
-        choice.icon,
+        BOT_ICONS
+            .iter()
+            .map(|(key, title, glyph)| SelectOption::new(*key, *title).leading(*glyph)),
+        choice.icon.saturating_sub(1),
     )
     .on_choose(move |at, _, cx| {
         icons_of
             .update(cx, |this, cx| {
-                let look = this.look();
-                look.icon = at;
-                look.face = 0;
-                look.picture = None;
-                look.has_picture = false;
+                this.look().icon = at + 1;
                 cx.notify();
             })
             .ok();
     });
-    let faces_of = cx.entity().downgrade();
-    let faces = Select::new(
-        format!("{scope}-face"),
-        std::iter::once(SelectOption::new("none", "None")).chain(
-            flottille_core::bot::FACE_HEADS
-                .iter()
-                .zip(FACE_HEAD_TITLES)
-                .map(|(key, title)| SelectOption::new(*key, title)),
-        ),
-        choice.face,
-    )
-    .on_choose(move |at, _, cx| {
-        faces_of
-            .update(cx, |this, cx| {
-                let look = this.look();
-                look.face = at;
-                if at > 0 {
-                    look.shown_face = at;
-                    look.icon = 0;
-                    look.picture = None;
-                    look.has_picture = false;
-                }
-                cx.notify();
-            })
-            .ok();
-    });
-    // The face chosen, as it will be: it unfolds and fades in when a head is chosen, folds away
-    // when none is; a new head morphs, a new colour eases in.
-    let chosen_face = (choice.face > 0 && choice.picture.is_none()).then(|| {
-        SharedString::from(format!(
-            "{}:{}",
-            choice.face - 1,
-            COLOURS[choice.colour.min(COLOURS.len() - 1)].0
-        ))
-    });
-    // The face as it will be, a view of its own made here, placed by the presence below. Still,
-    // with its events: a dialog is drawn in a layer, which GPUI never draws again around a view
-    // from its last frame, so an alive face would build the whole dialog on every frame.
-    let preview = (choice.shown_face > 0).then(|| {
-        Face::new(
-            SharedString::from(format!("{scope}-face-preview")),
-            Head::ALL[choice.shown_face - 1],
-            shade(COLOURS[choice.colour.min(COLOURS.len() - 1)].0),
-            Expression::Thinking,
-        )
-        .size(FaceSize::Medium)
-        .mouth(choice.mouth)
-        .entity(window, cx)
-    });
-    // The mouth, beside the head: it unfolds with a face and folds away with it. Turned on or
-    // off, the preview's mouth grows in or out.
-    let mouths_of = cx.entity().downgrade();
-    let mouth_switch =
-        Switch::new(format!("{scope}-mouth"), choice.mouth, "Mouth").on_click(move |_, _, cx| {
-            mouths_of
-                .update(cx, |this, cx| {
-                    let look = this.look();
-                    look.mouth = !look.mouth;
-                    cx.notify();
-                })
-                .ok();
-        });
-    let mouth_shown = (choice.face > 0 && choice.picture.is_none())
-        .then(|| SharedString::from(format!("{scope}-mouth-shown")));
-    let face = div()
-        .flex()
-        .items_center()
-        .gap(space::SM)
-        .child(faces)
-        .child(gpui_design_system::presence_of(
-            SharedString::from(format!("{scope}-mouth-field")),
-            mouth_shown,
-            move |_| mouth_switch.into_any_element(),
-        ))
-        .child(gpui_design_system::presence_of(
-            SharedString::from(format!("{scope}-face-shown")),
-            chosen_face,
-            move |_| {
-                preview.map_or_else(|| div().into_any_element(), |view| view.into_any_element())
-            },
-        ));
     let picks = cx.entity().downgrade();
     let faint = palette(cx).faint;
     let said: Option<SharedString> = match (&choice.picture, choice.has_picture) {
@@ -804,19 +995,214 @@ fn look_fields<T: Looks>(
                     .into_any_element()
             },
         ));
-    stack(space::MD)
-        .child(Field::new(
-            format!("{scope}-colour-field"),
-            "Colour",
-            colours,
+    // The heads, and under them the mouth: on or off, the preview's mouth grows in or out.
+    let mouths_of = cx.entity().downgrade();
+    let mouth =
+        Switch::new(format!("{scope}-mouth"), choice.mouth, "Mouth").on_click(move |_, _, cx| {
+            mouths_of
+                .update(cx, |this, cx| {
+                    let look = this.look();
+                    look.mouth = !look.mouth;
+                    cx.notify();
+                })
+                .ok();
+        });
+    let faces = div()
+        .flex()
+        .flex_col()
+        .gap(space::MD)
+        .child(face_tiles(scope, choice, window, cx))
+        .child(mouth)
+        .into_any_element();
+    let block = |kind: LookKind, name: &str, label: &'static str, control: AnyElement| {
+        presence(
+            SharedString::from(format!("{scope}-{name}-block")),
+            choice.kind == kind,
+            Field::new(format!("{scope}-{name}-field"), label, control),
+        )
+        .space(space::LG)
+    };
+    let column = stack(space::LG)
+        .flex_1()
+        .min_w_0()
+        .child(spaced(
+            space::LG,
+            Field::new(format!("{scope}-colour-field"), "Colour", colours),
         ))
-        .child(Field::new(format!("{scope}-face-field"), "Face", face))
-        .child(Field::new(format!("{scope}-icon-field"), "Icon", icons))
-        .child(Field::new(
-            format!("{scope}-picture-field"),
+        .child(spaced(
+            space::LG,
+            Field::new(format!("{scope}-look-kind-field"), "Shown as", kinds),
+        ))
+        .child(block(LookKind::Face, "face", "Face", faces))
+        .child(block(
+            LookKind::Icon,
+            "icon",
+            "Icon",
+            icons.into_any_element(),
+        ))
+        .child(block(
+            LookKind::Picture,
+            "picture",
             "Picture",
-            picture,
-        ))
+            picture.into_any_element(),
+        ));
+    div()
+        .id(SharedString::from(format!("{scope}-look")))
+        .flex()
+        .items_start()
+        .gap(space::LG)
+        .child(look_preview(scope, choice, window, cx))
+        .child(column)
+        .test_support()
+        .into_any_element()
+}
+
+/// The modes, as the radios offer them: the daemon's word, the word said, and what it means.
+const MODE_CHOICES: [(&str, &str, &str); 3] = [
+    ("ask", "Ask", "Every write and every command waits for you."),
+    (
+        "auto",
+        "Auto",
+        "Safe calls go through; the judge asks you the rest.",
+    ),
+    ("full", "Full", "Your own terminal: nothing is held back."),
+];
+
+/// The mode as radios, `chosen` its index in [`MODE_CHOICES`]; `set` is given the one clicked.
+fn mode_radios<V: 'static>(
+    scope: &str,
+    chosen: usize,
+    set: fn(&mut V, usize, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let this = cx.entity().downgrade();
+    MODE_CHOICES
+        .iter()
+        .fold(
+            RadioChoices::new(SharedString::from(format!("{scope}-mode")), "Mode"),
+            |radios, (key, title, line)| radios.choice(*key, *title, *line),
+        )
+        .chosen(chosen)
+        .on_choose(move |at, _, cx| {
+            this.update(cx, |this, cx| set(this, at, cx)).ok();
+        })
+        .into_any_element()
+}
+
+/// A model of the bot's provider, through the window's model choice: `None` is its provider's
+/// default, shown by its own name, selected and marked, as everywhere a model is chosen.
+fn model_field<V: 'static>(
+    id: String,
+    label: &'static str,
+    model: Option<&str>,
+    providers: &crate::providers::Providers,
+    set: fn(&mut V, Option<String>, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let provider = providers
+        .new_session
+        .as_ref()
+        .map(|(name, _, _)| name.clone())
+        .or_else(|| providers.offered().next().map(|p| p.name.clone()))
+        .unwrap_or_default();
+    let chosen = match model {
+        Some(model) => providers.chosen(&provider, Some(model)),
+        None => Chosen::First,
+    };
+    let this = cx.entity().downgrade();
+    ModelChoice::new(id, label, chosen)
+        .follows()
+        .models(providers.agent_entries(Some(&provider), None))
+        .on_choose(move |chosen, _, _, cx| {
+            let model = match chosen {
+                Chosen::Model(_, model) => model.map(|m| m.to_string()),
+                _ => None,
+            };
+            this.update(cx, |this, cx| set(this, model, cx)).ok();
+        })
+        .into_any_element()
+}
+
+/// The providers as the shell last read them.
+fn providers_of(shell: &WeakEntity<Shell>, cx: &App) -> crate::providers::Providers {
+    shell
+        .upgrade()
+        .map(|shell| shell.read(cx).providers().clone())
+        .unwrap_or_default()
+}
+
+/// The scope: "All projects", and under it, unfolding when it is off, the projects it may act in
+/// as chips, several at once. Its home is always in it and is never offered (`home` names it when
+/// it is known).
+#[allow(clippy::too_many_arguments)]
+fn scope_fields<V: 'static>(
+    scope: &str,
+    all: bool,
+    chosen: &[String],
+    offered: &[String],
+    home: Option<&str>,
+    search: &Entity<InputState>,
+    set_all: fn(&mut V, bool, &mut Context<V>),
+    set: fn(&mut V, Vec<String>, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let p = palette(cx);
+    let flips = cx.entity().downgrade();
+    let switch = Switch::new(
+        SharedString::from(format!("{scope}-scope-all")),
+        all,
+        ALL_PROJECTS,
+    )
+    .on_click(move |_, _, cx| {
+        flips.update(cx, |this, cx| set_all(this, !all, cx)).ok();
+    });
+    let changes = cx.entity().downgrade();
+    let picker = ChipPicker::new(
+        SharedString::from(format!("{scope}-scope-projects")),
+        "Projects",
+        search,
+        offered
+            .iter()
+            .filter(|project| Some(project.as_str()) != home)
+            .map(|project| ChipOption::new(project.clone(), project.clone())),
+        chosen
+            .iter()
+            .filter(|project| Some(project.as_str()) != home)
+            .cloned()
+            .map(SharedString::from),
+    )
+    .placeholder("Add a project…")
+    .on_change(move |keys, _, cx| {
+        let projects = keys.iter().map(ToString::to_string).collect();
+        changes.update(cx, |this, cx| set(this, projects, cx)).ok();
+    });
+    let said = match home {
+        Some(home) => format!("Its home project, {home}, is always in."),
+        None => HOME_IN_SCOPE.to_owned(),
+    };
+    let list = div().flex().flex_col().gap(space::SM).child(picker).child(
+        div()
+            .id(SharedString::from(format!("{scope}-scope-home")))
+            .aria_label(said.clone())
+            .text_size(px(12.))
+            .text_color(p.faint)
+            .child(said)
+            .test_support(),
+    );
+    div()
+        .id(SharedString::from(format!("{scope}-scope-field")))
+        .flex()
+        .flex_col()
+        .child(switch)
+        .child(
+            presence(
+                SharedString::from(format!("{scope}-scope-list")),
+                !all,
+                list,
+            )
+            .space(space::MD),
+        )
+        .test_support()
         .into_any_element()
 }
 
@@ -829,6 +1215,17 @@ pub struct NewBot {
     name: Entity<InputState>,
     role: Entity<TextareaState>,
     look: LookChoice,
+    /// "All projects" is on: its scope follows the projects as they are registered.
+    scope_all: bool,
+    /// The projects its scope covers while it is not all, its home aside.
+    scope: Vec<String>,
+    scope_search: Entity<InputState>,
+    /// Its mode, by its place in [`MODE_CHOICES`]; `None` until one is chosen, the mode of the
+    /// sessions the user starts.
+    mode: Option<usize>,
+    /// The model it runs on and the one of its sessions; `None` for the provider's default.
+    bot_model: Option<String>,
+    sessions_model: Option<String>,
     /// The machine chosen, by its name; `None` for this one.
     machine: Option<String>,
     error: Option<SharedString>,
@@ -866,6 +1263,12 @@ impl NewBot {
             name,
             role,
             look: LookChoice::new(),
+            scope_all: true,
+            scope: Vec::new(),
+            scope_search: line_field("Add a project…", window, cx),
+            mode: None,
+            bot_model: None,
+            sessions_model: None,
             machine: None,
             error: None,
             asking: false,
@@ -910,6 +1313,52 @@ impl NewBot {
         cx.notify();
     }
 
+    /// The machine chosen, by its name; `None` for this one.
+    pub fn machine(&self) -> Option<&str> {
+        self.machine.as_deref()
+    }
+
+    /// The field that adds a project to its scope.
+    pub fn scope_search(&self) -> &Entity<InputState> {
+        &self.scope_search
+    }
+
+    fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.scope_all = all;
+        cx.notify();
+    }
+
+    fn set_scope(&mut self, projects: Vec<String>, cx: &mut Context<Self>) {
+        self.scope = projects;
+        cx.notify();
+    }
+
+    fn set_mode(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.mode = Some(at);
+        cx.notify();
+    }
+
+    /// Its mode as chosen, else the one a session the user starts is in.
+    fn mode_shown(&self, cx: &App) -> usize {
+        self.mode.unwrap_or_else(|| {
+            let mode = providers_of(&self.shell, cx).new_session_mode;
+            MODE_CHOICES
+                .iter()
+                .position(|(key, _, _)| Some(*key) == mode.as_deref())
+                .unwrap_or(1)
+        })
+    }
+
+    fn set_bot_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.bot_model = model;
+        cx.notify();
+    }
+
+    fn set_sessions_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.sessions_model = model;
+        cx.notify();
+    }
+
     /// Takes the picture at `path` for the look: what the picker does with the file chosen.
     pub fn take_picture(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         self.picked(path.to_owned(), cx);
@@ -921,6 +1370,11 @@ impl NewBot {
         self.asking = false;
         self.look = LookChoice::new();
         self.machine = None;
+        self.scope_all = true;
+        self.scope.clear();
+        self.mode = None;
+        self.bot_model = None;
+        self.sessions_model = None;
         self.name
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.role
@@ -943,7 +1397,17 @@ impl NewBot {
         }
         let (look, picture) = self.look.params();
         let role = self.role.read(cx).value().to_string();
-        let mut params = json!({"name": name, "look": look, "role": role});
+        let mut params = json!({
+            "name": name,
+            "look": look,
+            "role": role,
+            "mode": MODE_CHOICES[self.mode_shown(cx)].0,
+            "scope": match self.scope_all {
+                true => json!("all"),
+                false => json!(self.scope),
+            },
+            "models": {"bot": self.bot_model, "sessions": self.sessions_model},
+        });
         if let Some(picture) = picture {
             params["picture"] = picture.into();
         }
@@ -989,59 +1453,149 @@ impl NewBot {
 impl Render for NewBot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let look = look_fields("new-bot", &self.look.clone(), window, cx);
-        let machines = self.machines(cx);
-        let chosen = machines
-            .iter()
-            .position(|(name, _)| *name == self.machine)
-            .unwrap_or(0);
-        let chooses = cx.entity().downgrade();
-        let names: Vec<Option<String>> = machines.iter().map(|(name, _)| name.clone()).collect();
-        let machine = (machines.len() > 1).then(|| {
-            Field::new(
-                "new-bot-machine-field",
+        let look = look_row("new-bot", &self.look.clone(), window, cx);
+        let providers = providers_of(&self.shell, cx);
+        let choices = self
+            .shell
+            .upgrade()
+            .and_then(|shell| shell.read(cx).machines().read(cx).machines().cloned())
+            .map(|read| crate::machines::choices(&read))
+            .unwrap_or_default();
+        let offered = self
+            .shell
+            .upgrade()
+            .map(|shell| shell.read(cx).project_names())
+            .unwrap_or_default();
+        let machine = (choices.len() > 1).then(|| {
+            let chosen = choices
+                .iter()
+                .position(|choice| choice.name == self.machine)
+                .unwrap_or(0);
+            let names: Vec<Option<String>> =
+                choices.iter().map(|choice| choice.name.clone()).collect();
+            let chooses = cx.entity().downgrade();
+            section(
+                "new-bot-machine-section".into(),
                 "Machine",
-                Select::new(
+                "Where it runs, its conversation and its memory with it.",
+                vec![crate::machines::machine_choice(
                     "new-bot-machine",
-                    machines.iter().map(|(name, title)| {
-                        SelectOption::new(name.clone().unwrap_or_default(), title.clone())
-                    }),
+                    "Machine",
+                    &choices,
                     chosen,
-                )
-                .on_choose(move |at, _, cx| {
-                    let name = names.get(at).cloned().flatten();
-                    chooses
-                        .update(cx, |this, cx| {
-                            this.machine = name;
-                            cx.notify();
-                        })
-                        .ok();
-                }),
+                    Some(Box::new(move |at, _, cx| {
+                        let name = names.get(at).cloned().flatten();
+                        chooses
+                            .update(cx, |this, cx| {
+                                this.machine = name;
+                                cx.notify();
+                            })
+                            .ok();
+                    })),
+                )],
             )
         });
+        let models = div()
+            .flex()
+            .gap(space::LG)
+            .child(div().flex_1().min_w_0().child(model_field(
+                "new-bot-bot-model".into(),
+                "Model of the bot",
+                self.bot_model.as_deref(),
+                &providers,
+                Self::set_bot_model,
+                cx,
+            )))
+            .child(div().flex_1().min_w_0().child(model_field(
+                "new-bot-sessions-model".into(),
+                "Model of its sessions",
+                self.sessions_model.as_deref(),
+                &providers,
+                Self::set_sessions_model,
+                cx,
+            )))
+            .into_any_element();
+        let sections = vec![
+            section(
+                "new-bot-name-look-section".into(),
+                "Name and look",
+                "How it shows in the sidebar.",
+                vec![
+                    Field::new(
+                        "new-bot-name-field",
+                        "Name",
+                        boxed_short("new-bot-name", Input::new(&self.name), cx),
+                    )
+                    .into_any_element(),
+                    look,
+                ],
+            ),
+            section(
+                "new-bot-role-section".into(),
+                "Role",
+                "In your own words.",
+                vec![
+                    Field::new(
+                        "new-bot-role-field",
+                        "Role",
+                        boxed("new-bot-role", self.role.clone(), cx),
+                    )
+                    .hint(GATE_STAYS_YOURS)
+                    .into_any_element(),
+                ],
+            ),
+            section(
+                "new-bot-scope-section".into(),
+                "Scope",
+                "The projects it may act in.",
+                vec![scope_fields(
+                    "new-bot",
+                    self.scope_all,
+                    &self.scope,
+                    &offered,
+                    None,
+                    &self.scope_search,
+                    Self::set_all,
+                    Self::set_scope,
+                    cx,
+                )],
+            ),
+            section(
+                "new-bot-mode-section".into(),
+                "Mode",
+                "Applied to the bot and to the sessions it launches.",
+                vec![mode_radios(
+                    "new-bot",
+                    self.mode_shown(cx),
+                    Self::set_mode,
+                    cx,
+                )],
+            ),
+            section(
+                "new-bot-models-section".into(),
+                "Models",
+                "Each its provider's default until you choose one.",
+                vec![models],
+            ),
+        ];
         crate::dialogs::modal("new-bot-dialog", NEW_BOT, self.open, cx)
             .sentence(
-                "Someone you talk to, always on, who works in your first project until you change \
-                 it.",
+                "Someone you talk to: it launches sessions in its scope, follows them and reports \
+                 to you.",
             )
+            .wide()
             .takes_focus()
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             })
             .child(
-                stack(space::LG)
-                    .child(Field::new(
-                        "new-bot-name-field",
-                        "Name",
-                        boxed_short("new-bot-name", Input::new(&self.name), cx),
-                    ))
-                    .child(look)
-                    .child(Field::new(
-                        "new-bot-role-field",
-                        "Role",
-                        boxed("new-bot-role", self.role.clone(), cx),
-                    ))
-                    .children(machine)
+                stack(space::XL)
+                    .children(
+                        sections
+                            .into_iter()
+                            .chain(machine)
+                            .map(|section| spaced(space::XL, section)),
+                    )
                     .child(problem_line(
                         "new-bot-error",
                         self.error.clone(),
@@ -1067,8 +1621,12 @@ pub struct BotSettings {
     projects: Vec<String>,
     name: Entity<InputState>,
     role: Entity<TextareaState>,
-    sessions_model: Entity<InputState>,
-    helpers_model: Entity<InputState>,
+    /// The model it runs on, and those of its sessions and its helpers; `None` for the
+    /// provider's default.
+    bot_model: Option<String>,
+    sessions_model: Option<String>,
+    helpers_model: Option<String>,
+    /// Its mode, by its place in [`MODE_CHOICES`].
     mode: usize,
     home: usize,
     /// The days after which a task that has not moved wakes the bot.
@@ -1080,6 +1638,7 @@ pub struct BotSettings {
     /// The projects the scope's list offers: those of the bot's machine, those of every machine
     /// the window shows, and those its scope names (machines are one).
     scope_projects: Vec<String>,
+    scope_search: Entity<InputState>,
     look: LookChoice,
     error: Option<SharedString>,
     asking: bool,
@@ -1090,8 +1649,20 @@ pub struct BotSettings {
     routine_rows: Listing<()>,
 }
 
-/// The days a task may go without movement, as the select offers them.
-const STALE_DAYS: std::ops::RangeInclusive<u32> = 1..=flottille_core::bot::STALE_DAYS_MAX;
+/// The days a task may go without movement, as the select offers them: a short list, not every
+/// day up to the most.
+const STALE_DAYS: [u32; 7] = [1, 2, 3, 5, 7, 14, 30];
+
+/// The days the select offers: the short list, and `kept` in its place when it is another (a
+/// value set elsewhere is shown as itself).
+fn stale_days_offered(kept: u32) -> Vec<u32> {
+    let mut offered = STALE_DAYS.to_vec();
+    if !offered.contains(&kept) {
+        offered.push(kept);
+        offered.sort_unstable();
+    }
+    offered
+}
 
 /// A count of days as the select says it.
 fn days_said(days: u32) -> String {
@@ -1100,9 +1671,6 @@ fn days_said(days: u32) -> String {
         days => format!("{days} days"),
     }
 }
-
-/// The modes, as the select offers them.
-const MODES: [(&str, &str); 3] = [("ask", "Ask"), ("auto", "Auto"), ("full", "Full")];
 
 impl Looks for BotSettings {
     fn look(&mut self) -> &mut LookChoice {
@@ -1128,14 +1696,16 @@ impl BotSettings {
             projects: Vec::new(),
             name: line_field("for example Ada", window, cx),
             role,
-            sessions_model: line_field("the provider's default", window, cx),
-            helpers_model: line_field("the provider's default", window, cx),
+            bot_model: None,
+            sessions_model: None,
+            helpers_model: None,
             mode: 1,
             home: 0,
             stale_days: flottille_core::bot::STALE_DAYS,
             scope_all: false,
             scope: Vec::new(),
             scope_projects: Vec::new(),
+            scope_search: line_field("Add a project…", window, cx),
             look: LookChoice::new(),
             error: None,
             asking: false,
@@ -1203,17 +1773,53 @@ impl BotSettings {
         }
     }
 
-    fn tick_all(&mut self, all: bool, cx: &mut Context<Self>) {
+    fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
         self.scope_all = all;
         cx.notify();
     }
 
-    fn tick(&mut self, project: &str, ticked: bool, cx: &mut Context<Self>) {
-        self.scope.retain(|named| named != project);
-        if ticked {
-            self.scope.push(project.to_owned());
+    fn set_scope(&mut self, projects: Vec<String>, cx: &mut Context<Self>) {
+        // The order the chips were added in is the list's.
+        for project in &projects {
+            if !self.scope_projects.contains(project) {
+                self.scope_projects.push(project.clone());
+            }
         }
+        self.scope = projects;
         cx.notify();
+    }
+
+    fn set_mode(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.mode = at;
+        cx.notify();
+    }
+
+    fn set_bot_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.bot_model = model;
+        cx.notify();
+    }
+
+    fn set_sessions_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.sessions_model = model;
+        cx.notify();
+    }
+
+    fn set_helpers_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.helpers_model = model;
+        cx.notify();
+    }
+
+    /// The field that adds a project to its scope.
+    pub fn scope_search(&self) -> &Entity<InputState> {
+        &self.scope_search
+    }
+
+    /// Shows `picture` as the bot's own in the look's preview, while its look is one.
+    pub fn show_picture(&mut self, picture: Option<Arc<gpui_kit::Image>>, cx: &mut Context<Self>) {
+        if self.look.has_picture {
+            self.look.image = picture;
+            cx.notify();
+        }
     }
 
     pub fn is_removing(&self) -> bool {
@@ -1256,16 +1862,12 @@ impl BotSettings {
         self.role.update(cx, |field, cx| {
             field.set_value(bot.role.clone(), window, cx)
         });
-        let models = (bot.sessions_model.clone(), bot.helpers_model.clone());
-        self.sessions_model.update(cx, |field, cx| {
-            field.set_value(models.0.unwrap_or_default(), window, cx)
-        });
-        self.helpers_model.update(cx, |field, cx| {
-            field.set_value(models.1.unwrap_or_default(), window, cx)
-        });
-        self.mode = MODES
+        self.bot_model = bot.bot_model.clone();
+        self.sessions_model = bot.sessions_model.clone();
+        self.helpers_model = bot.helpers_model.clone();
+        self.mode = MODE_CHOICES
             .iter()
-            .position(|(key, _)| *key == bot.mode)
+            .position(|(key, _, _)| *key == bot.mode)
             .unwrap_or(1);
         let mut projects = projects;
         if !projects.contains(&bot.home) {
@@ -1309,9 +1911,6 @@ impl BotSettings {
     /// What `bot.set` is asked: what differs from what the bot had, nothing else, so that its
     /// process is let go only for a new role or home.
     fn changes(&self, bot: &Bot, cx: &App) -> serde_json::Map<String, Value> {
-        let text = |field: &Entity<InputState>| {
-            Some(field.read(cx).value().trim().to_owned()).filter(|text| !text.is_empty())
-        };
         let mut changes = serde_json::Map::new();
         let name = self.name.read(cx).value().trim().to_owned();
         if name != bot.name {
@@ -1321,14 +1920,24 @@ impl BotSettings {
         if role != bot.role {
             changes.insert("role".into(), role.into());
         }
-        if MODES[self.mode].0 != bot.mode {
-            changes.insert("mode".into(), MODES[self.mode].0.into());
+        if MODE_CHOICES[self.mode].0 != bot.mode {
+            changes.insert("mode".into(), MODE_CHOICES[self.mode].0.into());
         }
-        let models = (text(&self.sessions_model), text(&self.helpers_model));
-        if models != (bot.sessions_model.clone(), bot.helpers_model.clone()) {
+        let models = (
+            self.bot_model.clone(),
+            self.sessions_model.clone(),
+            self.helpers_model.clone(),
+        );
+        if models
+            != (
+                bot.bot_model.clone(),
+                bot.sessions_model.clone(),
+                bot.helpers_model.clone(),
+            )
+        {
             changes.insert(
                 "models".into(),
-                json!({"sessions": models.0, "helpers": models.1}),
+                json!({"bot": models.0, "sessions": models.1, "helpers": models.2}),
             );
         }
         if self.stale_days != bot.stale_days {
@@ -1368,7 +1977,7 @@ impl BotSettings {
             );
         }
         // A picture already there stays unless a colour, an icon or another picture is chosen.
-        if !self.look.has_picture {
+        if !self.look.keeps_its_picture() {
             let (look, picture) = self.look.params();
             if LookChoice::of(&bot.look).params().0 != look || picture.is_some() {
                 changes.insert("look".into(), look);
@@ -1527,87 +2136,6 @@ fn routines_field(this: &mut BotSettings, cx: &mut Context<BotSettings>) -> AnyE
 pub const NO_ROUTINES: &str =
     "None yet: ask the bot for one, and each run's result comes back to it.";
 
-/// The scope's control: "All projects", and under it, unfolding when it is unticked, a box per
-/// project, the home's ticked and held, its tooltip saying why.
-fn scope_field(
-    this: &BotSettings,
-    window: &mut Window,
-    cx: &mut Context<BotSettings>,
-) -> AnyElement {
-    let all_of = cx.entity().downgrade();
-    let all = Checkbox::new(
-        "bot-settings-scope-all",
-        if this.scope_all {
-            CheckState::Checked
-        } else {
-            CheckState::Empty
-        },
-        ALL_PROJECTS,
-    )
-    .labelled()
-    .on_change(move |state, _, cx| {
-        all_of
-            .update(cx, |this, cx| {
-                this.tick_all(state == CheckState::Checked, cx)
-            })
-            .ok();
-    });
-    let home = this.chosen_home().cloned();
-    let mut list = div().flex().flex_col().gap(space::SM);
-    for project in &this.scope_projects {
-        let is_home = home.as_ref() == Some(project);
-        let ticked = is_home || this.scope.contains(project);
-        let id = format!("bot-settings-scope-{project}");
-        // The home's box is held, its ink faded; another chosen as home fades in and out alike.
-        let held = fade(
-            ElementId::Name(format!("{id}-held").into()),
-            is_home,
-            gpui_design_system::motion::HOVER,
-            window,
-            cx,
-        );
-        let mut checkbox = Checkbox::new(
-            ElementId::Name(id.clone().into()),
-            if ticked {
-                CheckState::Checked
-            } else {
-                CheckState::Empty
-            },
-            project.clone(),
-        )
-        .labelled();
-        if !is_home {
-            let ticks = cx.entity().downgrade();
-            let named = project.clone();
-            checkbox = checkbox.on_change(move |state, _, cx| {
-                ticks
-                    .update(cx, |this, cx| {
-                        this.tick(&named, state == CheckState::Checked, cx)
-                    })
-                    .ok();
-            });
-        }
-        let row = div()
-            .id(ElementId::Name(format!("{id}-row").into()))
-            .opacity(1.0 - 0.45 * held)
-            .child(checkbox);
-        list = list.child(match is_home {
-            true => tipped(row, HOME_IN_SCOPE, 20., window, cx).into_any_element(),
-            false => row.test_support().into_any_element(),
-        });
-    }
-    Field::new(
-        "bot-settings-scope-field",
-        "Scope",
-        div()
-            .flex()
-            .flex_col()
-            .child(all)
-            .child(presence("bot-settings-scope-list", !this.scope_all, list).space(space::SM)),
-    )
-    .into_any_element()
-}
-
 impl Render for BotSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self
@@ -1615,48 +2143,27 @@ impl Render for BotSettings {
             .as_ref()
             .map(|bot| bot.name.clone())
             .unwrap_or_default();
-        let machine = SharedString::from(
-            self.bot
-                .as_ref()
-                .and_then(|bot| bot.machine.clone())
-                .unwrap_or_else(|| "This machine".to_owned()),
-        );
         let closes = cx.entity().downgrade();
-        let look = look_fields("bot-settings", &self.look.clone(), window, cx);
-        let modes_of = cx.entity().downgrade();
-        let modes = Select::new(
-            "bot-settings-mode",
-            MODES
-                .iter()
-                .map(|(key, title)| SelectOption::new(*key, *title)),
-            self.mode,
-        )
-        .on_choose(move |at, _, cx| {
-            modes_of
-                .update(cx, |this, cx| {
-                    this.mode = at;
-                    cx.notify();
-                })
-                .ok();
-        });
+        let look = look_row("bot-settings", &self.look.clone(), window, cx);
+        let providers = providers_of(&self.shell, cx);
         let days_of = cx.entity().downgrade();
+        let offered = stale_days_offered(self.stale_days);
+        let chosen = offered
+            .iter()
+            .position(|days| *days == self.stale_days)
+            .unwrap_or_default();
         let days = Select::new(
             "bot-settings-stale-days",
-            STALE_DAYS.map(|days| SelectOption::new(days.to_string(), days_said(days))),
-            STALE_DAYS
-                .clone()
-                .position(|days| days == self.stale_days)
-                .or_else(|| {
-                    STALE_DAYS
-                        .clone()
-                        .position(|days| days == flottille_core::bot::STALE_DAYS)
-                })
-                .unwrap_or_default(),
+            offered
+                .iter()
+                .map(|days| SelectOption::new(days.to_string(), days_said(*days))),
+            chosen,
         )
         .on_choose(move |at, _, cx| {
+            let days = offered[at];
             days_of
                 .update(cx, |this, cx| {
-                    this.stale_days = STALE_DAYS.start() + at as u32;
+                    this.stale_days = days;
                     cx.notify();
                 })
                 .ok();
@@ -1677,66 +2184,181 @@ impl Render for BotSettings {
                 })
                 .ok();
         });
-        let scope = scope_field(self, window, cx);
+        let home = self.chosen_home().cloned();
+        let scope = scope_fields(
+            "bot-settings",
+            self.scope_all,
+            &self.scope,
+            &self.scope_projects,
+            home.as_deref(),
+            &self.scope_search,
+            Self::set_all,
+            Self::set_scope,
+            cx,
+        );
         let routines = routines_field(self, cx);
-        let p = palette(cx);
+        // Its machine, which it never leaves: said as the picker says a machine, its icon in its
+        // colour.
+        let choices = self
+            .shell
+            .upgrade()
+            .and_then(|shell| shell.read(cx).machines().read(cx).machines().cloned())
+            .map(|read| crate::machines::choices(&read))
+            .unwrap_or_default();
+        let its = self.bot.as_ref().and_then(|bot| bot.machine.clone());
+        let machine = match choices.iter().position(|choice| choice.name == its) {
+            Some(at) => crate::machines::machine_choice(
+                "bot-settings-machine",
+                "Machine",
+                &choices,
+                at,
+                None,
+            ),
+            None => crate::machines::machine_choice(
+                "bot-settings-machine",
+                "Machine",
+                &[crate::machines::Choice {
+                    name: its.clone(),
+                    title: its.clone().unwrap_or_else(|| "This machine".to_owned()),
+                    role: None,
+                    state: String::new(),
+                    icon: "desktop".to_owned(),
+                    colour: "grey".to_owned(),
+                    online: true,
+                }],
+                0,
+                None,
+            ),
+        };
+        let models = div()
+            .flex()
+            .flex_col()
+            .gap(space::LG)
+            .child(
+                div()
+                    .flex()
+                    .gap(space::LG)
+                    .child(div().flex_1().min_w_0().child(model_field(
+                        "bot-settings-bot-model".into(),
+                        "Model of the bot",
+                        self.bot_model.as_deref(),
+                        &providers,
+                        Self::set_bot_model,
+                        cx,
+                    )))
+                    .child(div().flex_1().min_w_0().child(model_field(
+                        "bot-settings-sessions-model".into(),
+                        "Model of its sessions",
+                        self.sessions_model.as_deref(),
+                        &providers,
+                        Self::set_sessions_model,
+                        cx,
+                    ))),
+            )
+            .child(model_field(
+                "bot-settings-helpers-model".into(),
+                "Model of its helpers",
+                self.helpers_model.as_deref(),
+                &providers,
+                Self::set_helpers_model,
+                cx,
+            ))
+            .into_any_element();
+        let sections = vec![
+            section(
+                "bot-settings-name-look-section".into(),
+                "Name and look",
+                "How it shows in the sidebar.",
+                vec![
+                    Field::new(
+                        "bot-settings-name-field",
+                        "Name",
+                        boxed_short("bot-settings-name", Input::new(&self.name), cx),
+                    )
+                    .into_any_element(),
+                    look,
+                ],
+            ),
+            section(
+                "bot-settings-role-section".into(),
+                "Role",
+                "In your own words.",
+                vec![
+                    Field::new(
+                        "bot-settings-role-field",
+                        "Role",
+                        boxed("bot-settings-role", self.role.clone(), cx),
+                    )
+                    .hint(GATE_STAYS_YOURS)
+                    .into_any_element(),
+                ],
+            ),
+            section(
+                "bot-settings-scope-section".into(),
+                "Scope",
+                "The projects it may act in.",
+                vec![
+                    Field::new("bot-settings-home-field", "Home project", homes).into_any_element(),
+                    scope,
+                ],
+            ),
+            section(
+                "bot-settings-mode-section".into(),
+                "Mode",
+                "Applied to the bot and to the sessions it launches.",
+                vec![mode_radios("bot-settings", self.mode, Self::set_mode, cx)],
+            ),
+            section(
+                "bot-settings-models-section".into(),
+                "Models",
+                "Each its provider's default until you choose one.",
+                vec![models],
+            ),
+            section(
+                "bot-settings-tasks-section".into(),
+                "Tasks",
+                "A task that does not move wakes it.",
+                vec![
+                    Field::new(
+                        "bot-settings-stale-days-field",
+                        "A task counts as not moving after",
+                        days,
+                    )
+                    .into_any_element(),
+                ],
+            ),
+            section(
+                "bot-settings-routines-section".into(),
+                "Routines",
+                "What it runs on its own, each run's result coming back to it.",
+                vec![routines],
+            ),
+            section(
+                "bot-settings-machine-section".into(),
+                "Machine",
+                "Where it runs, its conversation and its memory with it.",
+                vec![machine],
+            ),
+        ];
         let settings = crate::dialogs::modal(
             "bot-settings",
             format!("{name}'s settings"),
             self.bot.is_some() && !self.removing,
             cx,
         )
+        .sentence("Changes apply from its next message.")
+        .wide()
         .takes_focus()
         .on_close(move |_, cx| {
             closes.update(cx, |this, cx| this.close(cx)).ok();
         })
         .child(
-            stack(space::LG)
-                .child(Field::new(
-                    "bot-settings-name-field",
-                    "Name",
-                    boxed_short("bot-settings-name", Input::new(&self.name), cx),
-                ))
-                .child(Field::new(
-                    "bot-settings-role-field",
-                    "Role",
-                    boxed("bot-settings-role", self.role.clone(), cx),
-                ))
-                .child(Field::new("bot-settings-mode-field", "Mode", modes))
-                .child(Field::new(
-                    "bot-settings-sessions-field",
-                    "Model of its sessions",
-                    boxed_short(
-                        "bot-settings-sessions",
-                        Input::new(&self.sessions_model),
-                        cx,
-                    ),
-                ))
-                .child(Field::new(
-                    "bot-settings-helpers-field",
-                    "Model of its helpers",
-                    boxed_short("bot-settings-helpers", Input::new(&self.helpers_model), cx),
-                ))
-                .child(Field::new("bot-settings-home-field", "Home project", homes))
-                .child(Field::new(
-                    "bot-settings-stale-days-field",
-                    "A task counts as not moving after",
-                    days,
-                ))
-                .child(scope)
-                .child(routines)
-                .child(look)
-                .child(Field::new(
-                    "bot-settings-machine-field",
-                    "Machine",
-                    div()
-                        .id("bot-settings-machine")
-                        .text_size(px(13.))
-                        .text_color(p.mute)
-                        .aria_label(machine.clone())
-                        .child(machine)
-                        .test_support(),
-                ))
+            stack(space::XL)
+                .children(
+                    sections
+                        .into_iter()
+                        .map(|section| spaced(space::XL, section)),
+                )
                 .child(problem_line(
                     "bot-settings-error",
                     self.error.clone().filter(|_| !self.removing),

@@ -2843,7 +2843,7 @@ impl Shell {
     }
 
     /// The names of the projects the window holds, in the order the daemon lists them.
-    fn project_names(&self) -> Vec<String> {
+    pub(crate) fn project_names(&self) -> Vec<String> {
         self.snapshot
             .projects
             .iter()
@@ -10751,9 +10751,11 @@ impl Shell {
                         bot.machine.clone(),
                         cx,
                     );
+                    let picture = self.bot_pictures.get(&bot.id).cloned();
                     self.bot_settings.update(cx, |settings, cx| {
                         settings.open(*bot, projects, window, cx);
                         settings.offer_in_scope(everywhere);
+                        settings.show_picture(picture, cx);
                     });
                 }
                 Err(why) => toast(

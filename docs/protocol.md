@@ -3753,7 +3753,8 @@ result:
 - `stale_days`: the days after which an open task of the bot's that has not moved wakes it, and
   again at each such period (`docs/bots.md`, "Tasks that do not move"); 3 until set.
 
-- `look`: `{"colour": "#rrggbb"}`, `{"icon": "<name>"}` (an icon of the window's set),
+- `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
+  a colour of the palette below; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
   to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
   `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,

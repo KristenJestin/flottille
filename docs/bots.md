@@ -362,7 +362,7 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 ## Its settings
 
 - **Name**, one line of 40 characters at most.
-- **Look**: a colour, an icon of the window's set, a picture, kept as a 128 px square PNG and
+- **Look**: a colour, an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
   never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
   bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
   teal, blue, purple; no free colour), with a mouth or not (none by default), drawn by the window
