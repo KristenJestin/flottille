@@ -561,11 +561,15 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
             done.running(t) ||
             (mouth.to > 0.0 && t - doneT0 < DONE.def.length) ||
             to.pose.load > 0.0 ||
-            (alive && e.idle != Idle.None)
+            (alive && e.idle != Idle.None) ||
+            (alive && drifts())
     }
 
     /** Whether it moves for ever (an alive face's life, a loading), not only for a while. */
-    fun endless(alive: Boolean): Boolean = to.pose.load > 0.0 || (alive && expressionDef(state).idle != Idle.None)
+    fun endless(alive: Boolean): Boolean = to.pose.load > 0.0 || (alive && (expressionDef(state).idle != Idle.None || drifts()))
+
+    /** Whether its mouth drifts with no idle life of its expression to draw it: offline's, on an alive face. */
+    private fun drifts(): Boolean = mouth.to > 0.0 && mouthDef(state).motion is MouthMotion.Still
 
     /** When a still face's next event is due (a blink, a glance, a fume), if it has one. */
     fun nextEvent(): Double? {

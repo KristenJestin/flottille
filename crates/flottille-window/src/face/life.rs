@@ -597,6 +597,13 @@ impl Life {
             || (self.mouth.to > 0.0 && t - self.done_t0 < DONE.length())
             || self.to.pose.load > 0.0
             || (alive && e.idle != Idle::None)
+            || (alive && self.drifts())
+    }
+
+    /// Whether its mouth drifts with no idle life of its expression to draw it: offline's, on an
+    /// alive face, which would else jump at the next redraw.
+    fn drifts(&self) -> bool {
+        self.mouth.to > 0.0 && matches!(mouth_def(self.state).motion, MouthMotion::Still { .. })
     }
 
     /// When a still face's next event is due (a blink, a glance, a fume), if it has one.
@@ -2135,6 +2142,32 @@ mod tests {
             worst.0,
             worst.1
         );
+    }
+
+    #[test]
+    fn an_offline_mouth_drifts_only_where_it_is_drawn_every_frame() {
+        // Offline has no idle life: an alive offline face with a mouth keeps drawing for its
+        // mouth's slow drift, which would else jump at the next redraw; a still one stays at
+        // rest, its mouth with it.
+        let mut alive = Life::new(4, Expression::Busy, Head::Pill, TEAL, FaceSize::Large);
+        alive.set_mouth(true, 0.0, true);
+        alive.set(Expression::Offline, 0.0, true, false);
+        assert!(
+            alive.moving(20.0, true),
+            "an alive offline face draws its mouth's drift"
+        );
+        let mut plain = Life::new(4, Expression::Offline, Head::Pill, TEAL, FaceSize::Large);
+        assert!(!plain.moving(20.0, true), "without a mouth, as before");
+        let mut still = Life::new(4, Expression::Busy, Head::Pill, TEAL, FaceSize::Large);
+        still.set_mouth(true, 0.0, true);
+        still.set(Expression::Offline, 0.0, false, false);
+        assert!(!still.moving(20.0, false), "a still one is at rest");
+        let (a, b) = (
+            still.draw(20.0, false, false),
+            still.draw(24.5, false, false),
+        );
+        assert_eq!(a.mouth, b.mouth, "and its mouth does not drift");
+        let _ = plain.draw(0.0, false, true);
     }
 
     #[test]
