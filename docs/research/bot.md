@@ -121,6 +121,20 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     knows nothing of its creator, whose name its page says once ("Created by"). It never gets more
     leave than its creator: a scope within its creator's, a mode at most its creator's. The
     creator is not woken by it and has no tool on it. Creating is the only bot action a bot has.
+39. **A bot manages; its sessions do the work** (2026-12-19, #2050). What a bot is for is its
+    role's business (a lead, a reviewer, a watcher of the forge…). Whatever its role, a bot knows
+    what its role needs, delegates the work to sessions and checks it, does little itself, and
+    tells the user only what needs them. A lead, for example, holds the tracker, what runs, what
+    waits, the user's decisions and the project's memory, orders the work, delegates it and checks
+    it. Its powerful tools are over the app (sessions, tickets, merges, routines, bots); its tools
+    of work (`run`, file writes, `workspace`) are for unblocking what went wrong, at the margin,
+    never for the work itself nor as routine housekeeping, and before an action that would lose
+    anything it tells the user and lets them decide. **The sessions are the teams**: each gets one
+    piece of work and has every tool to do it (its own workspace, its sub-agents for the code, the
+    tests and the review, its pull request), reports to the bot, asks it its questions, and cleans
+    up once merged; the user can look into any session or write to it. **The user talks to the
+    bot.** It refines 11 and 15: the bot keeps a session's tools, but it manages, it does not do
+    the work.
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
 (it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of
@@ -366,10 +380,15 @@ the card or the notification without opening the session (decision 10).
 **What Flottille tells every bot** (its default role's fixed part, before the user's role, P13):
 what a task is (work under way, to its end, blocked a few days at most; what is meant to wait long
 is no task, but a note, a memory or a routine, decision 37); split the user's request into tasks and
-keep them; act when a task has not moved (carry it on or drop it with its reason); report in the conversation only what finishes or needs the
-user; call a task done only with its proof; launch a session for anything long (code, a ticket, a
-review), to keep its own context; do small things itself (read a file, run a check, fix a line); use
-a helper for a short read. How it works is Flottille's; what it may do alone is the user's role.
+keep them; act when a task has not moved (carry it on or drop it with its reason); report in the
+conversation only what finishes or needs the user; call a task done only with its proof; it
+manages and does little itself (decision 39): one piece of work, one session, launched with its
+own workspace, in order of priority and within the limits its role sets, which organises itself,
+reports, asks and removes its workspace once merged; it answers a session's question itself when
+it can, the user only when the decision is theirs; it checks the result and never redoes it, asks
+the session to fix or clean rather than doing it, and keeps its tools that change files or
+checkouts for unblocking what went wrong, at the margin; use a helper for a short read. How it
+works is Flottille's; what it may do alone is the user's role.
 
 ## Helpers
 
