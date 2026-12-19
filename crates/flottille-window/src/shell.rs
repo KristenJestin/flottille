@@ -7541,8 +7541,10 @@ impl Shell {
 
     /// Tells the daemon whether this window is focused and which session it shows.
     fn tell_window_presence(&self, window: &Window) {
+        // A bot's page is its conversation in sight: its requests ring no toast over its rail.
         let session = match &self.selected {
             Some(Selection::Session(id)) => Some(id.clone()),
+            Some(Selection::Bot(id)) => self.bot_session(id),
             _ => None,
         };
         self.presence.tell(crate::presence::State {
@@ -7721,6 +7723,15 @@ impl Shell {
         }
         // What arrives in the session that is open stays unread: the window may be open with
         // nobody looking. Opening the session, its row or "Mark all read" reads it.
+    }
+
+    /// The session a bot's conversation is told by, on whichever machine it runs.
+    fn bot_session(&self, id: &str) -> Option<String> {
+        let bot = self.snapshot.bot(id)?;
+        Some(match &bot.machine {
+            None => id.to_owned(),
+            Some(machine) => crate::model::elsewhere_id(machine, id),
+        })
     }
 
     /// Asks the daemon to mark a session's unread notifications read, once for each.
@@ -8679,12 +8690,8 @@ impl Shell {
         }
         // So are a bot's, whose page is its conversation, on whichever machine it runs.
         if let Selection::Bot(id) = &selection
-            && let Some(bot) = self.snapshot.bot(id)
+            && let Some(session) = self.bot_session(id)
         {
-            let session = match &bot.machine {
-                None => id.clone(),
-                Some(machine) => crate::model::elsewhere_id(machine, id),
-            };
             self.read_session(&session);
         }
         // Opened, the page reads the providers again: the file is the user's to edit by hand.

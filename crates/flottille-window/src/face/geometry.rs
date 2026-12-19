@@ -1,6 +1,7 @@
 //! Outlines as polygons: the smooth curve through an outline, a stroke with round joins as the
-//! outline grown by half its width, and clipping. GPUI clips a path to no shape but a rectangle:
-//! a glint is cut to its eye, and the loading's shimmer to the head, here.
+//! outline grown by half its width, a glint fitted to what the lids leave of its eye, and
+//! clipping. GPUI clips a path to no shape but a rectangle: the loading's shimmer is cut to the
+//! head here.
 
 use std::f64::consts::{PI, TAU};
 
@@ -125,23 +126,6 @@ fn keep(subject: &[P], a: f64, b: f64, d: f64) -> Vec<P> {
     out
 }
 
-/// What of `subject` lies inside the convex outline `clip`.
-pub(crate) fn clip(subject: &[P], clip: &[P]) -> Vec<P> {
-    let clip = clockwise(clip);
-    let n = clip.len();
-    let mut out = subject.to_vec();
-    for i in 0..n {
-        if out.len() < 3 {
-            return Vec::new();
-        }
-        let (p, q) = (clip[i], clip[(i + 1) % n]);
-        // Inside a clockwise outline is to the right of each edge, on screen.
-        let (a, b) = (-(q[1] - p[1]), q[0] - p[0]);
-        out = keep(&out, a, b, a * p[0] + b * p[1]);
-    }
-    if out.len() < 3 { Vec::new() } else { out }
-}
-
 /// What of `subject` lies where `lo ≤ (x + y) / 2 ≤ hi`: a band along the diagonal.
 pub(crate) fn band(subject: &[P], lo: f64, hi: f64) -> Vec<P> {
     let out = keep(subject, 1.0, 1.0, 2.0 * lo);
@@ -161,7 +145,6 @@ pub(crate) fn circle(centre: P, radius: f64) -> Vec<P> {
 }
 
 /// Whether `p` is inside the closed polygon (even-odd).
-#[cfg(test)]
 pub(crate) fn inside(p: P, polygon: &[P]) -> bool {
     let n = polygon.len();
     let mut within = false;
@@ -174,6 +157,61 @@ pub(crate) fn inside(p: P, polygon: &[P]) -> bool {
         }
     }
     within
+}
+
+/// The signed distance from `p` to the closed outline (positive inside), and the nearest point
+/// on it.
+pub(crate) fn edge_distance(outline: &[P], p: P) -> (f64, P) {
+    let n = outline.len();
+    let (mut best, mut near) = (f64::INFINITY, p);
+    for i in 0..n {
+        let (a, b) = (outline[(i + n - 1) % n], outline[i]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx * dx + dy * dy;
+        let t = if l > 0.0 {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let q = [a[0] + t * dx, a[1] + t * dy];
+        let d = (p[0] - q[0]).hypot(p[1] - q[1]);
+        if d < best {
+            (best, near) = (d, q);
+        }
+    }
+    (if inside(p, outline) { best } else { -best }, near)
+}
+
+/// A glint fitted to what the lids leave of an eye (`outline`): from `at`, its place on the round
+/// eye, it is pushed away from the nearest edge until it clears it by `margin`; its radius is the
+/// room left there, never more than `r0`; and the share of it shown falls to nothing as that room
+/// falls under a part of `r0`. Every step is continuous in every input, so a glint never jumps
+/// between frames. Returns the centre, the radius and the share shown.
+pub(crate) fn fit_glint(outline: &[P], at: P, r0: f64, margin: f64) -> (P, f64, f64) {
+    use super::model::{glint, smooth as smoothstep};
+    let mut c = at;
+    for _ in 0..glint::FIT_STEPS {
+        let (d, near) = edge_distance(outline, c);
+        let need = r0 + margin - d;
+        if need <= 0.001 {
+            break;
+        }
+        let (vx, vy) = (c[0] - near[0], c[1] - near[1]);
+        let l = match vx.hypot(vy) {
+            0.0 => 1.0,
+            l => l,
+        };
+        let away = if d >= 0.0 { 1.0 } else { -1.0 } * need * glint::FIT_PUSH / l;
+        c = [c[0] + vx * away, c[1] + vy * away];
+    }
+    let room = edge_distance(outline, c).0 - margin;
+    let r = room.min(r0).max(0.0);
+    let shown = if r0 > 0.0 {
+        smoothstep((r / r0 - glint::FIT_FADE_FROM) / glint::FIT_FADE_BAND)
+    } else {
+        0.0
+    };
+    (c, r, shown)
 }
 
 #[cfg(test)]
@@ -195,15 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_keeps_what_is_inside() {
-        let clipped = clip(&circle([4.0, 4.0], 2.0), &SQUARE);
-        assert!(
-            clipped
-                .iter()
-                .all(|p| p[0] <= 4.0 + 1e-9 && p[1] <= 4.0 + 1e-9)
-        );
-        assert!(clipped.iter().any(|p| p[0] < 2.5));
-        assert!(clip(&circle([10.0, 10.0], 1.0), &SQUARE).is_empty());
+    fn a_band_keeps_what_is_inside() {
         let strip = band(&SQUARE, 1.0, 2.0);
         assert!(
             strip

@@ -705,7 +705,9 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
             eyes.add(grow(outline, width))
 
             // The glints: up and right on the round eye, sliding a little against the gaze,
-            // smaller as the lids close, cut by the eye's own outline.
+            // smaller as the lids close, fitted to what the lids leave of the eye (fitGlint):
+            // moved off the edge, shrunk to the room left, faded when too little shows. Never a
+            // sliver cut by a lid.
             val gcx = cx
             val gcy = cy + mid * lid
             val ry = rx * 1.03 * (1.0 - lid)
@@ -716,16 +718,17 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
             val r = rx * Glint.RADIUS * size * open
             val fx = gx * Glint.FOLLOW
             val fy = gy * Glint.FOLLOW
+            val margin = rx * Glint.FIT_MARGIN
             if (show > 0.0 && r > 0.0) {
-                val main = P(gcx + rx * (Glint.AT[0] - fx), gcy + ry * (Glint.AT[1] - fy))
-                glints.add(Triple(clip(circle(main, r), outline), show, slot))
+                val main = fitGlint(outline, P(gcx + rx * (Glint.AT[0] - fx), gcy + ry * (Glint.AT[1] - fy)), r, margin)
+                glints.add(Triple(circle(main.centre, main.radius), show * main.shown, slot))
                 if (d.glint2) {
-                    val second = P(gcx + rx * (Glint.SECOND_AT[0] - fx), gcy + ry * (Glint.SECOND_AT[1] - fy))
-                    glints.add(Triple(clip(circle(second, r * Glint.SECOND_RADIUS), outline), show * Glint.SECOND_OPACITY, slot))
+                    val at = P(gcx + rx * (Glint.SECOND_AT[0] - fx), gcy + ry * (Glint.SECOND_AT[1] - fy))
+                    val second = fitGlint(outline, at, r * Glint.SECOND_RADIUS, margin)
+                    glints.add(Triple(circle(second.centre, second.radius), show * Glint.SECOND_OPACITY * second.shown, slot))
                 }
             }
         }
-        glints.removeAll { it.first.isEmpty() }
 
         // The shimmer: a soft band along the diagonal that crosses the head, cut to it.
         val shimmer = ArrayList<Pair<List<P>, Double>>()

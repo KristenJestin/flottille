@@ -5,7 +5,7 @@
 
 use gpui_design_system::motion::{COVER, ease_out_cubic};
 
-use super::geometry::{band, circle, clip, grow, smooth};
+use super::geometry::{band, circle, fit_glint, grow, smooth};
 use super::model::{
     CLOSED_WEIGHT, Detail, EYE_POINTS, ExpressionDef, HEAD_POINTS, Idle, NEUTRAL, P, Rng, bump,
     change_length, clamp01, detail, expression_def, fbm, glint, head_def, in_cubic, in_out_back,
@@ -292,9 +292,13 @@ pub(crate) struct Drawing {
     pub alpha: f64,
     /// The loading's shimmer: slices of the head and their white's opacity.
     pub shimmer: Vec<(Vec<P>, f64)>,
-    /// Each eye as filled and stroked, and its glints with their white's opacity and their eye.
+    /// Each eye as filled and stroked, and its glints with their white's opacity (none once
+    /// faded out) and their eye.
     pub eyes: [Vec<P>; 2],
     pub glints: Vec<(Vec<P>, f64, usize)>,
+    /// What the lids leave of each eye, inside its stroke: what a glint is fitted to.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub visible: [Vec<P>; 2],
     /// The blink's lid, for the tests.
     #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     pub blink: f64,
@@ -786,6 +790,7 @@ impl Life {
             * d.eye;
         let width = lerp(q.weight, CLOSED_WEIGHT, lid).max(0.1) * d.weight;
         let mut eyes: [Vec<P>; 2] = Default::default();
+        let mut visible: [Vec<P>; 2] = Default::default();
         let mut glints = Vec::new();
         for (slot, side) in [-1.0, 1.0].into_iter().enumerate() {
             let cx = 16.0 + side * shape.spread * d.spread + yaw * 1.6 + gx * 1.6;
@@ -803,7 +808,9 @@ impl Life {
             eyes[slot] = grow(&outline, width);
 
             // The glints: up and right on the round eye, sliding a little against the gaze,
-            // smaller as the lids close, cut by the eye's own outline.
+            // smaller as the lids close, fitted to what the lids leave of the eye
+            // ([`fit_glint`]): moved off the edge, shrunk to the room left, faded when too
+            // little shows. Never a sliver cut by a lid.
             let (gcx, gcy) = (cx, cy + mid * lid);
             let ry = rx * 1.03 * (1.0 - lid);
             let amount = clamp01(q.glint);
@@ -816,26 +823,30 @@ impl Life {
             };
             let r = rx * glint::RADIUS * size * open;
             let (fx, fy) = (gx * glint::FOLLOW, gy * glint::FOLLOW);
+            let margin = rx * glint::FIT_MARGIN;
             if show > 0.0 && r > 0.0 {
-                let main = [
+                let at = [
                     gcx + rx * (glint::AT[0] - fx),
                     gcy + ry * (glint::AT[1] - fy),
                 ];
-                glints.push((clip(&circle(main, r), &outline), show, slot));
+                let (c, radius, shown) = fit_glint(&outline, at, r, margin);
+                glints.push((circle(c, radius), show * shown, slot));
                 if d.glint2 {
-                    let second = [
+                    let at = [
                         gcx + rx * (glint::SECOND_AT[0] - fx),
                         gcy + ry * (glint::SECOND_AT[1] - fy),
                     ];
+                    let (c, radius, shown) =
+                        fit_glint(&outline, at, r * glint::SECOND_RADIUS, margin);
                     glints.push((
-                        clip(&circle(second, r * glint::SECOND_RADIUS), &outline),
-                        show * glint::SECOND_OPACITY,
+                        circle(c, radius),
+                        show * glint::SECOND_OPACITY * shown,
                         slot,
                     ));
                 }
             }
+            visible[slot] = outline;
         }
-        glints.retain(|(points, _, _)| !points.is_empty());
 
         // The shimmer: a soft band along the diagonal that crosses the head, cut to it.
         let mut shimmer = Vec::new();
@@ -867,6 +878,7 @@ impl Life {
             shimmer,
             eyes,
             glints,
+            visible,
             blink,
             translate: [q.hx + yaw * 0.5, q.bob + pitch * 0.6],
             roll,
@@ -1047,7 +1059,7 @@ fn entry_beat(from: Expression, to: Expression, d: f64) -> Pose {
 
 #[cfg(test)]
 mod tests {
-    use super::super::geometry::inside;
+    use super::super::geometry::{edge_distance, inside};
     use super::*;
 
     const SIZES: [FaceSize; 5] = [
@@ -1235,6 +1247,191 @@ mod tests {
         assert_eq!(glints(FaceSize::Small), 2, "one in each eye at 22 px");
         assert_eq!(glints(FaceSize::Medium), 4, "two in each eye from 40 px");
         assert_eq!(glints(FaceSize::Large), 4);
+    }
+
+    /// The scenarios of a glint on an eye the lids cut: the cut expressions, at 22 px and at
+    /// 64 px (tuned as the large face).
+    const CUT: [Expression; 4] = [
+        Expression::Blocked,
+        Expression::Error,
+        Expression::Asleep,
+        Expression::Thinking,
+    ];
+
+    /// The first point of a glint of `drawing` that comes closer to the edge of what is
+    /// visible of its eye than the margin, unless it is faded out.
+    fn a_glint_point_too_near_the_edge(drawing: &Drawing) -> Option<(P, f64)> {
+        for (points, share, eye) in &drawing.glints {
+            if *share < 1e-3 {
+                continue;
+            }
+            let outline = &drawing.visible[*eye];
+            let xs = outline.iter().map(|p| p[0]);
+            let rx = (xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min)) / 2.0;
+            let margin = glint::FIT_MARGIN * rx;
+            for &p in points {
+                let d = edge_distance(outline, p).0;
+                if d < margin * 0.8 {
+                    return Some((p, d));
+                }
+            }
+        }
+        None
+    }
+
+    fn a_glint_stays_whole_on(expression: Expression) {
+        for size in [FaceSize::Small, FaceSize::Large] {
+            let mut life = Life::new(11, expression, Head::Circle, TEAL, size);
+            let still = life.draw(0.0, true, false);
+            assert!(
+                !still.glints.is_empty() || size == FaceSize::Small,
+                "{expression:?} at {size:?} keeps a glint"
+            );
+            if let Some((p, d)) = a_glint_point_too_near_the_edge(&still) {
+                panic!("{expression:?} at {size:?}, still: a glint at {p:?}, {d:.3} in");
+            }
+            let mut t = 0.0;
+            while t < 12.0 {
+                let drawing = life.draw(t, false, true);
+                if let Some((p, d)) = a_glint_point_too_near_the_edge(&drawing) {
+                    panic!("{expression:?} at {size:?}, {t:.2} s: a glint at {p:?}, {d:.3} in");
+                }
+                t += 0.03;
+            }
+        }
+    }
+
+    #[test]
+    fn a_glint_stays_whole_on_blocked() {
+        a_glint_stays_whole_on(CUT[0]);
+    }
+
+    #[test]
+    fn a_glint_stays_whole_on_error() {
+        a_glint_stays_whole_on(CUT[1]);
+    }
+
+    #[test]
+    fn a_glint_stays_whole_on_asleep() {
+        a_glint_stays_whole_on(CUT[2]);
+    }
+
+    #[test]
+    fn a_glint_stays_whole_on_thinking() {
+        a_glint_stays_whole_on(CUT[3]);
+    }
+
+    /// A glint's centre and radius, from its outline.
+    fn circle_of(points: &[P]) -> (P, f64) {
+        let n = points.len() as f64;
+        let c = [
+            points.iter().map(|p| p[0]).sum::<f64>() / n,
+            points.iter().map(|p| p[1]).sum::<f64>() / n,
+        ];
+        let r = points
+            .iter()
+            .map(|p| (p[0] - c[0]).hypot(p[1] - c[1]))
+            .fold(0.0, f64::max);
+        (c, r)
+    }
+
+    #[test]
+    fn a_round_eye_keeps_its_glint() {
+        // Where the round eye's glints were before they were fitted: up and right on the eye,
+        // a second down and left, as large as ever.
+        let mut life = Life::new(3, Expression::Loading, Head::Circle, TEAL, FaceSize::Large);
+        assert_eq!(
+            expression_def(Expression::Loading).eye,
+            super::super::model::Eye::Round
+        );
+        let drawing = life.draw(0.0, true, false);
+        let seen: Vec<(P, f64, f64)> = drawing
+            .glints
+            .iter()
+            .map(|(points, share, _)| {
+                let (c, r) = circle_of(points);
+                (c, r, *share)
+            })
+            .collect();
+        let before = ROUND_GLINTS;
+        assert_eq!(seen.len(), before.len(), "{seen:?}");
+        for ((c, r, share), (c0, r0, share0)) in seen.iter().zip(before) {
+            assert!(
+                (c[0] - c0[0]).abs() < 1e-6
+                    && (c[1] - c0[1]).abs() < 1e-6
+                    && (r - r0).abs() < 1e-6
+                    && (share - share0).abs() < 1e-6,
+                "{seen:?}"
+            );
+        }
+    }
+
+    const ROUND_GLINTS: [(P, f64, f64); 4] = [
+        ([11.39, 13.958], 0.77, 0.88),
+        ([9.15, 16.9141], 0.3234, 0.44),
+        ([22.99, 13.958], 0.77, 0.88),
+        ([20.75, 16.9141], 0.3234, 0.44),
+    ];
+
+    #[test]
+    fn a_glint_moves_continuously_over_a_blink() {
+        // A blink sweeps the lid across the eye in a tenth of a second, and the glint follows
+        // what the lid leaves: between two samples it may move, shrink or fade (for its size) as
+        // fast as the eye's outline moves, never jump while the eye stays put. Where the nearest edge of a
+        // thin slit switches from the lid to the outline, the fit may step by a hair: never a
+        // quarter of a pixel at the size drawn. Sampled a frame apart, and a sixteenth of that
+        // while a blink runs.
+        const FRAME: f64 = 1.0 / 250.0;
+        for expression in [Expression::Error, Expression::Thinking, Expression::Busy] {
+            for size in [FaceSize::Small, FaceSize::Large] {
+                let hair = 0.25 * super::super::model::VIEW[2] / f64::from(size.side());
+                let mut life = Life::new(5, expression, Head::Dome, TEAL, size);
+                let mut last = life.draw(0.0, false, false);
+                let mut blinked = false;
+                let mut t = 0.0;
+                while t < 9.0 {
+                    t += if last.blink > 0.0 {
+                        FRAME / 16.0
+                    } else {
+                        FRAME
+                    };
+                    let now = life.draw(t, false, false);
+                    blinked |= now.blink > 0.9;
+                    let eye = (0..2)
+                        .flat_map(|i| last.visible[i].iter().zip(&now.visible[i]))
+                        .map(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]))
+                        .fold(0.0, f64::max);
+                    let (a, b) = (&last.glints, &now.glints);
+                    if a.len() == b.len() {
+                        // A glint's step counts as much as it shows: one faded out may be
+                        // anywhere, one squeezed out of a closing slit slides along it.
+                        for (g0, g1) in a.iter().zip(b) {
+                            let ((c0, r0), (c1, r1)) = (circle_of(&g0.0), circle_of(&g1.0));
+                            let shows = g0.1.max(g1.1) / glint::OPACITY;
+                            let moved = shows * (c1[0] - c0[0]).hypot(c1[1] - c0[1]);
+                            assert!(
+                                moved <= 3.0 * eye + hair
+                                    && shows * (r1 - r0).abs() <= 3.0 * eye + hair
+                                    && (g1.1 - g0.1).abs()
+                                        <= 6.0 * (eye + (r1 - r0).abs()) / r0.max(r1) + 0.02,
+                                "{expression:?} at {size:?}, {t:.4} s, the eye {eye:.4}: moved \
+                                 {moved:.4}, radius {r0:.4} to {r1:.4}, shown {:.4} to {:.4}",
+                                g0.1,
+                                g1.1
+                            );
+                        }
+                    } else {
+                        let more = if a.len() > b.len() { a } else { b };
+                        assert!(
+                            more.iter().all(|g| g.1 < 0.05),
+                            "{expression:?} at {size:?}, {t:.4} s: a glint shown at once {more:?}"
+                        );
+                    }
+                    last = now;
+                }
+                assert!(blinked, "{expression:?} at {size:?} blinked");
+            }
+        }
     }
 
     #[test]
