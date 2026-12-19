@@ -1333,7 +1333,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   click opens a **popover** under it (the kit's `Popover`; Escape, a click outside or the button
   again close it): `Flottille <version>` and `beta · <commit>`, the state's line, the action of
   the state (Download; the download's bar with the amount and Cancel; Restart to update, which asks
-  first when an agent runs, in the one confirmation; Restart now while the restart waits; Check
+  first, always, in the one confirmation (Restart now, Restart when idle); Restart now while the restart waits; Check
   again), then `What's new in 0.4 · since <version>` (a dot while unread; it opens **What's new** and
   records it read) and `Version settings`. **What's new** is a dialog over the page it is asked
   from (the kit's modal, 640 px wide, as tall as the notes up to the window less the modal's
