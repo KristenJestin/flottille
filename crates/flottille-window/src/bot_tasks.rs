@@ -4,23 +4,24 @@
 //! that it updates in place; and the task history of its "⋯". The user reads them and never
 //! manages one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use flottille_protocol::words;
 use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Icon, Item, Listing, Palette, Skeleton, awaiting, changing, hoverable, icon, palette, presence,
-    presence_of, space, turning,
+    Icon, Item, Listing, Palette, Skeleton, Type as _, awaiting, changing, hoverable, icon,
+    palette, presence, presence_of, space, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Transformation,
-    WeakEntity, Window, div, px, radians,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 use serde_json::Value;
 
 use crate::shell::Shell;
+use crate::state::{AgentState, Pill, StateIcon, Status};
 
 /// The "⋯" entry of a bot's page that opens its task history.
 pub const HISTORY_ENTRY: &str = "Tasks";
@@ -36,6 +37,18 @@ pub struct TaskSession {
     pub machine: Option<String>,
     /// Its pull request, as its line says it (`#7 open`).
     pub pull: Option<String>,
+    /// Its pull request's page, which its link opens.
+    pub pull_url: Option<String>,
+    /// Its pull request's key (`#7`).
+    pub pull_key: Option<String>,
+    /// The ticket it is about (`#5`), and its page.
+    pub ticket: Option<String>,
+    pub ticket_url: Option<String>,
+    /// Its project and the model it runs on, by name.
+    pub project: Option<String>,
+    pub model: Option<String>,
+    /// It waits for the user: a question or a request held for them.
+    pub needs_you: bool,
 }
 
 /// A task of the bot's.
@@ -80,6 +93,13 @@ impl TaskSession {
             machine: text_of(&value["machine"]),
             // The subject names it by its key (`#12`), as a session's row does.
             pull: words::task_pull_said(pull),
+            pull_url: text_of(&pull["url"]),
+            pull_key: text_of(&pull["key"]),
+            ticket: text_of(&value["ticket"]["key"]),
+            ticket_url: text_of(&value["ticket"]["url"]),
+            project: text_of(&value["project"]),
+            model: text_of(&value["model"]),
+            needs_you: value["needs_you"] == true,
         }
     }
 
@@ -183,6 +203,41 @@ pub fn card_sessions_id(task: u64) -> ElementId {
 pub fn card_session_id(task: u64, session: &str) -> ElementId {
     ElementId::Name(format!("task-card-{task}-session-{session}").into())
 }
+/// A session's mark on a card, labelled with its state (`running`, `completed`, `needs you`, …).
+pub fn card_session_mark_id(task: u64, session: &str) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-session-{session}-mark").into())
+}
+/// A session's pill on a card, shown while it ended, failed or waits for the user.
+pub fn card_session_pill_id(task: u64, session: &str) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-session-{session}-pill").into())
+}
+/// A session's `{project} · {model}` on a card.
+pub fn card_session_runs_id(task: u64, session: &str) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-session-{session}-runs").into())
+}
+/// A session's pull request on a card, a link, else its ticket.
+pub fn card_session_link_id(task: u64, session: &str) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-session-{session}-link").into())
+}
+/// The card's own pull request line, a link when its page is known.
+pub fn card_pull_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-pull-said").into())
+}
+/// The card's title, which wraps on words at the card's width.
+pub fn card_title_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-title").into())
+}
+/// Who launched the card's sessions: `launched by Ada`.
+pub fn card_launched_by_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-launched-by").into())
+}
+/// The list's frame, which scrolls once it is [`LIST_MOST`] high.
+pub fn list_scroll_id() -> ElementId {
+    ElementId::Name("bot-tasks-scroll".into())
+}
+/// The highest the list of open tasks grows above the conversation: past it, it scrolls.
+pub const LIST_MOST: f32 = 240.;
+
 /// The fades of a line's or a card's words that change: what a test reads the cross-fade by.
 pub fn task_title_fade_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-title-fade").into())
@@ -239,10 +294,11 @@ fn session_link(
     // Its machine as the bot's machine names it, else the bot's own: a session of another machine
     // than this one opens as its row there does.
     let machine = session.machine.clone().or(bot_machine);
+    // Its whole title, wrapped on words: the row grows to hold it (#2044).
     let row = div()
         .id(id.clone())
         .flex()
-        .items_center()
+        .items_start()
         .gap(space::SM)
         .min_w_0()
         .px(space::SM)
@@ -253,11 +309,14 @@ fn session_link(
         .aria_label(label)
         .child(
             div()
+                .id(ElementId::NamedChild(
+                    std::sync::Arc::new(id.clone()),
+                    "title".into(),
+                ))
+                .flex_1()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(title),
+                .child(title)
+                .test_support(),
         )
         .child(changing(
             ElementId::NamedChild(std::sync::Arc::new(id), "facts".into()),
@@ -281,6 +340,250 @@ fn session_link(
         d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t))
     })
     .into_any_element()
+}
+
+/// A session's state on a card, in the window's state vocabulary: its mark and its pill.
+pub fn session_state(session: &TaskSession) -> AgentState {
+    match session.state.as_str() {
+        _ if session.needs_you && session.running() => AgentState::NeedsYou,
+        "starting" | "working" => AgentState::Running,
+        "ended" => AgentState::Completed,
+        "failed" => AgentState::Failed,
+        "unknown" => AgentState::Stopped,
+        _ => AgentState::Idle,
+    }
+}
+
+/// Whether a card says the state with a pill (ended, failed, waiting for the user); the others
+/// are said in words, the mark beside them.
+pub fn pilled(state: AgentState) -> bool {
+    matches!(
+        state,
+        AgentState::Completed | AgentState::Failed | AgentState::NeedsYou
+    )
+}
+
+/// The page the card's own pull request opens: the one it names when it is a link, else the page
+/// of the attached session's pull request of that key (`#12`).
+pub fn task_pull_url(task: &Task) -> Option<String> {
+    let pull = task.pull.as_deref()?.trim();
+    if pull.starts_with("https://") || pull.starts_with("http://") {
+        return Some(pull.to_owned());
+    }
+    task.sessions
+        .iter()
+        .find(|session| session.pull_key.as_deref() == Some(pull))
+        .and_then(|session| session.pull_url.clone())
+}
+
+/// A session's state on a card, and its mark and its pill, which read it.
+type Marks = (Entity<Status>, Entity<StateIcon>, Entity<Pill>);
+
+/// What a card keeps from one frame to the next: its sessions as they come, and the mark and the
+/// pill of each, which move as its state changes.
+pub struct CardParts {
+    sessions: Listing<TaskSession>,
+    marks: HashMap<String, Marks>,
+}
+
+impl Default for CardParts {
+    fn default() -> Self {
+        Self {
+            sessions: Listing::default().at_rest(),
+            marks: HashMap::new(),
+        }
+    }
+}
+
+impl CardParts {
+    fn marks(&mut self, session: &TaskSession, cx: &mut App) -> (Entity<StateIcon>, Entity<Pill>) {
+        let state = session_state(session);
+        let (status, icon, pill) = self.marks.entry(session.id.clone()).or_insert_with(|| {
+            let status = cx.new(|_| Status::new(state));
+            let (icon, pill) = crate::state::views(&status, cx);
+            (status, icon, pill)
+        });
+        if status.read(cx).state() != state {
+            status.update(cx, |status, cx| status.set(state, cx));
+        }
+        (icon.clone(), pill.clone())
+    }
+}
+
+/// A link that opens its page with the system's default handler; words alone without one. Its
+/// ink and its underline fade on hover.
+fn link(
+    id: ElementId,
+    said: SharedString,
+    url: Option<String>,
+    shell: WeakEntity<Shell>,
+    p: Palette,
+) -> AnyElement {
+    let Some(url) = url else {
+        return div()
+            .id(id)
+            .flex_none()
+            .whitespace_nowrap()
+            .aria_label(said.clone())
+            .child(said)
+            .test_support()
+            .into_any_element();
+    };
+    let element = div()
+        .id(id)
+        .flex_none()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .border_b_1()
+        .aria_label(said.clone())
+        .child(said)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            if let Some(shell) = shell.upgrade() {
+                shell.read(cx).open_link(&url);
+            }
+        });
+    hoverable(element, move |d, t| {
+        d.text_color(mix(p.mute, p.text, t))
+            .border_color(mix(p.line2, p.text, t))
+    })
+    .into_any_element()
+}
+
+/// A session's row on a task's card, a link to its page (`docs/bots.md`, "Its tasks"): its mark,
+/// its title, `{project} · {model}`, then on the right its pull request as a link (else its
+/// ticket) and its pill when it ended, failed or waits for the user, else its state in words.
+fn card_session_row(
+    task: u64,
+    session: &TaskSession,
+    marks: (Entity<StateIcon>, Entity<Pill>),
+    shell: WeakEntity<Shell>,
+    bot_machine: Option<String>,
+    p: Palette,
+) -> AnyElement {
+    let id = card_session_id(task, &session.id);
+    let child = |part: &str| ElementId::NamedChild(std::sync::Arc::new(id.clone()), part.into());
+    let state = session_state(session);
+    let (icon, pill) = marks;
+    let label = SharedString::from(format!("{} · {}", session.title, session_facts(session)));
+    let mut runs: Vec<String> = [&session.project, &session.model]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    // The machine it runs on, as its line in the list says it.
+    if let Some(machine) = &session.machine {
+        runs.push(format!("on {machine}"));
+    }
+    let runs = SharedString::from(runs.join(" · "));
+    let (said, url) = match (&session.pull_key, &session.ticket) {
+        (Some(key), _) => (Some(key.clone()), session.pull_url.clone()),
+        (None, Some(ticket)) => (Some(ticket.clone()), session.ticket_url.clone()),
+        (None, None) => (None, None),
+    };
+    let words = SharedString::from(words::task_session_said(&session.state));
+    let opens = session.id.clone();
+    let machine = session.machine.clone().or(bot_machine);
+    let opener = shell.clone();
+    let pill_id = card_session_pill_id(task, &session.id);
+    let pill_label = SharedString::from(state.label().to_lowercase());
+    let runs_id = card_session_runs_id(task, &session.id);
+    let link_id = card_session_link_id(task, &session.id);
+    let row = div()
+        .id(id.clone())
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .min_w_0()
+        .px(space::SM)
+        .py(space::SM)
+        .border_t_1()
+        .border_color(p.line)
+        .cursor_pointer()
+        .text_size(px(13.))
+        .aria_label(label)
+        .child(
+            div()
+                .id(card_session_mark_id(task, &session.id))
+                .flex_none()
+                .aria_label(pill_label.clone())
+                .child(icon)
+                .test_support(),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(p.text)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .child(SharedString::from(session.title.clone())),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(changing(child("runs-fade"), runs, move |runs| {
+                    div()
+                        .id(runs_id)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .mono(12.)
+                        .text_color(p.faint)
+                        .aria_label(runs.clone())
+                        .child(runs)
+                        .test_support()
+                        .into_any_element()
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .mono(11.5)
+                .text_color(p.faint)
+                .child(changing(
+                    child("link-fade"),
+                    SharedString::from(said.clone().unwrap_or_default()),
+                    move |text| match said {
+                        Some(_) => link(link_id, text, url, shell, p),
+                        None => div().into_any_element(),
+                    },
+                ))
+                // The pill, else the state in words: the one fades in as the other leaves.
+                .child(changing(
+                    child("state-fade"),
+                    SharedString::from(match pilled(state) {
+                        true => state.label().to_owned(),
+                        false => words.to_string(),
+                    }),
+                    move |said| match pilled(state) {
+                        true => div()
+                            .id(pill_id)
+                            .aria_label(pill_label)
+                            .child(pill)
+                            .test_support()
+                            .into_any_element(),
+                        false => div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(said)
+                            .into_any_element(),
+                    },
+                )),
+        )
+        .on_click(move |_, window, cx| {
+            opener
+                .update(cx, |shell, cx| {
+                    shell.show_session_on(&opens, machine.as_deref(), window, cx)
+                })
+                .ok();
+        });
+    hoverable(row, move |d, t| d.bg(p.hover.opacity(t))).into_any_element()
 }
 
 /// The light list of a bot's open tasks, at the top of its page: one line each, its title and its
@@ -493,6 +796,7 @@ impl Render for TaskList {
             );
         }
         // The list comes with its first task and leaves with its last: no frame, no empty state.
+        // Past its height the list scrolls in its own frame, never over the conversation.
         presence(
             "bot-tasks-shown",
             !open.is_empty(),
@@ -503,23 +807,38 @@ impl Render for TaskList {
                 .mx_auto()
                 .px(space::XXL)
                 .pt(space::SM)
-                .flex()
-                .flex_col()
-                .children(items)
+                .child(
+                    div()
+                        .id(list_scroll_id())
+                        .max_h(px(LIST_MOST))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(items)
+                        .test_support(),
+                )
                 .test_support(),
         )
     }
 }
 
-/// A task's card in the bot's conversation, drawn from the task as it is now: its title, its
-/// state, its sessions with their states (each a link to its page), its pull request, its proof or
-/// its reason. Each line that changes cross-fades; a session attached unfolds into it.
+/// The width kept for a card's state on the right of its title: its longest words
+/// (`Waiting for you`) fit, and its title wraps on words in the rest of the card's width.
+const CARD_STATE_W: f32 = 112.;
+
+/// A task's card in the bot's conversation, drawn from the task as it is now: its title, which
+/// wraps on words, its state, `Sessions · 2 launched · 2 running` and who launched them, its
+/// sessions (each a link to its page, with its mark, its project and model, its pull request as a
+/// link or its ticket, its pill), its pull request as a link, its proof or its reason. Each line
+/// that changes cross-fades; a session attached unfolds into it.
+#[allow(clippy::too_many_arguments)]
 pub fn card(
     task: Option<&Task>,
     title: &str,
-    sessions: &mut Listing<TaskSession>,
+    parts: &mut CardParts,
     shell: WeakEntity<Shell>,
     machine: Option<String>,
+    bot: Option<String>,
     id: u64,
     cx: &mut App,
 ) -> AnyElement {
@@ -539,7 +858,7 @@ pub fn card(
         reason: None,
         stuck_days: None,
     });
-    sessions.sync(
+    parts.sessions.sync(
         task.sessions
             .iter()
             .map(|session| (session.id.clone(), session.clone())),
@@ -549,23 +868,26 @@ pub fn card(
     let state = SharedString::from(words::task_state_said(&task.state));
     let colour = state_colour(&task.state, &p);
     let counted = SharedString::from(sessions_line(&task.sessions));
-    let lines: Vec<AnyElement> = sessions
+    let rows: Vec<(String, TaskSession, gpui_design_system::listing::Placement)> = parts
+        .sessions
         .rows()
-        .map(|row| {
+        .map(|row| (row.key.to_owned(), row.value.clone(), row.placement))
+        .collect();
+    let lines: Vec<AnyElement> = rows
+        .into_iter()
+        .map(|(key, session, placement)| {
+            let marks = parts.marks(&session, cx);
             Item::new(
-                ElementId::Name(format!("task-card-{id}-item-{}", row.key).into()),
-                row.placement,
-                session_link(
-                    card_session_id(id, row.key),
-                    row.value,
-                    shell.clone(),
-                    machine.clone(),
-                    p,
-                ),
+                ElementId::Name(format!("task-card-{id}-item-{key}").into()),
+                placement,
+                card_session_row(id, &session, marks, shell.clone(), machine.clone(), p),
             )
             .into_any_element()
         })
         .collect();
+    parts
+        .marks
+        .retain(|session, _| task.sessions.iter().any(|each| each.id == *session));
     let fact = |key: &'static str, label: &'static str, value: Option<String>| {
         presence_of(
             ElementId::Name(format!("task-card-{id}-{key}").into()),
@@ -583,6 +905,26 @@ pub fn card(
             },
         )
     };
+    // Its pull request, a link when its page is known.
+    let pull_url = task_pull_url(&task);
+    let pull_shell = shell.clone();
+    let pull = presence_of(
+        ElementId::Name(format!("task-card-{id}-pull").into()),
+        task.pull.clone().map(SharedString::from),
+        move |pull| {
+            div()
+                .pt(space::XS)
+                .flex()
+                .items_center()
+                .gap(space::XS)
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .child("Pull request")
+                .child(link(card_pull_id(id), pull, pull_url, pull_shell, p))
+                .into_any_element()
+        },
+    );
+    let launched_by = bot.map(|bot| SharedString::from(format!("launched by {bot}")));
     div()
         .id(card_id(id))
         .w_full()
@@ -598,10 +940,11 @@ pub fn card(
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(space::SM)
                 .child(
                     div()
+                        .id(card_title_id(id))
                         .flex_1()
                         .min_w_0()
                         .text_size(px(13.5))
@@ -610,55 +953,89 @@ pub fn card(
                             card_title_fade_id(id),
                             SharedString::from(task.title.clone()),
                             |title| div().child(title).into_any_element(),
-                        )),
+                        ))
+                        .test_support(),
                 )
-                .child(awaiting(
-                    ElementId::Name(format!("task-card-{id}-state-awaiting").into()),
-                    pending,
-                    Skeleton::new(card_state_pending_id(id))
-                        .w(px(64.))
-                        .h(px(12.)),
-                    changing(card_state_fade_id(id), state, move |state| {
-                        div()
-                            .id(card_state_id(id))
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(colour)
-                            .aria_label(state.clone())
-                            .child(state)
-                            .test_support()
-                            .into_any_element()
-                    }),
-                )),
+                // The kit's `awaiting` takes all the width it is given: its own column keeps the
+                // title's room (#2044).
+                .child(
+                    div().flex_none().w(px(CARD_STATE_W)).child(awaiting(
+                        ElementId::Name(format!("task-card-{id}-state-awaiting").into()),
+                        pending,
+                        div().flex().justify_end().child(
+                            Skeleton::new(card_state_pending_id(id))
+                                .w(px(64.))
+                                .h(px(12.)),
+                        ),
+                        changing(card_state_fade_id(id), state, move |state| {
+                            div()
+                                .flex()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .id(card_state_id(id))
+                                        .flex_none()
+                                        .whitespace_nowrap()
+                                        .text_size(px(12.))
+                                        .text_color(colour)
+                                        .aria_label(state.clone())
+                                        .child(state)
+                                        .test_support(),
+                                )
+                                .into_any_element()
+                        }),
+                    )),
+                ),
         )
-        .child(awaiting(
-            ElementId::Name(format!("task-card-{id}-sessions-awaiting").into()),
-            pending,
-            div().pt(space::SM).child(
-                Skeleton::new(ElementId::Name(
-                    format!("task-card-{id}-sessions-pending").into(),
-                ))
-                .w(px(180.))
-                .h(px(12.)),
-            ),
-            changing(
-                ElementId::NamedChild(std::sync::Arc::new(card_sessions_id(id)), "fade".into()),
-                counted,
-                move |counted| {
+        .child(
+            div()
+                .pt(space::SM)
+                .pb(space::SM)
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    div().flex_1().min_w_0().child(awaiting(
+                        ElementId::Name(format!("task-card-{id}-sessions-awaiting").into()),
+                        pending,
+                        Skeleton::new(ElementId::Name(
+                            format!("task-card-{id}-sessions-pending").into(),
+                        ))
+                        .w(px(180.))
+                        .h(px(12.)),
+                        changing(
+                            ElementId::NamedChild(
+                                std::sync::Arc::new(card_sessions_id(id)),
+                                "fade".into(),
+                            ),
+                            counted,
+                            move |counted| {
+                                div()
+                                    .id(card_sessions_id(id))
+                                    .text_size(px(12.))
+                                    .text_color(p.faint)
+                                    .aria_label(counted.clone())
+                                    .child(counted)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        ),
+                    )),
+                )
+                .children(launched_by.map(|said| {
                     div()
-                        .id(card_sessions_id(id))
-                        .pt(space::SM)
-                        .text_size(px(12.))
+                        .id(card_launched_by_id(id))
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .mono(11.5)
                         .text_color(p.faint)
-                        .aria_label(counted.clone())
-                        .child(counted)
+                        .aria_label(said.clone())
+                        .child(said)
                         .test_support()
-                        .into_any_element()
-                },
-            ),
-        ))
+                })),
+        )
         .child(div().flex().flex_col().children(lines))
-        .child(fact("pull", "Pull request", task.pull.clone()))
+        .child(pull)
         .child(fact("ticket", "Ticket", task.ticket.clone()))
         .child(fact("proof", "Done:", task.proof.clone()))
         .child(fact("reason", "Dropped:", task.reason.clone()))
@@ -786,5 +1163,53 @@ impl Render for TaskHistory {
                 .children(rows)
                 .test_support(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(state: &str, needs_you: bool) -> TaskSession {
+        TaskSession::of(
+            &serde_json::json!({"id": "s1", "title": "Login", "state": state,
+            "needs_you": needs_you, "project": "app", "model": "Sonnet 5.5"}),
+        )
+    }
+
+    #[test]
+    fn each_state_has_its_mark_and_its_pill() {
+        let said = |state: &str, needs_you: bool| {
+            let state = session_state(&session(state, needs_you));
+            (state.mark(), pilled(state).then(|| state.label()))
+        };
+        use crate::state::Mark;
+        assert_eq!(said("working", false), (Mark::Spinner, None));
+        assert_eq!(said("starting", false), (Mark::Spinner, None));
+        assert_eq!(said("ended", false), (Mark::Check, Some("COMPLETED")));
+        assert_eq!(said("idle", true), (Mark::Pulse, Some("NEEDS YOU")));
+        assert_eq!(said("working", true), (Mark::Pulse, Some("NEEDS YOU")));
+        assert_eq!(said("failed", false), (Mark::Cross, Some("FAILED")));
+        assert_eq!(said("idle", false), (Mark::Hollow, None));
+        // An ended session no longer waits for anyone.
+        assert_eq!(said("ended", true), (Mark::Check, Some("COMPLETED")));
+    }
+
+    #[test]
+    fn the_card_s_pull_request_opens_its_link_or_its_session_s() {
+        let mut task = Task::of(&serde_json::json!({"id": 1, "title": "Fix", "pull": "#12",
+            "sessions": [{"id": "s1", "title": "Login", "state": "idle", "pull_request":
+                {"key": "#12", "state": "open", "url": "https://forge.example/pull/12"}}]}));
+        assert_eq!(
+            task_pull_url(&task).as_deref(),
+            Some("https://forge.example/pull/12")
+        );
+        task.pull = Some("https://forge.example/pull/7".into());
+        assert_eq!(
+            task_pull_url(&task).as_deref(),
+            Some("https://forge.example/pull/7")
+        );
+        task.pull = Some("#3".into());
+        assert_eq!(task_pull_url(&task), None);
     }
 }
