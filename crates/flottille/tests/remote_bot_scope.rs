@@ -7,9 +7,10 @@
 //! agents.
 
 use crate::common;
+use crate::remote_bot_sessions::task_for;
 use crate::remote_launch::{
-    Machine, TestHub, allowing, done, eventually, pair, pc_and_server, prompted, refusal, refused,
-    sent_with, server_user,
+    Machine, TestHub, allowing, done, eventually, id_in, launched, pair, pc_and_server, prompted,
+    refusal, refused, sent_with, server_user,
 };
 use crate::remote_session_tools::night_lead_of;
 
@@ -291,6 +292,41 @@ fn a_session_leading_three_on_another_machine_the_bot_lists_one_and_refuses_the_
     }
     assert!(no_request(&server), "{:#?}", server.requests());
     assert_eq!(server.agent(&led[0])["state"], "idle");
+}
+
+#[test]
+fn a_session_a_bot_launched_on_another_machine_is_listed_and_attached() {
+    let (_hub, pc, server, _night, _docs) = machines();
+    pc.wait_for_offer("server", 12);
+    // The server runs it in a project of its own for pc's `app`: all projects are in the scope.
+    let (_, mcp) = bot(&pc, "full", json!("all"));
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    // Once the server's list says its pilot, the bot of pc, it stays the user's.
+    eventually("its pilot known here", || {
+        let lists = pc.user.call("remote.sessions", json!({})).unwrap();
+        lists["machines"].as_array().unwrap().iter().any(|listed| {
+            listed["sessions"].as_array().unwrap().iter().any(|listed| {
+                listed["id"] == session.as_str() && !listed["pilot_elsewhere"].is_null()
+            })
+        })
+    });
+
+    let listed = mcp.call("sessions", json!({}));
+    assert!(passed(&listed).contains(&session), "{}", listed.text);
+
+    let other = task_for(&mcp, "Review the export");
+    let attached = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": other, "sessions": [session]}),
+    );
+    passed(&attached);
 }
 
 #[test]
