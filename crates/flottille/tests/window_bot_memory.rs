@@ -505,3 +505,52 @@ fn a_project_entry_of_another_machine_moves_into_a_bot_of_that_machine(cx: &mut 
     shell.update(cx, |shell, cx| shell.open_bot_memory(&ada, cx));
     shows(&shell, cx, &row, "The server's queue drains at night");
 }
+
+/// The index of the block of the digest on the bot's page, once it is there.
+fn digest_at(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<usize> {
+    let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())?;
+    page.read_with(cx, |page, cx| {
+        page.conversation()
+            .read(cx)
+            .blocks()
+            .iter()
+            .position(|block| {
+                matches!(block, flottille_window::conversation::Block::Notice { kind, .. }
+                    if kind == "memory")
+            })
+    })
+}
+
+#[gpui_kit::test]
+fn on_a_bots_page_the_digest_is_folded_closed_under_what_it_remembers(cx: &mut TestAppContext) {
+    let user = user(json!([]));
+    write(
+        &user,
+        json!({"scope": "project", "project": "app", "type": "memo",
+            "title": "Releases go out on Thursdays"}),
+    );
+    let ada = made(&user, "Ada");
+    user.call("bot.send", json!({"bot": ada, "message": "hello"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    until(&shell, cx, "the digest's block", |cx| {
+        digest_at(&shell, cx).is_some()
+    });
+    let at = digest_at(&shell, cx).unwrap();
+    let summary = format!("row-{at}-notice-summary");
+    until(&shell, cx, "the digest's line", |cx| present(cx, &summary));
+    assert_eq!(label(cx, &summary).as_deref(), Some("What it remembers"));
+    assert!(
+        !present(cx, &format!("row-{at}-notice-text")),
+        "closed at first"
+    );
+
+    click(&shell, cx, &format!("row-{at}-notice-toggle"));
+    shows(
+        &shell,
+        cx,
+        &format!("row-{at}-notice-text"),
+        "Releases go out on Thursdays",
+    );
+}

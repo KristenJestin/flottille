@@ -116,6 +116,8 @@ pub fn end_sentence(count: usize) -> String {
 /// The reply field's placeholder and its send button's tooltip: the field writes to the root.
 pub const REPLY_PLACEHOLDER: &str = "Reply…";
 pub const SEND: &str = "Send";
+/// The line of the digest on a bot's page, what it was given folded under it.
+pub const BOTS_DIGEST: &str = "What it remembers";
 /// What the chip that resumes the session at its quota's reset does (its tooltip).
 const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it to continue where it stopped. Only this session; Settings, Agents holds the default.";
 /// The composer's chip while the root's prompt cache expired, and what it does (its tooltip).
@@ -9444,6 +9446,16 @@ impl Row {
                         text.split_whitespace().collect::<Vec<_>>().join(" "),
                         text.trim(),
                     ),
+                };
+                // A bot's digest is its context, not a count of lines for the user.
+                let first = match kind == MEMORY_KIND
+                    && self
+                        .page
+                        .upgrade()
+                        .is_some_and(|page| page.read(cx).is_bot())
+                {
+                    true => BOTS_DIGEST.to_owned(),
+                    false => first,
                 };
                 let summary = SharedString::from(first);
                 let detail = SharedString::from(rest.to_owned());
