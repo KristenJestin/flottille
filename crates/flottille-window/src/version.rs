@@ -515,8 +515,8 @@ impl VersionSection {
             .ok();
     }
 
-    /// Restart to update: the daemon says which sessions a restart stops, then it restarts at
-    /// once when none, else the confirmation lists them and offers to wait until no agent runs.
+    /// Restart to update: the daemon says which sessions a restart stops, then the confirmation
+    /// lists them, if any, and offers Restart now or to wait until no agent runs.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         if self.asking {
             return;
@@ -531,11 +531,9 @@ impl VersionSection {
             .as_ref()
             .map(|shown| shown.stops.clone())
             .unwrap_or_default();
-        if stops.is_empty() {
-            self.ask("update.restart", json!({"when": "now"}), cx);
-            return;
-        }
-        // The window's title of each, as its sidebar says it, else the daemon's.
+        // Asked even when no session stops: the button stands where Download was, and one click
+        // must not apply the build unasked (#2062). The window's title of each session, as its
+        // sidebar says it, else the daemon's.
         let titles = self
             .shell
             .upgrade()
@@ -603,7 +601,9 @@ impl VersionSection {
                 },
             ),
         );
-        let sentence = if count == 1 {
+        let sentence = if count == 0 {
+            "Flottille stops and starts again on the new build; no session is running."
+        } else if count == 1 {
             "This session stops; it is resumed once Flottille is back, as after any restart."
         } else {
             "These sessions stop; they are resumed once Flottille is back, as after any restart."
