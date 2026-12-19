@@ -1041,6 +1041,7 @@ const SERVED: [Definition; 42] = [
                 "home": {"type": "string", "description": "The project whose main checkout it works in."},
                 "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
+                "model": {"type": "string", "description": "A model of the provider it runs on; the provider's default when left out."},
                 "look": {"type": "object", "description": format!(
                     "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
                     flottille_core::bot::FACE_HEADS.join(", "),

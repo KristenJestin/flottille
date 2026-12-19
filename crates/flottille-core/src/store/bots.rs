@@ -33,7 +33,7 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
 }
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, home, machine, \
-    is_default, created_at, updated_at, scope, stale_days";
+    is_default, created_at, updated_at, scope, stale_days, bot_model";
 
 /// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
 /// sessions: a bot is in no project's tree.
@@ -49,6 +49,7 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         look: serde_json::from_str(&look).unwrap_or(Look::Colour("#808080".to_owned())),
         mode: GateMode::parse(&mode).unwrap_or_default(),
         models: Models {
+            bot: row.get(14)?,
             sessions: row.get(5)?,
             helpers: row.get(6)?,
         },
@@ -73,7 +74,7 @@ impl Store {
         transaction.execute(
             &format!(
                 "INSERT INTO bots ({BOT}, picture) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14, ?15)"
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
             ),
             params![
                 bot.id,
@@ -90,6 +91,7 @@ impl Store {
                 bot.updated_at,
                 serde_json::to_string(&bot.scope)?,
                 bot.stale_days,
+                bot.models.bot,
                 picture,
             ],
         )?;
@@ -110,7 +112,7 @@ impl Store {
         transaction.execute(
             "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
              helper_model = ?7, home = ?8, machine = ?9, is_default = ?10, updated_at = ?11, \
-             scope = ?12, stale_days = ?13 WHERE id = ?1",
+             scope = ?12, stale_days = ?13, bot_model = ?14 WHERE id = ?1",
             params![
                 bot.id,
                 bot.name,
@@ -125,6 +127,7 @@ impl Store {
                 now_ms(),
                 serde_json::to_string(&bot.scope)?,
                 bot.stale_days,
+                bot.models.bot,
             ],
         )?;
         if let Some(picture) = picture {
