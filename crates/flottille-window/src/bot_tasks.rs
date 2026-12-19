@@ -568,7 +568,11 @@ fn card_session_row(
                             .child(pill)
                             .test_support()
                             .into_any_element(),
-                        false => div().whitespace_nowrap().child(said).into_any_element(),
+                        false => div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(said)
+                            .into_any_element(),
                     },
                 )),
         )
@@ -970,6 +974,7 @@ pub fn card(
                                 .child(
                                     div()
                                         .id(card_state_id(id))
+                                        .flex_none()
                                         .whitespace_nowrap()
                                         .text_size(px(12.))
                                         .text_color(colour)
