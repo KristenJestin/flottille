@@ -6059,3 +6059,7 @@ mod tests {
         assert_eq!((text.as_str(), quotes.len()), ("", 1));
     }
 }
+
+/// Red stubs (#2043): the names the tests use, nothing behind them.
+pub const WAKE_KIND: &str = "woken";
+pub const ROUTINE_KIND: &str = "routine";

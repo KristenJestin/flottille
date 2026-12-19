@@ -15872,3 +15872,14 @@ mod tests {
         assert!(matches!(source, ImageSource::Custom(_)));
     }
 }
+
+/// Red stubs (#2043): the names the tests use, nothing behind them.
+pub fn bot_placeholder(name: &str) -> String {
+    format!("Write to {name}…")
+}
+pub fn bot_empty(name: &str) -> String {
+    format!(
+        "Tell {name} what you want done: it launches sessions in its scope, follows them, and \
+         writes here when one lands or needs you."
+    )
+}
